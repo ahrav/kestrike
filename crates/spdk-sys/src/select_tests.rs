@@ -855,7 +855,7 @@ fn an_install_gives_the_digest_of_the_one_patches_line_of_its_build_record_alone
 /// Runs `call` on a thread of its own and gives its answer. A call that gives none inside 20
 /// seconds, as an open that waits at a FIFO with no writer, fails the case that asked, and the
 /// thread it waits on ends with the test program.
-fn within<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) fn within<T: Send + 'static>(call: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || drop(sender.send(call())));
     let limit = std::time::Duration::from_secs(20);

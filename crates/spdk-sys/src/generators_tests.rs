@@ -198,9 +198,11 @@ fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
 /// so a directory that Cargo makes under a umask of 002 is refused in any target directory. That
 /// holds where the umask governs the directory's mode: a default access list of its parent sets
 /// the group's bits in the umask's place, and a refusal behind a fresh build names the directory
-/// whose mode and whose parent's list to read. The other texts name a root that does not
-/// resolve, a directory whose status cannot be read, and a resolved root that resolves to
-/// another path behind the walk.
+/// whose mode and whose parent's list to read. Neither cures the refusal of a directory of this
+/// user or of root whose owner reads as the overflow id: that takes another value of
+/// `kernel.overflowuid` or, where this user alone reads so, a run as another account. The other
+/// texts name a root that does not resolve, a directory whose status cannot be read, and a
+/// resolved root that resolves to another path behind the walk.
 fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, real_user(), &mut |_| {})
 }
@@ -216,20 +218,31 @@ fn real_user() -> u32 {
 }
 
 /// `overflow_id` is the id as which the kernel shows an owner that this process's user namespace
-/// maps to none. It is read from `/proc/sys/kernel/overflowuid`, and only where the opened file
-/// stands on procfs: another file at that path states no id of the kernel's. The text is one
-/// decimal number with no sign and no leading zero, at most the largest id, and one line feed.
-/// `None` stands for a file that does not open, stands elsewhere or holds another text.
+/// maps to none, as [`overflow_id_at`] reads it at `/proc/sys/kernel/overflowuid`.
 fn overflow_id() -> Option<u32> {
+    overflow_id_at(Path::new("/proc/sys/kernel/overflowuid"))
+}
+
+/// `overflow_id_at` is the id that [`overflow_text`] reads of the file at `path`, and `None`
+/// where that is no regular file that opens or stands on another file system than procfs. The
+/// open waits at no FIFO. The check reads the file system and not which file of it was opened: a
+/// mount that puts another procfs file at the path has that file's text read as the id.
+fn overflow_id_at(path: &Path) -> Option<u32> {
     use std::io::Read;
     // The largest id is one below `u32::MAX`, ten digits and a line feed.
     const LONGEST: u64 = 11;
-    let file = fs::File::open("/proc/sys/kernel/overflowuid").ok()?;
+    let file = crate::select::regular(path).ok()??;
     if !on_procfs(&file) {
         return None;
     }
     let mut text = String::new();
     file.take(LONGEST + 1).read_to_string(&mut text).ok()?;
+    overflow_text(&text)
+}
+
+/// `overflow_text` is the id that `text` states: one decimal number with no sign and no leading
+/// zero, at most the largest id, and one line feed. `None` stands for another text.
+fn overflow_text(text: &str) -> Option<u32> {
     let digits = text.strip_suffix('\n')?;
     let plain = digits == "0" || !digits.starts_with('0');
     let plain = plain && digits.bytes().all(|byte| byte.is_ascii_digit());
@@ -246,9 +259,9 @@ fn on_procfs(file: &fs::File) -> bool {
     }
     let mut status = [0; 16];
     // SAFETY: `file` keeps the descriptor open over the call. `fstatfs` writes one `struct
-    // statfs`, 120 bytes on 64-bit Linux, and `status` is writable for 128. Its first word there
-    // is the file system's type. [`overflow_id`], the one caller, opens its file below `/proc`,
-    // which Linux alone serves, and this crate's Linux targets are of 64 bits.
+    // statfs`, and `status` is writable for 128 bytes. On 64-bit aarch64 and x86-64 Linux, the
+    // targets outside which `native/macro_closure.rs` stops every test build of this crate, that
+    // record is 120 bytes and its first word is the file system's type.
     let read = unsafe { fstatfs(file.as_raw_fd(), &mut status) };
     read == 0 && status[0] == PROC_SUPER_MAGIC
 }
@@ -261,6 +274,43 @@ fn a_file_of_procfs_stands_on_procfs_and_the_crate_s_directory_does_not() {
     let on = |path: &Path| on_procfs(&fs::File::open(path).unwrap());
     assert!(on(Path::new("/proc/self/maps")));
     assert!(!on(crate_dir()));
+}
+
+/// The text of the kernel's file is an id only in the form the kernel writes. The rows hold each
+/// side of the largest id, 4294967294, and one text for each part of the form.
+#[test]
+fn an_overflow_id_is_one_plain_decimal_number_and_one_line_feed() {
+    for (text, id) in [
+        ("65534\n", Some(65_534)),
+        ("0\n", Some(0)),
+        ("4294967294\n", Some(4_294_967_294)),
+        ("4294967295\n", None),
+        ("+65534\n", None),
+        ("065534\n", None),
+        (" 65534\n", None),
+        ("65534", None),
+        ("65534\n\n", None),
+        ("\n", None),
+        ("", None),
+    ] {
+        assert_eq!(overflow_text(text), id, "{text:?}");
+    }
+}
+
+/// [`overflow_id_at`] takes no id from a regular file off procfs whose text states one, and none
+/// from a FIFO with no writer, at which an open that waits would not return.
+#[test]
+fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
+    let dir = scratch("overflow");
+    let file = dir.join("overflowuid");
+    fs::write(&file, "65534\n").unwrap();
+    assert_eq!(overflow_id_at(&file), None, "a file off procfs");
+    let fifo = dir.join("fifo");
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let read = crate::select_tests::within(move || overflow_id_at(&fifo));
+    assert_eq!(read, None, "a FIFO with no writer");
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 /// `judgment_between` is [`judgment`] with `user` in the place of the process's real user id and
