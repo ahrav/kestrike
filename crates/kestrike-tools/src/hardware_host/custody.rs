@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fixtures::{close, drained};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::python::{self, isdigit};
 use crate::text::{Text, text};
@@ -155,7 +156,9 @@ fn held(
 }
 
 /// The text by which one marker holds the host, or none for a marker of another boot or of a group that
-/// holds no memory, which is removed.
+/// holds no memory, which is removed. The marker is read through [`marker_bytes`], so its open waits
+/// for no writer of a FIFO; a marker that gives no bytes, or bytes that are no record, holds the host
+/// as unreadable.
 fn judged(
     marker: &Path,
     current: Option<&Text>,
@@ -163,7 +166,7 @@ fn judged(
     boot: &Path,
 ) -> Result<Option<Text>, CustodyError> {
     let text = &Text::from_os(marker.as_os_str());
-    let read = read_closed(marker).ok().and_then(|bytes| {
+    let read = marker_bytes(marker).and_then(|bytes| {
         let content = String::from_utf8(bytes).ok()?;
         let Value::Object(record) = json::parse(&content).ok()? else {
             return None;
@@ -260,8 +263,21 @@ pub(super) fn pure(path: &Path) -> PathBuf {
     )))
 }
 
+/// The bytes of the custody marker at `path`, or none for a marker that cannot be read. The open
+/// goes through the crate's opener, [`open_regular`]: a case that runs as the lane's user can leave
+/// a FIFO at a marker's name, and a plain open of it would hold the census, which runs under no
+/// deadline, until a writer came. A path that holds no entry, an entry that is no regular file, an
+/// error of the opener, a failed read and a failed close each give none.
+fn marker_bytes(path: &Path) -> Option<Vec<u8>> {
+    let Ok(Opened::File(file)) = open_regular(path) else {
+        return None;
+    };
+    drained(file, close).ok()
+}
+
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
-/// given; a failed close fails the read.
+/// given; a failed close fails the read. The open is a plain one: the boot identity and the records
+/// of the process table are read through it, which a host's callers name under the kernel's `/proc`.
 fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     drained(File::open(path)?, close)
 }

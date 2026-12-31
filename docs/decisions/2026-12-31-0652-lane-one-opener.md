@@ -39,6 +39,15 @@ What a user of the lane reads differently:
 - An entry that is no regular file is no longer opened where the lookup
   of its path finds it to be none. The fault controller, the lane and
   the launch give the answers they gave.
+- The custody census reads a marker through the opener (`marker_bytes`
+  of `crates/kestrike-tools/src/hardware_host/custody.rs`). A FIFO at
+  a marker's name, which a case that runs as the lane's user can leave
+  there, held the census that the lane, a sweep and the fault
+  controller take ahead of a case, under no deadline. It now reads as
+  a marker that cannot be read, which holds the host by the words it
+  had, `<path> (unreadable)`. The boot identity and the records of the
+  process table keep their plain open: a host's callers name them under
+  the kernel's `/proc`.
 
 This replaces, in the entry of 2026-12-30 in [Decisions](../DECISIONS.md)
 that opens "The hardware lane's tools make four reads of a run's
