@@ -2189,15 +2189,19 @@ fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
 /// key's first fill, is no refill of a pass. A fill under another session, the interrupted start's among
 /// them, is no row of a refill of this pass, and a fill of another key stands in for no credited key's row.
 ///
-/// One pass refills a key once. Where a credited key holds two such rows under that session, two passes of
-/// the session wrote them, a second `reuse` behind the one start or another command that refills, and the
-/// ledger does not tell which of the two is the record's pass's: the two rows of that one key count for
-/// nothing, and with them no key of the record counts. The rule tells a second pass only by a key that both
-/// passes refilled. A second `reuse` whose keys differ from the first's leaves each key its one row, and
-/// those rows count: no rule of `check` tells such a cycle, as [`reusing`] states, and the exercises hold to
-/// the one run by their own rule. The standing check appends such a row too, for a key that its
-/// first read missed: [`judged`] hands [`ruled`] the ledger as it stood ahead of those rows, so none of them
-/// is read here. [`unfilled`] and [`earned`] read the count of these keys, and [`ruled`] charges the miss of
+/// One pass refills a key once. Where one credited key holds two such rows under that session, two passes
+/// of the session wrote them, a second `reuse` behind the one start or another command that refills, and
+/// the ledger does not tell which of the two is the record's pass's: no key of the record counts, also one
+/// that holds a single row.
+///
+/// The rule rests on one `reuse` and one `check` behind one start, which no rule of `check` tells, as
+/// [`reusing`] states, and which the exercises hold to by their own rule. A second `reuse` whose refilled
+/// keys differ from the first one's leaves each key its one row, and those rows count. The standing check
+/// appends such a row, for a key that its first read missed: [`judged`] hands [`ruled`] the ledger as it
+/// stood ahead of the rows of the check that it judges, so none of those is read here. A second `check`
+/// behind one that refilled a key reads the earlier check's row as the pass's.
+///
+/// [`unfilled`] and [`earned`] read the count of these keys, and [`ruled`] charges the miss of
 /// a credited key only where the key is one of them.
 fn backed(
     reused: &Reused,

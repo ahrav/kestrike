@@ -12,11 +12,9 @@ there states each command.
 
 **The crash check.** A reuse record's coverage counts only behind the refill
 of a key that the record credits: a ledger fill of the key at the version of
-its fill ahead of it, under the session of the record's own start. Two such
-rows of one key count for nothing, and then no key of the record counts; a
-second `reuse` behind one start whose keys differ from the first's is not
-told. The rows that the standing check's own
-refills appended are left out. With
+its fill ahead of it, under the session of the record's own start. Where one
+credited key holds two such rows, no key of the record counts, also one with a
+single row. The rows of the judging check's own refills are left out. With
 no such row the coverage counts as 0. A record that states every range covered
 needs the row of each credited key, and a part of the ranges stands behind one
 row. The credited keys are the exact hits whose refill the record counts as
@@ -24,10 +22,17 @@ acknowledged, or each exact hit where it counts none. The cycle is then no
 result (`covers 0 of the N ranges`) where no failure stands ahead, and the
 report's `covered` is that count.
 
+The rule rests on one `reuse` and one `check` behind one start. A second
+`reuse` whose refilled keys differ from the first one's is not told, and
+neither is a second `check` behind one that refilled a key: that check's row
+then reads as the pass's.
+
 A reuse record is held to the filled keys of the ledger's rows up to the
 session of its own start. A record that the whole ledger admits and those rows
-refuse lists a key that a later start filled first. What it names is not read:
-the cycle is no result, with no pass and no `check:1`.
+refuse lists a key that a later start filled first. Where it names a hit with
+other bytes, or a miss that a later check carries, its judgment would read it:
+the cycle is no result, with no pass and no `check:1`. A record that names
+neither is passed over as before.
 
 A session one row below its record's acknowledged acts, where the act that the
 ledger lacks is an invalidation, is no result where no miss fails. A miss of an
@@ -55,11 +60,13 @@ prints `ASKED` and `INSTANT late`, asks no more and goes on refilling. It
 writes `cell-settle.<ordinal>` behind its reuse record, where that record was
 published, and only where a call of that pass ended with an error of the
 channel, which the kill leaves and which does not show that the kill was its
-cause. It then exits 0. A pass
-that ended whole, at a call's limit or with no record taken writes no settle
-record and exits 1, and `check` reads no result. A reuse record that cannot be
-published leaves no settle record. A text of `KESTRIKE_CELL_SETTLE` that is
-neither of the two words ends `reuse` with exit 2 ahead of its connection.
+cause. It then exits 0. A pass that ends at a hit with other bytes ahead of its
+take writes no settle record and exits 0, and `check` prints `check:1`. Any
+other pass that ended whole, at a call's limit or with no record taken writes
+no settle record and exits 1, and `check` reads no result. A reuse record that
+cannot be published leaves no settle record. A text of `KESTRIKE_CELL_SETTLE`
+that is neither of the two words ends `reuse` with exit 2 ahead of its
+connection.
 
 Reason: `reuse` returns behind its last reply, so a later command's ask names
 no write outstanding. The first cycle of the form on a device read no result
