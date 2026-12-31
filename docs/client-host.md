@@ -225,7 +225,8 @@ volume of 98,304 slots the session holds 120, 24 of them a client's puts.
 Those are the slots of an owner with two clients. The one client of an owner
 at that rate gets 144 slots, 128 of them for gets, and reaches them all with
 `--slots 144`, which takes 4,608 receive buffers beside a `--reserve` of 2056:
-`--pool packet-receive:6664x16384`, 109,182,976 bytes. An owner
+`--pool packet-receive:6664x16384`, 109,182,976 bytes. That start charges more
+than 134217728 holds, and `--engine-bytes 268435456` holds it. An owner
 with more gives each client gets of its own and holds the others in common for
 whichever client asks: each of two clients gets 112 slots, 96 of them for
 gets, and each of five clients gets 82, 76 of them for gets, of which 13 are
