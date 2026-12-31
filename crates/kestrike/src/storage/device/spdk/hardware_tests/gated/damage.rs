@@ -1751,14 +1751,16 @@ impl Account {
         (own <= ahead).then_some(("check:damage-session", why))
     }
 
-    /// The failure of a start whose entry states another load than `load`.
+    /// The failure of a start whose entry states another load than `load`, or a count that its own load rules out.
     fn stated(&self, load: Load) -> Failing {
-        let stands = self.load();
-        let why = format!(
-            "start {} states {stands:?}, and the rule asks {load:?}",
-            self.ordinal
-        );
-        (stands != Some(load)).then_some(("check:damage-account", why))
+        let (stands, entry) = (self.load(), self.entry.as_ref().ok());
+        let other = (stands != Some(load))
+            .then(|| format!("{stands:?}, and the rule asks {load:?}"))
+            .or_else(|| entry.and_then(contradicted));
+        other.map(|other| {
+            let why = format!("start {} states {other}", self.ordinal);
+            ("check:damage-account", why)
+        })
     }
 
     /// The failure of a cold start whose entry states another refusal than `refused`, a warm load or bindings that it
@@ -1840,6 +1842,17 @@ impl Load {
         }
         value
     }
+}
+
+/// A count of the retention account that the entry's own load rules out: entries installed by a refused load, which
+/// commits none, and inserts dropped behind a suffix's damage beside no damaged suffix. No other count is asked to be 0.
+fn contradicted(entry: &VolumeEntry) -> Option<String> {
+    let kept = entry.retention?;
+    let refused = entry.load_refusal.is_some();
+    let installed = kept.installed.filter(|&count| refused && count != 0);
+    let dropped = Some(kept.suffix_dropped).filter(|&count| count != 0 && kept.suffix_damage == 0);
+    let installed = installed.map(|count| format!("{count} entries that a refused load installed"));
+    installed.or(dropped.map(|count| format!("{count} inserts dropped beside no damaged suffix")))
 }
 
 /// The sessions between one tenure of a shard's generation and the next: a tenure takes one attempt, whose activated

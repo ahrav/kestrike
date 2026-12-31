@@ -934,7 +934,7 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
         };
         behind.changed(&[("status", 2, &status)], &behind.served)
     };
-    let edits: [(&str, Edit); 7] = [
+    let edits: [(&str, Edit); 8] = [
         ("no failed unit", |kept| {
             (kept.first_damage, kept.failed_units) = (None, 0)
         }),
@@ -946,6 +946,9 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
         }),
         ("an unread block", |kept| kept.suffix_unread = 1),
         ("a withheld entry", |kept| kept.slot_withheld = 1),
+        ("an insert dropped beside no damaged suffix", |kept| {
+            kept.suffix_dropped = 1
+        }),
     ];
     for (what, edit) in edits {
         assert_eq!(retained(edit), failed("damage-account"), "{what}");
@@ -984,6 +987,14 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
         })
     };
     let judged = control.changed(&[("status", 2, &damaged)], &control.served);
+    assert_eq!(judged, failed("damage-account"));
+    let dropped = |_: &str| {
+        control.status(2, |status, _| {
+            let kept = status.entry.as_mut().unwrap().retention.as_mut().unwrap();
+            kept.suffix_dropped = 1;
+        })
+    };
+    let judged = control.changed(&[("status", 2, &dropped)], &control.served);
     assert_eq!(judged, failed("damage-account"));
 }
 
@@ -1219,8 +1230,8 @@ const CLEAN: Retention = Retention {
 /// status of that tenure.
 ///
 /// Rejects a check that reads the open record alone beside an entry that says otherwise, one that takes the entry
-/// of another start, shard or volume for the judged owner's, and one that takes an entry out of a status that is of
-/// another tenure.
+/// of another start, shard or volume for the judged owner's, one that takes an entry out of a status that is of
+/// another tenure, and one that passes an entry whose refused load installed entries.
 #[test]
 fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suffix() {
     let behind = Behind::of(Left::Suffix, Word::JournalCertified);
@@ -1233,8 +1244,11 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
         load_refusal: stale.0,
         load_cause: stale.1,
         retention: Some(Retention {
+            installed: Some(0),
+            held_units: 0,
             suffix_damage: 1,
             suffix_tails: 0,
+            suffix_dropped: 3,
             ..CLEAN
         }),
         ..own
@@ -1324,6 +1338,11 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
         ("the counts beside open metadata, a fallback's", open, fell),
         ("a warm load of the second start", refused, restored),
         ("an unread block", kept(|kept| kept.suffix_unread = 1), fell),
+        (
+            "entries that the refused load installed",
+            kept(|kept| kept.installed = Some(1)),
+            fell,
+        ),
         ("no refusal", unstated, fell),
         ("another cause", later, fell),
         (
