@@ -2332,10 +2332,9 @@ fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
 /// key's first fill, is no refill of a pass. A fill under another session, the interrupted start's among
 /// them, is no row of a refill of this pass, and a fill of another key stands in for no credited key's row.
 ///
-/// One pass refills a key once. Where one credited key holds two such rows under that session, two passes
-/// of the session wrote them, a second `reuse` behind the one start or another command that refills, and
-/// the ledger does not tell which of the two is the record's pass's: no key of the record counts, also one
-/// that holds a single row.
+/// One pass refills a key once. Where one credited key holds two such rows inside the record's span, no one
+/// pass wrote them, and the ledger does not tell which of the two is the record's pass's: no key of the
+/// record counts, also one that holds a single row.
 ///
 /// The rule rests on one `reuse` behind one start, which the reservation of [`attempted`] holds, and on the
 /// record's `pass`: `reuse` holds the ledger's lock from its first count to its last row, so no other
@@ -4193,17 +4192,28 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// has left its name, as [`ledger_named`] reads it. Both rules read the standing check's own reads against the
 /// ledger as that check held it,
 /// so the failure needs none of the refused records. `judged` then leaves the report its `result`, states the
-/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. Three
-/// paths write that member: this one, the one of a carried miss behind no interrupted start, and
-/// [`Taken::ruled`] where neither of the two did, which can stand beside a null `result` where that ruling withholds
+/// refusal in the report's member `refused`, tells it, and returns the standing `RESULT` and `CLOCK`. Four
+/// paths write that member: this one; the paths that keep a counted miss beside a refusal, here and in
+/// [`ruled`] (PROVEN-MISS); and
+/// [`Taken::ruled`] where none of them did, which can stand beside a null `result` where that ruling withholds
 /// the verdict. So a reader of the report
-/// takes it as optional; a report kept so holds the standing
+/// takes it as optional; a report that this function keeps behind an outer refusal holds the standing
 /// check's members and none of the counts that [`ruled`] writes. The start is attributed where it is the cycle's
 /// last start under its open's session, the standing check printed both lines, and the standing report is the
 /// start's own, as [`reported`] reads it; a refusal of one of these, and of the workload or the last open,
 /// stands whatever the standing verdict reads.
 ///
 /// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
+///
+/// A pass of `reuse` that a signal cut, a reservation beside no reuse record, is read by [`cut_short`]: where
+/// it withholds the result, its refusal stands as the refusal of a reuse record that does not read does,
+/// and else `judged` tells the start once and names it in the report's member `reuse_cut`, also in the
+/// report of a standing verdict that it would have passed through.
+///
+/// Where `judged` refuses the cycle ahead of the rules on a miss and a filled key missed at the standing
+/// check's first read, it returns the standing report with a null `result`, the refusal under `no_result`
+/// with the count of those keys behind it ([`unattributed`]) and the keys under `missed_unattributed`, in
+/// the place of an outer `Err`: [`checking`] publishes that report and exits 1 as behind the outer `Err`.
 ///
 /// # Errors
 ///
@@ -4213,7 +4223,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// (every path but the `None` above, which hands the report's text through behind [`read_start`]'s check of
 /// its name and ordinal alone), that the standing report is not the
 /// judged start's own, as [`reported`] reads it; and, where the standing verdict is no failure of
-/// rule 1 or of rule 2 and no reuse record of the cycle names a hit with other bytes, that the last start was
+/// rule 1 or of rule 2, no reuse record of the cycle names a hit with other bytes, no miss that the rules
+/// counted stands (PROVEN-MISS) and no filled key missed at the standing check's first read, that the last start was
 /// given an instant and stands behind no interrupted start, or the refusal of a record or of a ledger that has
 /// left its name, the
 /// failed listing of the reuse records and a reuse record whose evidence was not read among them, also for a
@@ -4223,8 +4234,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
 /// pattern. Behind those rules a verdict that holds is no result where a record counts one acknowledged act
 /// more than its session's rows and the act that the ledger lacks is an invalidation, as [`unplaced`] names
-/// it: the report then states that refusal under `no_result`. Behind no interrupted start a
-/// carried miss that fails a verdict that holds stands ahead of those refusals too. A refusal of a record that
+/// it: the report then states that refusal under `no_result`. A
+/// carried miss that fails stands ahead of those refusals too, behind an interrupted start and behind none. A refusal of a record that
 /// [`behind_late`] reads behind a refused open is no error of `judged` by itself: the history's own read of
 /// that record returns it, behind the two standing failures and a carried hit.
 pub(super) fn judged(
@@ -5332,8 +5343,8 @@ thread_local! {
 /// `RESULT` among them, can stand on the output. Else it exits 0
 /// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, a hit with other bytes
 /// in a reuse record of the cycle, or a hit that the tap kept behind a refused open and that fails one of the
-/// two rules, that [`judged`] kept ahead of a refusal, and behind a carried miss that
-/// [`judged`] kept as `check:missed-fill` at a start that stands behind no interrupted start. The `Err` of [`judged`]'s
+/// two rules, that [`judged`] kept ahead of a refusal, and behind a miss that the rules counted and that
+/// [`judged`] or [`ruled`] kept beside a refusal (PROVEN-MISS). The `Err` of [`judged`]'s
 /// [`Verdict`] carries [`ruled`]'s reason, which the published report holds, and `checking` returns
 /// `failed(&why)` for it.
 /// Behind a standing exit of 1 that came ahead of that check's report, whatever end the check took, a read
