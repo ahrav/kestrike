@@ -8549,7 +8549,8 @@ fn a_pass_that_the_kill_cut_states_the_form_killed_over_the_taken_ask_and_leaves
 /// takes the reuse record's name inside that refill, and the channel ends at the refill of the fourth key, so
 /// the publication of the reuse record is refused at the pass's end. The pass exits 1 and leaves no settle
 /// record. The case shows the failed publication. The false pass that the order guards against needs the
-/// reuse record absent, as a fault between the two publications leaves it: `check` reads only the reuse
+/// reuse record absent, as a fault between the two publications would leave it if the settle record were
+/// published first: `check` reads only the reuse
 /// records that stand, and a settle record that states the form `killed` beside none would let it pass the
 /// cycle without what the first pass read. The case's clock is scripted, so a stall of the host between the
 /// ask's window and the read of its answer fails no sound tree.
