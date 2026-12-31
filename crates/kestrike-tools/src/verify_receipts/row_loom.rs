@@ -8,7 +8,7 @@ use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
 use super::evidence::recorded;
 use super::fault::Fault;
-use super::pointer_links::{Selection, record, texts};
+use super::pointer_links::{Selection, held, record, texts};
 use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::refusal;
@@ -56,13 +56,6 @@ const RERUN_BUILD: Build = Build {
         environ::set(environ, "RUSTFLAGS", "--cfg loom".into());
     },
 };
-
-pub(super) fn held<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
-    match value {
-        Value::Object(members) => members.get(name),
-        _ => None,
-    }
-}
 
 /// `library` returns the one package of the inventory that lists the declared target of the
 /// Loom module `module`, and that target. It returns an error unless the inventory declares

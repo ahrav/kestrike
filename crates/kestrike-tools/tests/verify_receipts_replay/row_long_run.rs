@@ -62,16 +62,13 @@ const CHECKOUT: &[Edit] = &[
     ),
     (WORKFLOW, "  rust-gate:\n    needs: [workspace,", JOB),
 ];
-/// The job of the workflow, with the lane's step in the folded form and a variable in its text that
-/// the stand-in lane asks for, and the gate behind it.
+/// The job of the workflow, with the gate behind it.
 const JOB: &str = "  long-run:
     runs-on: [self-hosted, linux, x64]
     timeout-minutes: 30
     steps:
       - name: Run the lane
-        run: >-
-          env ROW_STEP=stated timeout --kill-after=30s 10m
-          bash scripts/rust-lane.sh long-run
+        run: bash scripts/rust-lane.sh long-run
       - name: Summary
         if: always()
         run: bash scripts/rust-lane.sh summary long-run
@@ -90,15 +87,13 @@ const SOURCE: (&str, &str) = (
     "crates/replay/tests/replay_it.rs",
     "mod camp {\n    #[test]\n    #[ignore = \"a long run\"]\n    fn begins() {}\n\n    #[test]\n    #[ignore = \"a long run\"]\n    fn endures() {}\n}\n",
 );
-/// The stand-in of the lane, behind the stand-in of the other lanes: it asks for the variable that
-/// the workflow's own step sets, holds its environment to the values that the workflow states and
-/// to Cargo's plain terminal settings, holds the copy to its commit, and leaves the lane's
-/// evidence; under `link-home` it then leaves a link in the place of its home directory, and under
+/// The stand-in of the lane, behind the stand-in of the other lanes: it holds its environment to
+/// the values that the workflow states and to Cargo's plain terminal settings, holds the copy to
+/// its commit, and leaves the lane's evidence; under `link-home` it then leaves a link in the place of its home directory, and under
 /// `kill-long-run` it ends its own shell with SIGKILL in the place of all this.
 const SCRIPT: &str = r#"case "${1-}:${ROW_STANDIN-}" in
   long-run:kill-long-run) kill -KILL "$$" ;;
   long-run:*)
-    [ "${ROW_STEP-}" = stated ] || exit 1
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "${STABLE-}:${NIGHTLY-}" = 1.99.0:nightly-2026-07-27 ] || exit 1
     [ "${CARGO_BUILD_JOBS-}:${RUST_TEST_THREADS-}" = 3:5 ] || exit 1
@@ -162,7 +157,7 @@ const CASES: &[Case] = &[
         shows: "one interface a lane: the lane's own judge credits a record of the job from a stored run's evidence, with each case's outcome in the detail; exit 0",
         row: ROW, standin: LANE, said: CREDITED, ..GOOD },
     Case { name: "a row of the long-run lane with no stored run",
-        shows: "the recipe: the two steps of the judged commit's own workflow, the lane's in the folded form, run in a clean copy under the workflow's toolchains and its counts of Cargo's jobs and of test threads, which differ from the workspace arm's; exit 0",
+        shows: "the recipe: the hosted job's two steps, run in a clean copy under the workflow's toolchains and its counts of Cargo's jobs and of test threads, which differ from the workspace arm's; exit 0",
         row: ROW, standin: LANE, stored: false, said: CREDITED, ..GOOD },
     Case { name: "a row of the long-run lane whose target no rerun could start",
         shows: "the live judgment rests on the lane's run alone: what only a rerun needs is asked for a mutant and for no live run; exit 0",
@@ -183,10 +178,10 @@ const CASES: &[Case] = &[
         shows: "the recipe: the summary's step runs behind the lane's, under a home that is the copy's own directory or not at all; exit 2",
         row: ROW, standin: "link-home", stored: false,
         said: "the entry home of the scratch copy is no directory of the caller's alone", ..REFUSED },
-    Case { name: "a row of the long-run lane whose job sets a count for the lane in an earlier step",
-        shows: "the recipe: a job that holds a step the recipe does not know, here one that gives the lane another count than the workflow's, has no recipe; exit 2",
-        committed: &[(WORKFLOW, "      - name: Run the lane\n        run: >-\n          env ROW_STEP", "      - run: echo RUST_TEST_THREADS=2 >> \"${{ github.env }}\"\n      - name: Run the lane\n        run: >-\n          env ROW_STEP")],
-        row: ROW, standin: LANE, stored: false, said: "states a step whose command is more than plain words", ..REFUSED },
+    Case { name: "a stored run of the long-run lane that the inventory declares under another name",
+        shows: "the live judgment rests on the lane's own rule: with no qualified entry of the lane the catalog admits the record over ordinary tests, whose run a receipt of the lane would credit; exit 2",
+        committed: UNDECLARED,
+        row: ROW, standin: LANE, said: "declares no qualified lane long-run with a crate and a target", ..REFUSED },
     Case { name: "a row of the long-run lane under a configuration that names a lock file",
         shows: "one full commit: the lane resolves from the judged commit's lock file alone; exit 2 ahead of its first step",
         row: ROW, standin: "home-lock", stored: false, said: "names a lock file", ..REFUSED },
@@ -204,6 +199,40 @@ const CASES: &[Case] = &[
     Case { name: "a mutant that the long-run lane's case rejects",
         shows: "the mutant: each case of the record is rerun in the lane's one target, built by its package alone and run among the ignored cases, and the second fails with the row's text; exit 1",
         row: ROW, standin: LANE, said: "camp::endures FAILED: the counter moved by 2", ..REJECTED },
+];
+/// The lane's qualified entry under another name, and the lane's cases as ordinary ones that every
+/// run of the package's tests holds.
+const UNDECLARED: &[Edit] = &[
+    (
+        "scripts/test-inventory.json",
+        "\"required\": {\n        \"replay\": {\n          \"modules\"",
+        "\"required\": {\n        \"replay_it\": {\"modules\": [\"camp\"], \"tests\": [\"camp::begins\", \"camp::endures\"]},\n        \"replay\": {\n          \"modules\"",
+    ),
+    (
+        "scripts/test-inventory.json",
+        "\"long-run\": {\"crate\": \"replay\", \"target\": \"replay_it\", \"ignored\": true",
+        "\"another\": {\"crate\": \"replay\", \"target\": \"replay_it\", \"ignored\": false",
+    ),
+    (
+        "scripts/test-registry.json",
+        "\"id\": \"camp::begins\"",
+        "\"id\": \"camp::other\"",
+    ),
+    (
+        "scripts/test-registry.json",
+        "\"id\": \"camp::endures\"",
+        "\"id\": \"camp::another\"",
+    ),
+    (
+        SOURCE.0,
+        "#[ignore = \"a long run\"]\n    fn begins",
+        "fn begins",
+    ),
+    (
+        SOURCE.0,
+        "#[ignore = \"a long run\"]\n    fn endures",
+        "fn endures",
+    ),
 ];
 /// The lane's run with its case failed.
 const FAILED: &[Edit] = &[

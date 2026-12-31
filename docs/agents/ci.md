@@ -5712,7 +5712,9 @@ the merge base it also refuses a change under a standing credit: a
 record differs, unless the head's row reads `open`; a row that comes to
 read `credited` where its record, or the expected outcome or the block of a
 case that record names, differs, where the items of a TLC record are the
-record and each case's entry in `verification/tlc/expected.json`; a changed
+record and each case's entry in `verification/tlc/expected.json`, and those
+of a `long-run` record are the record and the lane's `qualified` entry of the
+inventory with the rows that hold one of the record's tests; a changed
 item under a `held-bounded`
 property
 that links its record, unless the head resets it to `unchecked` or brings a
@@ -8607,6 +8609,9 @@ pull request that cites a mutation report, follow
   run as `unbound-revision` where its evidence holds no `commit.txt`, or one of
   another commit than the judged one, for every lane that a record of
   `verification/obligations.json` can name but `quint`, and for the barrier scan.
+  For `workspace`, `long-run` and `loom` another commit in the record ends the
+  receipt's derivation ahead of that rule: `credit` exits 2 with an empty list of
+  refusals, and `aggregate` names the lane `unbound-input`.
 
   | Lane | Where its commit stands | What reads it |
   | --- | --- | --- |

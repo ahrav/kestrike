@@ -183,10 +183,10 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
     let other = |stated: &str| {
         format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
     };
-    for job in [WORKSPACE, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, LOOM, TLC] {
         held(job, None, Err(absent.to_owned()));
     }
-    for job in [WORKSPACE, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, LOOM, TLC] {
         held(
             job,
             Some(&format!("{ran}\n")),

@@ -1689,9 +1689,9 @@ pub(super) fn stepped(
     for (at, step) in steps.iter().enumerate() {
         if home {
             // A step of the lane can leave a link or another entry at the home's name, below
-            // which the next step would write outside the copy. Under `home`, which the
-            // workspace lane's recipe and the Loom lane's ask, each step takes the home only
-            // where it reads, with no link followed, as a directory of the caller's alone.
+            // which the next step would write outside the copy. Under `home`, each step takes
+            // the home only where it reads, with no link followed, as a directory of the
+            // caller's alone.
             copy.made("home")?;
         }
         let mut argv = vec!["/bin/sh", "-c", step];

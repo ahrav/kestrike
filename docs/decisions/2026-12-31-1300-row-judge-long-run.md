@@ -1,4 +1,4 @@
-# 2026-12-31. The row judge serves the job `long-run`, whose recipe it reads from the workflow
+# 2026-12-31. The row judge serves the job `long-run`
 
 `verify-receipts row` has an arm for the job `long-run`, in
 `crates/kestrike-tools/src/verify_receipts/row_long_run.rs`, and `admit` reads
@@ -7,26 +7,30 @@ a row's link to a record of that job. The two entries of 2026-12-23 in
 way. Reason: records of this lane state claims on seeded histories that no
 `workspace` case makes, and no row could name one.
 
-- **The recipe is read and not typed.** The arm takes the job's two steps, the
-  lane's and its summary's, from the workflow of the judged commit, where the
-  arms of `workspace`, `loom` and `tlc` hold theirs as text that a case
-  compares with the checkout. Reason: a change of the step's limit then needs
-  no change of the arm, and a row judged at an earlier commit runs that
-  commit's step.
-- **The arm takes the lines of the job that it knows and refuses every other
-  one**, at exit 2 and ahead of the lane: a key of the job or of a step outside
-  its list, an environment entry other than `EVIDENCE`, a `run` in a form other
-  than one line or an even folded block, and a command other than the job's own
-  four. Reason: a list of what to refuse, as the arm held it first, let through
-  what it did not name, such as a step that sets a count through
-  `${{ github.env }}`. The cost is that a new step or a new key of the job also
-  needs a line in the arm; the unit case that reads the checkout's own workflow
-  fails until it has one. The arm reads lines and no YAML.
+- **The recipe is typed, as in the arms of `workspace`, `loom` and `tlc`.** The
+  steps are those of the checkout's workflow; a row judged at an older commit
+  runs today's steps. A case holds the text to the hosted job: it fails on a
+  change of the job's steps, conditions, runner or environment, of the
+  workflow's own keys, and of the names in its `env` block. The pins and the
+  counts of Cargo's jobs and of test threads are read from the judged commit's
+  workflow. Reason: a reader of the job's lines was tried in the text's place,
+  and each form of YAML that it learned to refuse left another that it passed,
+  such as a condition, a prefix or an input that changes what the step runs.
+- **A lane that the inventory does not declare judges no row.** With no
+  `qualified` entry the catalog takes a record of the job over ordinary tests,
+  so `row` asks for the entry ahead of a stored run too.
+- **A credit rests on the lane's rule for its own cases.** The admission
+  compares the lane's `qualified` entry, with the rows that hold one of the
+  record's tests, beside the record. A change of a witness of such a row under
+  a credit asks for a new judgment. A row that holds none of them is left out,
+  so a case added to the lane reopens no credit.
 - **A mutant run reruns the record's cases** in the target that the
   inventory's `qualified` entry names, by its package alone, as the lane builds
-  it. It reads whether a case passed and none of its witness lines, so a
-  mutant that changes such a line alone counts as survived. That errs on the
-  safe side: no mutant counts as rejected by it.
+  it, and stops at the first case that fails with the row's expected text. It
+  looks for that text in all that the failed case printed, a line of a part
+  that passed among it, so an expected text must be one that no passing part
+  prints. It judges no witness line, so a mutant that changes such a line alone
+  counts as survived.
 
 The receipt of a `long-run` lane now binds the digest of `commit.txt`, as the
 receipts of `workspace`, `loom` and `tlc` do, since `row` holds a stored run to
@@ -35,9 +39,12 @@ other lanes' receipts keep their form: it holds no more for this lane.
 
 What a caller sees: a receipt of the lane saved ahead of this change differs
 from the one derived again, so `credit --receipt` and `aggregate` refuse it as
-`unbound-input`; and a receipt step over evidence of another commit ends with
-no receipt, where it wrote one that `credit` then refused.
+`unbound-input`; and a receipt step over evidence of another commit is refused
+and writes no receipt, where it wrote one that `credit` then refused. A
+`receipt.json` that stood there ahead of the step stays.
 
 The cases: `each_row_of_the_long_run_lane_ends_as_it_states` of
-`crates/kestrike-tools/tests/verify_receipts_replay/row_long_run.rs`, and those
-of `row_long_run_tests.rs`.
+`crates/kestrike-tools/tests/verify_receipts_replay/row_long_run.rs`, those of
+`row_long_run_tests.rs`, and
+`a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_cases`
+of `pointer_tests.rs`.

@@ -2584,6 +2584,63 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
     assert_eq!(said, refused.collect::<Vec<_>>());
 }
 
+/// A long-run record's items hold what the inventory declares of its cases: a change of a witness
+/// of a row that holds one of them, or of the lane's own target, differs, and a change of a row
+/// that holds none does not. A record that a row assumes brings its own rows, and a lane that the
+/// working tree does not declare is a crash.
+#[test]
+fn a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_cases() {
+    let scratch = Scratch::new("pointer-long-run-items");
+    let top = &scratch.0;
+    let environ = environ();
+    let row = object(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job long-run --record r", "assumptions": [{}]}}"#,
+        assumption("a")
+    ));
+    let catalog = json::parse(
+        r#"{"records": [
+ {"id": "r", "job": "long-run", "tests": ["c::one", "c::two"], "controls": []},
+ {"id": "a", "job": "long-run", "tests": ["c::three"], "controls": []}]}"#,
+    )
+    .unwrap();
+    const LANES: &str = r#"{"qualified": {"campaigns": {"target": "other"},
+ "long-run": {"crate": "p", "target": "t", "ignored": true, "rows": [
+  {"id": "pair", "tests": ["c::zero", "c::two"], "witnesses": ["^two$"]},
+  {"id": "assumed", "tests": ["c::three"], "witnesses": ["^three$"]},
+  {"id": "apart", "tests": ["c::four"], "witnesses": ["^four$"]}]}}}"#;
+    let place = top.join("scripts/test-inventory.json");
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let read = |old: &str, new: &str| {
+        assert_eq!(LANES.matches(old).count(), 1, "{old}");
+        fs::write(&place, LANES.replace(old, new)).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row).map_err(|fault| fault.reason().to_string())
+    };
+    let was = read("^four$", "^four$").unwrap();
+    let (own, assumed) = (
+        "the qualified rows of the obligation record",
+        r#"the qualified rows of the assumed record "a""#,
+    );
+    assert_eq!(
+        names(&was),
+        [LINKED, own, r#"the assumed record "a""#, assumed]
+    );
+    for (old, new, differs) in [
+        ("^four$", "^five$", None),
+        (r#""target": "other""#, r#""target": "u""#, None),
+        ("^two$", "^2$", Some(own)),
+        (r#""target": "t""#, r#""target": "u""#, Some(own)),
+        ("^three$", "^3$", Some(assumed)),
+    ] {
+        assert_eq!(unread(&was, &read(old, new).unwrap()), differs, "{old}");
+    }
+    let undeclared = read("\"long-run\"", "\"another\"").unwrap_err();
+    assert!(
+        undeclared.contains("declares no qualified lane long-run"),
+        "{undeclared}"
+    );
+}
+
 #[test]
 fn a_tlc_record_s_items_hold_the_declared_entry_of_each_of_its_cases_apart_from_a_quint_case() {
     let scratch = Scratch::new("pointer-tlc-items");

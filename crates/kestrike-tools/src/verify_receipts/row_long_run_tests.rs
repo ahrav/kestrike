@@ -6,11 +6,11 @@ use super::super::pointer_links::{Judge, Selection};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
-use super::super::row::{Mutant, Run};
-use super::super::row_workspace::{entries, pin};
+use super::super::row::{Arm, Mutant, Run};
+use super::super::row_workspace::entries;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
-use super::{COUNTS, LONG_RUN, RERUN_BUILD, reruns, steps};
+use super::{COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, reruns};
 use crate::environ::Environ;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -20,245 +20,60 @@ fn own(path: &str) -> String {
     fs::read_to_string(top.join(path)).expect("a file of the checkout reads")
 }
 
-/// The hosted job states its lane, its summary and its receipt step in that order, and the
-/// recipe is the first two as the job's own text holds them, each behind its `run:`. The
-/// workflow states both counts that the recipe sets, once and in a form the reader takes.
+/// The recipe is the hosted job as the checkout's workflow states it. The job's text up to the
+/// step that saves the evidence is held whole, but for the commit that its checkout action is
+/// pinned at, and so are the workflow's own keys and the names of its `env` block: a step, a
+/// condition, a runner or an environment that either gains fails here until the recipe gives the
+/// lane the same. Of the block's names the recipe sets the toolchains, the native install's
+/// versions, the color and the two counts; the place of the native install is the caller's, and
+/// the others name tools of other lanes.
 #[test]
-fn the_recipe_is_the_checkout_s_own_two_steps_ahead_of_the_receipt_step() {
+fn the_recipe_is_the_hosted_job_and_neither_it_nor_the_workflow_states_more_for_the_lane() {
     let workflow = own(WORKFLOW);
-    let [lane, summary] = steps(&workflow).unwrap_or_else(|fault| panic!("{}", fault.reason()));
     let (_, job) = workflow
         .split_once("\n  long-run:\n")
         .expect("the workflow holds the job");
-    let job = job.split("\n  loom:\n").next().unwrap_or_default();
-    let words: Vec<&str> = job.split_whitespace().collect();
-    let words = words.join(" ");
-    let receipt =
-        "run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence";
-    let mut rest = words.as_str();
-    for step in [
-        format!("run: >- {lane} - name:"),
-        format!("run: {summary} - name:"),
-        receipt.to_owned(),
-    ] {
-        let (_, behind) = rest
-            .split_once(&step)
-            .unwrap_or_else(|| panic!("the job holds, in order: {step}"));
-        rest = behind;
-    }
-    let stated = entries(&workflow).expect("the workflow's values read");
-    for name in COUNTS {
-        assert!(pin(&stated, name).is_ok(), "the workflow states {name}");
-    }
-}
-
-/// A workflow whose job is not the recipe that the hosted run takes gives none, by its own
-/// ground: a line of the job that the reader does not know, a command that is more than plain
-/// words, a step beside the job's own four, and a job with not one step of each of the two or
-/// with the two in the other order. The workflow without the change is read, and so is one with
-/// a note among the values of its `env`.
-#[test]
-fn a_job_that_states_no_recipe_of_the_two_steps_is_refused_by_its_ground() {
-    const STATED: &str = "env:
-  STABLE: \"1\"
-jobs:
-  workspace:
-    env:
-      CARGO_BUILD_JOBS: \"2\"
-    steps:
-      - run: bash scripts/rust-lane.sh workspace
-  long-run:
-    # The lane of the long runs.
-    needs:
-      - workspace
-    env:
-      EVIDENCE: evidence
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: bash scripts/rust-lane.sh toolchains
-      - name: Lane
-        run: >-
-          timeout 70m
-          bash scripts/rust-lane.sh long-run
-
-        timeout-minutes: 80
-      - name: Summary
-        if: always()
-        run: bash scripts/rust-lane.sh summary long-run
-  loom:
-    env:
-      RUST_TEST_THREADS: \"1\"
-    steps:
-      - run: bash scripts/rust-lane.sh loom route_model
-";
-    let lane = "timeout 70m bash scripts/rust-lane.sh long-run";
-    let summary = "bash scripts/rust-lane.sh summary long-run";
-    let receipt = "bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence";
-    let heavy = "    env:\n      RUSTFLAGS: -g\n";
-    let changed = |old: &str, new: &str| {
-        assert_eq!(STATED.matches(old).count(), 1, "{old:?} stands once");
-        STATED.replace(old, new)
-    };
-    let noted = "      # A note.\n      EVIDENCE: evidence\n";
-    for workflow in [
-        STATED.to_owned(),
-        changed("      EVIDENCE: evidence\n", noted),
-    ] {
-        let read = steps(&workflow).unwrap_or_else(|fault| panic!("{}", fault.reason()));
-        assert_eq!(read, [lane, summary]);
-    }
-    let folded =
-        "        run: >-\n          timeout 70m\n          bash scripts/rust-lane.sh long-run\n";
-    let own = format!("        run: {summary}\n");
-    let swapped = STATED
-        .replace(folded, "        run: SUMMARY\n")
-        .replace(&own, &format!("        run: {lane}\n"))
-        .replace("SUMMARY", summary);
-    let line = "is none that the recipe knows";
-    let words = "states a step whose command is more than plain words";
-    let step = "states a step that the lane's recipe does not know";
-    let two = "states 2 steps that end in `bash scripts/rust-lane.sh summary long-run`";
-    let no_lane = "states 0 steps that end in `bash scripts/rust-lane.sh long-run`";
-    let value = |text: &str, ground| (changed("      EVIDENCE: evidence\n", text), ground);
-    let block = |text: &str| (changed("    env:\n      EVIDENCE: evidence\n", text), line);
-    let ahead = |text: &str, ground| {
-        let lane = "      - name: Lane\n";
-        (changed(lane, &format!("{text}{lane}")), ground)
-    };
-    let within = |text: &str| {
-        let lane = "      - name: Lane\n";
-        (changed(lane, &format!("{lane}{text}")), line)
-    };
-    let last = |text: &str, ground| (changed(&own, text), ground);
-    let long = "        run: >-\n          timeout 70m\n";
-    for (workflow, ground) in [
-        (
-            changed("  long-run:\n", "  long-runs:\n"),
-            "holds 0 of them, not one",
-        ),
-        (
-            changed("  loom:\n", "  long-run:\n"),
-            "holds 2 of them, not one",
-        ),
-        value("      CARGO_BUILD_JOBS: \"8\"\n", line),
-        value("      EVIDENCE: evidence\n      RUSTFLAGS: -g\n", line),
-        value(
-            "      EVIDENCE: evidence\n# A note.\n      RUST_TEST_THREADS: \"1\"\n",
-            line,
-        ),
-        value(
-            "      EVIDENCE: evidence\n    env: {RUST_TEST_THREADS: \"2\"}\n",
-            line,
-        ),
-        block("    env: *heavy\n"),
-        block("    env: *heavy\n      EVIDENCE: evidence\n"),
-        block("    \"env\" :\n      RUSTFLAGS: -g\n"),
-        block("    container: image\n"),
-        block("    defaults: {run: {working-directory: crates}}\n"),
-        within("        env:\n          CARGO_BUILD_JOBS: \"1\"\n"),
-        within("        working-directory: crates\n"),
-        within("        shell: bash -l {0}\n"),
-        within("        if: false\n"),
-        ahead("      - {name: Note, shell: sh, run: 'true'}\n", line),
-        ahead("      - uses: actions/setup-python@v5\n", line),
-        ahead(
-            "      - run: echo RUST_TEST_THREADS=2 >> \"$GITHUB_ENV\"\n",
-            words,
-        ),
-        ahead(
-            "      - run: echo RUST_TEST_THREADS=2 >> \"${{ github.env }}\"\n",
-            words,
-        ),
-        ahead("      - run: bash scripts/other.sh\n", step),
-        within("\t\n"),
-        (
-            changed("          timeout 70m\n", "          timeout 70m\u{a0}\n"),
-            line,
-        ),
-        (
-            changed(
-                "          timeout 70m\n",
-                "          timeout 70m\n          \tnice\n",
-            ),
-            line,
-        ),
-        (
-            changed(
-                "      - name: Lane\n",
-                "      - name: Lane\r        env:\r          RUSTFLAGS: -g\n",
-            ),
-            line,
-        ),
-        ahead(&format!("      - run: {receipt} > Cargo.lock\n"), words),
-        ahead(
-            "      - run: BASH_ENV=other.sh bash scripts/rust-lane.sh toolchains\n",
-            step,
-        ),
-        ahead(
-            "      - run: env --chdir=crates bash scripts/rust-lane.sh toolchains\n",
-            step,
-        ),
-        ahead(
-            "      - run: bash scripts/other.sh bash scripts/rust-lane.sh toolchains\n",
-            step,
-        ),
-        ahead(
-            "      - run: exec 9m/run bash scripts/rust-lane.sh toolchains\n",
-            step,
-        ),
-        ahead(
-            "      - run: timeout 9m 9bash scripts/rust-lane.sh toolchains\n",
-            step,
-        ),
-        ahead("      - run: bash scripts/rust-lane.sh loom\n", step),
-        (changed("timeout 70m", "timeout ${{ env.LIMIT }}"), words),
-        (changed("timeout 70m", "timeout $LIMIT"), words),
-        (changed("timeout 70m", "timeout `cat limit`"), words),
-        (
-            changed("timeout 70m\n", "timeout 70m\n          # the runner\n"),
-            words,
-        ),
-        (changed("run: >-", "run: |"), line),
-        (changed("timeout 70m\n", "timeout 70m\n\n"), line),
-        (changed("timeout 70m\n", "timeout 70m\n          \n"), line),
-        (changed("timeout 70m\n", "timeout 70m\n  "), line),
-        (
-            changed(
-                &format!("{long}          bash scripts/rust-lane.sh long-run\n"),
-                "        run: bash scripts/rust-lane.sh toolchains\n",
-            ),
-            no_lane,
-        ),
-        last(&format!("{own}          || true\n"), line),
-        last(
-            "        run: bash scripts/rust-lane.sh summary loom\n",
-            step,
-        ),
-        last(&format!("        run: !!str {summary}\n"), line),
-        last(&format!("        run: &told {summary}\n"), line),
-        last(&format!("        run: {summary} # {summary}\n"), words),
-        last(
-            &format!(
-                "        run: |\n          cat <<END\n          run: {summary}\n          END\n"
-            ),
-            line,
-        ),
-        last(&format!("{own}      - run: {summary}\n"), two),
-        last(&format!("{own}        name: Own\ntext\n{heavy}"), line),
-        last(
-            &format!("{own}    needs: [workspace,\npreflight]\n{heavy}"),
-            line,
-        ),
-        last(&format!("{own}    runs-on: [linux,\n\tx64]\n{heavy}"), line),
-        (swapped, "states the lane's summary ahead of the lane"),
-    ] {
-        let refused = steps(&workflow).err();
-        let reason = refused.map(|fault| fault.reason().to_string());
-        let reason = reason.unwrap_or_else(|| panic!("{ground}: the workflow is read: {workflow}"));
-        assert!(reason.contains(ground), "{ground}: {reason}: {workflow}");
-    }
+    let (job, _) = job
+        .split_once("      - name: Evidence\n")
+        .expect("the job saves its evidence");
+    let words = job.split_whitespace().map(|word| match word {
+        word if word.starts_with("actions/checkout@") => "actions/checkout@",
+        word => word,
+    });
+    let [lane, summary] = HOSTED_STEPS;
+    let stated = [
+        "if: >- github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+        "needs: [preflight, workspace] runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]",
+        "timeout-minutes: 90 env: EVIDENCE: ${{ github.workspace }}/evidence",
+        "steps: - uses: actions/checkout@ with: persist-credentials: false",
+        "- name: Pinned toolchains run: >- exec timeout --kill-after=60s 10m bash scripts/rust-lane.sh toolchains",
+        "- name: Long-run gate run: >-",
+        lane,
+        "- name: Summary if: always() run:",
+        summary.strip_prefix("exec ").expect("the summary's step"),
+        "- name: Obligation receipt and credit if: always() run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence",
+    ];
+    assert_eq!(words.collect::<Vec<_>>().join(" "), stated.join(" "));
+    let keys = workflow
+        .lines()
+        .filter(|line| line.starts_with(|first: char| !first.is_whitespace() && first != '#'));
+    let keys: Vec<&str> = keys.map(|line| line.split(':').next().unwrap()).collect();
+    let known = ["name", "on", "permissions", "concurrency", "env", "jobs"];
+    assert_eq!(keys, known, "the workflow's own keys");
+    let entries = entries(&workflow).expect("the workflow's values read");
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    let tools = ["CARGO_FUZZ", "LOOM", "HERDTOOLS7", "LLVM", "KANI"];
+    let native = ["SPDK_COMMIT", "SPDK_VERSION", "DPDK_COMMIT", "DPDK_VERSION"];
+    let places = ["SPDK_PKG_CONFIG_PATH", "CARGO_TERM_COLOR"];
+    let known = [
+        &["STABLE", "NIGHTLY"][..],
+        &tools,
+        &native,
+        &places,
+        &COUNTS,
+    ]
+    .concat();
+    assert_eq!(names, known, "the names of the workflow's env block");
 }
 
 /// The watchdog of a rerun is the limit that the lane's script gives the lane's whole run, so no
@@ -288,7 +103,8 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 /// A record's cases are rerun in the record's order under the package and the target of the
 /// lane's own entry, and in no other lane's. A record whose rerun would show nothing of the
 /// lane is refused: one with no case, one whose case's id holds the row's expected text, and
-/// every record under an inventory that gives the lane no target.
+/// every record under an inventory that gives the lane no target. A live judgment asks for that
+/// target alone, ahead of a stored run as well, and for nothing that only a rerun needs.
 #[test]
 fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const LANES: &str = r#"{"qualified": {
@@ -337,15 +153,19 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         };
         let named =
             |rerun: &super::Rerun<'_>| format!("{} {} {}", rerun.package, rerun.target, rerun.test);
-        reruns(&run)
+        let live = LongRun.planned(&run, false);
+        let live = live.map_err(|fault| fault.reason().to_string());
+        let own = reruns(&run)
             .map(|tests| tests.iter().map(named).collect::<Vec<_>>())
-            .map_err(|fault| fault.reason().to_string())
+            .map_err(|fault| fault.reason().to_string());
+        (live, own)
     };
     let two = [
         "replay replay_it camp::third",
         "replay replay_it camp::first",
     ];
-    assert_eq!(taken(LANES, "two"), Ok(two.map(str::to_owned).to_vec()));
+    let planned = (Ok(Ok(None)), Ok(two.map(str::to_owned).to_vec()));
+    assert_eq!(taken(LANES, "two"), planned);
     let untargeted = LANES.replace(r#", "target": "replay_it""#, "");
     assert_ne!(untargeted, LANES);
     for (inventory, id, ground) in [
@@ -361,7 +181,10 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             "declares no qualified lane long-run with a crate and a target",
         ),
     ] {
-        let refused = taken(inventory, id).expect_err(ground);
+        let (live, refused) = taken(inventory, id);
+        let refused = refused.expect_err(ground);
         assert!(refused.contains(ground), "{ground}: {refused}");
+        let declared = inventory == LANES;
+        assert_eq!(live, if declared { Ok(Ok(None)) } else { Err(refused) });
     }
 }

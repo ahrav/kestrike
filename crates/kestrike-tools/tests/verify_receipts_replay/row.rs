@@ -1841,7 +1841,7 @@ fn laid(case: &Case) -> Laid {
         assert!(refused && unsaved, "{}: {credited:?}", case.name);
     } else {
         let saved = Path::new(&receipt).is_file();
-        assert!(saved, "{}: the lane's receipt is saved", case.name);
+        assert!(saved, "{}: no receipt is saved: {credited:?}", case.name);
     }
     if case.standin == "rewritten-record" {
         let record = Value::String(format!("{head}\n").as_str().into());

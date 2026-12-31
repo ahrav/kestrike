@@ -38,6 +38,14 @@ pub(super) fn text<'a>(holder: &'a Object, name: &str) -> Option<&'a str> {
     }
 }
 
+/// `held` is the member `name` of `value` where that is an object with such a member.
+pub(super) fn held<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
+    match value {
+        Value::Object(members) => members.get(name),
+        _ => None,
+    }
+}
+
 /// `texts` lends the items of `value` where it is an array of texts.
 pub(super) fn texts(value: Option<&Value>) -> Option<Vec<&str>> {
     let Some(Value::Array(items)) = value else {
