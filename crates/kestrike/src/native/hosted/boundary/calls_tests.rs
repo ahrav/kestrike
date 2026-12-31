@@ -662,7 +662,7 @@ fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_
     }
 }
 
-/// The number of `entries` among the start errors, as `kestrike.h` writes it. It is the one number a case of this file writes: a start whose places are refused is to return this number and no other.
+/// The number of `entries` among the start errors, as `kestrike.h` writes it: a start whose places are refused is to return this number and no other.
 #[cfg(debug_assertions)]
 const ENTRIES: i32 = 122;
 
