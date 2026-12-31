@@ -204,7 +204,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.succeed(peer, wire);
     }
 
-    /// Ends `left`'s GET as received and keeps `receipt`, whose final ACK waits until `due_us`. The receipt table takes every time but the last: a `due_us` of `u64::MAX`, the word of a slot where no final ACK waits, waits at [`LAST_ACK_US`]. Its ACK is counted once and becomes due once, one microsecond ahead of `due_us`, which is at once for a clock that has passed that time.
+    /// Ends `left`'s GET as received and keeps `receipt`, whose final ACK waits until `due_us` at the latest: [`ripen`](Self::ripen) ends the wait and makes the ACK due at the first tick at or behind that time, unless an admission of the peer, a frame of the ended request, the hand-over of a later request's first frame on the wire slot or the session's end has ended the wait first. The receipt table takes every time but the last: a `due_us` of `u64::MAX`, the word of a slot where no final ACK waits, waits at [`LAST_ACK_US`], one microsecond ahead, and its wait is counted once like any other.
     pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
         self.wires.leave(left);
         self.wires.wait(left, receipt, due_us);

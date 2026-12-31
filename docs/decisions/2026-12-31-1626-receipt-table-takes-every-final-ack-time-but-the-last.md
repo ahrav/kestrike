@@ -8,8 +8,13 @@ due, and `u64::MAX` where none waits. Two things change.
 The mark of a held slot goes. Bit 63 of the word marked a slot that a
 later request holds. Nothing read the mark. `kept`, the bitmap beside
 the word, already tells a waiting final ACK whose slot a later request
-holds from one whose slot is free, and every reader of the word either
-masked the mark off or compared the word with `u64::MAX`. `hold` now
+holds from one whose slot is free. The word had three kinds of reader.
+`hold`, `release` and `unwait` compared it with `u64::MAX`. `ripen`
+masked the mark off. `waiting` compared the times themselves, to rank
+the free slots of a peer for its next admission, and it read the word
+only of a slot in `kept` that no request holds and no refusal marks: a
+slot that a later request holds has left `kept`, so no held slot's
+word reached that comparison. `hold` now
 takes the slot out of `kept` and leaves the word, `release` puts the
 slot back and leaves the word, and `ripen` reads the word as the time.
 
@@ -26,15 +31,27 @@ ACK due. A time from 2^63 on lost bit 63 where the table read it, so a
 later final ACK became due with an earlier one. A time of 2^63 - 1
 read as an empty slot once a later request held the slot.
 
-The outcome now: every final ACK that waits is counted once and
-becomes due once. For each time up to `u64::MAX - 1` it becomes due at
-that time and at no earlier one. A final ACK whose time is `u64::MAX`
-is never read as empty and never lost: it becomes due one microsecond
-ahead of its time.
+The outcome now, for the table's clock: a wait is counted once while
+it stands, and the first tick at or behind its time ends it and makes
+its final ACK due, once. For each time up to `u64::MAX - 1` no earlier
+tick does. A wait whose time is `u64::MAX` is never read as empty and
+never lost: the tick of `u64::MAX - 1` ends it, one microsecond ahead
+of its time.
 
-The invariant: each final ACK that waits becomes due once, at its own
-time and at no earlier one, and a receipt that waits is counted
-exactly once. The one exception is stated where the time enters.
+The clock is one of the ways a wait ends, and the others stand as they
+were. A wait ends early with its ACK due where a further request of
+the peer is admitted while the receipt's own request still holds its
+wire slot, where a frame of the ended request arrives, and at the
+client's close. It ends with no ACK due where the first frame of a
+later request on the slot is handed over, and at the session's end.
+The receipt outlives the wait, so a later frame of the owner that
+names it makes the final ACK due again: the table gives a wait one due
+time under the clock, and promises no count of ACKs for a GET and no
+delivery.
+
+The invariant: while its wait stands, a final ACK is counted exactly
+once, and the table's clock makes it due once, at its own time and at
+no earlier one. The one exception is stated where the time enters.
 
 Reason: the two forms were a final ACK's presence kept apart from its
 time, as the slot timers of `crates/kestrike/src/net/slot_index.rs`
