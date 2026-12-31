@@ -4,10 +4,9 @@
 //!
 //! The body uses big-endian values at fixed offsets behind a 4-byte magic and a 2-byte schema
 //! version, a decoder that accepts exactly the encodings its encoder produces, and errors that name the first
-//! failed check. A 48-byte header (`HRPT`, schema, writer host, boot nonce, sequence, seal time, entry count, a zero
-//! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
-//! 32-byte tag. At schema 16 the header's last byte counts the second owners, whose parts stand between the entries
-//! and the tag ([`SecondOwner`]).
+//! failed check. A 48-byte header (`HRPT`, schema, writer host, boot nonce, sequence, seal time, entry count,
+//! second-owner count) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s
+//! format, one part per [`SecondOwner`] and a 32-byte tag.
 //!
 //! [`SCHEMA`] fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
@@ -55,7 +54,7 @@
 //!   predecessor's, the session the takeover would preempt.
 //! - `report_age_us` is the authority's Report age on its serving clock. `checkpoint_age_us` counts on the owner's
 //!   turn clock from the later of two times, this owner tenure's first read of a shard record naming the checkpoint
-//!   and the last turn on which its capture duty found that checkpoint current and deferred a start, and restarts
+//!   and the last turn on which its capture duty found that checkpoint current, and restarts
 //!   with each tenure, so a monitor compares checkpoint identity across reports for the checkpoint's age across
 //!   tenures.
 //! - `own_records` is the own host ID's record count among the rows the authority inspected in the last Report it
@@ -165,7 +164,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 15;
+pub const SCHEMA: u16 = 16;
 pub const READS: (u16, u16) = (9, 16);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -220,7 +219,7 @@ pub fn wide_count(count: u64) -> u32 {
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
 const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
-/// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), zero byte (1).
+/// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), second-owner count (1).
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
 /// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
@@ -898,7 +897,7 @@ pub struct VolumeEntry {
     /// The checkpoint the shard record names.
     pub checkpoint: Option<NamedCheckpoint>,
     /// The time on the owner's turn clock since the later of this owner tenure's first read of a shard record naming
-    /// `checkpoint` and the last turn on which its capture duty found `checkpoint` current and deferred a start,
+    /// `checkpoint` and the last turn on which its capture duty found `checkpoint` current,
     /// present only with `checkpoint` and absent when the clock reads before that time; each tenure restarts it.
     pub checkpoint_age_us: Option<u64>,
     pub captures: Captures,
@@ -938,8 +937,10 @@ pub struct VolumeEntry {
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
     /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
-    /// reservation was refused and its log stays closed until one commits, or it opened cold, over a record that
-    /// names no checkpoint, and owes its first; bit 3.
+    /// reservation was refused and its log stays closed until one commits, it opened cold, over a record that
+    /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, its
+    /// warm load left units out, which stay held while the tenure takes fills until one settles, or the capture
+    /// start's reading of the log ahead found one due from the log's pace; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
@@ -1517,6 +1518,24 @@ fn cpu_load(loadavg: &str, online: &str) -> Gauge {
     }
 }
 
+/// The SHA-256 of the bytes of the regular file at `path`, read in one pass: the digest a build's identity
+/// states for its executable, for a reader that names the file by a path, as the kernel's link of a process's
+/// executable or of a held descriptor is one. The open follows a link at `path` and does not wait for a
+/// pipe's writer. The file's type is read through the opened descriptor, so the bytes hashed are those of the
+/// file the open reached, whatever the path names by then. A regular file on a filesystem that stalls can
+/// still hold the read.
+///
+/// # Errors
+///
+/// The error of the open, `NotFound` where no entry stands at the path; `InvalidInput` where the file the
+/// open reached is no regular file; and the error of a read that failed.
+pub fn executable_sha256(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    let file = crate::bind::Host::regular(path)?;
+    crate::bind::Host::drain(file, |chunk| hash.update(chunk))?;
+    Ok(hash.finalize().into())
+}
+
 impl BuildIdentity {
     /// The running build: [`records::ERA`] and the SHA-256 of `/proc/self/exe`. Each call reads the whole
     /// executable; callers should cache the result for the process lifetime.
@@ -1525,15 +1544,13 @@ impl BuildIdentity {
     }
 
     /// The build whose executable is the file at `executable`: [`records::ERA`] and the SHA-256 of that file's
-    /// bytes, with no digest where no regular file stands there or a read of it fails. The open does not wait
-    /// for a pipe's writer: a named pipe with no writer gives no digest at once. A regular file on a filesystem
-    /// that stalls can still hold the read.
+    /// bytes ([`executable_sha256`]), with no digest where no regular file stands there or a read of it fails.
+    /// The open does not wait for a pipe's writer: a named pipe with no writer gives no digest at once. A
+    /// regular file on a filesystem that stalls can still hold the read.
     fn of(executable: &Path) -> Self {
-        let mut hash = Sha256::new();
-        let read = crate::bind::Host::stream_regular(executable, |chunk| hash.update(chunk));
         Self {
             era: records::ERA,
-            digest: read.map(|()| hash.finalize().into()),
+            digest: executable_sha256(executable).ok(),
         }
     }
 }
@@ -3427,8 +3444,21 @@ impl Writer {
 
     /// The body of this writer's report of `host` and `entries` in `slot`: every byte before the tag, in a buffer
     /// with room for the tag.
-    fn encode(&self, host: &HostState, entries: &[VolumeEntry], slot: Slot) -> Vec<u8> {
-        self.encode_as::<ENTRY_LEN>(SCHEMA, host, entries, slot)
+    fn encode(
+        &self,
+        host: &HostState,
+        entries: &[VolumeEntry],
+        second_owners: &[SecondOwner],
+        slot: Slot,
+    ) -> Vec<u8> {
+        let mut out = self.encode_as::<ENTRY_LEN>(SCHEMA, host, entries, slot);
+        out[HEADER_LEN - 1] = second_owners.len() as u8;
+        out.reserve(second_owners.len() * SECOND_LEN + TAG_LEN);
+        for second in second_owners {
+            out.extend([second.entry, second.ranges, second.index]);
+            out.extend_from_slice(&entry_bytes::<ENTRY_LEN>(&second.reading)[VOLUME..]);
+        }
+        out
     }
 
     fn encode_as<const N: usize>(
@@ -3522,17 +3552,39 @@ impl Writer {
         sealed_at_us: u64,
         elapsed_us: u64,
     ) -> Result<Vec<u8>, SealError> {
-        let fits = entries.len() <= MAX_ENTRIES;
+        self.seal_owners(host, entries, &[], sealed_at_us, elapsed_us)
+    }
+
+    pub fn seal_owners(
+        &mut self,
+        host: &HostState,
+        entries: &[VolumeEntry],
+        second_owners: &[SecondOwner],
+        sealed_at_us: u64,
+        elapsed_us: u64,
+    ) -> Result<Vec<u8>, SealError> {
+        let fits = entries.len() + second_owners.len() <= MAX_ENTRIES;
         let slot = (self.envelope).slot(fits, sealed_at_us, elapsed_us)?;
-        let bytes = self.encode(host, entries, slot);
+        let placed = second_owners.iter().all(|second| {
+            (entries.get(usize::from(second.entry)))
+                .is_some_and(|entry| entry.volume == second.reading.volume)
+        });
+        let unplaced = SealError::Field(ReportError::SecondOwner(SecondOwnerRefusal::Entry));
+        placed.then_some(()).ok_or(unplaced)?;
+        let bytes = self.encode(host, entries, second_owners, slot);
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let stated = (entries.iter())
+        let readings = || {
+            entries
+                .iter()
+                .chain(second_owners.iter().map(|second| &second.reading))
+        };
+        let stated = readings()
             .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
         field(stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
-        self.carried = (entries.iter())
+        self.carried = readings()
             .filter_map(|entry| Carried::of(host, entry))
             .collect();
         Ok(self.envelope.close(&self.key.0, DOMAIN, bytes, slot))

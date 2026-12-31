@@ -1508,6 +1508,7 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "open",
         "report",
         "kill",
+        "page-requests",
         "cell-unstopped",
         "CELL-UNSTOPPED.4242.aside",
         "Cell-UnstoppedBackup",
@@ -3311,7 +3312,11 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
         dir.display()
     );
     let reset = || rig.provision().0.reset(&mut rig.free(""));
-    assert_eq!(reset(), Err(refused));
+    // A child that another case forks can still hold a copy of owner 0's lock, which the provision above took.
+    let ended = once_free(reset, |ended| {
+        held(ended) && ended.as_ref().err() != Some(&refused)
+    });
+    assert_eq!(ended, Err(refused));
     assert_eq!(rig.all(), before);
     drop(holder);
     assert_eq!(once_free(reset, held), Ok(records.len()));

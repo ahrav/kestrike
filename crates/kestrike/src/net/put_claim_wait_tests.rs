@@ -1354,6 +1354,31 @@ fn puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visit
 }
 
 #[test]
+fn the_turn_behind_the_end_of_the_last_upload_tells_the_storage_that_no_fill_waits_for_room() {
+    let config = four_puts(OWNER.put.run_wait_us);
+    full_table(config, true, |mut scene, mut pins| {
+        prepare_empty(&mut scene, 1, request(1, 1), 11);
+        scene.polls(1);
+        assert!(scene.storage.told_fills_wait(), "premise: the PUT waits");
+        let revoked = (scene.owner).invalidate(&key(11), 4, &mut WorkBudget::new(1 << 12));
+        assert!(revoked.is_ok(), "premise: {revoked:?}");
+        pins.pop().expect("a pin").cancel().unwrap();
+        scene.polls(1);
+        assert_eq!(
+            (answers(&mut scene, 1), scene.live()),
+            (vec![(Kind::PutError, Some(Status::Contended))], 0),
+            "premise: the visit for the slot that came back ends the last upload"
+        );
+        scene.polls(1);
+        assert!(
+            !scene.storage.told_fills_wait(),
+            "with no upload live by then the storage would hold the word until the next one"
+        );
+        drop(pins);
+    });
+}
+
+#[test]
 fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_answered() {
     const SPAN_US: u64 = 4_000;
     full_table(four_puts(SPAN_US), true, |mut scene, pins| {

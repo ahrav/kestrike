@@ -3,13 +3,13 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 28 |
+| Revision | 30 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
 | Entry conditions | A store alarm fired. |
 | Global abort | A step would write a store record or reset a watermark. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` reply and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{store_read_role}`; on `{reconciler_host}`, for a row that reads `Codec(...)` over records the decoder reads, the reads of a running-file record of RB-activation step 11 (the unit's `systemctl show` replies and the SHA-256 of its running file, read as `{reconciler_user}` and run by no one; or the lines of `kestrike-reconciler running-file`, the same read, where the word is started from a reconciler executable that is not the file at the unit's path: the word starts no file that it names), and in `{evidence_store}` the records of that step's status reader entry. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -266,8 +266,8 @@ shard record's `pages:`.
   `pages:`, read `page#<shard>#<page>` with `kestrike-record`
   ([reading a store record](README.md#reading-a-store-record)). A saturated page prints `saturated: true`, and
   the largest page prints the most bytes in its `entries:` line. A key lies on the page whose number is the
-  remainder of the key's first eight bytes, read as a little-endian number, by the page count (`page_of` in
-  `storage/cache/coverage.rs`).
+  remainder of a fixed hash of the whole key by the page count (`page_of` in `storage/cache/coverage.rs`), so no
+  part of a key read by eye names its page.
   Neither row licenses a write, and this guide writes nothing. No step of this tree clears or rewrites a
   saturated page, adds a page to a shard or raises a shard's page capacity. The one remedy the code holds is a
   shard under another name, whose creation sets its own page count and page capacity. Plan that successor shard
@@ -276,10 +276,16 @@ shard record's `pages:`.
   created shard. No production binary of
   this tree creates a shard, and the move of a shard's keys to another shard is `TBD - BLOCKS EXECUTION`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
-  It never passes as a valid page: the coverage fence refuses it, by its form check or, on a re-read that shows
-  a fence below the tenure's, as a store regression. Either way the tenure withdraws from the shard's pages, and
-  the refusal clears and rewrites no page. The saturated gauge counts no such page. The blocker runbook reads
-  the hold that follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
+  It never passes as a valid page. The coverage fence tests a page it reads in one order, and the first test that
+  fails names the refusal (`Fencing::checked` in `storage/cache/coverage.rs`): a fence above the tenure's session
+  withdraws the tenure as a newer fence, whatever else the page holds; a page stored in page format 1 in a shard
+  of more than one page is refused for its placement (`Placement`), ahead of its form; every other such page
+  fails the form check (`Malformed`). That order holds among the checks of a page once the store client has
+  recorded the marks its reads raised: a failed write of the client's watermark log answers ahead of them as a
+  store error, and the host takes a store hold. A re-read of a page the tenure fenced first answers a fence below the
+  tenure's as a store regression, and then tests the page in the same order. Each way the tenure withdraws from
+  the shard's pages, and the refusal clears and rewrites no page. The saturated gauge counts no such page. The
+  blocker runbook reads what follows: [a coverage fencing refusal](RB-blocker.md#a-coverage-fencing-refusal).
 
 ## A record that does not decode
 
@@ -355,11 +361,13 @@ Where the decoder built from `main`'s head decodes every record of the list abov
 `no item` reply for `replacement#<shard>` being a shard with no receipt, and the shard's row still reads
 `Codec(Length)` or `Codec(Version)`, the row can stand for a record of a later format than the running
 reconciler reads: the row gives such a record the word of a cut one. The comparison runs no file of the unit.
-Take a running-file record of the unit as
+Take the reading of a running-file record of the unit, as
 [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-defines it, the SHA-256 of `/proc/PID/exe` read as `{reconciler_user}` between two equal replies of
-`systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, and read the `--version` answer
-in the record of that step's status reader entry that names the same SHA-256. Without that invocation's
+defines the record, by hand: the SHA-256 of `/proc/PID/exe`, with the replies' `MainPID` for `PID`, read as
+`{reconciler_user}` between two equal replies of
+`systemctl show -p ActiveState -p MainPID -p InvocationID kestrike-reconciler`, with the `InvocationID` of those
+replies, and read the `--version` answer
+in the record of that step's status reader entry that names the same SHA-256. That step defines the record by the `running` line of `kestrike-reconciler running-file`, and this is the same read made by hand: it runs no file of the unit and needs no reconciler executable. A read of that link that the system refuses prints the system's error and gives no digest. The word makes the same read for an operator who starts it from a reconciler executable that is not the file at the unit's path, a kept or a staged copy whose build holds the word, named by its absolute path: the word starts no file that it names, and a `running` line that reads `unread` states its cause. Without that invocation's
 `status_schema=` line the reading serves this comparison alone and is filed as no running-file record. Compare the `reads=` range of its
 `family=ShardRecord`, `family=VolumeRecord`, `family=Receipt` or `family=Census` line with each record's
 `format:` line, and hold a volume record that the decoder refuses with `Field` and with no `cause:` line to the

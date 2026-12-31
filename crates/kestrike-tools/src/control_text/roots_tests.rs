@@ -5,7 +5,7 @@ use std::io::{Seek, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
@@ -13,7 +13,7 @@ use crate::paths::tests::Scratch;
 #[cfg(target_os = "linux")]
 use super::roots::sibling_with;
 use super::roots::{
-    crate_roots, open_source, open_source_with, placed_root, read_source, sibling_text, source_text,
+    open_source, open_source_with, placed_root, read_source, sibling_text, source_text,
 };
 
 /// The library root of `package` as [`placed_root`] reads it, by its name and its text.
@@ -147,17 +147,12 @@ fn a_linked_package_splices_a_sibling_under_its_resolved_directory() {
     fs::create_dir_all(&source).unwrap();
     let alias = scratch.0.join("alias");
     symlink(&package, &alias).unwrap();
-    let call = "include!(\"part\");";
-    File::create_new(source.join("lib.rs"))
-        .unwrap()
-        .write_all(call.as_bytes())
-        .unwrap();
-    assert_eq!(crate_roots(&alias).unwrap(), [("lib.rs", call.to_owned())]);
-    File::create_new(source.join("part"))
-        .unwrap()
-        .write_all(b"body")
-        .unwrap();
-    assert_eq!(crate_roots(&alias).unwrap(), [("lib.rs", "body".into())]);
+    fs::write(source.join("lib.rs"), "::core::include!(\"part\");").unwrap();
+    let absent = placed_text(&alias).unwrap_err();
+    assert_eq!(absent.path(), alias.join("src/part"));
+    fs::write(source.join("part"), "body").unwrap();
+    let read = Some(("lib.rs", "body".to_owned()));
+    assert_eq!(placed_text(&alias).unwrap(), read);
 }
 
 #[test]
@@ -181,7 +176,7 @@ fn a_source_of_the_limit_reads_and_one_byte_more_is_refused_with_its_path() {
     let package = scratch.0.join("package");
     fs::create_dir_all(package.join("src")).unwrap();
     fs::rename(&path, package.join("src/lib.rs")).unwrap();
-    let error = crate_roots(&package).unwrap_err();
+    let error = placed_text(&package).unwrap_err();
     assert_eq!(error.path(), package.join("src/lib.rs"));
     assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
     fs::write(&path, [b'a', 0xff]).unwrap();
@@ -244,7 +239,7 @@ fn a_fifo_or_a_socket_at_a_source_path_gets_no_data_open_and_a_regular_file_gets
         source.join("part"),
         source.join("bound.rs"),
     );
-    let call = "include!(\"part\");";
+    let call = "::core::include!(\"part\");";
     fs::write(&root, call).unwrap();
     fifo(&part);
     socket(&bound);
@@ -258,34 +253,33 @@ fn a_fifo_or_a_socket_at_a_source_path_gets_no_data_open_and_a_regular_file_gets
     }
     assert_eq!(read_source(&root).unwrap().as_deref(), Some(call));
     assert_eq!(opens(&mut at_root), 1);
-    assert_eq!(
-        crate_roots(&package).unwrap(),
-        [("lib.rs", call.to_owned())]
-    );
+    assert_eq!(placed_text(&package).unwrap_err().path(), part);
     assert_eq!((opens(&mut at_root), opens(&mut at_part)), (1, 0));
     fs::remove_file(&part).unwrap();
     fs::write(&part, "body").unwrap();
     let mut at_part = watched(&part);
-    assert_eq!(crate_roots(&package).unwrap(), [("lib.rs", "body".into())]);
+    let read = Some(("lib.rs", "body".to_owned()));
+    assert_eq!(placed_text(&package).unwrap(), read);
     assert_eq!(opens(&mut at_part), 1);
 }
 
 #[test]
-fn a_sibling_include_that_resolves_outside_its_package_is_left_as_written() {
+fn a_sibling_include_is_read_through_a_link_that_stays_inside_its_package() {
     let scratch = Scratch::new("sibling-outside");
-    let source = scratch.0.join("package/src");
+    let package = scratch.0.join("package");
+    let source = package.join("src");
     fs::create_dir_all(&source).unwrap();
-    let call = "include!(\"part\");";
-    fs::write(source.join("lib.rs"), call).unwrap();
+    fs::write(source.join("lib.rs"), "::core::include!(\"part\");").unwrap();
     let outside = scratch.0.join("outside");
     fs::write(&outside, "body").unwrap();
-    symlink(&outside, source.join("part")).unwrap();
-    let roots = || crate_roots(&scratch.0.join("package")).unwrap();
-    assert_eq!(roots(), [("lib.rs", call.to_owned())]);
-    fs::remove_file(source.join("part")).unwrap();
+    let part = source.join("part");
+    symlink(&outside, &part).unwrap();
+    assert_eq!(placed_text(&package).unwrap_err().path(), part);
+    fs::remove_file(&part).unwrap();
     fs::rename(&outside, source.join("inside")).unwrap();
-    symlink("inside", source.join("part")).unwrap();
-    assert_eq!(roots(), [("lib.rs", "body".into())]);
+    symlink("inside", &part).unwrap();
+    let read = Some(("lib.rs", "body".to_owned()));
+    assert_eq!(placed_text(&package).unwrap(), read);
 }
 
 #[test]
@@ -364,23 +358,23 @@ fn a_thread_with_its_own_descriptor_table_reads_a_root_and_its_sibling() {
     let package = scratch.0.join("package");
     let source = package.join("src");
     fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("lib.rs"), "include!(\"part\");").unwrap();
+    fs::write(source.join("lib.rs"), "::core::include!(\"part\");").unwrap();
     fs::write(source.join("part"), "body").unwrap();
     let read = std::thread::spawn(move || {
         // SAFETY: `unshare` takes one flag word, and `CLONE_FILES` gives the calling thread a copy
         // of the descriptor table.
         let unshared = unsafe { libc::unshare(libc::CLONE_FILES) };
         assert_eq!(unshared, 0, "{}", std::io::Error::last_os_error());
-        crate_roots(&package)
+        placed_text(&package)
     })
     .join()
     .unwrap();
-    assert_eq!(read.unwrap(), [("lib.rs", "body".into())]);
+    assert_eq!(read.unwrap(), Some(("lib.rs", "body".to_owned())));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn an_include_whose_held_name_is_removed_is_left_as_written_under_a_package_named_for_its_link() {
+fn an_include_whose_held_name_is_removed_is_not_read_under_a_package_named_for_its_link() {
     let scratch = Scratch::new("sibling-removed");
     let package = scratch.0.join("sample (deleted)");
     let source = package.join("src");
@@ -422,13 +416,12 @@ fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path
     fs::create_dir_all(&source).unwrap();
     let limit: usize = 8 << 20;
     fs::write(source.join("part"), "a".repeat((1 << 20) - 1)).unwrap();
-    let calls = "include!(\"part\");\n".repeat(8);
+    let calls = "::core::include!(\"part\");\n".repeat(8);
     fs::write(source.join("lib.rs"), &calls).unwrap();
-    let roots = crate_roots(&package).unwrap();
-    assert_eq!(roots.len(), 1);
-    assert_eq!(roots[0].1.len(), limit);
+    let (_, whole) = placed_text(&package).unwrap().unwrap();
+    assert_eq!(whole.len(), limit);
     fs::write(source.join("lib.rs"), format!("{calls}b")).unwrap();
-    let error = crate_roots(&package).unwrap_err();
+    let error = placed_text(&package).unwrap_err();
     assert_eq!(error.path(), source.join("lib.rs"));
     assert_eq!(error.error().kind(), std::io::ErrorKind::FileTooLarge);
 }
@@ -436,7 +429,10 @@ fn a_root_whose_text_with_its_includes_passes_the_limit_is_refused_with_its_path
 #[test]
 fn a_root_within_the_limit_once_spliced_reads_whatever_the_order_of_its_includes() {
     let limit: usize = 8 << 20;
-    let (grow, shrink) = ("include!(\"grow\");", "include!(\"a_part_with_no_text\");");
+    let (grow, shrink) = (
+        "::core::include!(\"grow\");",
+        "::core::include!(\"a_part_with_no_text\");",
+    );
     for calls in [[grow, shrink], [shrink, grow]] {
         let scratch = Scratch::new("root-sum-order");
         let package = scratch.0.join("package");
@@ -448,12 +444,8 @@ fn a_root_within_the_limit_once_spliced_reads_whatever_the_order_of_its_includes
         let text = format!("{}\n{padding}\n{}\n", calls[0], calls[1]);
         assert_eq!(text.len(), limit);
         fs::write(source.join("lib.rs"), &text).unwrap();
-        let spliced = limit + 8 - shrink.len();
-        let roots = crate_roots(&package).unwrap();
-        assert_eq!(roots.len(), 1);
-        assert_eq!(roots[0].1.len(), spliced, "{calls:?}");
-        let (_, placed) = placed_root(&package, false).unwrap().unwrap();
-        assert_eq!(placed.text.len(), spliced, "{calls:?}");
+        let (_, placed) = placed_text(&package).unwrap().unwrap();
+        assert_eq!(placed.len(), limit + 8 - shrink.len(), "{calls:?}");
     }
 }
 
@@ -466,7 +458,7 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
     let package = scratch.0.join("package");
     let source = package.join("src");
     fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("lib.rs"), "include!(\"body.rs\");\n").unwrap();
+    fs::write(source.join("lib.rs"), "::core::include!(\"body.rs\");\n").unwrap();
     let body = source.join("body.rs");
     fs::write(&body, "#[test]\r\nfn t() {}\r\n").unwrap();
     let read = ("lib.rs", "#[test]\nfn t() {}\n\n".to_owned());
@@ -483,19 +475,13 @@ fn a_placed_root_refuses_a_sibling_with_a_lone_carriage_return_ahead_of_a_line_e
         refused.error().to_string(),
         "line 3: a carriage return with no line feed behind it"
     );
-    let spliced = "#[test]\nfn t() {}\n// note\r\nfn hidden() {}\n\n";
-    assert_eq!(
-        crate_roots(&package).unwrap(),
-        [("lib.rs", spliced.to_owned())]
-    );
 }
 
 /// Tokens inside the parentheses or brackets of a macro call are the call's input. `placed_root`
-/// and `crate_roots` preserve the attributed `include!("returned.rs")` as macro input and
-/// splice the top-level include. Inside an inline module, `crate_roots` splices an
-/// unattributed include and rejects an include with an outer attribute; `placed_root` leaves
-/// both as written, and the walk that selects the module splices the first and rejects the
-/// second with the root's path.
+/// preserves the attributed include of `returned.rs` as macro input and
+/// splices the top-level include. Inside an inline module it leaves an
+/// unattributed include and one with an outer attribute as written, and the walk that selects the
+/// module splices the first and rejects the second with the root's path.
 #[test]
 fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     let scratch = Scratch::new("sibling-inert");
@@ -506,14 +492,14 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
     fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
     let lib = source.join("lib.rs");
     for (open, close) in [("(", ")"), ("[", "]")] {
-        let inert =
-            format!("discard!{open}\n#[cfg(any())]\ninclude!(\"returned.rs\");\n{close};\n");
-        fs::write(&lib, format!("{inert}include!(\"body.rs\");\n")).unwrap();
+        let inert = format!(
+            "discard!{open}\n#[cfg(any())]\n::core::include!(\"returned.rs\");\n{close};\n"
+        );
+        fs::write(&lib, format!("{inert}::core::include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{inert}#[test]\nfn t() {{}}\n\n"));
-        assert_eq!(placed_text(&package).expect(open), Some(read.clone()));
-        assert_eq!(crate_roots(&package).expect(open), [read], "{open}");
+        assert_eq!(placed_text(&package).expect(open), Some(read));
     }
-    let held = "mod held {\n    #[cfg(any())]\n    include!(\"body.rs\");\n}\n";
+    let held = "mod held {\n    #[cfg(any())]\n    ::core::include!(\"body.rs\");\n}\n";
     fs::write(&lib, held).unwrap();
     let written = Some(("lib.rs", held.to_owned()));
     assert_eq!(placed_text(&package).unwrap(), written);
@@ -524,7 +510,6 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
         words.starts_with("an outer attribute on the include"),
         "{words}"
     );
-    assert_eq!(crate_roots(&package).unwrap_err().path(), lib);
     let plain = held.replace("    #[cfg(any())]\n", "");
     fs::write(&lib, &plain).unwrap();
     assert_eq!(
@@ -536,15 +521,12 @@ fn a_placed_root_preserves_an_include_inside_parentheses_or_brackets() {
         selected(&package, body).unwrap(),
         "\n#[test]\nfn t() {}\n\n"
     );
-    let read = ("lib.rs", "mod held {\n#[test]\nfn t() {}\n\n}\n".to_owned());
-    assert_eq!(crate_roots(&package).unwrap(), [read]);
 }
 
 /// The rules of a `macro_rules!` definition are expanded where the macro is called and never at
-/// the definition. An attributed include inside the definition's braces stays as written for
-/// `placed_root` and `crate_roots`, at the root's outer depth and inside an inline module, and
-/// both splice the include below the definition. `placed_root` opens no file for an
-/// unattributed include inside the braces, where `crate_roots` splices it.
+/// the definition. An include inside the definition's braces, attributed or not, stays as written
+/// and has no file opened, at the root's outer depth and inside an inline module, and
+/// the include below the definition is spliced.
 #[test]
 fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
     let scratch = Scratch::new("sibling-defined");
@@ -554,60 +536,122 @@ fn a_root_preserves_an_attributed_include_inside_a_macro_definition() {
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
     fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
     let lib = source.join("lib.rs");
-    let rules = "() => {\n    #[cfg(any())]\n    include!(\"returned.rs\");\n};\n";
+    let rules = "() => {\n    #[cfg(any())]\n    ::core::include!(\"returned.rs\");\n};\n";
     for defined in [
         format!("macro_rules! unused {{\n{rules}}}\n"),
         format!("macro_rules ! r#try\n{{\n{rules}}}\n"),
         format!("mod held {{\nmacro_rules! unused {{\n{rules}}}\n}}\n"),
     ] {
-        fs::write(&lib, format!("{defined}include!(\"body.rs\");\n")).unwrap();
+        fs::write(&lib, format!("{defined}::core::include!(\"body.rs\");\n")).unwrap();
         let read = ("lib.rs", format!("{defined}#[test]\nfn t() {{}}\n\n"));
-        assert_eq!(placed_text(&package).expect(&defined), Some(read.clone()));
-        assert_eq!(crate_roots(&package).expect(&defined), [read], "{defined}");
+        assert_eq!(placed_text(&package).expect(&defined), Some(read));
     }
-    let plain = "macro_rules! unused {\n() => {\n    include!(\"returned.rs\");\n};\n}\n";
+    let plain = "macro_rules! unused {\n() => {\n    ::core::include!(\"returned.rs\");\n};\n}\n";
     fs::write(&lib, plain).unwrap();
     let read = ("lib.rs", plain.to_owned());
     assert_eq!(placed_text(&package).unwrap(), Some(read));
-    let spliced = "macro_rules! unused {\n() => {\n// note\rfn hidden() {}\n\n};\n}\n";
-    assert_eq!(
-        crate_roots(&package).unwrap(),
-        [("lib.rs", spliced.to_owned())]
-    );
+}
+
+/// A sibling that opens with a byte order mark is spliced without it, and an include whose sibling
+/// leaves a block comment open stays as written.
+#[test]
+fn a_sibling_loses_its_byte_order_mark_and_stays_out_with_an_open_comment() {
+    let scratch = Scratch::new("sibling-mark");
+    let source = scratch.0.join("src");
+    fs::create_dir(&source).unwrap();
+    let root = "::core::include!(\"marked.rs\");\n::core::include!(\"open.rs\");\n";
+    fs::write(source.join("lib.rs"), root).unwrap();
+    fs::write(source.join("marked.rs"), "\u{feff}fn t() {}\n").unwrap();
+    fs::write(source.join("open.rs"), "fn u() {}\n/* a note\n").unwrap();
+    let spliced = "fn t() {}\n\n::core::include!(\"open.rs\");\n".to_owned();
+    assert_eq!(placed_text(&scratch.0).unwrap(), Some(("lib.rs", spliced)));
 }
 
 /// Rust decodes the escapes of a cooked string literal, so `include!("a\x2ers")` includes
-/// `a.rs`. `placed_root` opens no file for a literal that holds a backslash and leaves the
-/// include as written, beside a file whose name is the literal's written spelling;
-/// `crate_roots` reads that file.
+/// `a.rs`. `placed_root` refuses a root whose item include has a literal that holds a backslash and
+/// opens no file for it, beside a file whose name is the literal's written spelling.
 #[test]
-fn a_placed_root_leaves_an_include_whose_literal_holds_a_backslash_as_written() {
+fn a_placed_root_refuses_an_include_whose_literal_holds_a_backslash() {
     let scratch = Scratch::new("sibling-escaped");
     let package = scratch.0.join("package");
     let source = package.join("src");
     fs::create_dir_all(&source).unwrap();
-    let root = "include!(\"a\\x2ers\");\ninclude!(\"plain.rs\");\n";
+    let root = "::core::include!(\"a\\x2ers\");\n::core::include!(\"plain.rs\");\n";
     fs::write(source.join("lib.rs"), root).unwrap();
     fs::write(source.join("a.rs"), "#[test]\nfn real() {}\n").unwrap();
     fs::write(source.join("a\\x2ers"), "#[test]\nfn decoy() {}\n").unwrap();
     fs::write(source.join("plain.rs"), "#[test]\nfn t() {}\n").unwrap();
-    let kept = "include!(\"a\\x2ers\");\n#[test]\nfn t() {}\n\n";
-    let read = ("lib.rs", kept.to_owned());
-    assert_eq!(placed_text(&package).unwrap(), Some(read));
-    let opened = "#[test]\nfn decoy() {}\n\n#[test]\nfn t() {}\n\n";
-    assert_eq!(
-        crate_roots(&package).unwrap(),
-        [("lib.rs", opened.to_owned())]
-    );
+    let lib = source.join("lib.rs");
+    let refused = placed_text(&package).unwrap_err();
+    assert_eq!(refused.path(), lib);
+    let words = refused.error().to_string();
+    assert!(words.contains("a name that holds a backslash"), "{words}");
+    let mut asked = Vec::new();
+    let opened = &mut |path: &Path| asked.push(path.to_owned());
+    super::roots::spliced_with(root, &source, &package, &lib, opened).unwrap_err();
+    assert_eq!(asked, Vec::<PathBuf>::new());
 }
 
-/// A strict read imports a sibling where the build puts its items in a module the reader
+/// The splice opens no file for a call that gives the root no item, in the place of a constant's
+/// value, and none for a call whose macro it cannot name, which refuses the root.
+#[test]
+fn a_placed_root_opens_no_file_for_an_include_of_a_value_or_of_an_unclear_name() {
+    let scratch = Scratch::new("sibling-unopened");
+    let source = scratch.0.join("src");
+    let asked = |root: &str| {
+        let mut asked = Vec::new();
+        let opened = &mut |path: &Path| asked.push(path.to_owned());
+        let lib = source.join("lib.rs");
+        let read = super::roots::spliced_with(root, &source, &scratch.0, &lib, opened);
+        (read.is_ok(), asked)
+    };
+    let call = "::core::include!(\"part.rs\");\n";
+    assert_eq!(asked(&format!("const X: u8 =\n{call}")), (true, vec![]));
+    for root in [
+        call.replace("::core::", ""),
+        call.replace("::core::", "::std::"),
+        format!("extern crate self as core;\n{call}"),
+    ] {
+        assert_eq!(asked(&root), (false, vec![]), "{root}");
+    }
+    assert_eq!(asked(call), (false, vec![source.join("part.rs")]));
+}
+
+/// The compiler reads an `r` into the token ahead of it also where marks stand between it and the
+/// quote, as an edition ahead of 2024 takes `"a"r#"b"#`, and a text that ends such a token with
+/// another letter, or that parts the two with a blank, is read.
+#[test]
+fn a_text_with_an_r_that_touches_the_token_ahead_of_a_quote_is_refused() {
+    use super::lexed;
+
+    let path = Path::new("a.rs");
+    let refused = |text: &str| lexed(format!("quiet!({text});\n"), path).is_err();
+    for text in [
+        "\"a\"r\"b\"",
+        "\"a\"r#\"b\"#",
+        "'a'br##\"b\"##",
+        "\"a\"r#cr\"b\"",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+    for text in [
+        "\"a\" r\"b\"",
+        "\"a\"s\"b\"",
+        "a.r\"b\"",
+        "br#\"b\"#",
+        "(\"a\")r\"b\"",
+    ] {
+        assert!(!refused(text), "{text}");
+    }
+}
+
+/// The splice imports a sibling where the build puts its items in a module the reader
 /// follows: at the root's own scope, or directly inside inline modules. The braces of a macro's
 /// input and a function's body, at the root or inside an inline module, are token trees it
 /// leaves opaque: `placed_root` opens no file for an include there, so the sibling with a lone
 /// carriage return is no fault, and splices the include at the root's own scope. The include
 /// inside two inline modules stays as written in the root's text, and the walk that selects
-/// the inner module splices it. `crate_roots` splices an include inside any brace.
+/// the inner module splices it.
 #[test]
 fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     let scratch = Scratch::new("sibling-scope");
@@ -617,13 +661,13 @@ fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
     fs::write(source.join("returned.rs"), "// note\rfn hidden() {}\n").unwrap();
     let opaque = concat!(
-        "keep! {\ninclude!(\"returned.rs\");\n}\n",
-        "fn outer() {\ninclude!(\"returned.rs\");\n}\n",
-        "mod held {\nfn inner() {\ninclude!(\"returned.rs\");\n}\n}\n",
+        "keep! {\n::core::include!(\"returned.rs\");\n}\n",
+        "fn outer() {\n::core::include!(\"returned.rs\");\n}\n",
+        "mod held {\nfn inner() {\n::core::include!(\"returned.rs\");\n}\n}\n",
     );
     let modules =
         |inner: &str, body: &str| format!("mod first {{\nmod second {{\n{inner}}}\n}}\n{body}");
-    let call = "include!(\"body.rs\");\n";
+    let call = "::core::include!(\"body.rs\");\n";
     let root = format!("{opaque}{}", modules(call, call));
     fs::write(source.join("lib.rs"), root).unwrap();
     let read = format!("{opaque}{}", modules(call, "#[test]\nfn t() {}\n\n"));
@@ -632,13 +676,8 @@ fn a_placed_root_imports_a_sibling_at_the_scope_of_a_module_alone() {
     assert_eq!(selected(&package, &first).unwrap(), first);
     let second = selected(&package, &format!("\n{call}")).unwrap();
     assert_eq!(second, "\n#[test]\nfn t() {}\n\n");
-    let inner = "\nfn inner() {\ninclude!(\"returned.rs\");\n}\n";
+    let inner = "\nfn inner() {\n::core::include!(\"returned.rs\");\n}\n";
     assert_eq!(selected(&package, inner).unwrap(), inner);
-    let roots = crate_roots(&package).unwrap();
-    let [(_, text)] = &roots[..] else {
-        panic!("one root, not {roots:?}");
-    };
-    assert_eq!(text.matches("fn hidden()").count(), 3, "{text}");
 }
 
 /// Text spliced into an inline module has no file of its own, so a module the sibling declares
@@ -657,9 +696,10 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let package = scratch.0.join("crates/k");
     let source = package.join("src");
     fs::create_dir_all(source.join("held")).unwrap();
-    let listed = "include!(\"listing.rs\");\n";
-    let root =
-        format!("mod held {{\n{listed}}}\nmod plain {{\ninclude!(\"body.rs\");\n}}\n{listed}");
+    let listed = "::core::include!(\"listing.rs\");\n";
+    let root = format!(
+        "mod held {{\n{listed}}}\nmod plain {{\n::core::include!(\"body.rs\");\n}}\n{listed}"
+    );
     fs::write(source.join("lib.rs"), root).unwrap();
     fs::write(source.join("listing.rs"), "mod child;\n").unwrap();
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
@@ -668,7 +708,7 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
     let beside = "#[test]\nfn t() {\n    beside()\n}\n";
     fs::write(source.join("child.rs"), beside).unwrap();
     let read = format!(
-        "mod held {{\n{listed}}}\nmod plain {{\ninclude!(\"body.rs\");\n}}\nmod child;\n\n"
+        "mod held {{\n{listed}}}\nmod plain {{\n::core::include!(\"body.rs\");\n}}\nmod child;\n\n"
     );
     assert_eq!(placed_text(&package).unwrap(), Some(("lib.rs", read)));
     assert_eq!(
@@ -676,7 +716,7 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
         format!("\n{listed}")
     );
     assert_eq!(
-        selected(&package, "\ninclude!(\"body.rs\");\n").unwrap(),
+        selected(&package, "\n::core::include!(\"body.rs\");\n").unwrap(),
         "\n#[test]\nfn t() {}\n\n"
     );
     let k = OsStr::new("k");
@@ -699,8 +739,8 @@ fn a_placed_root_leaves_a_sibling_that_declares_a_module_out_of_an_inline_module
 /// a module of its own. A strict read refuses each by a count of the sibling's masked
 /// delimiters, with the sibling's path, so no test is taken from the moved items: the first
 /// where a walk selects the inline module that includes it, the second at the root's read. A
-/// sibling whose groups close is spliced, and the two siblings the kernel's roots include
-/// are read: the module tree of its roots and the worker's contract case.
+/// sibling whose groups close is spliced, and so is the module tree that the kernel's roots
+/// include.
 #[test]
 fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_includer() {
     use std::ffi::OsStr;
@@ -715,7 +755,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
     fs::create_dir_all(&source).unwrap();
     let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
     let k = OsStr::new("k");
-    let held = "mod held {\ninclude!(\"part.rs\");\n}\n";
+    let held = "mod held {\n::core::include!(\"part.rs\");\n}\n";
     for (root, body, moved) in [
         (
             held,
@@ -723,7 +763,7 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
             "held::moved",
         ),
         (
-            "include!(\"part.rs\");\n#[test]\nfn next() {}\n}\n",
+            "::core::include!(\"part.rs\");\n#[test]\nfn next() {}\n}\n",
             "mod wrapped {\n",
             "wrapped::next",
         ),
@@ -761,7 +801,6 @@ fn a_placed_root_refuses_a_sibling_that_closes_or_leaves_open_a_scope_of_its_inc
 #[test]
 fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includes() {
     use super::roots::spliced_with;
-    use super::walk::Walk;
 
     let scratch = Scratch::new("sibling-once");
     let package = scratch.0.join("package");
@@ -772,14 +811,14 @@ fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includ
     fs::write(&listing, "mod child;\n").unwrap();
     fs::write(&body, "#[test]\nfn t() {}\n").unwrap();
     let (held, plain) = (
-        "\ninclude!(\"listing.rs\");\n",
-        "\ninclude!(\"body.rs\");\n",
+        "\n::core::include!(\"listing.rs\");\n",
+        "\n::core::include!(\"body.rs\");\n",
     );
     let modules = format!("mod held {{{held}}}\nmod plain {{{plain}}}\n");
-    let text = format!("{modules}include!(\"listing.rs\");\n");
+    let text = format!("{modules}::core::include!(\"listing.rs\");\n");
     let mut opens = Vec::new();
     let mut opened = |path: &Path| opens.push(path.to_owned());
-    let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut opened).unwrap();
+    let read = spliced_with(&text, &source, &package, &root, &mut opened).unwrap();
     assert_eq!(read.text, format!("{modules}mod child;\n\n"));
     let mut siblings = read.siblings.unwrap();
     for _ in 0..16 {
@@ -800,7 +839,6 @@ fn a_strict_splice_opens_each_sibling_file_once_whatever_the_count_of_its_includ
 #[test]
 fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written() {
     use super::roots::spliced_with;
-    use super::walk::Walk;
 
     let scratch = Scratch::new("sibling-charge");
     let package = scratch.0.join("package");
@@ -813,11 +851,11 @@ fn a_strict_splice_charges_each_sibling_file_it_reads_spliced_or_left_as_written
         fs::write(source.join(name), &list).unwrap();
     }
     let (first, second) = (
-        "\ninclude!(\"first.rs\");\n",
-        "\ninclude!(\"second.rs\");\n",
+        "\n::core::include!(\"first.rs\");\n",
+        "\n::core::include!(\"second.rs\");\n",
     );
     let text = format!("mod a {{{first}}}\nmod b {{{second}}}\n");
-    let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut |_| {}).unwrap();
+    let read = spliced_with(&text, &source, &package, &root, &mut |_| {}).unwrap();
     assert_eq!(read.text, text);
     let mut siblings = read.siblings.unwrap();
     for _ in 0..4 {
@@ -850,10 +888,10 @@ fn a_sibling_inside_an_inline_module_is_opened_where_the_walk_selects_the_module
     fs::write(&returned, "// note\r#[test]\nfn hidden() {}\n").unwrap();
     fs::write(source.join("body.rs"), "#[test]\nfn t() {}\n").unwrap();
     let root = concat!(
-        "#[cfg(target_arch = \"left_out\")]\nmod off {\n    include!(\"returned.rs\");\n}\n",
-        "#[cfg(protocol_contract)]\nmod contract {\n    include!(\"returned.rs\");\n}\n",
-        "mod broken {\n    include!(\"returned.rs\");\n}\n",
-        "#[cfg(test)]\nmod on {\n    include!(\"body.rs\");\n}\n",
+        "#[cfg(target_arch = \"left_out\")]\nmod off {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "#[cfg(protocol_contract)]\nmod contract {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "mod broken {\n    ::core::include!(\"returned.rs\");\n}\n",
+        "#[cfg(test)]\nmod on {\n    ::core::include!(\"body.rs\");\n}\n",
         "#[test]\nfn live() {}\n",
     );
     fs::write(source.join("lib.rs"), root).unwrap();
@@ -890,7 +928,7 @@ fn a_gate_the_reader_cannot_weigh_names_the_sibling_file_that_holds_its_declarat
     let source = scratch.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
     let wide = "#[cfg(feature = \"wide\")]\n";
-    let root = format!("include!(\"mod.rs\");\n{wide}mod own;\n");
+    let root = format!("::core::include!(\"mod.rs\");\n{wide}mod own;\n");
     fs::write(source.join("lib.rs"), root).unwrap();
     let tree =
         format!("{wide}mod gated;\n#[cfg(test)]\nmod known;\nmod outer {{\n{wide}mod inner;\n}}\n");
@@ -948,7 +986,7 @@ fn an_include_inside_a_package_the_kernel_spells_otherwise_than_the_caller_is_sp
 /// against it where another directory holds that path at the check.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is_left_as_written() {
+fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is_not_read() {
     let scratch = Scratch::new("sibling-replaced");
     let package = scratch.0.join("package");
     let source = package.join("src");
@@ -976,7 +1014,7 @@ fn an_include_under_a_directory_that_takes_the_package_s_path_behind_its_hold_is
 /// that text is the path of a directory `sample (deleted)` beside a removed package `sample`.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_left_as_written() {
+fn an_include_under_a_directory_named_as_the_kernel_spells_a_removed_package_is_not_read() {
     let scratch = Scratch::new("package-removed");
     let package = scratch.0.join("sample");
     let source = package.join("src");
@@ -1063,8 +1101,7 @@ fn a_sibling_include_is_read_where_four_descriptor_slots_are_free() {
 /// refused with the sibling's path, the root that includes it and the kind's reason: a
 /// file that is absent, an entry that is no regular file, a link that resolves outside the
 /// package, a file this process may not open, one above the limit and one outside UTF-8.
-/// The readable sibling beside it is spliced, and the walk over a package's roots
-/// leaves the unreadable include as written. A process that passes permission checks reads
+/// The root reads once the file stands. A process that passes permission checks reads
 /// a file of mode 0, so that kind is asked only where the open is refused. The splice of
 /// an inline module's scope refuses as the splice of the root's own does.
 #[test]
@@ -1076,7 +1113,8 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
 
     let limit: usize = 8 << 20;
     let k = OsStr::new("k");
-    let root = "include!(\"gone.rs\");\ninclude!(\"body.rs\");\n#[test]\nfn t() {}\n";
+    let root =
+        "::core::include!(\"gone.rs\");\n::core::include!(\"body.rs\");\n#[test]\nfn t() {}\n";
     let kinds = [
         ("absent", "No such file or directory"),
         ("directory", "is no regular file"),
@@ -1128,9 +1166,6 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
             }
         };
         found.push((kind, told));
-        let lenient = crate_roots(&package).unwrap();
-        let written = "include!(\"gone.rs\");\n#[test]\nfn kept() {}\n\n#[test]\nfn t() {}\n";
-        assert_eq!(lenient, [("lib.rs", written.to_owned())], "{kind}");
         if kind == "denied" {
             fs::set_permissions(&gone, fs::Permissions::from_mode(0o600)).unwrap();
         }
@@ -1151,7 +1186,7 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
     let scratch = Scratch::new("sibling-unread-module");
     let source = scratch.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
-    let within = "mod m {\n    include!(\"gone.rs\");\n    #[test]\n    fn t() {}\n}\n";
+    let within = "mod m {\n    ::core::include!(\"gone.rs\");\n    #[test]\n    fn t() {}\n}\n";
     fs::write(source.join("lib.rs"), within).unwrap();
     let mut reader = Reader::new(&scratch.0);
     let refused = reader
@@ -1163,12 +1198,12 @@ fn a_strict_splice_refuses_a_root_for_each_sibling_it_cannot_read() {
 }
 
 /// Every byte a splice reads from a sibling file is charged to its root, ahead of the
-/// answer on the file's text: a sibling left as written for its encoding costs its bytes as
-/// one that is spliced does. Two siblings outside UTF-8 whose bytes pass the limit of a root
-/// with its includes in all refuse the walk over a package's roots with the root's path,
-/// where one such sibling is left as written.
+/// answer on the file's text: a sibling refused for its encoding costs its bytes as
+/// one that is spliced does. Of two siblings outside UTF-8, whose bytes together pass the limit
+/// of a root with its includes in all, the first is refused by its own path and the second with
+/// the root's.
 #[test]
-fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding() {
+fn a_splice_charges_the_bytes_of_a_sibling_it_refuses_for_its_encoding() {
     let scratch = Scratch::new("sibling-read-charge");
     let package = scratch.0.join("package");
     let source = package.join("src");
@@ -1181,15 +1216,20 @@ fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding
     let words = refused.unwrap_err().to_string();
     assert_eq!(words, "the file holds bytes outside UTF-8");
     assert_eq!(read, outside.len() as u64);
-    let one = "include!(\"first.rs\");\n";
-    fs::write(source.join("lib.rs"), one).unwrap();
-    assert_eq!(crate_roots(&package).unwrap(), [("lib.rs", one.to_owned())]);
     fs::write(source.join("second.rs"), &outside).unwrap();
-    let two = format!("{one}include!(\"second.rs\");\n");
-    fs::write(source.join("lib.rs"), &two).unwrap();
-    let refused = crate_roots(&package).unwrap_err();
-    assert_eq!(refused.path(), source.join("lib.rs"));
-    assert_eq!(refused.error().kind(), std::io::ErrorKind::FileTooLarge);
+    let lib = source.join("lib.rs");
+    fs::write(&lib, "mod a {}\n").unwrap();
+    let (_, root) = placed_root(&package, false).unwrap().unwrap();
+    let mut siblings = root.siblings.unwrap();
+    let mut refused = |name: &str| {
+        let body = format!("\n::core::include!(\"{name}\");\n");
+        let refused = siblings.module_spliced(&body, &mut |_| {}).unwrap_err();
+        (refused.path().to_owned(), refused.error().kind())
+    };
+    let first = (source.join("first.rs"), std::io::ErrorKind::InvalidData);
+    assert_eq!(refused("first.rs"), first);
+    let over = (lib, std::io::ErrorKind::FileTooLarge);
+    assert_eq!(refused("second.rs"), over);
 }
 
 /// A line comment that ends a sibling with no line feed runs on, in the spliced text,
@@ -1197,7 +1237,7 @@ fn a_splice_charges_the_bytes_of_a_sibling_it_leaves_as_written_for_its_encoding
 /// next line in the build, is a comment's text to the reader. A strict splice refuses such
 /// a sibling with its path, so the module below is credited in no build that leaves it out;
 /// the same sibling with its line feed, or with a block comment at its end, is spliced, and
-/// the gate is weighed. The walk over a package's roots splices the sibling as it stands.
+/// the gate is weighed.
 #[test]
 fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_feed() {
     use std::ffi::OsStr;
@@ -1208,7 +1248,8 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
     let source = scratch.0.join("crates/k/src");
     fs::create_dir_all(&source).unwrap();
     let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
-    let root = "include!(\"part.rs\"); #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
+    let root =
+        "::core::include!(\"part.rs\"); #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
     fs::write(&lib, root).unwrap();
     let k = OsStr::new("k");
     fs::write(&part, "fn helper() {}\n// end").unwrap();
@@ -1221,10 +1262,6 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
     let words = refused.error().to_string();
     assert!(words.contains(&lib.display().to_string()), "{words}");
     assert!(words.contains("ends in a line comment"), "{words}");
-    let lenient = crate_roots(&scratch.0.join("crates/k")).unwrap();
-    let run_on =
-        "fn helper() {}\n// end #[cfg(any())]\nmod gone {\n    #[test]\n    fn t() {}\n}\n";
-    assert_eq!(lenient, [("lib.rs", run_on.to_owned())]);
     for closed in ["fn helper() {}\n// end\n", "fn helper() {}\n/* end */"] {
         fs::write(&part, closed).unwrap();
         let mut reader = Reader::new(&scratch.0);

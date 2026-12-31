@@ -741,6 +741,7 @@ pub(crate) fn initialize<P: Platform>(
         metadata_commands: config.volume().metadata_commands,
         write_join: config.volume().write_join,
         pages_out: config.volume().pages_out,
+        tails_short: config.volume().tails_short,
         hold_full: config.volume().hold_full,
         metadata_retries: config.volume().metadata_retries,
         recovery: config.volume().recovery,

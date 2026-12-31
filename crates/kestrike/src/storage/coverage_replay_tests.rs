@@ -79,7 +79,7 @@
 //! outcome, where the client saturates the page in memory and the model does not. [`Fencing::fence_all`], which reads
 //! the pages still unfenced, unless already withdrawn, in whole admitted groups until a result check withdraws, ahead
 //! of its first write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a
-//! `repeat`.
+//! `repeat` or an `answer`.
 //!
 //! # In a joint trace
 //!
@@ -115,6 +115,7 @@ use super::store_tests::{client, record, shard};
 use super::{CacheVersion, session_at};
 use crate::failover::records::{CoveragePage, Namespace, Record, ShardRecord};
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::replay_trace;
 
 macro_rules! runs {
     ($($name:literal: $steps:literal, $recipe:literal;)*) => {
@@ -148,8 +149,9 @@ static RUNS: [(&str, &str, usize, &str); 17] = runs![
     "heldEntriesShareOneWrite": 20, "f5795133613bf4cdb99c908c9dbb358471c546db753ebb08ece0fba9dcc11ecc";
     "heldBesideAWriteLeavesWithTheNext": 14, "30db15573d8084677a026ba0d91b2c22f323cd4f7ef645db4018d22afa01787a";
 ];
-/// The steps of the committed traces that take each action but `repeat`, counting the step alternatives plus `submit`
-/// and `withdraw`: nine of the ten alternatives of the model's `step`, and those two, which run inside others.
+/// The steps of the committed traces that take each action but `repeat` and `answer`, counting the step alternatives
+/// plus `submit` and `withdraw`: eleven of the thirteen alternatives of the model's `step`, and those two, which run
+/// inside others.
 const TAKEN: [(&str, usize); 13] = [
     ("applyId", 74),
     ("cover", 3),
@@ -165,8 +167,8 @@ const TAKEN: [(&str, usize); 13] = [
     ("timeoutId", 3),
     ("withdraw", 3),
 ];
-/// The model's `step`. It has ten alternatives, and [`TAKEN`] counts nine of them: all but `repeat`, which no committed
-/// trace takes.
+/// The model's `step`. It has thirteen alternatives, and [`TAKEN`] counts eleven of them: all but `repeat` and
+/// `answer`, which no committed trace takes.
 const STEP: &str = "  action step = any {
     nondet t = tenures.oneOf()
     nondet p = PAGES.oneOf()
@@ -186,8 +188,7 @@ const STEP: &str = "  action step = any {
     cover(t, p, full),
     nondet i = 1.to(REQUESTS).oneOf()
     any { applyId(i), rejectId(i), replyId(i), timeoutId(i), saturateId(i) },
-  }
-";
+  }";
 /// Model text pinned for the definitions that [`Replay::tenured`] transcribes, since no variable of a state holds them:
 /// the pairs that a coverage covers, and the admission decision of a `fill` rather than its full guard. No trace takes
 /// a `fill` that the guard disables, so a model with another guard gives these traces as well.
@@ -320,9 +321,8 @@ fn page_of(k: i64) -> i64 {
 
 /// The key that the model's key `k` stands for, on page [`page_of`] `k`.
 fn object(k: i64) -> [u8; 32] {
-    let mut key = [k as u8; 32];
-    key[..8].copy_from_slice(&(k as u64 - 1).to_le_bytes());
-    key
+    let nth = (k - 1) / i64::from(PAGES);
+    super::page_coverage::key_on(page_of(k) as u16, record().pages, nth as usize)
 }
 
 /// The session of tenure `t`, which the model counts from 1.
@@ -778,6 +778,15 @@ impl Replay {
         (store, requests): (&Shared, Recorder),
         mut tenures: [Option<Tenure>; 2],
     ) -> Self {
+        // Each key lies on the page that the model gives it, and no step names the further key of a page.
+        let on = |key: &[u8; 32]| i64::from(super::page_coverage::page_of(key, world().pages));
+        let mut named = KEYS.map(|k| (k, (names.object)(k)));
+        assert!(named.all(|(k, key)| on(&key) == page_of(k)), "a named key");
+        for p in 0..PAGES {
+            let further = names.further(p);
+            let named = KEYS.into_iter().any(|k| (names.object)(k) == further);
+            assert!(on(&further) == i64::from(p) && !named, "page {p}");
+        }
         let unfenced = Fencing::new(&world(), &session(1), INTERVALS).unwrap();
         let live = Withdraw::NoPage { page: PAGES };
         let seen = tenures.each_mut().map(|tenure| match tenure {
@@ -1541,9 +1550,9 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
     Ok((replay.at, replay.taken))
 }
 
-/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 215
+/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 249
 /// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
-/// the model as [`TAKEN`] counts them, nine of the ten alternatives of its `step` among them, and the model's text
+/// the model as [`TAKEN`] counts them, eleven of the thirteen alternatives of its `step` among them, and the model's text
 /// holds each definition of [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
@@ -1561,7 +1570,7 @@ fn committed_coverage_traces_replay() {
     let runs: BTreeSet<&str> = RUNS.iter().map(|(name, ..)| *name).collect();
     assert_eq!(runs.len(), RUNS.len(), "each run stands once");
     let model = std::str::from_utf8(MODEL).unwrap();
-    assert!(model.contains(STEP));
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     for definition in TRANSCRIBED {
         assert!(model.contains(definition), "{definition}");
     }
@@ -1604,6 +1613,13 @@ macro_rules! each_fails {
             assert_eq!(failure(name, $driver, edit), *error, "{name}");
         }
     };
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_coverage_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// A driver that makes no call for an `invalidate`, a `reread` or a `saturate` disagrees at the state of that step: the
@@ -1796,6 +1812,7 @@ fn a_page_that_repeats_an_entry_reads_as_no_model_value() {
             fence: FENCES[1],
             entries: encode_entries(&[entry; 2][..held]),
             saturated: false,
+            ..CoveragePage::default()
         };
         let (expect, value) = (Version::new(3).unwrap(), value.encode());
         let write = Write::Exact { expect, value };

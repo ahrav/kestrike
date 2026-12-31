@@ -545,7 +545,7 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 passes the load, since each client's boxes are within the 36, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load reads no client's fetch boxes, so a pool sized for one endpoint is refused there for two.
+/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 passes the load, since each client's boxes are within the 36, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load holds no client's boxes to the receive pool, so a pool sized for one endpoint is refused there for two.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
