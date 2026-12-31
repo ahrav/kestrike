@@ -834,7 +834,11 @@
 //! the signal to its successor, which the case finds only behind the signal. The takeover's signal
 //! reaches every process of the unit's control group, which no look reads ahead of it. A program
 //! that does not start, the service manager or the owner program, ends the case in a panic, which
-//! leaves the marker, the mask and the unit as they stand. Nothing of either check has run on a host.
+//! leaves the marker, the mask and the unit as they stand. Which of a case's closures is the checks,
+//! which the acts ahead of the signal's command and which that command stands in the two host cases
+//! alone, as does the call of the look ahead of a release with no signal: the library's cases hold
+//! the order over closures of their own, and no case that runs off a host holds the wiring. Nothing
+//! of either check has run on a host.
 //!
 //! # The rows of a kill form
 //!
