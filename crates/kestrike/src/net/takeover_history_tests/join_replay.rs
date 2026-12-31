@@ -779,8 +779,11 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         ("coverage_sha256", "fixture coverage_sha256"),
         ("preserve_sha256", "fixture preserve_sha256"),
     ] {
-        let other = "another text";
-        assert_eq!(refused(&|record| record[member] = other.into()), error);
+        let other = digest(b"another text");
+        assert_eq!(
+            refused(&|record| record[member] = other.clone().into()),
+            error
+        );
     }
     assert_eq!(
         refused(&|record| record["steps"] = 16.into()),

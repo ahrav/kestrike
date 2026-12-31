@@ -501,11 +501,12 @@ impl<'s, 'a> Replay<'s, 'a> {
     }
 
     /// Takes the model's `complete` as the owner's walk ends: the side list is taken, and the pass stays in flight for its
-    /// units and its Publish until [`finish`](Self::finish). It returns the pass's counter and the checkpoint's entries.
-    pub(super) fn complete_walk(&mut self) -> Result<(u32, &[CaptureEntry]), String> {
+    /// units and its Publish until [`finish`](Self::finish). It returns the pass's counter, and the entries that the scans
+    /// emitted and those of the side list, which together are the checkpoint's.
+    pub(super) fn complete_walk(&mut self) -> Result<(u32, [&[CaptureEntry]; 2]), String> {
         let counter = self.walked(true)?;
         self.turn += 1;
-        Ok((counter, &self.checkpoint))
+        Ok((counter, [&self.emitted, &self.saved]))
     }
 
     /// Runs `step`, which takes the model to its next turn.

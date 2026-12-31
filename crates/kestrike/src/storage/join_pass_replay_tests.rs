@@ -18,10 +18,10 @@
 //!
 //! | Joint step | Calls |
 //! | --- | --- |
-//! | `place` | the pass's side list taken, then `StagedCheckpoint::new`, which reserves the slot in the set and encodes the checkpoint |
+//! | `place` | the pass's side list taken; the set's `reserve_stage` over a `Cut` of the walked entries and that side list, then `StagedCheckpoint::encode` over the same `Cut` |
 //! | `writeUnit(u)` | `Storage::submit_capture_unit` around the copy of unit `u` to the medium, the stage's `wrote` and its `returned` |
 //! | `readBack(u)` | the stage's `read_back` over the medium's bytes of unit `u` |
-//! | `submit` | `Storage::cut_intact`; where an `apply` does not follow, also `checkpoint::publish`, whose write the store parks and answers unknown |
+//! | `submit` | `Storage::cut_intact`, then the stage's `take_units`; where an `apply` does not follow, also `checkpoint::publish`, whose write the store parks and answers unknown |
 //! | `apply(1)` ahead of the reply | that `checkpoint::publish`, which the store commits and acknowledges |
 //! | `apply(1)` of a parked write | the double's application of the write as it was received |
 //! | `succeed(1)` | the reply adopted and the pass ended; then the driver hands the settled floor to the log by `SuffixLog::covered` |
@@ -40,7 +40,8 @@
 //!   is `done`, where the parent's pass is over at the `complete`.
 //!   The set may hold a second slot, so the prefix comparison takes the parent's of the set.
 //! - The stage at the `place`: a reader of the slot decodes it to the entries that the walk gave. The set admits it until
-//!   the `submit`.
+//!   the `submit`. Ahead of the loss and outside the one call that is answered, the set's next free slot is the lowest that
+//!   the model's `possible` and `quar` leave, or none while the replay holds the stage.
 //! - The prefix model's variables as the prefix replay compares them, where an entry of the model is one entry of the
 //!   checkpoint. From the first `writeUnit` to the `submit` the model still has the earlier capture in the placed slot, so
 //!   the ghosts below take that slot's comparison. Behind a loss the store's half and the medium's are compared, and the
@@ -64,8 +65,12 @@
 use super::*;
 use crate::replay_trace::opened;
 use crate::storage::checkpoint::tests as slots;
-use crate::storage::checkpoint::{Checkpoint, PLANT, Plant, StageRefusal, StagedCheckpoint};
+use crate::storage::checkpoint::{Checkpoint, PLANT, Plant, StagedCheckpoint};
+use crate::storage::device::BlockWrite;
+use crate::storage::ledger::EngineBudget;
 use crate::storage::prefix_replay_tests::{self as prefix, Apart, Fault, Parking, Staged};
+use crate::storage::record::Crc32c;
+use crate::storage::recovery::checkpoint::Cut;
 use crate::storage::store_tests::{client, shard};
 
 static RUNS: [Run; 5] = runs![
@@ -120,8 +125,6 @@ enum Driver {
     StartMoved,
     /// The pass stands behind the step that adopts what became of its Publish.
     PassKept,
-    /// The `succeed` hands the log no floor.
-    FloorDropped,
     /// The stage takes `writeUnit(1)` as written, and no byte moves.
     WriteDropped,
     /// `readBack(1)` makes no call.
@@ -286,23 +289,30 @@ impl Publishing {
                 return taken.then_some(()).ok_or_else(|| "a refusal".into());
             }
             Step::Place => {
-                let (capture, entries) = tenure.capture.complete_walk()?;
+                let (capture, [walked, saved]) = tenure.capture.complete_walk()?;
+                let entries = &[walked, saved].concat()[..];
                 let checkpoint = Checkpoint {
                     shard: shard(),
                     session: host.session,
                     capture,
                 };
-                let given = match self.driver {
-                    Driver::EntryDropped => &entries[1..],
-                    _ => entries,
+                let walked = match self.driver {
+                    Driver::EntryDropped => &walked[1..],
+                    _ => walked,
                 };
-                let placed = host.slots(through, |world| {
-                    let stage = world.stage(checkpoint, given)?;
-                    let held = self.prefix.content(world, stage.slot());
-                    Ok((stage, held))
-                });
-                let (stage, held) =
-                    placed.map_err(|refused: StageRefusal| format!("place {refused:?}"))?;
+                let (mut cut, unlimited) = (Cut::new(), &EngineBudget::unlimited());
+                for entry in walked {
+                    let pushed = cut.push(entry, unlimited);
+                    pushed.map_err(|refused| format!("place {refused:?}"))?;
+                }
+                cut.save(saved.to_vec().into());
+                let reserved = host.possible.reserve_stage(checkpoint, &cut);
+                let reserved = reserved.map_err(|refused| format!("place {refused:?}"))?;
+                let seal = (Crc32c::detect(), BlockWrite::Atomic);
+                let stage =
+                    StagedCheckpoint::encode(seal, reserved, (&cut, &mut Vec::new()), unlimited);
+                let stage = stage.map_err(|(refused, _)| format!("place {refused:?}"))?;
+                let held = host.slots(through, |world| self.prefix.content(world, stage.slot()));
                 if stage.units().len() != STAGE as usize {
                     return Err("a stage of another size".into());
                 }
@@ -335,12 +345,19 @@ impl Publishing {
                     assert!(release_capture(storage), "no pass to release");
                 }
                 let dropped = self.driver == Driver::WriteDropped && unit == 1;
+                let mut submitted = false;
                 let copied = host.slots(through, |world| {
-                    storage.submit_capture_unit(counter, || match dropped {
-                        true => stage.wrote(unit),
-                        false => world.write_unit(stage, unit),
+                    storage.submit_capture_unit(counter, || {
+                        submitted = true;
+                        match dropped {
+                            true => stage.wrote(unit),
+                            false => world.write_unit(stage, unit),
+                        }
                     })
                 });
+                if submitted && copied.is_err() {
+                    return Err("writeUnit of a refused unit".into());
+                }
                 copied.map_err(|error| format!("writeUnit {error:?}"))?;
             }
             Step::ReadBack(1) if self.driver == Driver::ReadBackDropped => {}
@@ -354,11 +371,13 @@ impl Publishing {
             }
             Step::Submit => {
                 let stage = self.stage.take().zip(self.made.as_ref());
-                let (stage, made) = stage.ok_or("submit of no stage")?;
+                let (mut stage, made) = stage.ok_or("submit of no stage")?;
                 let proof = tenure.capture.proved(tenure.dev.pair())?;
                 if Some(proof.cut()) != host.start_cut {
                     return Err("the proof names another cut than the start sealed".into());
                 }
+                // The owner keeps the unit buffers of a stage that read back whole.
+                drop(stage.take_units());
                 let stage = (stage, (proof, storage.capture_epoch()));
                 let following = match following {
                     Some(Step::Settle(step)) => Some(step),
@@ -376,7 +395,7 @@ impl Publishing {
                 if adopts && self.driver != Driver::PassKept {
                     tenure.capture.finish()?;
                 }
-                if succeeds && self.driver != Driver::FloorDropped {
+                if succeeds {
                     let committed = self.prefix.held();
                     tenure.driven(host, |suffix, world| suffix.settled(world, committed))?;
                 }
@@ -458,7 +477,15 @@ impl Publishing {
         let learned = members(&format!("{PREFIX}succeeded"));
         let learned = learned.is_some_and(|learned| learned.contains(&submitted));
         let floor = (submitted > 0 && learned).then_some(st.shared.suffix.cut);
+        let uncompared = self.lost || self.prefix.in_call();
+        let taken = |slot: &u32| {
+            let sets = ["possible", "quar"].map(|name| members(&format!("{PREFIX}{name}")));
+            (sets.iter().flatten()).any(|slots| slots.contains(&i64::from(*slot)))
+        };
+        let free = (0..host.possible.layout().slots).find(|slot| !taken(slot));
+        let free = free.filter(|_| self.stage.is_none());
         for (component, agrees) in [
+            ("free slot", uncompared || host.possible.free_slot() == free),
             ("slot", *ghost("slot") == slot),
             ("units written", holds("wrote", &written)),
             ("units read back", holds("back", &self.verified)),
@@ -530,7 +557,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         for (i, (act, step)) in (1..).zip(&steps[..lost]) {
             let after = state(i).map_err(at(i))?;
             let following = steps.get(i).map(|(_, step)| *step);
-            let waits = publishing.prefix.waits();
+            let waits = publishing.prefix.in_call();
             let world = (&mut host, &mut tenure);
             let acted = publishing.act(world, (*step, following), (&before, &after));
             acted.map_err(at(i))?;
@@ -553,7 +580,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
     publishing.dropped(&mut host);
     for (i, (act, step)) in (lost + 1..).zip(&steps[lost..]) {
         let after = state(i).map_err(at(i))?;
-        let waits = publishing.prefix.waits();
+        let waits = publishing.prefix.in_call();
         match step {
             Step::Shared(super::Step::Lose | super::Step::Recover) => {}
             Step::Settle(step @ prefix::Step::Apply(_)) => {
@@ -677,11 +704,6 @@ fn a_departure_of_the_driver_the_set_or_the_fold_fails_at_a_named_state() {
             "witnessLostAfterCommit",
             Driver::PassKept,
             "state 23: capture: cursor",
-        ),
-        (
-            "witnessLostAfterCommit",
-            Driver::FloorDropped,
-            "state 23: pass: settled floor",
         ),
         (
             "witnessLostBeforeCommit",

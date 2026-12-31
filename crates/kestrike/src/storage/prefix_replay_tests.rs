@@ -517,7 +517,7 @@ impl World<'_> {
     }
 
     /// Stages `rows` as `checkpoint`, which reserves a slot in the set.
-    pub(super) fn stage(
+    fn stage(
         &mut self,
         checkpoint: Checkpoint,
         rows: &[CaptureEntry],
@@ -867,9 +867,9 @@ impl Driver {
         self.held.value()
     }
 
-    /// Whether the driver holds a call that it has yet to make, so that the next `apply` is the call's own.
-    pub(super) fn waits(&self) -> bool {
-        self.open.as_ref().is_some_and(|call| call.reply.is_none())
+    /// Whether a call of the driver stands between its submission and its `succeed`.
+    pub(super) fn in_call(&self) -> bool {
+        self.open.is_some()
     }
 
     /// Whether the store committed write `id`.
@@ -1079,7 +1079,7 @@ impl Driver {
         if let Some((slot, capture)) = apart.staged {
             code.content.insert(slot.into(), capture);
         }
-        let in_call = self.open.is_some();
+        let in_call = self.in_call();
         let compared = [
             ("named", code.named == st.named),
             ("namedId", code.named_id == st.named_id),
