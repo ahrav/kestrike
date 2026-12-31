@@ -31,7 +31,7 @@ use super::dataplane::{
 };
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
-use super::ena::{EnaPort, Llq, PortError, PortReading, Unclosed};
+use super::ena::{EnaPort, Llq, PortError, PortReading, PortReport, Unclosed};
 use super::ena_reset::tests::Card;
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{
@@ -1041,7 +1041,11 @@ impl Stages<TestPlatform> for Scripted {
         let eni = &mappings.eni.as_ref().unwrap().eni;
         Ok(StartupReport {
             dma: registration.report(),
-            port: port.report(),
+            port: PortReport {
+                rx_ring: 512,
+                rx_wanted: 1_024,
+                ..port.report()
+            },
             wc: mappings.wc.clone(),
             instance: mappings.instance.clone(),
             eni: eni.id.clone(),
@@ -1953,6 +1957,19 @@ pub(super) fn hosted_unwatched(
     let reserve = move || Reservation::of(latch);
     let rig = scripted_rig(latch, prepare, || Box::new(()));
     hosted::runtime::unwatched(config, reserve, rig)
+}
+
+/// [`hosted_start`] under the reservation `reserve` gives, where a case
+/// reads the calls of a start's reserve: `reserve` takes `latch`, the
+/// scripted process's, as the start's own reserve does.
+pub(super) fn hosted_start_under(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
+    let rig = scripted_rig(latch, prepare, || Box::new(()));
+    hosted::runtime::start_over(config, reserve, rig)
 }
 
 /// The polling thread of [`hosted_start_observed`] invokes the returned closure to build the rig.

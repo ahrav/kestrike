@@ -108,7 +108,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 5
+#define KESTRIKE_ABI_VERSION 6
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
@@ -265,6 +265,8 @@ extern "C" {
  * `contained <id>` and its line feed to fit one frame of 4096 bytes
  */
 #define KESTRIKE_START_CONFIG_SUPERVISOR 125
+/* a client's `fetch_boxes` */
+#define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
  * The polling thread: the operating system refused it, or refused it the
  * block of its three write signals, its core is unreadable, it is allowed

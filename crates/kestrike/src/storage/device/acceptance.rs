@@ -65,6 +65,7 @@ use super::identify::{
     ReadShare,
 };
 use super::profile::{DeriveRefusal, PersistenceProfile, UnitSource};
+use super::reach::Reach;
 use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
@@ -74,7 +75,6 @@ use crate::bind::{
 };
 use crate::failover::admission::AdmissionError;
 use crate::failover::identity::{MAX_VOLUME_LEN, is_volume};
-use crate::failover::records::Reach;
 use crate::storage::recovery::UNIT_BYTES;
 use crate::storage::volume::Coded;
 

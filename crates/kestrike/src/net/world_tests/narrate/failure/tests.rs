@@ -799,6 +799,7 @@ fn a_recorded_shortfall_names_the_minima_its_coverage_misses() {
 /// at settlement.
 #[test]
 fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
+    const RULE: &str = "fewer exact reads than the profile requires";
     let bytes = (1..=200)
         .map(|root| super::super::tests::recorded("cluster-broad", root))
         .find(|bytes| unsuccessful(bytes).is_some_and(|rule| rule.starts_with("fewer exact reads")))
@@ -813,6 +814,11 @@ fn a_recorded_run_short_of_its_minima_places_its_minimum_check_at_settlement() {
             .split_once(' ')
             .is_some_and(|(_, at)| at.starts_with('#') && at.contains(" settle: event OBSERVED ")),
         "{lines:#?}"
+    );
+    let kept = &RULE[..crate::sim::trace::PAYLOAD - 3];
+    assert!(
+        lines[1].contains(&format!(" rule=\"{kept}\"")),
+        "the settle line names the minimum the run ends short of, its exact reads: {lines:#?}"
     );
     assert!(lines[3].starts_with("minimum: short of "), "{lines:#?}");
 }
@@ -839,16 +845,20 @@ fn a_recorded_leak_names_its_probed_owner() {
 /// world's own collected-as-published rule among them; the passing upload
 /// run names its outcome and terminal alone. Every recorded identity here
 /// is a run site; `failures_name_the_record_boundary_that_raised_them` and
-/// the recorder's settled-identity test cover settlement.
+/// the recorder's settled-identity test cover settlement. Each failing row
+/// names the rule its plant ends under.
 #[test]
 fn recorded_failures_name_their_site_and_rule() {
     let clock = "raised: at the clock boundary after ";
+    let record = "a bound slot\\'s record fails its header or chunk checks";
+    let unanswered = "an upload collected as published without its result";
+    let stale = "a GET returned a version older than one collected or removed before it";
     for (profile, raised) in [
-        ("planted", Some(clock)),
-        ("corrupted", Some(clock)),
-        ("acked", Some(clock)),
-        ("settled-planted", Some(clock)),
-        ("cluster-stale-read", Some("raised: by turn ")),
+        ("planted", Some((clock, record))),
+        ("corrupted", Some((clock, record))),
+        ("acked", Some((clock, unanswered))),
+        ("settled-planted", Some((clock, record))),
+        ("cluster-stale-read", Some(("raised: by turn ", stale))),
         ("upload", None),
     ] {
         let bytes = (1..=40)
@@ -862,7 +872,7 @@ fn recorded_failures_name_their_site_and_rule() {
         let narrated = narrate(&unique(profile), &bytes, &["--failure"], &here());
         let text = narrated.text.unwrap();
         let lines = section(&text);
-        let Some(raised) = raised else {
+        let Some((raised, rule)) = raised else {
             assert_eq!(lines[0], "failure: pass", "{profile}");
             assert!(
                 lines[1].starts_with("terminal: #") && lines.len() == 2,
@@ -873,16 +883,11 @@ fn recorded_failures_name_their_site_and_rule() {
         assert_eq!(lines[0], "failure: violation", "{profile}: {lines:#?}");
         assert!(lines[2].starts_with(raised), "{profile}: {lines:#?}");
         assert!(lines[3].contains(" site=run "), "{profile}: {lines:#?}");
-        assert!(
-            lines[4].starts_with("rule: known \""),
-            "{profile}: {lines:#?}"
+        assert_eq!(
+            lines[4],
+            format!("rule: known \"{rule}\""),
+            "the premise: the root that decides {profile} ends under its plant's rule: {lines:#?}"
         );
-        if profile == "acked" {
-            assert_eq!(
-                lines[4],
-                "rule: known \"an upload collected as published without its result\""
-            );
-        }
     }
 }
 

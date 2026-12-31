@@ -240,14 +240,14 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
         hold_full: false,
         write_buffers: Some(96),
         kept_tails: false,
-        shared_tails: false,
+        shared_tails: true,
         kept_bytes: crate::storage::KeptBytes::NONE,
         ..ebs
     });
     assert_eq!(
         hdd, joined,
         "hdd holds the reads, the read buffers and the join of ebs at a table of 48, with 96 write buffers, \
-         the order by place and the hold at two standing commands"
+         the order by place, the hold at two standing commands and the tables of shared pages"
     );
     assert_ne!(nvme, ebs);
     assert_eq!(of("made"), None);

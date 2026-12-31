@@ -28,6 +28,9 @@
 //!   crc32c over the chunk bytes in the record's own units followed by the
 //!   bytes in its row. The first such record starts a pass over the window
 //!   that lists the rows of its tail pages.
+//! - A compact header that verifies and whose record shares no tail page fails
+//!   at its version. A compact header that fails an earlier check names that
+//!   check.
 //! - A finding is an observation of bytes. A record that verifies is
 //!   reported valid with the identity it names; whether it is live or
 //!   recoverable needs the recovery owner's separate authority.

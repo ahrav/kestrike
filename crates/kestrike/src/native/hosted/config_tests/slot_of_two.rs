@@ -62,7 +62,7 @@ type ClientRow = (
 );
 
 /// Each check of a client's own value, by the field and the kind it refuses with.
-const CLIENT_ROWS: [ClientRow; 12] = [
+const CLIENT_ROWS: [ClientRow; 13] = [
     (
         "another principal than the runtime's",
         |config, at| config.clients[at].principal += 1,
@@ -150,6 +150,12 @@ const CLIENT_ROWS: [ClientRow; 12] = [
         |config, at| config.clients[at].caps.slots = config.entries + 1,
         "entries",
         |refusal| *refusal == ConfigError::Entries,
+    ),
+    (
+        "fetch boxes one below the fetch window",
+        |config, at| config.clients[at].fetch.boxes = config.clients[at].fetch.window - 1,
+        "clients.fetch.boxes",
+        |refusal| matches!(refusal, ConfigError::FetchBoxes(_)),
     ),
 ];
 
