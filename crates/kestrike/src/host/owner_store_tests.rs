@@ -254,7 +254,11 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
 /// would return its line in all three. The seed's host is held to its live attach alone: over a record
 /// that keeps an attach of host 7 under an earlier instance, the detach behind it and a live attach under
 /// the seed's, the seed returns its line, where a seed that held every retained attach would refuse it,
-/// and a seed under the earlier instance is refused. No refusal commits a write.
+/// and a seed under the earlier instance is refused. No refusal commits a write. Those rows stand behind
+/// the session's bump, at `E = 1`. At `E = 0` the seed asks the first acquisition's rule of the volume's
+/// record, the host's one attach as its whole history: a seed that held the live attach alone there
+/// would return its line over a record with no attach of its host, and over the replaced instance's
+/// history, and a start behind it would refuse both.
 #[test]
 fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let (state, nvme) = host("owner-store-fit");
@@ -368,6 +372,55 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
         unfit("is absent")
     );
     assert_eq!(commits(&emptied), [1, 1, 0], "no refusal commits a write");
+
+    // At `E = 0`, as a seed leaves the shard's record, the volume's record is held to the rule of the
+    // first acquisition, the host's one attach as its whole history: an attach of another host alone, and
+    // the history of a replaced instance, are each refused there. The one attach that binds no instance
+    // passes that rule and is refused by the instance, and a record that names another shard by its name.
+    let (fresh, nvme) = host("owner-store-fit-first");
+    let (first, mut lock) = (Shared::new(), reset(&fresh));
+    seeded(&mut lock, &nvme, first.clone(), &seed(7)).expect("the seed");
+    let attach = held::<VolumeRecord>(&first, key).1.events[0];
+    let event = |seq, kind, host, instance| AttachmentEvent {
+        seq,
+        kind,
+        host,
+        instance,
+        ..attach
+    };
+    let (own, other, bound) = (attach.host, Host::new(8).unwrap(), attach.instance);
+    let (attached, ended) = (EventKind::Attach, EventKind::Detach);
+    let once = "does not hold the one attach of the seed's host alone";
+    let unbound = "binds the host's attach to another instance than the seed's";
+    let replaced = vec![
+        attach,
+        event(1, ended, own, None),
+        event(2, attached, own, bound),
+    ];
+    let rows = [
+        (vec![event(0, attached, other, bound)], 1, once),
+        (replaced, 1, once),
+        (vec![event(0, attached, own, None)], 1, unbound),
+        (
+            vec![attach],
+            2,
+            "names another shard or layout than the seed's",
+        ),
+    ];
+    let (ends, expected): (Vec<_>, Vec<_>) = (rows.into_iter())
+        .map(|(events, named, what)| {
+            let (version, mut record) = held::<VolumeRecord>(&first, key);
+            record.next = u32::try_from(events.len()).unwrap();
+            (record.events, record.shard) = (events, Shard::new(named));
+            let (expect, value) = (Version::new(version).unwrap(), record.encode());
+            let written = first.clone().write(&key, &Write::Exact { expect, value });
+            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+            let end = seeded(&mut lock, &nvme, first.clone(), &seed(7));
+            (end, unfit(what))
+        })
+        .unzip();
+    assert_eq!(ends, expected);
+    assert_eq!(commits(&first), [1, 1, 5], "no refusal commits a write");
 }
 
 /// A seed that ended behind the volume's record and ahead of the shard's leaves a table that every later

@@ -253,7 +253,9 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// does, creates nothing and returns that record's version where it names the same shard, generation,
 /// volume, owner, pages and reach. Behind the create the volume's record is read by the same session and
 /// held to the seed, since a create that finds the shard's record reads none: the line is returned only
-/// where that record stands, names the seed's shard and layout, and binds the live attach of the seed's
+/// where that record stands, names the seed's shard and layout, holds the one attach of the seed's host
+/// as its whole history where the shard's record reads `E = 0`, which is the first acquisition's rule
+/// (`VolumeRecord::attached_once`), and binds the live attach of the seed's
 /// host, its latest retained event where that event attaches it, to no other instance.
 ///
 /// # Errors
@@ -266,7 +268,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
 /// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed, until the
 /// table's records of the volume are emptied; and, with nothing changed, a volume's record that is absent or does not read, that
-/// names another shard or layout, or that binds the live attach of the seed's host to another instance,
+/// names another shard or layout, that does not hold the one attach of the seed's host alone
+/// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance,
 /// each of which a seed over a standing shard record would otherwise pass.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
@@ -323,6 +326,13 @@ pub(crate) fn seeded<S: Store>(
     let held = held.value();
     if (held.shard, held.layout) != (Some(shard), seed.layout) {
         return Err(unfit("names another shard or layout than the seed's"));
+    }
+    // At `E = 0` the first acquisition asks the host's one attach as the volume's whole history
+    // (`VolumeRecord::attached_once`), and the seed asks it of a record it returns its line over.
+    if read.value().attempts == 0 && !held.attached_once(host) {
+        return Err(unfit(
+            "does not hold the one attach of the seed's host alone",
+        ));
     }
     // The seed's host is held to its live attach, its latest retained event where that event attaches it:
     // an attach under an instance since replaced stays in the record behind its end and refuses no seed.
