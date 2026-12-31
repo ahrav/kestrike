@@ -1379,6 +1379,16 @@ fn a_detach_that_waits_on_the_kept_call_keeps_its_write_back_for_the_tick_of_its
             .filter(|number| !confirmed.contains(number))
             .collect();
         assert_eq!(shard_writes_since(&cell, from), first, "tick {tick}");
+        for &number in &first {
+            let events = &cell.fixture.world.events()[from..];
+            let write = events
+                .iter()
+                .position(|event| *event == Event::Write(Key::Shard(shard(number))));
+            let request = events
+                .iter()
+                .position(|event| matches!(event, Event::Detach(of, _) if *of == volume(number)));
+            assert!(write < request, "tick {tick}: {events:?}");
+        }
         confirmed.extend(first);
     }
     confirmed.sort_unstable();

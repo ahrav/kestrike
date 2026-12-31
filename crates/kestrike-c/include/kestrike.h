@@ -40,7 +40,8 @@
  * and elsewhere replays none of it, which is no promise of silence there:
  * the
  * capture takes the environment's log stream and no other sink, and where
- * it cannot be set up the initialization runs with that stream as it stood)
+ * it cannot be set up the start returns KESTRIKE_START_STAGE_ENVIRONMENT
+ * ahead of the initialization)
  * and from the thread of a call that panics (the panic's report, ahead of
  * the guard's return). On AArch64 the load of the library writes one line
  * there and ends the process with status 126 where the CPU lacks a feature

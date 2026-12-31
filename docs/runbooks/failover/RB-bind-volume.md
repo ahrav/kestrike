@@ -3370,7 +3370,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `soak-store` as it stands and escalate with the line. The store
   stays with the volume for its whole life: copy `soak-store` with `cp -a` behind each run, and restore only
   the last copy. Make and restore a copy with no run, bind or owner at work on the state directory, whole,
-  into an absent `soak-store`. A run bumps its attempt counter behind its last attach, the comparison of the
+  into an absent `soak-store`. Behind each copy and each restore run `sync -f` on the directory written, and
+  start no run until it exits 0: a power loss ahead of that can leave a restored `soak-store` empty, and the
+  next run takes an empty store for a first run's and counts its attempts from the start again. A run bumps its attempt counter behind its last attach, the comparison of the
   two attaches' identities where the shape changed, and the steps that ready the controller for reservation
   commands; a run refused behind its store's open and ahead of the bump can still have written the store, as a
   first run writes its records, so the copy behind every run is the last one too, but for a run that the store's label refused, whose copy the label's item below sets aside. Where the last copy is damaged, or the restored store refuses again, restore no older copy:
