@@ -619,9 +619,11 @@
 //!   the takeover among it, goes to the
 //!   case's own.
 //! - The owner's case of the orderly form, of the profile `owner-standby-takeover-orderly`, runs `start`,
-//!   prints `owner supervised and serving`, serves its time, runs `stop-proven`, masks its unit for the
-//!   running boot behind the proof, and reads once more that the unit is `inactive` and that its group
-//!   holds no process. It then prints its readiness line,
+//!   prints `owner supervised and serving`, serves its time, runs `stop-proven`, holds the proof's line
+//!   to the child of its serving line, masks its unit for the
+//!   running boot behind the proof, and reads once more that the unit is `masked` and `inactive`, that
+//!   the group the proof names holds no process, and that the supervisor's record still ends with the
+//!   proof's child at its exit 0. It then prints its readiness line,
 //!   `owner stopped in order and its unit held down: unit=U invocation=I result=success stopped=N`,
 //!   with the unit, the invocation the proof was held to and the stopped child, so the standby's role
 //!   starts behind a proven stop. It holds the unit masked for the hold time as the kill form's case
