@@ -3,9 +3,10 @@
 //! [`flipped`] maps `(g, V_g, owner, E)` to `(g + 1, V_s, spare host, 0)`, clears the spare and the standby, and sets
 //! `ck := none` with no cut and no ancestry, since the suffixes they name are of the displaced volume's journal.
 //! The store client writes this computed record by an exact-version compare-and-swap on the read value, which
-//! commits at most one flip of a generation (`OneActiveVolumePerShard`). The next generation starts its attempt counter at zero, so an activated
-//! epoch value recurs across generations while every session `(g, a)` is distinct: no two attempts activate one
-//! `(g, n)` (`NoEpochReuse` over store-derived sessions).
+//! commits at most one flip of a source generation (`OneFlipPerGeneration`). Each generation names one active volume,
+//! and no volume is active in two generations (`OneActiveVolumePerShard`). The next generation starts its attempt
+//! counter at zero, so an activated epoch value recurs across generations while every session `(g, a)` is distinct: no
+//! two attempts activate one `(g, n)` (`NoEpochReuse` over store-derived sessions).
 //!
 //! [`bumped`] and [`taken_over`] keep `g` and raise `E` by one, the bump keeping the owner and the standby and the
 //! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records

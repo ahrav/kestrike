@@ -424,8 +424,9 @@ pub(super) struct Read<'a> {
 }
 
 /// The certified ends a warm load raises for the predecessor suffixes of `ancestry` from `cut`, as
-/// `(session, certified)`: the blocks below each end were read whole and replayed, so the end is the lowest of the
-/// suffix's first hole, its first unread LSN and its recorded end; a suffix certified to that end already is left out.
+/// `(session, certified)`: the blocks from `cut`, or from the suffix's start where that is later, up to each end were
+/// read whole and replayed, so the end is the lowest of the suffix's first hole, its first unread LSN and its recorded
+/// end; a suffix certified to that end already is left out.
 pub(super) fn certified(
     ancestry: &Ancestry,
     cut: u64,

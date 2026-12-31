@@ -2018,7 +2018,7 @@ crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
     seeded_misses_take_no_lease_and_submit_no_read,
 );
 
-/// A volume lost after a fill's last write terminal refuses the fill's publication with `Lost`, as it refuses a receive, whether a poll that unwound lost the volume or the table's admission alone did, with no poll after the refused submit. The fill is still ready, and the refusal leaves the shard's sequence, its visible count and the key's candidates as they were.
+/// A volume lost after a fill's last write terminal refuses the fill's publication with `Lost`, as it refuses a receive, whether a poll that unwound lost the volume or the device refused a write's submit `DeviceGone`, with no poll after the refused submit. The fill is still ready, and the refusal leaves the shard's sequence, its visible count and the key's candidates as they were.
 #[test]
 fn a_lost_volume_refuses_a_ready_fills_publication() {
     for gone in [false, true] {

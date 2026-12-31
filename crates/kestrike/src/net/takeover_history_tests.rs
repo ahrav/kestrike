@@ -1729,7 +1729,9 @@ impl World {
     /// # Panics
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
-    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks.
+    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When,
+    /// behind the lies, a witness ([`Event::Untrusted`]) that the history records has no `Publish` of its object behind
+    /// it, and when a second witness stands ahead of that `Publish`.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
@@ -1963,8 +1965,10 @@ impl World {
     /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
     /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
     /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
-    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When
-    /// two groups' accounts of one activation name different tenures ([`add_account`]).
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When a
+    /// witness ([`Event::Untrusted`]) has no `Publish` of its object behind it, or a second witness stands ahead of
+    /// that `Publish` ([`World::history`]). When two groups' accounts of one activation name different tenures
+    /// ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();

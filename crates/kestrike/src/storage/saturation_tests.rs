@@ -425,18 +425,18 @@ fn unresolved_publishes_hold_their_slots_however_long_they_stay_unresolved() {
     assert_eq!(load, GuardedLoad::Warm(entries));
 }
 
-/// A checkpoint that the store names only behind its tenure's end loads whole with the journal above its own cut. The
-/// tenure publishes capture 1, acknowledged with cut 0, records its suffix and seals its journal behind one
-/// acknowledged insert: the seal's cut is the late cut. Capture 2's Publish carries that cut, the store holds it and
-/// its caller sees an unknown outcome. A second insert lands at the late cut. Behind the tenure the store applies the
-/// held Publish: the record names capture 2 with the late cut and the tenure's suffix and holds every other field as
-/// seeded, and a successor's bump of the attempt count keeps all three. A reader under the session that the
-/// acknowledged bump activates, the session of the tenure's next attempt, loads exactly capture 2's entries and the
-/// insert at the cut, in an installable load that withholds nothing: capture 2 is synthetic and holds no entry for
-/// the insert below its cut. The same image read by the same name and ancestry from the earlier cut, 0, loads the
-/// insert below the late cut as well, and that load is installable too. The history runs under two reserved ends of
-/// the tenure's suffix: two blocks past the block at the late cut, which the journal leaves unwritten, and the end of
-/// that block.
+/// A checkpoint that the store names only behind its tenure's end loads whole with the journal from its own cut on,
+/// the insert at the cut included. The tenure publishes capture 1, acknowledged with cut 0, records its suffix and
+/// seals its journal behind one acknowledged insert: the seal's cut is the late cut. Capture 2's Publish carries that
+/// cut, the store holds it and its caller sees an unknown outcome. A second insert lands at the late cut. Behind the
+/// tenure the store applies the held Publish: the record names capture 2 with the late cut and the tenure's suffix and
+/// holds every other field as seeded, and a successor's bump of the attempt count keeps all three. A reader under the
+/// session that the acknowledged bump activates, the session of the tenure's next attempt, loads exactly capture 2's
+/// entries and the insert at the cut, in an installable load that withholds nothing: capture 2 is synthetic and holds
+/// no entry for the insert below its cut. The same image read by the same name and ancestry from the earlier cut, 0,
+/// loads the insert below the late cut as well, and that load is installable too. The history runs under two reserved
+/// ends of the tenure's suffix: two blocks past the block at the late cut, which the journal leaves unwritten, and the
+/// end of that block.
 #[test]
 fn a_late_named_checkpoint_loads_whole_with_the_journal_above_its_own_cut() {
     let run = |reserved_end: u64| {

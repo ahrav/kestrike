@@ -2060,7 +2060,8 @@ impl VolumeEntry {
 
     /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
     /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
-    /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
+    /// recovery part that is no hold on a bump, neither [`Recovery::unknown_bump_hold`] nor
+    /// [`Recovery::refused_bump_hold`], one of the two endings below, and every other field
     /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
     /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
     /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account

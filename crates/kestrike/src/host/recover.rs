@@ -1646,7 +1646,9 @@ pub fn held_status(
 /// a read, a `collided` or `metadata-failed` load with no account, beside a refusal or a cause, or beside a
 /// `recovery` that reads `refused` or `running` or names a check, a next step or a store class, an `unloadable`
 /// load with no refusal, any other label, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a
-/// target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
+/// target at `E = 0`, and a `recovery` that reads a hold on a bump: the unknown-bump hold, whose final status
+/// [`held_status`] builds, or the refused-bump hold, whose final status [`held_status`] builds only where the refusal
+/// reads unsent ([`RecoveryStatus::unsent`]).
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
