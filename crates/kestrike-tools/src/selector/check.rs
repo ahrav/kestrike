@@ -5516,19 +5516,21 @@ static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?
 
 /// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a lane
 /// script's line that [`shell_words`] splits into `words`, names a documentation case, which
-/// rustdoc builds from the library's sources and no test executable holds. It holds the whole
-/// line to one of two forms, takes each word by its bytes in the code, its quotes among them, and
-/// is false on every other line, where [`script_names`] judges the path as any other.
+/// rustdoc builds from the library's sources and none of the package's unit and integration test
+/// targets holds. It holds the whole line to one of two forms, takes each word by its bytes in the
+/// code, its quotes among them, and is false on every other line, where [`script_names`] judges
+/// the path as any other.
 /// - The lane's step of a Cargo command that runs such cases alone, with the path behind `--doc`.
 ///   Its words are, in this order: `step`, a name, `deadline` and a limit; the command's word,
 ///   which is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an
-///   array of the form `"${lab_rustdoc[@]}"`; `test`; options; `--doc`, ahead of which no word of
-///   the line is `--` or `--doc`; and words to the line's end, the path in one of them. Each word
-///   but the array and the toolchain word is plain: every character of it is a letter, a digit or
-///   one of `_:-.=/+,@`. The form does not ask which option takes the path, as `--target-dir`
-///   behind `--doc` takes a directory: where `--doc` is Cargo's own option, Cargo hands no word of
-///   the command to a test executable, so no name that a lane runs there is left unread; the third
-///   limit below shows how an array can put `--doc` after `--` instead.
+///   array of the form `"${lab_rustdoc[@]}"`; `test`; any plain words; `--doc`, ahead of which no
+///   word of the line is `--` or `--doc`; and words to the line's end, the path in one of them.
+///   Each word but the array and the toolchain word is plain: every character of it is a letter, a
+///   digit or one of `_:-.=/+,@`. The form does not ask which option takes the path, as
+///   `--target-dir` behind `--doc` takes a directory: where `--doc` is Cargo's own option, Cargo
+///   hands no word of the command to the package's unit and integration test targets, so no name
+///   that a lane runs there is left unread; the third limit below shows how an array can put
+///   `--doc` after `--` instead.
 /// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
 ///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
 ///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
@@ -5569,7 +5571,7 @@ fn documented(code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
     let named = |word: &str, opening: &str, closing: &str| {
         let name = (word.strip_prefix(opening)).and_then(|name| name.strip_suffix(closing));
         let letter = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        name.is_some_and(|name| name.chars().all(letter))
+        name.is_some_and(|name| !name.is_empty() && name.chars().all(letter))
     };
     let options = match command {
         ["cargo", "test", options @ ..] => options,
@@ -5717,16 +5719,26 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
 /// no comment. A backslash outside single quotes takes the character behind it as text. Where
 /// the forms part, the reader keeps the rest of the line as code: Bash takes a `#` directly
 /// behind the `)` of a subshell as a comment and one behind the `)` of a substitution as text, and
-/// the reader keeps both. It judges each line alone: it follows no quote that an earlier line
-/// opened, no here-document and no backslash escape inside the quotes of `$'`.
+/// the reader keeps both. Once a line has shown the reader one of these forms, no `#` starts a
+/// comment for it to the line's end, so a path of a real comment there is read as well: the text
+/// `=~`, whose pattern can hold a `|` ahead of a `#` as text; a `$(` or a backquote inside double
+/// quotes, whose command can hold quotes of its own; and a quote that opens as `$'`, inside which
+/// a backslash can escape the closing quote. The reader judges each line alone: it follows no
+/// quote that an earlier line opened and no here-document.
 fn shell_code(line: &str) -> &str {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
-    let (mut dollar, mut expansions) = (false, 0_usize);
+    let (mut dollar, mut expansions, mut unfollowed) = (false, 0_usize, false);
     for (at, character) in line.char_indices() {
         if escaped {
             (escaped, word_start, dollar) = (false, false, false);
             continue;
         }
+        unfollowed |= match (quote, character) {
+            (None, '~') => line[..at].ends_with('='),
+            (None, '\'') | (Some('"'), '(') => dollar,
+            (Some('"'), '`') => true,
+            _ => false,
+        };
         match (quote, character) {
             (Some(open), _) if character == open => quote = None,
             (Some('\''), _) => {}
@@ -5734,7 +5746,7 @@ fn shell_code(line: &str) -> &str {
             (_, '{') if dollar || expansions > 0 => expansions += 1,
             (_, '}') if expansions > 0 => expansions -= 1,
             (None, '\'' | '"') => quote = Some(character),
-            (None, '#') if word_start && expansions == 0 => return &line[..at],
+            (None, '#') if word_start && expansions == 0 && !unfollowed => return &line[..at],
             _ => {}
         }
         dollar = character == '$' && quote != Some('\'');
@@ -6105,6 +6117,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 (option, Some(value.to_owned()))
             });
         match option {
+            "--" if value.is_some() => return None,
             "--" => {
                 names = at + 1;
                 break;

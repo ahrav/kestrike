@@ -9215,27 +9215,35 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
     assert_eq!(found, expected);
 }
 
-/// A documentation case is no test of a test executable: rustdoc builds it from the library's
-/// sources, and a Cargo command with `--doc` as its own option runs such cases alone. The lane
-/// script's reader so leaves a path unread as such a case's name, on a line of either of two forms
-/// alone. One is the lane's `step` line with its deadline and its command's word, `test`, options
-/// with no `--`, `--doc` and plain words to the line's end, the path among them. The other is a
-/// literal entry of a list: a quoted text that holds a Rust source file's path, a space, a hyphen,
-/// a space, the path, a colon and a count, on its line alone, or with the list's name and `=(`
-/// glued ahead of it, `)` glued behind it, or both. The rule is one for both trees, so a path of
-/// `storage` on a line of either form is unread as well.
+/// A documentation case is no test of the package's unit and integration test targets: rustdoc
+/// builds it from the library's sources, and a Cargo command with `--doc` as its own option runs
+/// such cases alone. The lane script's reader so leaves a path unread as such a case's name, on a
+/// line of either of two forms alone, which the comment of [`super::documented`] states whole. One
+/// is the lane's `step` line with its deadline and its command's word, `test`, any plain words,
+/// `--doc` and plain words to the line's end, the path among them, where no word ahead of that
+/// `--doc` is `--` or `--doc`. The other is a literal entry of a list: a quoted text that holds a
+/// Rust source file's path, a space, a hyphen, a space, the path, a colon and a count, on its line
+/// alone, or with the list's name and `=(` glued ahead of it, `)` glued behind it, or both. A line
+/// whose code holds the text `--lib` anywhere has neither form. The rule is one for both trees, so
+/// a path of `storage` on a line of either form is unread as well.
 ///
 /// Each row holds one line, or two where the second uses or continues the first. The rows but
-/// those of `consumed` stand in one script, where `PATH` is a test name of the row's own; the
-/// lane's `lab-doc` line alone keeps `host::lab`, the name it has in the lane. The first table
-/// says of each line whether its path is read. Each row of `read` but the first two stands for one
-/// part of a form, which it breaks. Bash hands the path of many of them to a test executable; the
-/// others, as the quoted path and the array as `[*]`, hold a part of the form and show no path
-/// that passed wrongly. The two rows with a `;` glued behind a quoted text break two parts at
-/// once, the text around the entry and the word's marks. The first two rows hold a quote and a
-/// line's end that the reader follows otherwise than Bash.
+/// those of `consumed` and the two that name a test of `storage` stand in one script, where `PATH`
+/// is a test name of the row's own; each of these others has a script of its own. The row of the
+/// form of the lane's step `lab-doc` alone keeps `host::lab`, the name that the step has in the
+/// lane. The first table says of each line whether its path is read.
 ///
-/// `unread` holds the head of the lane's `doctests` step, an entry in single quotes, and a limit:
+/// The first seven rows of `read` hold a line that the reader follows otherwise than Bash: a quote,
+/// a line's end, four times a `#` that starts no comment behind a form that the reader does not
+/// follow, and a word `--=oops` that is no separator. Each other row of `read` stands for one part
+/// of a form, which it breaks. Bash hands the path of many of them to a test executable; the
+/// others, as the quoted path, the quoted `--doc` and the array as `[*]`, hold a part of the form
+/// and show no path that passed wrongly. The row with a path ahead of `--doc` holds a second one
+/// behind it, inside an option's value, which stays unread. The two rows with a `;` glued behind a
+/// quoted text break two parts at once, the text around the entry and the word's marks.
+///
+/// `unread` holds the head of the lane's `doctests` step, a limit, an entry in single quotes with a
+/// `$` that expands nothing, and an entry that opens a list, stands alone and closes one. The limit:
 /// where the array holds a `--` behind its `cargo test`, Bash hands the path to the test
 /// executable, and the reader leaves it unread. `undated` is a documentation step of the kernel
 /// package with no deadline, which `place` refuses in words of its own.
@@ -9356,6 +9364,11 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     let read = [
         "step a deadline 1m cargo test -p kestrike <<< $'it\\'s' -- test --doc PATH\n",
         "step a deadline 1m cargo test -p kestrike --lib -- \\\n  test --doc PATH\n",
+        "[[ $mode =~ ^(--doc|#) ]] || step unit deadline 1m cargo test -p kestrike --lib -- PATH\n",
+        "step smoke deadline 1m env RUN_LABEL=\"$(git log -1 --format=\"build #%h\")\" cargo test -p kestrike --lib -- PATH\n",
+        "step smoke deadline 1m env RUN_LABEL=\"`git log -1 --format=\"build #%h\"`\" cargo test -p kestrike --lib -- PATH\n",
+        "step exits deadline 1m cargo test -p kestrike --test storage_unit <<< $'it\\'s #x' -- --skip --doc PATH\n",
+        "step extra cargo test -p kestrike --doc --=oops --skip PATH\n",
         "set a deadline 1m cargo test -p kestrike --doc PATH\ncargo test -p kestrike --lib -- \"${!#}\"\n",
         "set -- a cargo test -p kestrike --lib -- --\nstep \"$@\" deadline 1m cargo test -p kestrike --doc PATH\n",
         "step a env -u cargo test -p kestrike --doc PATH\n",
@@ -9374,7 +9387,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "step a deadline 1m cargo test -p kestrike \\-- --doc PATH\n",
         "step a deadline 1m cargo test -p kestrike {--,--nocapture} test --skip --doc PATH\n",
         "step a deadline 1m cargo test -p kestrike -- --doc PATH\n",
-        "step a deadline 1m cargo test -p kestrike PATH --doc\n",
+        "step a deadline 1m cargo test -p kestrike PATH --doc --target-dir=target/host::serve_tests::beside\n",
         "step --doc deadline 1m cargo test -p kestrike --doc PATH\n",
         "step extra deadline 1m cargo test -p kestrike --lib --doc PATH\n",
         "step a deadline 1m cargo test -p kestrike --doc PATH --lib\n",
@@ -9393,11 +9406,24 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "EXTRA_CASES=(\"x.rs - PATH:one\")\n",
         "EXTRA_CASES=(\"x.rs - PATH:1\")tail\n",
         "EXTRA_CASES=(\"x.rs - PATH:1\");extra_cases\n",
+        "step a deadline 1m cargo \"+$\" test --doc PATH\n",
+        "step a deadline 1m \"${[@]}\" test --doc PATH\n",
+        "step a deadline 1m cargo \"+$NIGHTLY\" test -p kestrike \"--\" --skip --doc PATH\n",
+        "step a deadline 1m \"${build[@]}\" test -p kestrike \"--\" --skip --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike \"--doc\" PATH\n",
+        "step a deadline 1m cargo test -p kestrike \\--doc PATH\n",
+        "EXTRA_CASES=(\"cost$/x.rs - PATH:1\")\n",
+        "EXTRA_CASES=(\"x-.rs - PATH:1\")\n",
+        "EXTRA_CASES=(\"x.rs - a PATH:1\")\n",
+        "EXTRA_CASES=(\"x.rs - PATH a:1\")\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
         "step a deadline 1m \"${build[@]}\" test --skip --doc PATH\n",
-        "EXTRA_CASES=('x.rs - PATH:1')\n",
+        "EXTRA_CASES=('cost$/x.rs - PATH:1')\n",
+        "EXTRA_CASES=(\"x.rs - PATH:1\"\n",
+        "\"x.rs - PATH:12\"\n",
+        "\"x.rs - PATH:1\")\n",
     ];
     let undated = "step a cargo test -p kestrike --doc -- PATH\n";
     let rows = (standing.into_iter())
