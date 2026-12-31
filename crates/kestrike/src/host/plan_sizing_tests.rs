@@ -796,10 +796,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ceiling_ns / 1_000_000_000
     ));
     let wide = standing_within(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys plan");
-    let room = wide.delta_blocks;
     let written = u64::from(wide.layout.entries).div_ceil(unit_entries);
     let pass_ms = written * shared / 1_000_000;
-    assert_eq!((room, pass_ms), (16_387, 23_839));
+    let regions = {
+        let laid = new_volume(64 * GIB, 8_000_000, 1024).expect("a new volume plans");
+        let kind = crate::host::recover_reach_tests::mapped(DeviceKind::Hdd);
+        let disk = Sizing::on_kind(4_370 * GIB, 8_000_000, 1024, 16 * GIB, None, Some(&kind));
+        let disk = disk.expect("a new disk plans");
+        [wide.delta_blocks, laid.delta_blocks, disk.delta_blocks]
+    };
+    assert_eq!((regions, pass_ms), ([16_387, 65_539, 262_147], 23_839));
+    let room = regions[1];
     page.states(&format!(
         "A tenure of 8,000,000 keys holds at most the {} blocks of its delta region above its last settled cut",
         grouped(room)
@@ -809,8 +816,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "it spans half the room, {} blocks, from that count over the pass's time: {rate} blocks a second at \
          8,000,000 keys, whose pass takes 23.8 s, which is {rate} fills a second where each fill takes a block \
          of its own",
-        grouped(room / 2)
+        grouped(room / 2),
+        rate = grouped(rate)
     ));
+    let of_region = |room: u64| grouped(room / 2 * 1_000 / pass_ms);
+    page.states(&format!(
+        "Over the {} blocks of a volume that an earlier build laid out it is {}, and over the {} of a new rotating \
+         disk of 4,370 GiB or more {}.",
+        grouped(regions[0]),
+        of_region(regions[0]),
+        grouped(regions[2]),
+        of_region(regions[2])
+    ));
+    let room = wide.delta_blocks;
     // The model assumes a 23.44 s pass at 300 blocks per second.
     let large = configured(64 * GIB, 8_000_000, 1024, 2 * GIB).expect("8,000,000 keys configure");
     let (half, margin) = (room / 2, planned(&large).suffix.margin);
@@ -3987,8 +4005,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert!(4_892 <= cut(20));
     page.states(&format!(
         "passes run back to back where each lets in more than a quarter of the region's blocks, above {} blocks \
-         a second",
-        delta / slots / ceiling
+         a second over a region of 65,536 and {} over one of 262,144",
+        65_536 / slots / ceiling,
+        grouped(262_144 / slots / ceiling)
     ));
     page.states(&format!(
         "Where the record names none it starts {} seconds or more behind the tenure's open",
@@ -4330,9 +4349,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
          pass that slow commands stretched to 27 s ended with 35,600 free.",
     );
     page.states(
-        "| Kind | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- \
-         | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, \
-         at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
+        "| Kind | Region, blocks | Blocks a second | By the plan's count of the units | As read | | --- | --- | --- | --- | \
+         --- | | `nvme`, bodies of one size | 65,536 | 3,734 | 17.5 million | 7.4 million, by a pass at half of the \
+         drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 65,536 | 4,800 | 13.6 million | \
+         1.8 million | | `ebs`, no rate stated | 16,384 | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a \
+         second | | `hdd` | 65,536 | 340 | 32 million | not read |",
+    );
+    page.states(
+        "`kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
          that each kind carries over a full table. It counts a pass's units at the kind's pressed share, on `nvme` at 400 MB a second and on `ebs` at \
          an eighth of the stated bytes a second where that is more, and nothing beside them",
@@ -4723,6 +4747,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
         max * (example_backing / huge)
     ));
     let rated = Sizing::of(64 * GIB, example_keys, 20_000, ENGINE_BYTES, RATES);
+    let rated = rated.expect("the rated sizing plans");
+    page.states(&format!(
+        "Such an owner rests {} objects over its {} delta blocks, so the workload takes {} of them.",
+        grouped(rated.rest),
+        grouped(rated.delta_blocks),
+        wanted.div_ceil(rated.rest)
+    ));
     let rated_config = Config {
         volume_iops: RATES.map(|(operations, _)| operations),
         volume_bytes_per_sec: RATES.map(|(_, bytes)| bytes),
@@ -4734,7 +4765,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "Where the owners' files state 64,000 operations and 4,000,000,000 bytes a second, the {max} roles take \
          about {} MB of memory and {} hugepages",
-        grouped(max * rated.expect("the rated sizing plans").budgets / 1_000_000),
+        grouped(max * rated.budgets / 1_000_000),
         max * (rated_backing / huge)
     ));
     page.states("An owner's coverage stands beside both: at most 208 bytes for each entry of its shard's pages");
@@ -4759,10 +4790,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         owners.div_ceil(u64::from(ATTACH_STARTS_PER_WINDOW))
     ));
     page.states(&format!(
-        "an owner of {} objects takes at least {} tenures, and {} where each rolls {} blocks ahead of the last",
+        "an owner of {} objects takes at least {} tenures over its {} delta blocks, and {} where each rolls {} blocks \
+         ahead of the last",
         grouped(example.rest),
-        grouped(example.rest.div_ceil(delta)),
-        grouped(example.rest.div_ceil(delta - margin)),
+        grouped(example.rest.div_ceil(example.delta_blocks)),
+        grouped(example.delta_blocks),
+        grouped(example.rest.div_ceil(example.delta_blocks - margin)),
         grouped(margin)
     ));
     let four = 4 * new_volume(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000)
@@ -5425,7 +5458,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states("An owner asks its volume its hits a second, at most twice its changes and a pass's commands");
 
     let ends = delta - margin;
-    let paced_s = ends / 6;
     page.states(&format!(
         "**The changes that end a tenure that takes each block once:** {} over a region of {}, one for each delta \
          block ahead of the roll's {}, where each change takes a block of its own, and {} over one of {}.",
@@ -5663,8 +5695,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     assert_eq!(reads_out / 2, 8);
     page.states(&format!(
-        "needs room for the new keys of one tenure beside the objects that live at once: {} keys.",
-        grouped(ends)
+        "needs room for the new keys of one tenure beside the objects that live at once: {} keys over a delta region of {} \
+         blocks, {} over {} and {} over {}.",
+        grouped(ends),
+        grouped(delta),
+        grouped(65_539 - margin),
+        grouped(65_539),
+        grouped(262_147 - margin),
+        grouped(262_147)
     ));
     page.states(
         "With less it takes an ended object for each new key, and each removal takes a share of a journal block. \
@@ -5685,6 +5723,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(bytes, million),
         grouped(writes)
     ));
+    let paced_s = (example.delta_blocks - margin) / 6;
     let rent = |start: u64| (owners * start + paced_s / 2) / paced_s;
     let quota = 40_000_u64;
     page.states(&format!(

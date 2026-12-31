@@ -698,13 +698,14 @@ Above 3,358,679 entries its paced writes alone pass the roll cap of 10
 seconds. Above 20,152,197 entries the
 paced writes alone pass the capture ceiling of 60 seconds, and passes run
 back to back where each lets in more than a quarter of the region's blocks,
-above 68 blocks a second; an owner of fewer changes starts a pass once for
+above 273 blocks a second over a region of 65,536 and 1,092 over one of
+262,144; an owner of fewer changes starts a pass once for
 each quarter of the region ([How a tenure ends](#how-a-tenure-ends)). On an NVMe device a unit comes each 40,960 nanoseconds, and
 each 15,360 while the journal presses, so the two counts are 10,009,740 and
 60,058,563.
 
 On an EBS volume and on a rotating disk the same pace bounds the fills
-beside a pass. A tenure of 8,000,000 keys holds at most the 16,387 blocks of
+beside a pass. A tenure of 8,000,000 keys holds at most the 65,539 blocks of
 its delta region above its last settled cut
 ([How a tenure ends](#how-a-tenure-ends)), past that room each PUT ends
 failed until the tenure rolls or a pass's publication settles, and a roll
@@ -712,9 +713,11 @@ starts only while no pass runs (`Duties::roll_starts` in
 `crates/kestrike/src/host/duties_roll.rs`). So the fills past the room fail
 until a pass that is open at the room's end settles. A pass spans as many
 blocks of the room as the log writes in its time, and it spans half the
-room, 8,193 blocks, from that count over the pass's time: 343 blocks a
-second at 8,000,000 keys, whose pass takes 23.8 s, which is 343 fills a
-second where each fill takes a block of its own. From that rate on, every
+room, 32,769 blocks, from that count over the pass's time: 1,374 blocks a
+second at 8,000,000 keys, whose pass takes 23.8 s, which is 1,374 fills a
+second where each fill takes a block of its own. Over the 16,387 blocks of a
+volume that an earlier build laid out it is 343, and over the 262,147 of a new
+rotating disk of 4,370 GiB or more 5,498. From that rate on, every
 pass that starts in the second half of the room is still open at the room's
 end. The figure is arithmetic over the plan's values, and no run on a drive or on a simulated device stands behind
 it.
@@ -4213,8 +4216,9 @@ gives.
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
 - An owner whose objects have a lifetime needs room for the new keys of one
-  tenure beside the objects that live at once: 15,363 keys. With less it takes an ended
-  object for each new key, and each removal takes a share of a journal
+  tenure beside the objects that live at once: 15,363 keys over a delta region
+  of 16,387 blocks, 64,515 over 65,539 and 261,123 over 262,147. With less it
+  takes an ended object for each new key, and each removal takes a share of a journal
   block. It takes them ahead of the living where its PUTs ask for up to
   five lifetimes. With ten, or with one that a single PUT in fifty asks for,
   under 5,000 of 1,000,000 objects stood ended in the mean beside the living
@@ -4252,7 +4256,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
   second, the 10 roles take about 44,856 MB of memory and 690 hugepages,
   and each owner a CPU more for the thread that checks its bodies
-  ([The delta region of a volume](#the-delta-region-of-a-volume)). The
+  ([The delta region of a volume](#the-delta-region-of-a-volume)). Such an
+  owner rests 1,798,135 objects over its 262,147 delta blocks, so the workload
+  takes 112 of them. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
@@ -4272,8 +4278,8 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   one tenure. Where each tenure takes each block once, as behind a write of
   its metadata area that ended without a success the device posted, and one
   client fills it behind the log's opening, an owner of
-  1,815,073 objects takes at least 111 tenures, and 119 where each rolls
-  1,024 blocks ahead of the last. On a full owner each PUT also brings an
+  1,815,073 objects takes at least 28 tenures over its 65,539 delta blocks,
+  and 29 where each rolls 1,024 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In runs on a simulated device the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each
   block it wrote. Where reads fell between PUTs sent as fast as the owner
@@ -4291,11 +4297,11 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   last `T` seconds ask the table `N x U / T` write units a second for
   their starts, where `U` is the write units of one start: 172,000 on 430
   full pages and 129,430 at three quarters. For the 111 owners at 6 blocks a
-  second, tenures of 2,560 s, that is 7,458 write units a second on full
-  pages and 5,612 at three quarters, beside the writes of their changes. The
+  second, tenures of 10,752 s, that is 1,776 write units a second on full
+  pages and 1,336 at three quarters, beside the writes of their changes. The
   provider's default quota for one table is 40,000 write units a second,
   by its quotas page as read on 28 December 2026, and it is adjustable: it
-  carries the starts of 595 such owners on full pages and of 791 at three
+  carries the starts of 2,500 such owners on full pages and of 3,322 at three
   quarters. Their starts follow the
   blocks, and at 54 blocks a second they ask
   nine times as much ([Invalidated keys](#invalidated-keys)).
