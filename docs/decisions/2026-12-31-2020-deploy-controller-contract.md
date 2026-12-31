@@ -1,5 +1,11 @@
 # 2026-12-31. Give the deploy controller its contract, and build it in the lab alone
 
+**Draft.** This file is a draft, and no sitting approves it as it stands:
+two reads found its rules not ready. Its rules are written clause by
+clause behind the choices that
+[the file of the seven choices](2026-12-31-2249-deploy-controller-choices.md)
+puts to a sitting.
+
 This file is the contract of the deploy controller, the open work that the
 rollout runbooks name O-12. It is a text. Nothing is built by it, nothing is
 activated, and no step of a runbook closes on it. The controller is built
