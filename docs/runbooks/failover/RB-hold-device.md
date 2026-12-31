@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 134 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -86,7 +86,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   matches the final entry of a bring-up held on such a load (`entries.phase` held, owner role, activated tenure,
   `entries.ended` held, zero served, retention present, no load cause, a recovery whose `entries.recovery.outcome` is
   `completed` or `null` and whose `entries.recovery.check`, `entries.recovery.next` and `entries.recovery.store` are
-  all `null`, all remaining fields as in an unobserved entry for this shard and volume), which raises no
+  all `null`, all remaining fields as in an unobserved entry for this shard and volume but `entries.ended_exit`,
+  which can name the exit of an earlier process), which raises no
   `DeviceFailureHold`. For every other host the planner reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
   `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in

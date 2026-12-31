@@ -1078,7 +1078,9 @@ A step that asks whether the owner of a shard serves asks it by this check:
    and there the reader records the age that he took.
 
 The `sequence` orders the seals and dates none of them. Where a step needs a status from behind an event, as from
-behind a recovery, show that the earlier of the two reports was sealed behind it, or leave the check unproven.
+behind a recovery, no order of seals shows it: the owner takes its status ahead of publishing it, and that status
+can reach the agent behind a seal that followed the event. For such a step the check is unproven, and what the step
+holds stays held, unless the deployment's evidence bounds the time from the owner's reading to the seal.
 
 One fresh report is not enough. Where a process ended and a later one of the volume published ahead of
 the next seal, the agent can keep the ended tenure's last status for one more report, with its serving
