@@ -1788,6 +1788,7 @@
             "failover::restart::tests::restart_reads_no_assignment",
             "failover::restart::tests::the_layout_holds_a_named_checkpoint_by_its_own_slot_count_and_slot_units",
             "failover::restart::tests::the_owner_lock_local_source_refuses_each_unusable_record",
+            "failover::restart::tests::the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart",
             "failover::restart::tests::the_reread_after_a_clean_report_passes_step_one_again",
             "failover::restart::tests::the_reread_volume_record_passes_step_one_again",
             "failover::restart::tests::the_restart_admits_a_live_attach_that_binds_its_instance",

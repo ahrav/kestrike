@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-restart-sequence-refuses-at-each-check-the-order-of-the-start",
+  "kind": "contract-change",
+  "changed": "The invariant of restart-sequence-refuses-at-each-check gains a clause on the order of the device's start. The clause ahead of it read: \"every failed check refuses with no later device command;\". It now reads: \"every failed check refuses with no later device command; over records that pass, the sequence starts its device behind its read of the volume record and its read of the shard record;\". The tests gain failover::restart::tests::the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart and the reference names it. The rest of the invariant and the controls stand.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "restart-sequence-refuses-at-each-check",
+    "reason": "The clause says more than the member did and takes nothing back."
+  }
+}
