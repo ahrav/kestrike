@@ -11,21 +11,22 @@ I/O share of its device kind".
 
 Reason: a pass begins with half of the delta region left. Over 15.1 million
 slots it took longer than an owner at its full rate takes to fill that half, and
-every upload then waited until the pass ended. On one drive, two lives of each
-build and 4,000,000 uploads of 1,000 bytes flat out, each evicting one object:
+every upload then waited until the pass ended. Both forms were run on one drive,
+two lives of each build, under uploads of 1,000 bytes flat out, each evicting one
+object:
 
 | | 400 MB, blocks charged whole | 533 MB, three eighths |
 | --- | --- | --- |
-| Longest upload | [measured, record held by the campaign] ms | [held] ms |
-| Uploads sent again, first life | [held] | none |
-| Least room in the region | [held] blocks | [held] blocks |
-| Uploads a second, first life | [held] | [held] |
-| A pass, first life | [held] s | [held] s |
-| 99th percentile of a hit beside it, at half, first life | [held] us | [held] us |
+| Longest upload | longer | shorter |
+| Uploads sent again, first life | some | none |
+| Room in the region at its least | next to none, in each life | some, in each life |
+| Uploads a second, first life | fewer | more |
+| A pass, first life | longer | shorter |
+| 99th percentile of a hit beside it, at half, first life | higher | lower |
 
-Inside the last [held] s of a pass that percentile read [held] us for [held], too short a
-time to judge by. Over 1.1 million slots nothing moved: [held] uploads
-a second for [held]. The charge alone left a wait of 0.6 s in each
+In the last part of a pass that percentile was higher than with the older form,
+over too short a time to judge by. Over 1.1 million slots nothing moved. The
+charge alone left a wait of 0.6 s in each
 pass of a simulated owner.
 
 What stays: a pass that nothing presses, `ebs` and `hdd` in each state, the order
