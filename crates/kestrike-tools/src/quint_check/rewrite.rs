@@ -1,6 +1,7 @@
 use super::dispatch::Module;
 use super::{Case, CaseFields, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
+use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "rewrite_tests.rs"]
@@ -332,6 +333,26 @@ const CONTROLS: [Control; 52] = [
      &[(LISTED, "val listed = st.index.contains(e) or c > 0")]),
 ];
 
+fn stepped(
+    name: String,
+    invariant: &str,
+    settings: Settings,
+    parts: Parts,
+) -> Result<CaseFields, Refusal> {
+    let recipe: Vec<String> = parts.concat().into_iter().map(String::from).collect();
+    let bound = recipe.len().to_string();
+    let mut settings = settings.to_vec();
+    settings.push(("BOUND", &bound));
+    let case = Case::try_from(CaseFields {
+        invariant: Some(invariant.into()),
+        expected: Expected::Violation,
+        trace: Some(Integer::from(recipe.len() + 1)),
+        recipe,
+        ..forms::declaration(FAMILY_NAME, name)
+    })?;
+    Ok(forms::settled(case, &settings)?.fields().clone())
+}
+
 fn temporal(name: &str, property: &str) -> CaseFields {
     CaseFields {
         temporal: Some(property.into()),
@@ -361,7 +382,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for (name, settings, parts, outcome) in RUNS {
         let name = format!("{FAMILY_NAME}-reach-{name}");
-        let run = forms::stepped(FAMILY_NAME, name, "unreached", settings, parts)?;
+        let run = stepped(name, "unreached", settings, parts)?;
         let turn = run.recipe.len();
         cases.push(Case::try_from(CaseFields {
             extra: format!("  val unreached = not(turn == {turn} and {outcome})\n"),
@@ -370,9 +391,10 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     }
     for (name, invariant, settings, parts, mutations) in CONTROLS {
         let name = format!("{FAMILY_NAME}-control-{name}");
+        let changed = |&(old, new): &forms::Mutation| (old.to_owned(), new.to_owned());
         cases.push(Case::try_from(CaseFields {
-            mutations: forms::owned(mutations),
-            ..forms::stepped(FAMILY_NAME, name, invariant, settings, parts)?
+            mutations: mutations.iter().map(changed).collect(),
+            ..stepped(name, invariant, settings, parts)?
         })?);
     }
     let starved = Case::try_from(CaseFields {
