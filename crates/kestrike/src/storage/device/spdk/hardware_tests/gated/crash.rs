@@ -116,7 +116,9 @@
 //!   start opened under the session of another accepted open of the cycle, a clean start's and the judged
 //!   start's among them; where a ledger row stands under a session that no accepted open of the cycle up to the
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
-//!   cannot be placed against its record's acknowledged acts; where the ledger has left its name; and where
+//!   cannot be placed against its record's acknowledged acts; where the record of an interrupted start whose
+//!   fill served no instant is an answer that counts fewer owed acts than its session holds rows of the
+//!   pattern, so that it lowers no debt ([`lowered`]); where the ledger has left its name; and where
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
@@ -125,7 +127,7 @@
 //!   fault, absence or disagreement takes that failure away. `check` prints the failing `RESULT`, and the
 //!   report states beside it, under `refused`, what else could not be read: a reuse record that does not read
 //!   or is refused, a coverage that no row backs, an instant that was not reached, an interrupted session
-//!   that left no record, behind `late` the rules on the owner's record and the settle record, and on the
+//!   that left no record, an answer that counts fewer owed acts than its fill waited for ([`lowered`]), behind `late` the rules on the owner's record and the settle record, and on the
 //!   carried road a later record that was not read. One rule, [`beside`], holds this on each road that
 //!   counts misses: [`ruled`], [`unserved`], [`changed`] and [`judged`]. The count shows a miss only where
 //!   the rules that place the rows it reads name nothing ([`misplaced`]), the two counts of missed fills
@@ -3872,6 +3874,9 @@ fn unserved(
         true => withheld_by((&interrupted, opens), read, |_| None).or_else(|| unrecorded(latest)),
         false => withheld((&interrupted, opens), Some(reused), read),
     };
+    let missed: BTreeSet<u64> = reused.missed.iter().copied().collect();
+    // An answer below what its fill waited for lowers no debt, at a recovery as at the judged start.
+    let cut = cut.or_else(|| lowered(&interrupted, read, &missed));
     let unjudged = |why: String| {
         format!(
             "the reuse of start {recovery} recorded a miss that its own check could not judge: {why}"
@@ -3882,7 +3887,6 @@ fn unserved(
         Ok(flight) => flight,
         Err(why) => return Err(cut.map_or(why, unjudged)),
     };
-    let missed = reused.missed.iter().copied().collect();
     let (failing, _) = misses(ledger, &binding(&interrupted, opens), &missed, flight);
     // PROVEN-MISS: a miss that fails here stands ahead of each refusal but those of the rules that place the
     // rows it was counted from. An acknowledged invalidation that left no row cuts only where no miss fails:
@@ -4718,6 +4722,59 @@ fn misplaced(
         .or_else(shared)
 }
 
+/// `lowered` names the answer of an interrupted start that lowers no debt, where one stands: the start's fill
+/// served no instant, so it ended by [`settled`], which returns only once the owner's record counts each act
+/// that the fill sent as owed; the session of that start holds every act of the pattern, so the fill sent
+/// each of them; the start's record is an answer to an ask; and it counts fewer owed acts than the pattern
+/// has acts. Such an answer is none that
+/// the fill ended on: a later answer of the tenure reported fewer owed acts than the fill had waited for, or
+/// the fill was cut inside its wait. `check` sees no record of the fill's exit and cannot tell the two, and a
+/// verdict is not to rest on the order in which the commands were meant to run, so it charges no miss by the
+/// session's rows: the cycle is no result where no
+/// miss fails under the record's own count, and a miss that fails under that lower count stands
+/// (PROVEN-MISS). The words name the record's count, the session's rows of the pattern, and each filled key
+/// among `missed` whose fill stands above the record's count, which the lower count would excuse.
+///
+/// A start that was armed with a held instant or with `streaming` is not read: its fill waits for no such
+/// count, and its record is a hold's or the answer to the fill's one ask at its midpoint. A session that
+/// holds a part of the pattern's acts is not read either: its fill was cut ahead of its wait, or it left the
+/// pattern's end unsent.
+fn lowered(
+    interrupted: &[Interrupted],
+    (ledger, stream): (&Ledger, Stream),
+    missed: &BTreeSet<u64>,
+) -> Option<String> {
+    interrupted.iter().find_map(|start| {
+        let settles = |instant: Instant| instant == Instant::Late || instant.pass().is_some();
+        let waited = start.instant().is_none_or(settles);
+        let answer = (start.record.as_ref()).filter(|record| waited && record.ask.is_some())?;
+        let sent = |(at, line): &(u64, &Line)| {
+            *at < stream.written && Some(line.session) == start.session
+        };
+        let acts: Vec<&Line> = ((0..).zip(&ledger.lines).filter(sent))
+            .map(|(_, line)| line)
+            .collect();
+        let rows = acts.len() as u64;
+        if rows != stream.acts || answer.owed >= rows {
+            return None;
+        }
+        let owed = usize::try_from(answer.owed).unwrap_or(usize::MAX);
+        let kept: BTreeSet<u64> = filled(ledger).into_iter().map(|(key, _)| key).collect();
+        let above: BTreeSet<u64> = (acts.iter().skip(owed))
+            .filter(|line| line.op == Op::Fill && kept.contains(&line.key))
+            .filter(|line| missed.contains(&line.key))
+            .map(|line| line.key)
+            .collect();
+        Some(format!(
+            "the record of start {} is an answer that counts {} owed acts, and its session holds {rows} rows \
+             of the pattern: a fill that served no instant ends only once each act that it sent is owed, so \
+             the answer is below what that fill waited for and lowers no debt; of the keys that missed, \
+             {above:?} were filled above the record's count",
+            start.ordinal, answer.owed
+        ))
+    })
+}
+
 /// What a judgment that counted `failing` misses keeps of `refusal`, what else it could not read: first the
 /// refusal that withholds its result, then the one that it names beside the failure. A miss that the rules
 /// counted from records that read is taken away by no other record's fault, absence or disagreement, and
@@ -4821,7 +4878,7 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// longer withheld: it reads `check:missed-fill` where the standing verdict held and the standing failure
 /// where it did not, `no_result` is null, and the report states the refusal that would have stood under
 /// `refused`: a reuse record that [`admitted`] refuses, what [`unreached`] or [`unfilled`] names, an
-/// interrupted session that left no record, and behind `late` what [`unrecorded`] names. Where
+/// interrupted session that left no record, an answer below what its fill waited for ([`lowered`]), and behind `late` what [`unrecorded`] names. Where
 /// [`misplaced`] names a reason or the two counts differ, the count read rows that no rule attributes: the
 /// cycle is no result, its words count the filled keys that missed at the standing check's first read, as
 /// [`unattributed`] writes them, and the report lists those keys under `missed_unattributed`.
@@ -4946,6 +5003,7 @@ pub(super) fn ruled(
         false if late => foreign
             .or_else(|| withheld_by((interrupted, opens), (ledger, stream), |_| None))
             .or(unsettled)
+            .or_else(|| lowered(interrupted, (ledger, stream), missed))
             .or(differ.clone())
             .or_else(|| {
                 let fails = result["ok"].as_bool() != Some(true) || failing > 0;
@@ -4957,6 +5015,7 @@ pub(super) fn ruled(
             }),
         false => foreign
             .or_else(|| withheld((interrupted, opens), reused, (ledger, stream)))
+            .or_else(|| lowered(interrupted, (ledger, stream), missed))
             .or(differ.clone()),
     };
     // PROVEN-MISS: a miss that these rules counted stands ahead of each refusal but those of the rules that

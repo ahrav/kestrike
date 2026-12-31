@@ -1490,10 +1490,22 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         (0, (false, json!("check:missed-fill")), [1, 1, 1, 0]),
         "a miss of a key whose last binding row is a fill inside owed"
     );
+    let told = passing.2["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (passing.0, verdict(&passing.1).0, counts(&passing.2)),
-        (0, true, [1, 1, 0, 1]),
-        "the same miss with no act owed passes and is counted"
+        (passing.0, &passing.1, counts(&passing.2)),
+        (1, &Value::Null, [1, 1, 0, 1]),
+        "the same miss beside an answer of start 1 that counts no act as owed: the fill ended only once \
+         each act was owed, so the answer lowers no debt and excuses no miss, and the cycle is no result: \
+         {told}"
+    );
+    assert!(
+        told.contains("the record of start 1 is an answer that counts 0 owed acts")
+            && told.contains(&format!("its session holds {sent} rows of the pattern"))
+            && told.contains(&format!(
+                "of the keys that missed, {{{key}}} were filled above"
+            )),
+        "the words name the record's count, the session's rows and the key that missed above the count: \
+         {told}"
     );
     let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
     assert_eq!(
@@ -1636,17 +1648,19 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
          judged against the records that the second start stood behind, and fails the cycle: {}",
         carried.2
     );
+    let told = served.2["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (
-            served.0,
-            verdict(&served.1).0,
-            &served.2["interruptions"],
-            served.2.get("missed_carried")
-        ),
-        (0, true, &json!(2), None),
-        "the same recorded miss where the record of start 1 counts no act as owed passes, and no reuse \
-         record names a hit with other bytes: {}",
+        (served.0, &served.1, served.2.get("missed_carried")),
+        (1, &Value::Null, None),
+        "the same recorded miss where the record of start 1 is rewritten to count no act as owed: that \
+         answer lowers no debt, so the recorded miss is excused by no record and the cycle is no result: {}",
         served.2
+    );
+    assert!(
+        told.contains("cell-reuse.2")
+            && told.contains("is an answer that counts 0 owed acts")
+            && told.contains("lowers no debt"),
+        "{told}"
     );
     assert_eq!(
         (
@@ -7395,10 +7409,16 @@ fn an_owed_miss_that_the_reuse_record_holds_fails_the_check_where_the_key_is_ser
          no miss is carried: {report}"
     );
     let (exit, result, report) = unowed;
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (exit, result["ok"].as_bool(), counts(&report)),
-        (0, Some(true), [Some(0), Some(0), Some(0), Some(1)]),
-        "the same recorded miss with no act owed passes and is counted: {report}"
+        (exit, &result, counts(&report)),
+        (1, &Value::Null, [Some(0), Some(0), Some(0), Some(1)]),
+        "the same recorded miss beside an answer of start 1 that counts no act as owed: the answer lowers \
+         no debt, and the cycle is no result: {report}"
+    );
+    assert!(
+        told.contains("is an answer that counts 0 owed acts") && told.contains("lowers no debt"),
+        "{report}"
     );
 }
 
@@ -7684,8 +7704,10 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
         );
     }
     assert_eq!(
-        unowed, plain,
-        "the same recorded miss with no act owed: the standing check's exit and its lines, byte for byte"
+        unowed,
+        (1, String::new()),
+        "the same recorded miss beside an answer of start 1 that is rewritten to count no act as owed: the \
+         answer lowers no debt, the recorded miss is excused by no record, and the check prints no line"
     );
     let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
     assert_eq!(
@@ -11223,13 +11245,24 @@ fn two_interrupted_starts_under_one_session_are_no_result_and_under_two_sessions
                 reused,
             )
         };
-    // Start 1 owes none of its acts and start 2 owes each of its own: under two sessions the fill of key 0 is
-    // a row of start 1's session beyond its debt, and its miss passes.
+    // Start 1's answer counts none of its three acts as owed, where its fill sent each act of the pattern and
+    // ended only once each was owed: the answer lowers no debt, and under two sessions the miss of key 0,
+    // whose fill stands above the answer's count, is excused by no record.
     let apart = [answered(1, SESSION, (3, 0)), answered(2, later, (1, 1))];
+    let (verdict, failing) = rule(&apart, &rows(later), "opened warm", None);
+    let refusal = verdict.expect_err("an answer below what its fill waited for");
+    assert!(
+        refusal.contains("the record of start 1 is an answer that counts 0 owed acts")
+            && refusal.contains("its session holds 3 rows of the pattern")
+            && refusal.contains("lowers no debt")
+            && refusal.contains("of the keys that missed, {0} were filled above"),
+        "the words name the record's count, the session's rows and the key that missed above the count: \
+         {refusal}"
+    );
     assert_eq!(
-        rule(&apart, &rows(later), "opened warm", None),
-        (Ok(json!("opened warm")), json!(0)),
-        "two sessions: each start's rows are held to its own debt"
+        failing,
+        json!(0),
+        "two sessions: no row of start 2 is a debt of start 1, and no miss fails"
     );
     let owing = [answered(1, SESSION, (3, 3)), answered(2, later, (1, 1))];
     assert_eq!(
@@ -11413,7 +11446,8 @@ impl<C: Call> Call for Unserved<C> {
 }
 
 /// `refilled_behind_a_clean_start` runs a cycle of five starts and returns the `check` of the fifth. Start 1
-/// fills and is killed, and its record counts no act as owed, so each of its fills stands past its owed count.
+/// fills and is killed, and its record is rewritten to count no act as owed, so each of its fills stands past
+/// its owed count; that answer is below what its fill waited for and lowers no debt.
 /// Start 2 stops clean and start 3 is killed, each with no row. At start 4 a reuse reads a miss of every filled
 /// key, so it writes no row, and start 4 stops clean. Start 5 opens, and a refill of the first filled key stands
 /// in the ledger under the session of its open: the session of start 2 where `shared` holds, with the owner's
@@ -11590,22 +11624,32 @@ fn a_carried_miss_is_no_result_where_a_later_open_shares_the_session_of_a_clean_
     );
 }
 
-/// The same history with start 5 under a session of its own: its refill binds no recovery, the miss that the
-/// reuse of start 4 recorded passes at that recovery, and the standing check's verdict stands.
+/// The same history with start 5 under a session of its own: its refill binds no recovery. The record of
+/// start 1 is an answer that counts no act as owed where its fill sent each act of the pattern and ended only
+/// once each was owed, so it lowers no debt: the miss that the reuse of start 4 recorded is excused by no
+/// record, and the cycle is no result under those words, and no more under the words of a shared session.
 #[test]
-fn a_carried_miss_keeps_its_verdict_where_the_later_open_that_refilled_its_key_has_a_session_of_its_own()
+fn a_carried_miss_is_no_result_by_the_answer_that_lowers_no_debt_where_the_later_open_has_a_session_of_its_own()
  {
     let (exit, result, report) = refilled_behind_a_clean_start(false, true);
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
         (
             exit,
-            result["ok"].as_bool(),
+            &result,
             report.get("missed_carried"),
             report.get("refused")
         ),
-        (0, Some(true), None, None),
-        "start 5 under a session of its own: its refill binds nothing at the recovery of start 4, whose \
-         recorded miss passes: {report}"
+        (1, &Value::Null, None, None),
+        "start 5 under a session of its own: its refill binds nothing at the recovery of start 4, and the \
+         answer of start 1 that counts no act as owed excuses no recorded miss: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.4")
+            && told.contains("the record of start 1 is an answer that counts 0 owed acts")
+            && told.contains("lowers no debt")
+            && !told.contains("opened under one session"),
+        "{report}"
     );
 }
 
@@ -11615,17 +11659,25 @@ fn a_carried_miss_keeps_its_verdict_where_the_later_open_that_refilled_its_key_h
 #[test]
 fn a_miss_is_no_result_where_the_judged_start_shares_the_session_of_a_clean_start_that_binds_it() {
     let (exit, result, report) = refilled_behind_a_clean_start(false, false);
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
         (
             exit,
-            result["ok"].as_bool(),
+            &result,
             &report["missed_fills"],
             &report["missed_failing"],
             report.get("refused")
         ),
-        (0, Some(true), &json!(1), &json!(0), None),
-        "start 4 under a session of its own: the check counts the miss of the refilled key, and the refill \
-         binds nothing at the recovery of start 4: {report}"
+        (1, &Value::Null, &json!(1), &json!(0), None),
+        "start 4 under a session of its own: the check counts the miss of the refilled key, the refill \
+         binds nothing at the recovery of start 4, and the answer of start 1 that counts no act as owed \
+         excuses no miss: {report}"
+    );
+    assert!(
+        told.contains("the record of start 1 is an answer that counts 0 owed acts")
+            && told.contains("lowers no debt")
+            && !told.contains("opened under one session"),
+        "{report}"
     );
     let (exit, result, report) = refilled_behind_a_clean_start(true, false);
     let told = report["no_result"].as_str().unwrap_or_default();

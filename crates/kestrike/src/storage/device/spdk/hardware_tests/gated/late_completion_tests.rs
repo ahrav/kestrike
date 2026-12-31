@@ -4991,20 +4991,22 @@ fn a_miss_that_the_reuse_of_an_earlier_late_start_names_is_judged_by_the_late_or
         (&Value::Null, &json!(1)),
         "{owed_report}"
     );
-    let result = tagged(&passing.1, "RESULT").expect("a RESULT line behind the miss that passes");
+    let told = passing_report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (passing.0, result["ok"].as_bool()),
-        (0, Some(true)),
-        "a miss of a fill that start 1 does not owe is a judged miss: the cycle reads as its standing \
-         verdict reads: {}",
+        (passing.0, tagged(&passing.1, "RESULT")),
+        (1, None),
+        "the record of start 1 restated to count no act as owed, where its fill ended only once each act \
+         was owed: the answer lowers no debt, the recorded miss is excused by no record, and the cycle is \
+         no result: {}",
         passing.1
     );
+    assert!(
+        told.contains("is an answer that counts 0 owed acts") && told.contains("lowers no debt"),
+        "{passing_report}"
+    );
     assert_eq!(
-        (
-            &passing_report["no_result"],
-            passing_report.get("missed_carried")
-        ),
-        (&Value::Null, None),
+        passing_report.get("missed_carried"),
+        None,
         "{passing_report}"
     );
 }
