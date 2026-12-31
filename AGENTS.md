@@ -357,11 +357,12 @@ Apply these rules to every commit and PR.
   recorded in `docs/DECISIONS.md` in the same change. Runtime CPU-feature
   dispatch over a reference path is one mechanism.
 - This system chooses performance over simplicity. A change made for
-  performance records the figure, its baseline, the host and the workload in
-  the pull request or a commit message. A gain recorded that way outranks a
-  simpler form, a hand-written or CPU-specific kernel included. A claimed gain
-  without that record is unverified. A warm-recovery change also needs the
-  measurement frame's PASS receipt; see
+  performance keeps its figure, baseline, host and workload in a private
+  record; pull request, commit and document say "measured" with its SHA-256
+  ([rule](docs/decisions/2026-12-31-0915-run-figures.md)). A recorded gain
+  outranks a simpler form, a CPU-specific kernel included; one with no record is
+  unverified. A warm-recovery change also
+  needs the measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
   While `measurement-frame check` lists an open item, or the frame's judge
   derives no control's outcome from evidence on the platform row a change is
@@ -373,7 +374,7 @@ Apply these rules to every commit and PR.
   and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
-  keep it with the reason recorded in `docs/DECISIONS.md`; a benchmark is kept only as an end-to-end measure that a decision there names.
+  keep it with the reason recorded in `docs/DECISIONS.md`.
 - Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a `.sh` file, a script with a `#!` line, a YAML file under `.github/`, a Makefile or an entry of `scripts/`, or in a string literal's text or the code of a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
 
 ## Documentation
