@@ -32,6 +32,7 @@ use crate::storage::maintain_tests::start_at_headroom;
 use crate::storage::owner_fixture::{
     Shape, TestPlatform, ask_sweep, sequence_storage_for_puts, sequence_storage_retiring,
     set_clock, storage_filling_allowed, storage_filling_watched, sweep_from_a_resident, sweep_owed,
+    with_pool_held,
 };
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{ENDED_AT, ENDED_SETS, WorkBudget};
@@ -3585,6 +3586,82 @@ fn a_fragment_leaves_no_call_once_the_uploads_behind_the_last_one_took_a_largest
             "one largest record taken leaves the call, and a second makes it due"
         );
     });
+}
+
+#[test]
+fn an_upload_counts_toward_the_next_call_from_its_prepare_while_it_waits_for_a_write_command() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let object = payload(253_888, 4523);
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let begun = [(request(0, 1), 6), (request(1, 1), 7)]
+            .map(|(at, name)| (at, name, scene.begin(PEER, at, name)));
+        inject(&mut scene, stream, &object, 0..16);
+        for _ in 0..4 {
+            scene.polls(1);
+            checked(&scene);
+        }
+        assert_eq!(calls_of_a_due_poll(&mut scene), 1, "premise: a call");
+        let calls = [0, 1].map(|index| {
+            let (at, name, serial) = begun[index];
+            let shape = prepare(serial, 253_888, 60_000);
+            let header = scene.frame(PEER, Kind::PutPrepare, at, name, shape);
+            scene.inject(PEER, &header);
+            inject(
+                &mut scene,
+                stream,
+                &object,
+                16 + index as u32..17 + index as u32,
+            );
+            calls_of_a_due_poll(&mut scene)
+        });
+        assert_eq!(
+            scene.replies(PEER),
+            [],
+            "premise: with every write command out, neither PREPARE draws a PUT READY"
+        );
+        assert_eq!(
+            calls,
+            [0, 1],
+            "one largest record claimed leaves the call, and a second makes it due"
+        );
+    });
+}
+
+#[test]
+fn a_call_that_finds_the_pool_gate_busy_leaves_the_units_taken_ahead_of_it_counted() {
+    scene_of_sixteen_with_room(1, |mut scene| {
+        let object = payload(253_888, 4524);
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let begun = [(request(0, 1), 6), (request(1, 1), 7)]
+            .map(|(at, name)| (at, name, scene.begin(PEER, at, name)));
+        assert_eq!(calls_of_a_due_poll(&mut scene), 1, "premise: a call");
+        let calls = [0, 1].map(|index| {
+            let contended = scene.owner.report().maintenance_contended;
+            if index == 1 {
+                let storage = scene.storage;
+                let busy = with_pool_held(storage, || calls_of_a_due_poll(&mut scene));
+                let contended = scene.owner.report().maintenance_contended - contended;
+                assert!(
+                    busy == 1 && contended > 0,
+                    "premise: a call that reads nothing"
+                );
+            }
+            let (at, name, serial) = begun[index];
+            let shape = prepare(serial, 253_888, 60_000);
+            let header = scene.frame(PEER, Kind::PutPrepare, at, name, shape);
+            scene.inject(PEER, &header);
+            inject(&mut scene, stream, &object, index as u32..1 + index as u32);
+            calls_of_a_due_poll(&mut scene)
+        });
+        assert_eq!(calls, [0, 1]);
+    });
+}
+
+fn calls_of_a_due_poll(scene: &mut Scene<'_, '_>) -> u64 {
+    let calls = scene.owner.report().maintained;
+    scene.turn += DUE_US / 100;
+    scene.polls(1);
+    scene.owner.report().maintained - calls
 }
 
 #[test]
