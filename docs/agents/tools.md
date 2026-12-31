@@ -2769,6 +2769,12 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   bracket opens its group, and a static or a constant that a raw name names `mut` is a declaration as any
   other. A brace of a const argument in the type, as in `const P: Name<{ N }> = "python3";`, ends the search
   for the value, and a start by such a constant passes.
+  Where the search ends at the `=` of a binding in the type's angle brackets, as in
+  `const P: <dyn Iterator<Item = &'static str> as Iterator>::Item = "python3";`, the value is searched a
+  second time with each group in angle brackets passed, and the value behind the type is the constant's.
+  The `=` of a binding is one directly behind a word that stands directly behind a `<` or a `,`, with no
+  literal and `;` behind it, so a binding whose name has a generic list of its own, as `Gat<'a> = X`, is not
+  taken for one, and a start by such a constant passes.
   A name that a `use` renames with `as` counts as the name it was brought
   from, so a start by the new name is refused where a constant of the source under the old name
   holds the interpreter's name. A `use` in a macro's text is read through a repetition in its
@@ -2782,7 +2788,14 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `$(` of another form, a separator of two other pieces as `=>` among them, ends the `use`. No
   macro is expanded.
   A repetition that may stand more than once with no separator puts its first piece behind its last, so an
-  `as` that opens one renames the words that its pieces leave as well. A `*` leaves no word to end the path,
+  `as` that opens one renames the words that its pieces leave as well.
+  Where a repetition that may stand no time stands ahead of an `as` inside such a repetition, as `$(::$m)?`
+  does in `$($(::$m)? $(as TOOL, $x)?, P)+`, the `as` can stand behind the last piece as well, and the reader
+  does not take it for one that opens the repetition: it does not rename `P`, and a start by `TOOL` passes
+  where `P` holds the interpreter's name. So it is with the second of two such repetitions that each open
+  with an `as`: in `$($(as A, $x)? $(as B, $y)?, P)+` the `as` of `A` renames `P` and that of `B` does not,
+  so a start by `B` passes as one by `TOOL` does.
+  A `*` leaves no word to end the path,
   and a name `r#as` is a name and renames nothing. A name `r#use` opens no import, and a parameter `$use`
   opens one unless `as` or one `:` stands directly behind it, so a cast by either is no rename; inside an
   import, ahead of the `;` that ends it, one outside every bracket opened since its opening and no separator
