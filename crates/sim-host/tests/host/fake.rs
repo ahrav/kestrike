@@ -914,7 +914,20 @@ fn git(case: &Path, args: &[String]) -> u64 {
                 eprintln!("fatal: unable to access the remote");
                 return 128;
             }
-            fs::write(case.join("git.fetched"), head(case)).expect("the fetched head");
+            let remote = head(case);
+            let tracking = case.join("git.fetched");
+            if let Ok(refused) = fs::read_to_string(case.join("git.rewind"))
+                && let Ok(local) = fs::read_to_string(&tracking)
+                && refused == format!("{local} {remote}")
+            {
+                log(
+                    case,
+                    &json!({"event": "rewind-refused", "command": "git", "t": now_ms()}),
+                );
+                eprintln!("! [rejected] verified -> origin/verified (non-fast-forward)");
+                return 1;
+            }
+            fs::write(tracking, remote).expect("the fetched head");
         }
         ["fetch", ..] => {
             eprintln!("fatal: the fake fetches only verified from origin");
