@@ -5,9 +5,10 @@
 //! The run reads `GIT_NO_REPLACE_OBJECTS=1` into the environment of every child and changes no variable
 //! of its own process. It installs the handlers of SIGINT, SIGTERM and SIGHUP once its work directory
 //! stands; a signal recorded before the score's write ends the run, after its cleanup, with 128 plus
-//! the signal and no score, and one recorded once the write has begun changes nothing. The work line, a
-//! progress line, a cleanup line and the line of a failure wait for room on standard error with the
-//! signal record read. The run catches SIGXFSZ from its start
+//! the signal and no score, and one recorded once the write has begun changes nothing. A progress line, a
+//! cleanup line and the line of a failure wait for room on standard error with the signal record read.
+//! The work line and a refusal ahead of it wait too, ahead of the handlers, so a signal that comes then
+//! ends the tool by its default action. The run catches SIGXFSZ from its start
 //! with the handler of [`crate::stream::catch_file_size_signal`], so a write past the soft file size
 //! limit returns `EFBIG` and each Git child starts with the signal at its default action.
 

@@ -53,7 +53,8 @@
 //!    filter on the listing, and the judge refuses the run for the tests it filtered out. A test filter
 //!    ahead of `--` filters the listings as it filters the run, and the judge refuses that run too: each
 //!    target's summary counts the tests a filter left out, and the judge takes no count but 0. A listing
-//!    that ends above 0 is printed on standard error, its file whole, with the text of both of its calls.
+//!    that ends above 0 is printed on standard error, its file whole, with the text of both of its calls
+//!    and a line feed behind a text that ends at none.
 //! 4. The selector's `run --cfg ordinary --arch ARCH`, judged in this process, once, over the two
 //!    listings, the streams' files joined in the table's order in one file with the carried cancel and
 //!    timeout markers behind them, and the suite's status, ARCH
@@ -318,17 +319,16 @@
 //! as that user, as an owner with no mapping there does where that user is the kernel's overflow id.
 //!
 //! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
-//! opens a second time. The tool writes to its two streams in
-//! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, and it looks
-//! for a stop signal ahead of each piece and every 20 ms while the
-//! stream takes none, through the crate's [`writable`](crate::stream::writable). It writes a pipe
+//! opens a second time. The tool writes to its two streams in pieces of at most `PIPE_BUF` bytes, through
+//! the loop `put_all` that it shares with three other tools, and it looks for a stop signal ahead of each
+//! piece and every 20 ms while the stream has no room for it. It writes a pipe
 //! through a second open of it that does not block, which it makes at the stream's first write and
-//! keeps for its life: where another writer of the pipe takes the room between the `poll` and the
-//! `write`, the write returns at once and the tool polls again. The caller's descriptor keeps its file
+//! keeps for its life: it writes first, and asks `poll` for room behind a write that the full pipe
+//! refused. The caller's descriptor keeps its file
 //! status flags. No second open is made of a stream that is no pipe, as a terminal is none, where the
 //! tool's descriptors have no entry under `/proc`, and where the open is refused, as of a pipe that
-//! another user made. The tool then writes on the caller's descriptor, where a write behind the `poll`
-//! can wait until the stream's reader takes data,
+//! another user made. The tool then writes on the caller's descriptor behind a `poll` that reports room,
+//! where the write can wait until the stream's reader takes data,
 //! and a stop signal that arrives during such a write is read at the tool's next look at the stop
 //! record. A stop gives up
 //! what is left to write: it reaches the commands that run as above, and where it arrives behind the last

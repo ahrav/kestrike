@@ -32,6 +32,24 @@ fn a_text_that_fits_the_last_page_of_a_pipe_without_a_free_slot_waits_for_nothin
     assert_eq!(held, b".a line\n");
 }
 
+/// [`put_all`] parts a text between two of its characters. The pipe is in packet mode, in which a read takes
+/// one write, and the text is one byte ahead of characters of two bytes, so `PIPE_BUF` bytes of it end
+/// inside a character: the first write is a byte shorter, and the second holds that character whole.
+#[test]
+fn a_text_longer_than_one_write_is_parted_between_two_characters() {
+    let (mut reader, writer) = io::pipe().expect("the pipe is made");
+    // SAFETY: `fcntl` with `F_SETFL` takes the open descriptor of `writer` and an integer.
+    let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
+    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let text = format!(".{}", "é".repeat(libc::PIPE_BUF / 2));
+    let put = put_all(writer.as_fd(), Some(&second), text.as_bytes(), || Err(()));
+    assert!(put.is_ok(), "the pipe has room for two packets");
+    let mut packet = vec![0; 2 * libc::PIPE_BUF];
+    let mut taken = || reader.read(&mut packet).expect("a packet is read");
+    assert_eq!([taken(), taken()], [libc::PIPE_BUF - 1, 2]);
+}
+
 /// One write takes `PIPE_BUF` bytes, one to three fewer where the cut would part a character, and
 /// `PIPE_BUF` of bytes that hold no character's edge there.
 #[test]

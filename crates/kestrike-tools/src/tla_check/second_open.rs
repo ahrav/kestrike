@@ -1,5 +1,5 @@
-//! A second open of a caller's output pipe, and the one loop that writes a tool's text to a stream which
-//! another process may hold.
+//! A second open of a caller's output pipe, and the loop with which `plant-runner`, `model-links`,
+//! `pre-push-checks` and `suite-with-selection` write to a stream that another process may hold.
 //!
 //! A `poll` that reports room says nothing of the write behind it: another writer of the pipe can take
 //! that room between the two, and on a descriptor that blocks the write then sleeps until the pipe's
