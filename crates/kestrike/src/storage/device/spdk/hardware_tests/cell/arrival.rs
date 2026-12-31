@@ -238,12 +238,36 @@ unsafe impl Held for Lies {
     }
 }
 
+/// Whether a case withholds the buffers' verdicts. Outside a test build the member holds no value: a member behind `#[cfg(test)]` among a macro's tokens is an element whose end the receipt verifier's census cannot read, so the member stands in both builds and its type differs. [`Steps`] and [`Turned`] follow the same rule.
+#[cfg(test)]
+pub(crate) type Withheld = bool;
+#[cfg(not(test))]
+pub(crate) type Withheld = ();
+
+/// The steps a case records, once it asked for them.
+#[cfg(test)]
+type Steps = Option<Vec<Step>>;
+#[cfg(not(test))]
+type Steps = ();
+
+/// The bytes a case flips, each by its buffer and its offset.
+#[cfg(test)]
+type Turned = Vec<(usize, usize)>;
+#[cfg(not(test))]
+type Turned = ();
+
 pub(crate) struct Buffers<'a> {
     checks: Checkers<Lies, Place>,
     cpu: Option<usize>,
     held: Vec<Buffer<'a>>,
-    #[cfg(test)]
-    pub(crate) withheld: bool,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case sets the member and a test build reads it; outside one it holds no value"
+        )
+    )]
+    pub(crate) withheld: Withheld,
 }
 
 impl Buffers<'_> {
@@ -416,10 +440,22 @@ struct State {
     phases: Vec<(&'static str, Counts)>,
     /// `handing` retains each landing's buffer index, offset, length, and `Place` until [`Arrival::hand_over`] processes the batch.
     handing: Vec<((usize, usize, usize), Place)>,
-    #[cfg(test)]
-    steps: Option<Vec<Step>>,
-    #[cfg(test)]
-    turned: Vec<(usize, usize)>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case asks for the steps and a test build records them; outside one the member holds no value"
+        )
+    )]
+    steps: Steps,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case names the bytes and a test build flips them; outside one the member holds no value"
+        )
+    )]
+    turned: Turned,
 }
 
 #[cfg(test)]
@@ -522,10 +558,8 @@ impl Arrival {
                 counts: Counts::default(),
                 phases: Vec::new(),
                 handing: Vec::with_capacity(turn.fragments as usize),
-                #[cfg(test)]
-                steps: None,
-                #[cfg(test)]
-                turned: Vec::new(),
+                steps: Steps::default(),
+                turned: Turned::default(),
             }),
         })
     }
@@ -618,8 +652,7 @@ impl Arrival {
             checks,
             cpu,
             held,
-            #[cfg(test)]
-            withheld: false,
+            withheld: Withheld::default(),
         })
     }
     /// Offers fill `id` of `object`, its key, version and class, with no part in the storage. With no pace its fragments are ready from this call; under a pace they land behind `begins`. Returns `false` for a body the arena holds no buffers for.

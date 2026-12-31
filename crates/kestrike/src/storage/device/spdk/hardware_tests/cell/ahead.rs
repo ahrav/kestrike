@@ -306,6 +306,12 @@ struct Flight {
     changed: Option<u32>,
 }
 
+/// The advance of a planted fault, which a case sets and the session's next send takes. Outside a test build the member holds no value: a member behind `#[cfg(test)]` among a macro's tokens is an element whose end the receipt verifier's census cannot read, so the member stands in both builds and its type differs.
+#[cfg(test)]
+pub(super) type EarlyNs = u64;
+#[cfg(not(test))]
+pub(super) type EarlyNs = ();
+
 pub(super) struct Ahead<'e> {
     port: Port,
     crc: Crc32c,
@@ -346,8 +352,14 @@ pub(super) struct Ahead<'e> {
     pub(super) held: [u32; 3],
     ended: Vec<(usize, Answer)>,
     /// A planted fault: the session aims the first frame of its next send this far ahead of the send's planned instant.
-    #[cfg(test)]
-    pub(super) early_ns: u64,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case plants the advance and a test build reads it; outside one the member holds no value"
+        )
+    )]
+    pub(super) early_ns: EarlyNs,
 }
 
 pub(super) fn status_end(status: u16) -> End {
@@ -420,8 +432,7 @@ impl<'e> Ahead<'e> {
             stood: VecDeque::new(),
             held: [0; 3],
             ended: Vec::new(),
-            #[cfg(test)]
-            early_ns: 0,
+            early_ns: EarlyNs::default(),
         })
     }
 
@@ -1808,9 +1819,7 @@ pub(super) fn run(
                     session.begin(changes && at == 0);
                 }
                 #[cfg(test)]
-                {
-                    sessions[0].early_ns = shared.planted();
-                }
+                let () = sessions[0].early_ns = shared.planted();
             }
         }
         let Some(here) = phase.as_mut() else {
