@@ -8433,10 +8433,17 @@ fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
     case.assign(&build, &["a"], 30);
     case.script("sweep.suspects", "3");
     let runner = case.start();
-    case.wait_for("a running sweep and a stored record", |case| {
-        !case.events("sweep", "start").is_empty() && case.object(RECORD).is_some()
-    });
-    std::thread::sleep(Duration::from_millis(500));
+    // The runner puts the record at its start and again once the
+    // assignment's stint is in force, and then not before half that stint
+    // has passed. Behind the put that stores the stint no put is under
+    // way, so each put from this instant on follows the signal.
+    case.wait_for(
+        "a running sweep and the stored record of its stint",
+        |case| {
+            !case.events("sweep", "start").is_empty()
+                && stored_record(case, RECORD).is_some_and(|record| record["stint_seconds"] == 30)
+        },
+    );
     let asked = fake::now_ms();
     stop(runner);
     let root = root_of(&case, &build).expect("a root");
