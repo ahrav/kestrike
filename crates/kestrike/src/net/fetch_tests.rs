@@ -178,6 +178,11 @@ impl<'p> Fetcher<'p> {
         self.core.unsend(&mut self.requests, frame);
     }
 
+    /// Reports that the transport took one datagram of the GET frames `gets` in the poll at `now_us`, as the client does behind its send.
+    pub(super) fn taken(&mut self, gets: &[Asked], now_us: u64) {
+        self.core.taken(&mut self.requests, gets, now_us);
+    }
+
     pub(super) fn poll(
         &mut self,
         now_us: u64,
@@ -1503,7 +1508,7 @@ fn the_first_fragment_binds_the_manifest_and_the_last_one_ends_the_request() {
     client.check_timers();
 }
 
-/// When a GET reuses a completed request's wire slot, the client discards the retained final ACK and ignores retransmitted DATA for the completed request.
+/// When the transport takes a GET that reuses a completed request's wire slot, the client discards the retained final ACK and ignores retransmitted DATA for the completed request.
 #[test]
 fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
     let crc = Crc32c::detect();
@@ -1540,9 +1545,11 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
         .unwrap();
     let mut sent = Vec::new();
+    let mut gets = Vec::new();
     client.tick(100);
     client.poll(100, 4, |ask| {
         sent.push((ask.header.kind, ask.header.request >> 48));
+        gets.push(Asked::from(&ask));
         true
     });
     assert_eq!(
@@ -1550,11 +1557,12 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         [(Kind::Get, get.request >> 48)],
         "the GET on the same wire slot leaves alone"
     );
+    client.taken(&gets, 100);
     client.tick(GAP_WAIT_US);
     assert_eq!(
         client.poll(GAP_WAIT_US, 4, |_| true),
         0,
-        "the kept final ACK left the record when the GET was handed over"
+        "the kept final ACK left the record when the transport took the GET"
     );
     client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
     client.tick(2 * GAP_WAIT_US);
@@ -1687,11 +1695,17 @@ fn gets_at_the_owner_s_share_meet_no_refusal_over_a_hundred_rounds_retired_at_on
                 unretired.drain(..).for_each(|id| assert!(client.close(id)));
             }
             let mut asks = Vec::new();
+            let mut gets = Vec::new();
             client.tick(now);
             client.poll(now, 32, |ask| {
                 asks.push(ask.header);
+                if ask.header.kind == Kind::Get {
+                    gets.push(Asked::from(&ask));
+                }
                 true
             });
+            // The owner below receives each GET, so the transport took the round's GETs as one datagram.
+            client.taken(&gets, now);
             unretired.drain(..).for_each(|id| assert!(client.close(id)));
             let kinds: Vec<Kind> = asks.iter().map(|ask| ask.kind).collect();
             let ahead = if retire == Retire::AtOutcome || round == 0 {

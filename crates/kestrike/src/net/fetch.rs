@@ -16,6 +16,7 @@
 //! - A receipt goes out in the poll that moved the base while the advertised grant stops short of the last fragment, since the owner then waits on it for credit. Once that grant holds the last fragment, the owner uses a receipt to free the chunks below the base and to restart its retry clock, so the receipt waits until half the initial grant stands unacknowledged and at most [`GAP_WAIT_US`] behind the first fragment it names. An ACK behind which no fragment arrives for one [`GAP_WAIT_US`] goes once more, so a lost one costs at most that wait. A gap ACK, the ACK of a resent fragment and an ACK retry go out at once and carry the base as it stands.
 //! - Each table slot carries its request's timer: the deadline while every granted fragment awaits the application's release or the request's first GET is still due, otherwise the earliest of the deadline, the retry and the end of a gap's or a receipt's wait; a free slot or a decided request carries none. Every change to a request's progress, retry count, grant, base, manifest or outcome rewrites its timer, as do the hand-over of its first GET and the put-back of its only one, so `deadline`, the earliest timer `tick` acts on, is the least timer, and `tick` visits only the slots whose timer has come. `due` holds exactly when the next `poll` sends a frame; a request with a frame to send is marked by the core, or by the release board when the frame carries released credit, so `due` reads only the marked slots. `cancel_all` and `end_session` end every undecided request they cover, and `unsend` puts back a frame the transport refused so it stays due.
 //! - A fragment's window entry follows from the base's entry by one offset and one conditional subtraction. `tick` returns at once before the timers' floor, which is at most the least timer: a lower timer becomes the floor, raising the timer at the floor recomputes the bounds on its path, at once for the first raise after a read and at the next `deadline` otherwise, and a scan folds once after its retries. `poll` goes round robin from its cursor, visiting only the slots the core marks as having a frame to send and the slots the release board marks as having a release to fold. It hands the GET frames of one poll to `send` with no other frame between them: the slot of an ACK or CANCEL it selects after a GET waits until the scan ends, and its frame, of the kind selected, is built then. A lease that `send` releases for a waiting request marks its slot on the release board, and the scan folds that release when it reaches the slot again, so a waiting ACK carries the raised grant. Each visit clears the core's mark of its slot, so a slot that reaches a visit with that mark clear and with a CANCEL or an ACK already due is a waiting one, and it keeps its one place. A request's GET is selected ahead of its ACK and never after its CANCEL, so each request's frames reach `send` in the order of their selection.
+//! - A get that its wait, a cancel or its deadline ends owes a CANCEL only where a GET of it stands with the transport, handed to a send and not put back. A get that reached no owner leaves its wire slot as it found it: the receipt the slot keeps of a finished hit goes only where the later request's first GET is taken ([`FetchCore::taken`]) or a CANCEL is owed for the later request; in every other end it stays, and the slot's release makes the hit's final ACK due again.
 
 use std::cell::Cell;
 
@@ -1399,6 +1400,9 @@ impl<'p> FetchCore<'p> {
             // A decided request waits on no timer.
             self.timers.set(usize::from(id.slot()), None);
             if let Some(left) = left {
+                // A CANCEL is owed, so the request counts as having taken its wire slot at the owner: the receipt
+                // the slot kept of the request ahead of it goes, as at the first GET the transport takes.
+                requests.succeed(left.peer, left.wire);
                 requests.leave(left);
             }
         }
@@ -1695,7 +1699,10 @@ impl<'p> FetchCore<'p> {
     }
 
     /// Counts one datagram of 1 to [`MAX_PACKED_GETS`] GET frames, `gets`, that the transport took in the poll at
-    /// `now_us`, and records the first-send time of each of its requests that still holds its admission time.
+    /// `now_us`, and records the first-send time of each of its requests that still holds its admission time. A
+    /// request's first GET that the transport takes drops the receipt its wire slot kept of the request ahead of
+    /// it: the owner ends that request on the later GET, so its final ACK has no reader. A GET the transport
+    /// refused leaves that receipt as it stands.
     pub(super) fn taken(&mut self, requests: &mut ClientRequests<'p>, gets: &[Asked], now_us: u64) {
         self.check_pair(requests);
         debug_assert!(gets.iter().all(|frame| frame.kind == Kind::Get));
@@ -1710,6 +1717,8 @@ impl<'p> FetchCore<'p> {
                 self.report.first_send_us = self.report.first_send_us.saturating_add(waited);
                 self.report.first_sends
                     [(waited.max(1).ilog2() as usize).min(FIRST_SEND_BUCKETS - 1)] += 1;
+                let (peer, wire) = (fetch.peer, fetch.wire);
+                requests.succeed(peer, wire);
             }
         }
     }
@@ -1865,7 +1874,6 @@ impl<'p> FetchCore<'p> {
                 marked.set(id.slot());
                 break;
             }
-            let mut first_get = None;
             match due {
                 Due::Cancel(_) => fetch.cancel_due = None,
                 Due::Get => {
@@ -1878,7 +1886,6 @@ impl<'p> FetchCore<'p> {
                         fetch.progress_us = now_us;
                         let timer = fetch.timer(config.retry_us);
                         timers.set(usize::from(id.slot()), Some(timer));
-                        first_get = Some((fetch.peer, fetch.wire));
                     }
                 }
                 Due::Ack(_) => {
@@ -1898,9 +1905,6 @@ impl<'p> FetchCore<'p> {
             }
             if fetch.cancel_due.is_some() || fetch.get_due || fetch.ack_due {
                 marked.set(id.slot());
-            }
-            if let Some((peer, wire)) = first_get {
-                requests.succeed(peer, wire);
             }
             sent += 1;
         }

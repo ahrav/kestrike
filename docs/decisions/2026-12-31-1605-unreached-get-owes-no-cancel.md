@@ -29,7 +29,11 @@ Why a get that is let go with no CANCEL leaves both ends whole:
   which the client answers a late frame of that request with a CANCEL or a
   final ACK. A get that reached no owner leaves that record as it stands, where
   before it took the record's place unless the record held a final ACK. The
-  request ahead of it on the slot keeps its answer.
+  request ahead of it on the slot keeps its answer. The receipt a slot keeps
+  of a finished hit goes only where the later request's first GET is taken by
+  the transport (`FetchCore::taken`) or a CANCEL is owed for the later request;
+  in every other end it stays, and the slot's release makes the hit's final ACK
+  due again.
 - The request ahead of it on the slot. A CANCEL of a later generation also
   ended, at the owner, a get that the slot still bound there. Such a get now
   ends by its own frames: its CANCEL, which was handed to a send before the

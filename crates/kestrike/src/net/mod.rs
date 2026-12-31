@@ -457,6 +457,8 @@ mod receipt_mask_tests;
 #[cfg(test)]
 test_module! { mod refused_admission_slot_tests; }
 #[cfg(test)]
+test_module! { mod refused_successor_tests; }
+#[cfg(test)]
 test_module! { mod rekey_refusal_tests; }
 #[cfg(test)]
 mod replacement_tests;

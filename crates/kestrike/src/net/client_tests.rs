@@ -1693,10 +1693,22 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     );
     assert!(take_toward(&net, 1).is_empty());
     assert_eq!(client.poll(turn * 100).sent, 0, "none of the three is due");
-    assert_eq!(
-        client.next_deadline_us(),
-        Some(turn * 100 + CONFIG.fetch.retry_us)
-    );
+    // The failed call took no datagram, so no GET of the three was taken, and the receipts their wire slots keep of
+    // the round before stand: each finished hit's final ACK leaves at its time, ahead of the GETs' retry.
+    let retry_us = turn * 100 + CONFIG.fetch.retry_us;
+    let mut acks = 0;
+    for _ in 0..3 {
+        let Some(due_us) = client
+            .next_deadline_us()
+            .filter(|due_us| *due_us < retry_us)
+        else {
+            break;
+        };
+        acks += client.poll(due_us).sent;
+        turn = turn.max(due_us.div_ceil(100));
+    }
+    assert_eq!(acks, 3, "the final ACK of each finished hit leaves");
+    assert_eq!(client.next_deadline_us(), Some(retry_us));
     let retries = client.fetch_report().get_retries;
     finish_all(
         &mut client,

@@ -3,9 +3,9 @@
 //! The tests sit at the fetch core (`net::fetch_tests::Fetcher`, which pairs `FetchCore` with its request namespace). One function, `ended`, brings a GET to one of three standings of its first GET frame and ends it by one of three causes; each expected reading is written out by hand beside its row. The last case holds what the wire slot keeps of the request ahead of such a get.
 
 use super::datagram::PeerId;
-use super::fetch::{Asked, Outcome, Releases};
+use super::fetch::{Asked, GAP_WAIT_US, Outcome, Releases};
 use super::fetch_tests::{Fetcher, client, datagram, hit_for, lease_of};
-use super::frame::{Header, Kind, Status};
+use super::frame::{Header, Kind, Status, parse};
 use super::session::{Admitted, Caps};
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -31,6 +31,8 @@ enum Get {
     PutBack,
     /// A poll handed it to its send, and nothing put it back.
     Handed,
+    /// A poll handed it to its send, and the transport took the datagram.
+    Taken,
 }
 
 /// What ends the request.
@@ -74,6 +76,10 @@ fn ended(get: Get, end: End) -> Read {
             client.unsend(frame);
         }
         Get::Handed => _ = handed(&mut client),
+        Get::Taken => {
+            let (_, frame) = handed(&mut client);
+            client.taken(&[frame], 0);
+        }
     }
     match end {
         End::Deadline => client.tick(WAIT_US),
@@ -119,22 +125,24 @@ fn a_get_with_no_get_frame_out_ends_with_no_cancel_and_retires_at_once() {
     }
 }
 
-/// A request whose GET frame was handed to a send and not put back keeps its request until its CANCEL was handed over: a frame is due, the request does not retire ahead of the poll, the poll sends one CANCEL with the cause's status, and the request retires behind it.
+/// A request whose GET frame was handed to a send and not put back, whether or not the transport reported the datagram taken, keeps its request until its CANCEL was handed over: a frame is due, the request does not retire ahead of the poll, the poll sends one CANCEL with the cause's status, and the request retires behind it.
 ///
 /// The case rejects a core that lets such a request go with its CANCEL unsent, which would tell its owner nothing.
 #[test]
 fn a_get_whose_get_frame_is_out_ends_with_its_cancel_and_retires_behind_it() {
-    for (end, status) in [
-        (End::Deadline, Status::TimedOut),
-        (End::Cancel, Status::Cancelled),
-        (End::CancelAll, Status::Cancelled),
-    ] {
-        let cancel = vec![(Kind::Cancel, status as u16)];
-        assert_eq!(
-            ended(Get::Handed, end),
-            (Some(Outcome::Failed(status)), true, false, cancel, true, 0),
-            "{end:?}"
-        );
+    for get in [Get::Handed, Get::Taken] {
+        for (end, status) in [
+            (End::Deadline, Status::TimedOut),
+            (End::Cancel, Status::Cancelled),
+            (End::CancelAll, Status::Cancelled),
+        ] {
+            let cancel = vec![(Kind::Cancel, status as u16)];
+            assert_eq!(
+                ended(get, end),
+                (Some(Outcome::Failed(status)), true, false, cancel, true, 0),
+                "{get:?} {end:?}"
+            );
+        }
     }
 }
 
@@ -180,5 +188,246 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
         frames,
         [(Kind::Cancel, get.request, Status::Cancelled as u16)],
         "the late frame of the first request draws its CANCEL"
+    );
+}
+
+/// The kind and wire ID of each frame one poll of `client` at `now_us` hands over, behind a tick at that time.
+fn sent(client: &mut Fetcher<'_>, now_us: u64) -> Vec<(Kind, u64)> {
+    client.tick(now_us);
+    let mut frames = Vec::new();
+    client.poll(now_us, 4, |ask| {
+        frames.push((ask.header.kind, ask.header.request));
+        true
+    });
+    frames
+}
+
+/// What a run behind a finished hit read: the hit's wire ID, the later request's, whether the later request retired ahead of any further poll, the frames the next poll sent, and the frames a second copy of the hit's DATA frame then drew.
+type Behind = (u64, u64, bool, Vec<(Kind, u64)>, Vec<(Kind, u64)>);
+
+/// Finishes a hit on the one wire slot and retires it while its final ACK waits, places a later request on the slot, brings that request's first GET to the standing `get` at time zero, ahead of the final ACK's time, and ends the request by `end`.
+fn behind_a_hit(get: Get, end: End) -> Behind {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(4, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = one_slot(&releases);
+    let hit = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, WAIT_US)
+        .unwrap();
+    let (hit_get, frame) = handed(&mut client);
+    client.taken(&[frame], 0);
+    let bytes = datagram(
+        crc,
+        hit_for(&hit_get, 1000),
+        SESSION.epoch,
+        1,
+        [&[7; 1000], &[]],
+    );
+    let data = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(hit), Some(Outcome::Complete));
+    drop(client.take(hit).expect("the fragment"));
+    assert!(
+        client.close(hit),
+        "premise: the hit retires while its final ACK waits"
+    );
+    let later = client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 0, WAIT_US)
+        .unwrap();
+    let later_wire = match get {
+        Get::Unpolled => None,
+        Get::PutBack | Get::Handed | Get::Taken => {
+            let (later_get, frame) = handed(&mut client);
+            assert_eq!(
+                later_get.kind,
+                Kind::Get,
+                "premise: the final ACK is not yet due"
+            );
+            match get {
+                Get::PutBack => client.unsend(frame),
+                Get::Taken => client.taken(&[frame], 0),
+                Get::Unpolled | Get::Handed => {}
+            }
+            Some(later_get.request)
+        }
+    };
+    match end {
+        End::Deadline => client.tick(WAIT_US),
+        End::Cancel => client.cancel(later),
+        End::CancelAll => client.cancel_all(),
+    }
+    client.check_timers();
+    let retired_at_once = client.close(later);
+    let frames = sent(&mut client, WAIT_US);
+    let later_wire = later_wire.or_else(|| {
+        frames
+            .iter()
+            .find(|frame| frame.0 == Kind::Cancel)
+            .map(|frame| frame.1)
+    });
+    if !retired_at_once {
+        assert!(client.close(later), "the request retires behind its CANCEL");
+    }
+    client.data(SESSION, &data, lease_of(&pool, &bytes), WAIT_US);
+    let replay = sent(&mut client, WAIT_US);
+    (
+        hit_get.request,
+        later_wire.unwrap_or(0),
+        retired_at_once,
+        frames,
+        replay,
+    )
+}
+
+/// A get that reached no owner leaves its wire slot as it found it. The slot keeps a finished hit's receipt until the hit's final ACK left; a later request on the slot takes that receipt away only where the transport took its first GET or a CANCEL is owed for it. With no poll, or with its GET handed over and put back, the later request ends with no CANCEL and retires at once, the hit's final ACK leaves at its time, and a second copy of the hit's DATA frame draws that ACK again. With its GET handed over and not put back, taken or not, the later request sends its CANCEL, the hit's final ACK never leaves, and a frame of the hit draws nothing.
+///
+/// The case rejects a core that drops the kept receipt where it hands the later GET to a send: a GET the transport then refused would leave the owner neither the hit's final ACK nor a CANCEL. It also rejects a core that keeps the receipt beside a CANCEL it owes, which would send both.
+#[test]
+fn a_get_behind_a_finished_hit_takes_its_receipt_only_with_a_get_taken_or_a_cancel_owed() {
+    for end in [End::Deadline, End::Cancel, End::CancelAll] {
+        for get in [Get::Unpolled, Get::PutBack] {
+            let (hit, _, retired_at_once, frames, replay) = behind_a_hit(get, end);
+            assert_eq!(
+                (retired_at_once, frames, replay),
+                (true, vec![(Kind::Ack, hit)], vec![(Kind::Ack, hit)]),
+                "{get:?} {end:?}"
+            );
+        }
+        for get in [Get::Handed, Get::Taken] {
+            let (hit, later, retired_at_once, frames, replay) = behind_a_hit(get, end);
+            assert_ne!(hit, later, "premise: two requests of one wire slot");
+            assert_eq!(
+                hit >> 48,
+                later >> 48,
+                "premise: two requests of one wire slot"
+            );
+            assert_eq!(
+                (retired_at_once, frames, replay),
+                (false, vec![(Kind::Cancel, later)], vec![]),
+                "{get:?} {end:?}"
+            );
+        }
+    }
+}
+
+/// The transport's verdict on the two frames of one poll: a finished hit's final ACK, and the first GET of the request behind the hit on its wire slot.
+#[derive(Debug, Clone, Copy)]
+enum Verdict {
+    /// It refused both, and the client put both back.
+    BothRefused,
+    /// It took the GET's datagram and refused the ACK's.
+    GetTaken,
+    /// It took the ACK's datagram and refused the GET's.
+    AckTaken,
+}
+
+/// What a run of one poll with both frames read: the hit's wire ID, the later request's, the frames a poll sent behind the verdict where the later request is still live, whether the later request retired at once behind its cancel, the frames the next poll sent, and the frames a second copy of the hit's DATA frame then drew.
+type Together = (
+    u64,
+    u64,
+    Option<Vec<(Kind, u64)>>,
+    bool,
+    Vec<(Kind, u64)>,
+    Vec<(Kind, u64)>,
+);
+
+/// Finishes a hit on the one wire slot and retires it, places a later request on the slot, lets the final ACK's time come, hands both frames over in one poll, reports `verdict`, and cancels the later request.
+fn in_one_poll(verdict: Verdict) -> Together {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(4, 2).unwrap();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = one_slot(&releases);
+    let hit = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, WAIT_US)
+        .unwrap();
+    let (hit_get, frame) = handed(&mut client);
+    client.taken(&[frame], 0);
+    let bytes = datagram(
+        crc,
+        hit_for(&hit_get, 1000),
+        SESSION.epoch,
+        1,
+        [&[7; 1000], &[]],
+    );
+    let data = parse(crc, &bytes, false).unwrap().header();
+    client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(hit), Some(Outcome::Complete));
+    drop(client.take(hit).expect("the fragment"));
+    assert!(
+        client.close(hit),
+        "premise: the hit retires while its final ACK waits"
+    );
+    let later = client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 0, WAIT_US)
+        .unwrap();
+    client.tick(GAP_WAIT_US);
+    let mut handed = Vec::new();
+    client.poll(GAP_WAIT_US, 4, |ask| {
+        handed.push((ask.header.kind, ask.header.request, Asked::from(&ask)));
+        true
+    });
+    let of = |kind: Kind| {
+        let frame = handed.iter().find(|frame| frame.0 == kind);
+        frame
+            .copied()
+            .expect("premise: the poll hands the final ACK and the GET over together")
+    };
+    let ((_, ack_wire, ack), (_, later_wire, get)) = (of(Kind::Ack), of(Kind::Get));
+    assert_eq!(handed.len(), 2, "premise: one final ACK and one GET");
+    assert_eq!(ack_wire, hit_get.request, "premise: the ACK is the hit's");
+    let quiet = match verdict {
+        Verdict::BothRefused => {
+            client.unsend(get);
+            client.unsend(ack);
+            None
+        }
+        Verdict::GetTaken => {
+            client.taken(&[get], GAP_WAIT_US);
+            client.unsend(ack);
+            Some(sent(&mut client, GAP_WAIT_US))
+        }
+        Verdict::AckTaken => {
+            client.unsend(get);
+            None
+        }
+    };
+    client.cancel(later);
+    client.check_timers();
+    let retired_at_once = client.close(later);
+    let frames = sent(&mut client, GAP_WAIT_US);
+    if !retired_at_once {
+        assert!(client.close(later), "the request retires behind its CANCEL");
+    }
+    client.data(SESSION, &data, lease_of(&pool, &bytes), GAP_WAIT_US);
+    let replay = sent(&mut client, GAP_WAIT_US);
+    (
+        hit_get.request,
+        later_wire,
+        quiet,
+        retired_at_once,
+        frames,
+        replay,
+    )
+}
+
+/// One poll can hand over a finished hit's final ACK and the first GET of the request behind the hit on its wire slot, and each frame follows the transport's verdict on its own datagram. Both refused: the later request ends with no CANCEL, and the final ACK is due again and leaves. The GET taken and the ACK refused: the receipt went with the taken GET, so the refused ACK is not due again, nothing leaves until the later request's CANCEL, and a frame of the hit draws nothing. The ACK taken and the GET refused: the later request ends with no CANCEL, the ACK that left is not sent a second time, and a second copy of the hit's DATA frame still draws it.
+///
+/// The case rejects a core that drops the receipt at the hand-over, which loses a refused final ACK beside a refused GET, and a core that keeps the receipt behind a taken GET, which sends a final ACK the owner no longer reads.
+#[test]
+fn a_final_ack_and_the_get_behind_it_in_one_poll_each_follow_the_verdict_on_their_datagram() {
+    let (hit, _, quiet, retired_at_once, frames, replay) = in_one_poll(Verdict::BothRefused);
+    assert_eq!(
+        (quiet, retired_at_once, frames, replay),
+        (None, true, vec![(Kind::Ack, hit)], vec![(Kind::Ack, hit)])
+    );
+    let (_, later, quiet, retired_at_once, frames, replay) = in_one_poll(Verdict::GetTaken);
+    assert_eq!(
+        (quiet, retired_at_once, frames, replay),
+        (Some(vec![]), false, vec![(Kind::Cancel, later)], vec![])
+    );
+    let (hit, _, quiet, retired_at_once, frames, replay) = in_one_poll(Verdict::AckTaken);
+    assert_eq!(
+        (quiet, retired_at_once, frames, replay),
+        (None, true, vec![], vec![(Kind::Ack, hit)])
     );
 }
