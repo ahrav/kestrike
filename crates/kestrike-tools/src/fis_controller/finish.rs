@@ -3,7 +3,8 @@
 //!
 //! The last `receipt: ` line in the case log names the receipt file. The scan opens the log with
 //! `O_NONBLOCK` and reads it only where its descriptor names a regular file, so a FIFO in the
-//! log's place holds no scan and names no receipt. `read_receipt` opens it once
+//! log's place holds no scan and names no receipt. The scan reads within [`CASE_LOG_BYTES`],
+//! and a longer log names no receipt. `read_receipt` opens the receipt once
 //! with `O_NONBLOCK` and reads through that descriptor only if it refers to a regular file. A path
 //! that names a FIFO, a device or a directory yields no readable receipt, as a missing file does,
 //! so the lane takes no credit, and the open of a FIFO returns without waiting for a writer. The
@@ -403,21 +404,41 @@ fn past(_: super::error::Error) -> Failure {
     Failure::Overflow(Text::from("a wait's seconds pass the largest float"))
 }
 
+/// The most bytes of a case log that the scan for its receipt line reads. The case log is the
+/// lane's own two streams for one role: its verdict line, its `receipt: ` line and a custody
+/// line for each group it holds. The verdict line carries the role's first failure, a text the
+/// receipt holds as well, and the receipt is read within [`RECEIPT_BYTES`], so a log within the
+/// same number holds every verdict line of a receipt the controller reads. The number is a
+/// guard of the scan's time and no model of a run.
+///
+/// A log past the budget names no receipt, whatever its lines hold, so its case ends by
+/// `the case wrote no readable lane receipt`, the controller's one sentence for a case with no
+/// reading: a case log that does not open or is no regular file, one with no receipt line,
+/// one longer than this budget, and a receipt that cannot be read.
+const CASE_LOG_BYTES: usize = RECEIPT_BYTES;
+
 /// The text behind the last receipt line of the log at `log`. The log is opened without a wait
-/// for a FIFO's writer and scanned only where its descriptor names a regular file. `close` takes
+/// for a FIFO's writer and scanned only where its descriptor names a regular file, through a
+/// read that stops one byte past [`CASE_LOG_BYTES`]: a scan that took that byte read a log past
+/// its budget, of which no prefix is read as the log, and gives none. `close` takes
 /// the log's file once the scan has ended; a failed open, an entry that is no regular file, a
 /// failed scan or a failed close gives none.
 fn receipt_line(log: &Path, close: impl FnOnce(File) -> io::Result<()>) -> Option<Text> {
     let file = nonblocking(log).ok()?;
     let regular = file.metadata().is_ok_and(|status| status.is_file());
-    let mut log = BufReader::new(file);
+    let past = u64::try_from(CASE_LOG_BYTES)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut log = BufReader::new(file.take(past));
     let mut line = Vec::new();
     let scanned = match regular {
         true => last_receipt(&mut log, &mut line),
         false => Ok(None),
     };
+    let log = log.into_inner();
+    let within = log.limit() > 0;
     close(log.into_inner()).ok()?;
-    scanned.ok()?
+    scanned.ok()?.filter(|_| within)
 }
 
 /// The most bytes of a receipt's path behind [`RECEIPT_LINE`] that the scan takes as a path. Of
