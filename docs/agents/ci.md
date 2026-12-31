@@ -1294,10 +1294,13 @@ Before listing a path, check which deferred tests read or include
 the file, compile it or link the code it supplies. Check directory
 walks and follow Cargo dependencies, including build and test
 dependencies. Check again at the reserved tree. Name the dependent
-tests in the table. A dependency alone does not require the full gate
-first. For example, the campaign supervisor's hardware tests link the
-tools crate. Clippy checks that they compile. Only the reserved full
-run checks their behavior, so a failure there can stop later pushes.
+tests in the table. Use the full gate first if any deferred test reads
+or includes the changed file, directly or through a helper. Check
+directory scans, file digests and paths assembled at run time too.
+Tests that only compile or link the changed code can run after
+publication. Every Rust file under `crates/*/src/` needs the full
+gate first. Deferred tests call `oracle::guard_tests::workspace`,
+which reads every `.rs` file under those directories.
 
 For each class record its exact paths, both profile digests,
 the comparison interval, full results,
@@ -1318,25 +1321,58 @@ When splitting a test target, run a filter and its complement. Check
 the combined list of case names and counts against the whole target.
 Count ignored cases separately and run doc tests once.
 
-In a separate build directory run these three targets of `kestrike`
-on four test threads each, with the full gate's memory checks.
-Require a passing case for each filter. The library and sizing tests
-read the tools tests, the sizing and client guides and the activation
-and bind-volume runbooks.
+Run the following five targets of `kestrike` in a separate build
+directory. Pass all filters for a target in one invocation, with four
+test threads. Require a pass for every filter and the full gate's
+memory checks. A filter can match several cases.
 
-| Cargo target | Test filters |
+| Cargo target | Filter | What it checks |
+| --- | --- | --- |
+| `--lib` | `bind::binder_tests::` | Bind and client guides |
+| `--lib` | `bind::reading_label_tests::` | Bind runbook |
+| `--lib` | `gates_closed_tests::` | Gate sources and tools tests |
+| `--lib` | `sequences_closed_tests::` | Sequence sources and tools tests |
+| `--lib` | `bind::lock_file_tests::` | Held lock |
+| `--lib` | `bind::route_step_lock_tests::` | Route lock |
+| `--lib` | `clients_closed_tests::` | Crate manifests and binary sources |
+| `--lib` | `native::hosted_tests::a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes` | Client unit |
+| `--lib` | `bind::attachment_change_tests::the_boot_s_run_binds_the_owner_who_stays_behind_a_reboot_at_each_act_of_a_planned_leaving` | Retirement runbook |
+| `--lib` | `oracle::reach_guard_tests::the_guard_prints_the_sync_command_the_guide_gives` | Simulation guide |
+| `--test failover_unit` | `host::plan::sizing::tests::` | Sizing, client and activation guides |
+| `--test failover_unit` | `failover::rollout::tests::rule_rows::` | Activation rules |
+| `--test failover_unit` | `host::exit_tests::` | All failover runbooks |
+| `--test failover_unit` | `failover::report::alarm_tests::status_rows::` | Alarm index and reconciler guide |
+| `--test failover_unit` | `failover::rollout::tests::landed::the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing` | Wave runbook |
+| `--test failover_unit` | `host::time_namespace::tests::the_assumptions_record_names_the_check_by_two_of_its_lines` | Storage assumptions |
+| `--test storage_unit` | `storage::device::spdk::rollback_tests::` | Controller rollback in the bind runbook |
+| `--bin kestrike-bind` | `tests::` | Bind command and runbook |
+| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` | Cell peer protocol |
+
+These examples need the full gate first. Their other readers fall
+outside the filters above. Check the reserved tree even for a path
+absent from this table. A scan of literal names misses directory
+walks. Check the callers of helpers that walk the tree.
+
+| Input | Other readers |
 | --- | --- |
-| `--lib` | `bind::binder_tests::`, `bind::reading_label_tests::`, `gates_closed_tests::`, `sequences_closed_tests::` |
-| `--test failover_unit` | `host::plan::sizing::tests::` |
-| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` |
+| `docs/agents/reconciler.md` | `kestrike-reconciler` service tests |
+| `docs/agents/tools.md`, `docs/agents/sim-hosts.md` | `spdk-sys` selection tests |
+| `README.md` and `RB-unknown-write.md` under `docs/runbooks/failover/` | `kestrike` test target `record_cli` |
+| `crates/kestrike-tools/tests/measure/` | Cell, io2 and io2 ceiling tests |
+| `crates/kestrike-tools/tests/measure_compare/` | Network host pair tests |
+| `crates/campaign-supervisor/README.md` | Hardware usage tests |
+| `crates/kestrike/clock-daemon/README.md` | Clock writer tests |
+| Every `.rs` file under `crates/*/src/` | Workspace scans in `bind` (kind and supervision), `failover` (reach, reports and detach), `host` (serve labels) and `storage` (device acceptance, loss pairing and bootstrap deadlines) |
 
 Keep the worker's other build settings and thread limits. Only the
 remaining tests of other crates may wait. Record each result under its
 own profile.
 A short pass gives no credit toward a full result.
 
-For 24 hours compare both verdicts on the same reservations while
-the full result decides. Record both timings and every short pass with
+Compare all candidate classes together from the start. Enable each
+class separately once it qualifies. For 24 hours compare both verdicts
+on the same reservations while the full result decides.
+Record both timings and every short pass with
 a full failure, including the failing commands. A full record can supply
 both verdicts when it covers every short command with the same inputs.
 Measure a separate short run for its elapsed time. Keep the first
@@ -1363,10 +1399,10 @@ Reconcile the queue with the first-parent history of `main` before every
 [locked push](#publishing-a-batch) and after any restart or lost reply.
 On readback of a short landing, start the full gate immediately on the
 reserved tip and base, even if a later batch has landed. Count each
-batch once against the limit on concurrent batches from reservation
-through its full result. Use the current limit in
+batch once from reservation through its full result. A landed batch
+awaiting that result still holds one of the six places set by
 [Landing](../DECISIONS.md#landing). The limit of three pending results
-applies to batches that have already landed.
+never adds places.
 
 Stop all ordinary pushes at three landed batches awaiting a full result,
 any red full result or an uncertain publication. A lost worker still
