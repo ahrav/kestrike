@@ -142,6 +142,7 @@ struct Lease<'f, P: Platform> {
 struct Lived<S, L> {
     exit: Exit,
     left: Option<Exit>,
+    open: Opening,
     waits: bool,
     role: Option<Role>,
     seen: Option<CycleEnd>,
@@ -537,6 +538,7 @@ where
                     exit,
                     role,
                     left,
+                    open,
                     client,
                     unpublished,
                     ..
@@ -549,6 +551,7 @@ where
         let lived = Lived {
             exit,
             left,
+            open,
             waits: parking.get() == Parking::Standby,
             role,
             seen: cycle.get(),
@@ -571,6 +574,7 @@ where
         let Lived {
             exit,
             left,
+            open,
             waits,
             role,
             seen,
@@ -604,7 +608,13 @@ where
             .client
             .as_ref()
             .map(|client| CycleEnd::of(&client.outcomes()));
-        let cycle = Cycle::read(seen, tallied, (&exit, left.as_ref()), panics.struck());
+        let cycle = Cycle::read(
+            seen,
+            tallied,
+            (&exit, &open),
+            left.as_ref(),
+            panics.struck(),
+        );
         let last = left.as_ref().filter(|_| exit.parks()).unwrap_or(&exit);
         let planned = matches!(last, Exit::Stopped | Exit::Rerun(Rerun::Planned));
         let mut line = format!("ended {exit:?}");

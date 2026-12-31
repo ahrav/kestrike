@@ -38,7 +38,7 @@
 //!   behind a completion that ends the cycle, and every value of those turns is reset with the cycle. A
 //!   park behind an exit holds the client inside the incarnation function, so an end a parked
 //!   incarnation's requests name is read only when that park ends. What the library's reading of a tally
-//!   leaves to the tenure's caller is decided here ([`Cycle::read`]): an incarnation that returns no store
+//!   leaves to the tenure's caller is decided by the kernel crate's reading ([`Cycle::read`]): an incarnation that returns no store
 //!   client, an exit of the incarnation or of its park that unwound, an open refused for a bring-up that
 //!   unwound, whose exit the bound of held warm ends can replace with its park, and a process that kept a
 //!   panic, a store job's on the lane's thread among them, behind each of which a store call may stand that
@@ -148,7 +148,7 @@ use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
-use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
+use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::{ConnectError, Connected};
@@ -240,50 +240,12 @@ pub(crate) enum Outcome {
     },
 }
 
-/// What a run holds of its store cycle at its incarnation's end (CYCLE-ENDS-THE-RUN).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cycle {
-    /// The returned client's whole tally names no end, no exit and no bring-up unwound and the process kept no
-    /// panic: the cycle goes on.
-    Whole,
-    /// A request of the incarnation ended unknown or failed as unavailable.
-    Ended(CycleEnd),
-    /// No proof stands that the cycle named no end: no client came back, an exit or a bring-up unwound, or
-    /// the process kept a panic. A panic that stood in no store call ends the cycle the same way, on the safe
-    /// side: the kept text does not say where a panic stood.
-    Unproven,
-}
-
-impl Cycle {
-    /// The reading at an incarnation's end. `seen` is the end the lane's start or a serving turn read;
-    /// `tallied` is the reading of the returned client's whole tally, `None` where the incarnation returned
-    /// no client; `exit` and `left` are its exit and its park's end, and `open` is how its open ended. The
-    /// whole tally is read first: it holds every request the client returned, a turn's reading among them.
-    /// Where neither names an end, the cycle is whole only behind a client that came back, exits and an open
-    /// that did not unwind and a process that kept no panic (`panicked`). At the bound of held warm ends the
-    /// exit of a bring-up that unwound is its park, and the refused open's cause alone names the unwinding. A
-    /// fallback that unwound ends its incarnation unwound as well. A
-    /// store job that panicked on the lane's thread is contained there and counts nothing in the tally,
-    /// and its incarnation can end by a stop request or by an exit the owner's state names first, so the
-    /// exit alone does not show it: the process's kept panic does.
-    pub(crate) fn read(
-        seen: Option<CycleEnd>,
-        tallied: Option<Option<CycleEnd>>,
-        (exit, open): (&Exit, &Opening),
-        left: Option<&Exit>,
-        panicked: bool,
-    ) -> Self {
-        let unwound = |ended: &Exit| matches!(ended, Exit::Rerun(Rerun::Unwound));
-        let bring_up = matches!(open, Opening::Refused(Cause::Exit(ended)) if unwound(ended));
-        let ended = unwound(exit) || left.is_some_and(unwound) || bring_up;
-        let unproven = tallied.is_none() || ended || panicked;
-        match tallied.flatten().or(seen) {
-            Some(end) => Self::Ended(end),
-            None if unproven => Self::Unproven,
-            None => Self::Whole,
-        }
-    }
-}
+/// What a run holds of its store cycle at its incarnation's end (CYCLE-ENDS-THE-RUN). The reading is the kernel
+/// crate's ([`kestrike::host::turns::Cycle::read`], CYCLE-NEEDS-PROOF there), which the owner of a range calls as
+/// well: the cycle is whole only behind a client that came back, exits and an open that did not unwind and a
+/// process that kept no panic. At the bound of held warm ends the exit of a bring-up that unwound is its park,
+/// and the refused open's cause alone names the unwinding.
+pub(crate) use kestrike::host::turns::Cycle;
 
 /// Which of its two callers a call of `park` has (STANDBY-ENDS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
