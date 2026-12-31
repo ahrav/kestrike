@@ -1315,12 +1315,13 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     assert!(!ahead.exists(), "the table is not asked");
     std::fs::remove_file(&mark).expect("the case's mark");
     let unasked = files.join("table-of-an-older-driver");
-    let lacks = "the linked ENA driver lacks its mark: build the native install again\n";
+    let lacks =
+        "the linked ENA driver lacks the_mark: it predates the repair of its start and its stop\n";
     let older = || Err(lacks.to_owned());
     let open = |_: &NvmeBinding| Ok(());
     let (status, lines) = several_run_over(&two, &drive, two_cpus, &unasked, (&older, &open));
     let refused = "kestrike-owner: run: a process of several owners starts none: the linked ENA driver lacks \
-                   its mark: build the native install again";
+                   the_mark: it predates the repair of its start and its stop";
     assert!(
         status == 2 && lines.strip_prefix(cost).map(str::trim_end) == Some(refused),
         "over a driver that keeps no rings the run ends refused by the mark's line: {status}: {lines}"

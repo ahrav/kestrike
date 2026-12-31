@@ -2399,6 +2399,21 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(fresh(), failed(&single("nvme", Reach::Instance)));
     let reach = "a mapping of a single reach: nothing is removed";
     assert_eq!(snapshot([&files, &state]), before, "{reach}");
+    // Several owners over that drive, whose kind takes them: the seed's plan is one owner's over the whole
+    // device, so the word ends at its plan, ahead of the table's open and of the lock. A seed word whose
+    // plan took the count of owners would open the table and end on the mapping's reach.
+    let (text, opens) = (std::fs::read_to_string(&path), table.opens());
+    let text = text.expect("the configuration");
+    let two = text.replace("port=4000\n", "port=4000\nowners=2\n");
+    std::fs::write(&path, two).expect("the configuration");
+    let several = "kestrike-owner: reset: the configuration is refused for the mapped nvme device \
+                   0000:00:1f.0: the values of owners are refused: 2 owners share the device, each over \
+                   a range of its own, and this plan is one owner's over the whole device\n";
+    let ended = (fresh(), table.opens() - opens);
+    std::fs::write(&path, text).expect("the configuration");
+    let planned = (Some(REFUSED), String::new(), several.to_owned());
+    assert_eq!(ended, (planned, 0), "several owners");
+    assert_eq!(snapshot([&files, &state]), before, "several owners");
     assert_eq!(
         table.calls(),
         (0, 0),

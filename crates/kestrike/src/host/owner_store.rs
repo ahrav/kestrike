@@ -256,7 +256,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// where that record stands, names the seed's shard and layout, holds the one attach of the seed's host
 /// as its whole history where the shard's record reads `E = 0`, which is the first acquisition's rule
 /// (`VolumeRecord::attached_once`), and binds the live attach of the seed's
-/// host, its latest retained event where that event attaches it, to no other instance.
+/// host, its latest retained event where that event attaches it, to the seed's instance where such an
+/// attach stands: one that binds another instance and one that binds none are each refused, in words that say which.
 ///
 /// # Errors
 ///
@@ -270,7 +271,7 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// record that names another shard is refused so as well, so the table's records of the volume are emptied
 /// only where that record, read first, names shard 1 and the cell is stopped; and, with no write behind the create's, a volume's record that is absent or does not read, that
 /// names another shard or layout, that does not hold the one attach of the seed's host alone
-/// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance,
+/// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance or to none,
 /// each of which a seed over a standing shard record would otherwise pass.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
@@ -341,9 +342,9 @@ pub(crate) fn seeded<S: Store>(
     let live = held.latest(host).map(|(_, event)| event);
     let live = live.filter(|event| event.kind == EventKind::Attach);
     if live.is_some_and(|event| event.instance != Some(instance)) {
-        return Err(unfit(
-            "binds the host's attach to another instance than the seed's",
-        ));
+        let bound = live.and_then(|event| event.instance);
+        let whom = bound.map_or("no instance", |_| "another instance than the seed's");
+        return Err(unfit(&format!("binds the host's attach to {whom}")));
     }
     Ok(format!(
         "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes",

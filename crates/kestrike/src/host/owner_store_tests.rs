@@ -391,7 +391,7 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let (own, other, bound) = (attach.host, Host::new(8).unwrap(), attach.instance);
     let (attached, ended) = (EventKind::Attach, EventKind::Detach);
     let once = "does not hold the one attach of the seed's host alone";
-    let unbound = "binds the host's attach to another instance than the seed's";
+    let unbound = "binds the host's attach to no instance";
     let replaced = vec![
         attach,
         event(1, ended, own, None),
