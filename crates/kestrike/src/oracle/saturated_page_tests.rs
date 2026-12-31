@@ -605,6 +605,26 @@ fn a_drop_under_the_qualified_evidence_of_its_activation_releases_the_cut() {
     assert_eq!(counts.collect::<Vec<_>>(), [(0, 2)]);
 }
 
+/// Two rows of one commit do not add up. The smallest count that one of them states holds, and a row that states none
+/// takes nothing from it, in either order.
+#[test]
+fn a_row_with_no_count_takes_nothing_from_a_row_with_one() {
+    for counts in [[Some(1), None], [None, Some(1)]] {
+        let mut s = Script::new();
+        activated_on_saturated_pages(&mut s);
+        for left_out in counts {
+            s.load_ended(RECOVERED, (T1, CUT), left_out);
+        }
+        s.restore(J, C, CUT);
+        hit(&mut s, J, C);
+        assert_eq!(
+            accounts(&s.finish()),
+            [(T1, 2, 1, vec![(K, A)])],
+            "{counts:?}"
+        );
+    }
+}
+
 /// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
 /// which the log starts that tenure, lends it none, and the tenure's page row is no use of a cut that it drops.
 #[test]

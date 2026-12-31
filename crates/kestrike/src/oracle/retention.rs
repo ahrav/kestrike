@@ -816,7 +816,7 @@ pub(super) fn omitted<'r>(
             && scoped(row)
     };
     let ends = (rows.iter()).filter(|row| row.kind == ActionKind::Loaded && of_the_load(row));
-    let left_out = ends.map(|row| row.left_out).min().flatten();
+    let left_out = ends.filter_map(|row| row.left_out).min();
     let given_up = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped) && of_the_load(row)
     });
