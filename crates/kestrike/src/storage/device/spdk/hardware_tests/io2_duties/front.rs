@@ -151,7 +151,7 @@ impl<'r> Front<'r> {
 
     /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the steps
     /// take, over as many flights as the load of `plan`. The work between that reading and the first step is one sum,
-    /// however long the tape is.
+    /// however long the tape is. No step's reading stands ahead of `begin_us`, or it is a cut.
     ///
     /// # Errors
     ///
@@ -200,7 +200,8 @@ impl<'r> Front<'r> {
     ///
     /// # Errors
     ///
-    /// The cut names a clock that does not read or goes back, a load's fill that failed, a client that holds another number
+    /// The cut names a clock that does not read or goes back, also behind the span's begin, a load's fill that failed, a
+    /// client that holds another number
     /// of flights than the front has standing, or a count of flights that is none or passes the client's places for large
     /// PUTs at the owner, or it is the client's or `take`'s own. A cut front answers the same cut from then on, and has
     /// withdrawn the client's flights.
@@ -241,6 +242,7 @@ impl<'r> Front<'r> {
             );
             return Err(Cut::new(why));
         }
+        client.follows(self.begin_us.unwrap_or(0));
         loop {
             self.turned(client, clock, take)?;
             let standing = self.standing;

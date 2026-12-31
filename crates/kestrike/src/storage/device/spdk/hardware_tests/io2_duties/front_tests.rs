@@ -292,7 +292,7 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
         let Some(rows) = rest.next() else {
             return true;
         };
-        let begin_us = clock.read(received()).unwrap();
+        let begin_us = client.read(&mut || clock.read(received())).unwrap();
         let armed = Front::tape((rows, begin_us), objects, &plan).unwrap();
         front = armed.limited(flights as u32);
         left.stretches.push(Stretch {
@@ -648,6 +648,24 @@ fn a_clock_that_goes_back_ends_a_front() {
         for at in [at - 1, at] {
             assert_eq!(step(&mut tape, client, at), Err(Cut::new("clock")));
         }
+    });
+}
+
+/// A tape's first step reads its clock at the span's begin or behind it. One that reads a microsecond ahead of the begin cuts
+/// the front, whether a row is due at the begin or the tape is empty, although the client's own last reading stands ahead of
+/// both. One that reads the begin itself starts the row.
+#[test]
+fn a_first_step_that_reads_ahead_of_the_begin_is_a_cut() {
+    let plan = planned(&mixed(4));
+    standing_over(&plan, &mut |client, at, objects| {
+        let rows = [get(0, 0)];
+        for rows in [&rows[..], &[]] {
+            let mut tape = armed(&plan, rows, at + 10, objects);
+            assert_eq!(step(&mut tape, client, at + 9), Err(Cut::new("clock")));
+        }
+        let mut tape = armed(&plan, &rows, at + 10, objects);
+        assert_eq!(step(&mut tape, client, at + 10), Ok(false));
+        assert_eq!(client.in_flight(), 1, "a row at the begin");
     });
 }
 
