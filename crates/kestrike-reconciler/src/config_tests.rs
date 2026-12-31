@@ -655,7 +655,7 @@ fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
         (
             "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of \
              `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
-             `owner.clock_error`: raise each owner's window and `owner.window` with it",
+             `owner.clock_error`",
             &[number, 2 * number + 5],
             Box::new(|c| {
                 c["owner"]["window"] = json!(number);

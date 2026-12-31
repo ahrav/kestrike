@@ -2890,15 +2890,16 @@ first failed check, the requirement of that check: each field of it
 between backquotes, as this file spells it, and each fixed bound by its
 value. Neither half holds a number of the file: the two window refusals,
 `Bounds(WindowTooShort)` and `WindowSettle`, state the relation that the
-owners' `window` fails and the fields to change, and print neither the
-window nor the bound or the settle time it was held to. This guide quotes
+owners' `window` fails, `WindowSettle` with the fields to change behind
+it, and print neither the window nor the bound or the settle time it was
+held to. This guide quotes
 such a line by its opening, up to the name of the check, wherever it
 names one.
 
 ```text
 zone configuration refused: Tick: `tick_us` must be at most `report_period_us`
 zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and `owner.window` with it
-zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and `owner.window` with it
+zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus `owner.clock_error`
 ```
 
 A zero or an overflow of the owners' bounds prints its own refusal behind

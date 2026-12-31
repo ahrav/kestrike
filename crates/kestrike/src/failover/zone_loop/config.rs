@@ -380,8 +380,7 @@ impl fmt::Display for ConfigRefusal {
             Self::Zero(field) => write!(f, "`{field}` must be above 0"),
             Self::Bounds(BoundsError::WindowTooShort { .. }) => f.write_str(
                 "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, \
-                 plus `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and \
-                 `owner.window` with it",
+                 plus `owner.report_deadline` plus `owner.clock_error`",
             ),
             Self::Bounds(error @ (BoundsError::Zero(_) | BoundsError::Overflow)) => {
                 write!(f, "`owner` refused: {error:?}")

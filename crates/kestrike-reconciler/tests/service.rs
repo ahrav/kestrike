@@ -1111,7 +1111,7 @@ mod init {
                 Some(&number),
                 "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger \
                  of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
-                 `owner.clock_error`: raise each owner's window and `owner.window` with it"
+                 `owner.clock_error`"
                     .to_owned(),
             ),
             (

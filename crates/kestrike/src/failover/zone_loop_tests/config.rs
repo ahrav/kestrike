@@ -1027,9 +1027,12 @@ fn a_window_whose_scaled_product_passes_64_bits_is_refused() {
 
 /// A refusal's text is the requirement of its check and holds no value of the configuration: the two window
 /// refusals, whose variants carry the window they judged, print neither that window nor the bound or the
-/// settle time beside it.
+/// settle time beside it. The line of a window that reaches its settle time names, behind its relation, the
+/// fields to change. The line of a window too short ends at its relation and names no field to change: the
+/// bound is summed from three other fields of `owner`, and the check cannot tell which of the four holds the
+/// wrong value.
 #[test]
-fn the_window_refusals_state_their_relation_and_the_fields_to_change_and_no_value() {
+fn the_window_refusals_state_their_relation_and_no_value() {
     let settle = ConfigRefusal::WindowSettle {
         window: 250_000_000,
         detach_settle_us: 300_000_000,
@@ -1046,7 +1049,7 @@ fn the_window_refusals_state_their_relation_and_the_fields_to_change_and_no_valu
     assert_eq!(
         short.to_string(),
         "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus \
-         `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and `owner.window` with it"
+         `owner.report_deadline` plus `owner.clock_error`"
     );
 }
 

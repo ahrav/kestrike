@@ -19,9 +19,12 @@ number that the configuration file gave or that was summed from it
 - A window too short read
   ``Bounds(WindowTooShort { window: N, needed_above: N }): `owner` refused: WindowTooShort { window: N, needed_above: N }``.
   It reads
-  ``zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and `owner.window` with it``,
+  `` zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus `owner.clock_error` ``,
   the relation that `Bounds::new` of
-  `crates/kestrike/src/failover/bounds.rs` checks.
+  `crates/kestrike/src/failover/bounds.rs` checks. The line ends there and
+  names no field to change: the bound is summed from three other fields of
+  `owner`, the check reads the configuration file's copy of the four and
+  no owner's file, and it cannot tell which value is the wrong one.
 
 The name of the check is written by `kind` of the reconciler's
 `config.rs`, which names every variant of `ConfigRefusal`, so a new
