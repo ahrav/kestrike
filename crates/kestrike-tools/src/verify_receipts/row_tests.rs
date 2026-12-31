@@ -210,7 +210,8 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
 /// its lane's judge reads by their paths in the checkout, and the command holds each to that
 /// commit as it holds those. The Quint arm names its lane's declaration of pins and blocked
 /// cases, under the path by which the lane's checker reads it, so no other file stands for
-/// the one the judge reads. The workspace arm names none: a row of the workspace lane is held
+/// the one the judge reads, and the TLC registry, which declares the jar that the judge holds a
+/// temporal case to. The workspace arm names none: a row of the workspace lane is held
 /// to the six, the manifest and the census's declaration alone, at a commit that holds no file
 /// of the Quint lane as at any other.
 #[test]
@@ -219,11 +220,17 @@ fn the_quint_arm_declares_its_lane_s_pins_and_the_workspace_arm_no_file() {
         let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
         arm.expect("the job has an arm").declared()
     };
-    assert_eq!(declared(QUINT), ["verification/quint/expected.json"]);
-    let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
     assert_eq!(
         declared(QUINT),
-        [checker.declaration()],
+        [
+            "verification/quint/expected.json",
+            "verification/tlc/expected.json"
+        ]
+    );
+    let checker = Checker::of(QUINT).expect("the Quint lane has a checker");
+    assert_eq!(
+        declared(QUINT)[0],
+        checker.declaration(),
         "the path under which the lane's checker reads its declaration"
     );
     assert!(

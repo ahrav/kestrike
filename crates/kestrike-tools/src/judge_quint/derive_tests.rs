@@ -300,7 +300,7 @@ pub(super) fn run_of(variables: Variables) -> Run {
 }
 
 /// A runner whose cases each check one model with no setting, and which refuses a log other than
-/// [`LOG`]. `fails` makes it fail at a case's constants.
+/// [`LOG`] with any lines of a TLC version. `fails` makes it fail at a case's constants.
 pub(super) struct Made {
     pub(super) fails: bool,
 }
@@ -329,7 +329,12 @@ impl RunnerView for Made {
     }
 
     fn judge(&self, case: &Case, log: &str, _returncode: &Integer) -> Result<Object, Error> {
-        if log != LOG {
+        let banner = |line: &&str| line.starts_with("TLC2 Version");
+        let rest: Vec<&str> = log
+            .split_inclusive('\n')
+            .filter(|line| !banner(line))
+            .collect();
+        if rest.concat() != LOG {
             let name = &case.fields().name;
             return Err(Error::Runtime(format!(
                 "{name} logs no typecheck of made.qnt"
@@ -344,8 +349,12 @@ impl RunnerView for Made {
     fn tools_jar(&self) -> Result<DeclaredJar, Error> {
         Ok(DeclaredJar {
             sha256: "ee".into(),
-            registry: "the registry's digest".into(),
+            banner: JAR_BANNER.into(),
         })
+    }
+
+    fn tools_registry(&self) -> Option<String> {
+        Some("the registry's digest".into())
     }
 
     fn constants(&self, _case: &Case) -> Result<Object, Error> {
@@ -540,6 +549,8 @@ fn a_credited_single_run_binds_its_files_and_reports_each_case() {
             wanted.insert(below.to_owned(), digest(path));
         }
     }
+    let tlc = ("verification/tlc/expected.json", "the registry's digest");
+    wanted.insert(tlc.0.to_owned(), tlc.1.to_owned());
     assert_eq!(bound(&receipt), wanted);
     assert_eq!(provenance(&receipt), r#"["- java ", "", "- quint"]"#);
     for (member, value) in [
@@ -805,24 +816,38 @@ fn a_refused_single_run_gives_its_refusal_to_the_report_the_receipt_and_pins() {
     );
 }
 
-/// `results` names the result files of one run. Each case of the run has a temporal property.
-fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> (Object, Object) {
-    built.write("top/verification/tlc/expected.json", "{}\n");
+/// The line in which the TLC of the declared jar names its version, and the one of the TLC inside Apalache.
+const JAR_BANNER: &str = "TLC2 Version 9 (rev: 0a1)";
+const OTHER_BANNER: &str = "TLC2 Version 2026.12.31.075051";
+
+/// One result file of a run, the jar that its results name, and the versions that the log of its first case
+/// names. The log of each other case names the declared jar's.
+#[derive(Clone)]
+struct Ran {
+    file: String,
+    jar: Option<&'static str>,
+    named: &'static [&'static str],
+}
+
+/// Each case of the run has a temporal property.
+fn under_jars(mut built: Built, results: &[Ran]) -> (Object, Object) {
     let entries = held(None).iter();
     let entries =
         entries.map(|name| format!(r#""{name}": {{"outcome": "ok live", "distinct": 7}}"#));
     let entries = format!("{{{}}}", entries.collect::<Vec<_>>().join(", "));
     built.set(&format!("top/{REGISTRY}"), &["cases"], &entries);
-    for (file, jar) in results {
+    for Ran { file, jar, named } in results {
         let text = fs::read_to_string(built.scratch.0.join(file)).expect("the results read");
         let mut document = parsed(&text);
         let Some(Value::Array(held)) = document.get_mut("results") else {
             panic!("{file} holds no results");
         };
+        let mut names = Vec::new();
         for result in held {
             let Value::Object(result) = result else {
                 panic!("a result is an object");
             };
+            names.push(string(get(result, "case")).to_owned());
             let Some(Value::Array(command)) = result.get_mut("command") else {
                 panic!("a result holds its command");
             };
@@ -835,6 +860,12 @@ fn under_jars(mut built: Built, results: &[(String, Option<&str>)]) -> (Object, 
             }
         }
         built.write(file, &json::line(&Value::Object(document)));
+        for (at, name) in names.iter().enumerate() {
+            let named = if at == 0 { named } else { &[JAR_BANNER][..] };
+            let lines: String = named.iter().map(|line| format!("{line}\n")).collect();
+            let log = file.replace("results.json", &format!("quint/{name}/quint.log"));
+            built.write(&log, &format!("{LOG}{lines}"));
+        }
     }
     let temporal = |name: &&str| {
         let mut fields = CaseFields::new(*name);
@@ -871,7 +902,11 @@ fn a_temporal_case_is_credited_under_the_declared_jar_alone_in_a_single_run_and_
             1 => single(),
             _ => joined(GITHUB),
         };
-        let own = |file: &String| (file.clone(), Some("ee"));
+        let own = |file: &String| Ran {
+            file: file.clone(),
+            jar: Some("ee"),
+            named: &[JAR_BANNER],
+        };
         let own: Vec<_> = files.iter().map(own).collect();
         let (report, receipt) = under_jars(made(), &own);
         let inputs = object(get(&receipt, "inputs"));
@@ -880,18 +915,32 @@ fn a_temporal_case_is_credited_under_the_declared_jar_alone_in_a_single_run_and_
         assert_eq!(get(&report, "credited"), &Value::Bool(true), "{report:?}");
         for (at, file) in files.iter().enumerate() {
             let first = held((files.len() > 1).then_some(at))[0];
-            for (jar, said) in [(None, "None"), (Some("ff"), "'ff'")] {
+            let refused = |change: &dyn Fn(&mut Ran), wanted: String| {
                 let mut results = own.clone();
-                results[at].1 = jar;
+                change(&mut results[at]);
                 let (report, _) = under_jars(made(), &results);
-                assert_eq!(
-                    get(&report, "credited"),
-                    &Value::Bool(false),
-                    "{file}: {said}"
-                );
+                let credited = get(&report, "credited");
+                assert_eq!(credited, &Value::Bool(false), "{file}: {wanted}");
                 let reason = string(get(&report, "reason"));
-                let ran = format!("{first} ran under the TLA+ tools jar {said}, declared 'ee'");
-                assert_eq!(reason, ran, "{file}");
+                assert_eq!(reason, format!("{first}{wanted}"), "{file}");
+            };
+            for (jar, said) in [(None, "None"), (Some("ff"), "'ff'")] {
+                let ran = format!(" ran under the TLA+ tools jar {said}, declared 'ee'");
+                refused(&|row| row.jar = jar, ran);
+            }
+            let versions: [(&[&str], &str); 3] = [
+                (&[], "[]"),
+                (&[OTHER_BANNER], "['TLC2 Version 2026.12.31.075051']"),
+                (
+                    &[JAR_BANNER, OTHER_BANNER],
+                    "['TLC2 Version 9 (rev: 0a1)', 'TLC2 Version 2026.12.31.075051']",
+                ),
+            ];
+            for (named, said) in versions {
+                let names = format!(
+                    ": quint.log names the TLC versions {said}, declared 'TLC2 Version 9 (rev: 0a1)'"
+                );
+                refused(&|row| row.named = named, names);
             }
         }
     }
@@ -1057,6 +1106,10 @@ impl RunnerView for Leaving<'_> {
         self.made.judge(case, log, returncode)
     }
 
+    fn tools_registry(&self) -> Option<String> {
+        self.made.tools_registry()
+    }
+
     fn constants(&self, case: &Case) -> Result<Object, Error> {
         self.made.constants(case)
     }
@@ -1158,7 +1211,11 @@ fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_th
             registry.join(REGISTRY),
             root.join("evidence/results.json"),
             root.join("top/quint/made.qnt"),
+            root.join("top/verification/tlc/expected.json"),
         ];
+        let tlc = gone.last().expect("the TLC registry");
+        fs::create_dir_all(tlc.parent().expect("a directory")).expect("it is made");
+        fs::write(tlc, "no pin\n").expect("the TLC registry is written");
         let view = Leaving {
             made: Made { fails: false },
             gone: &gone,
@@ -1184,6 +1241,8 @@ fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_th
             .map(|(name, written)| (*name, Some(hexdigest(&built.written[*written]))))
             .collect();
         assert_eq!(found, wanted, "{with:?}");
+        let tlc = digest_at(&inputs, "verification/tlc/expected.json");
+        assert_eq!(tlc.as_deref(), Some("the registry's digest"), "{with:?}");
     }
 }
 

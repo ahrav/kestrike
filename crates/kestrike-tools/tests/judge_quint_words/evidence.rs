@@ -246,10 +246,11 @@ pub(super) fn runner() -> &'static Runner {
         let actions = model_actions(session, &source.join("session.qnt"));
         let actions = actions.unwrap_or_else(|refusal| panic!("{refusal}"));
         let pins = object(member(&registry, "cases"), "cases");
-        let declared = kestrike_tools::judge_tlc::declared_jar(top).expect("the declared jar");
+        let declared = kestrike_tools::judge_tlc::jar_registry(top).expect("the TLC registry");
+        let declared = declared.jar.expect("the declared jar");
         let jar = format!(
             ", \"tools_jar\": {}",
-            json::line(&Value::String(declared.sha256.into()))
+            json::line(&Value::String(declared.sha256.as_str().into()))
         );
         let mut names: Vec<&str> = loaded
             .cases()
@@ -279,9 +280,10 @@ pub(super) fn runner() -> &'static Runner {
                 });
             let steps = DISPATCH.replay_steps(case);
             let steps = steps.unwrap_or_else(|refusal| panic!("{refusal}"));
-            let (mut tail, log) = facts(f, steps.as_deref(), &argv, distinct, &actions);
+            let (mut tail, mut log) = facts(f, steps.as_deref(), &argv, distinct, &actions);
             if f.temporal.is_some() {
                 tail.push_str(&jar);
+                log.insert_str(0, &format!("{}\n", declared.banner));
             }
             let inputs = DISPATCH.inputs(case, &source);
             let inputs = inputs.unwrap_or_else(|refusal| panic!("{refusal}"));

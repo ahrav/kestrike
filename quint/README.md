@@ -242,23 +242,31 @@ Run locally with Quint 0.33.0 on `PATH`, Java 21 or later, and Apalache
 bash scripts/tool.sh quint-check --quint "$(command -v quint)" --workers 8
 ```
 
-A case with a temporal property also needs `TLA_TOOLS_JAR`, the path of the
-jar that `verification/tlc/expected.json` declares
-([tla/README.md](../tla/README.md#running-and-retaining-evidence)). Quint
-starts TLC as `java -cp <Apalache's jar> tlc2.TLC`, and the TLC inside
-Apalache 0.62.1 can pass a temporal property that does not hold, a fault that
-tlaplus commit `bfe0877b3a40` cures. So the runner starts Quint with a `java`
-of the case's own `bin` ahead on `PATH`, which puts that jar ahead of
-Apalache's on the class path of a `tlc2.TLC` start. Apalache's jar stays
-behind it for the modules `Apalache` and `Variants`. A run that selects such a
-case reads the jar once and ends ahead of its first case where the variable
-names no regular file or a jar other than the declared one. It writes the bytes
-that it read into `tla2tools.jar` of its output directory, read-only, and every
-case runs under that copy. The case's result holds the digest as `tools_jar`.
-The judge credits a temporal case under the declared digest alone, in a single
-run and in each shard of a join, and its receipt binds the declaration. A case
-with no temporal property runs under the TLC inside Apalache and holds no such
-member.
+A case with a temporal property also needs `TLA_TOOLS_JAR`, the path of the jar
+that `verification/tlc/expected.json` declares
+([tla/README.md](../tla/README.md#running-and-retaining-evidence)). Quint starts
+TLC as `java -cp <Apalache's jar> tlc2.TLC`, and the TLC inside Apalache 0.62.1
+can pass a temporal property that does not hold, a fault that tlaplus commit
+`bfe0877b3a40` cures. So the runner starts Quint with a `java` of the case's own
+`bin` ahead on `PATH`, which puts that jar ahead of Apalache's on the class path
+of a `tlc2.TLC` start. Apalache's jar stays behind it for the modules `Apalache`
+and `Variants`. A run that selects such a case reads the jar once and ends ahead
+of its first case where the variable names no regular file or a jar other than
+the declared one. It writes the bytes that it read into `tla2tools.jar` of its
+output directory, read-only, and every case runs under that copy. An output
+directory whose path holds a colon or a byte beyond ASCII is refused for such a
+run, since Java would read that path as another one. The case's result holds the
+digest as `tools_jar`. A case with no temporal property runs under the TLC
+inside Apalache and holds no such member.
+
+The jar's TLC names its version and its revision in one line of each case's
+`quint.log`, and `verification/tlc/expected.json` declares that line as the
+jar's `banner`. The TLC inside Apalache names the minute of its start and no
+revision. The judge credits a temporal case where the log names the declared
+line and no other version of TLC, and where `tools_jar` is the declared digest,
+in a single run and in each shard of a join. Its receipt binds the declaration.
+Two things pass unseen: a jar of other bytes that prints the same line, and a
+log written by hand.
 
 Ahead of its first case the runner holds the program behind `--quint` and
 the `java` on `PATH` to `verification/quint/expected.json`, the registry

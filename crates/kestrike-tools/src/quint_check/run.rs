@@ -17,6 +17,7 @@ use crate::json::{Integer, Object, Value};
 use crate::judge_quint::{read_bounded, read_opened};
 use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::text::{Text, newlines, text};
+use crate::tla_check::sole_entry;
 use crate::{python, shell, test_run};
 
 #[cfg(test)]
@@ -304,12 +305,14 @@ pub(super) struct ToolsJar {
 }
 
 impl ToolsJar {
-    /// Writes the copy into the new file `tla2tools.jar` of `output`, at mode 0444.
+    /// Writes the copy into the new file `tla2tools.jar` of `output`, a resolved path, at mode 0444. Java takes
+    /// the copy's path as one class-path entry, so [`sole_entry`] holds it as it holds the named jar's.
     pub(super) fn copied(top: &Path, environ: &Environ, output: &Path) -> Result<Self, String> {
         let named = crate::tla_check::command::environment_jar(environ)?;
         let held = crate::judge_tlc::held_jar(top, &named);
         let (bytes, digest) = held.map_err(|error| error.to_string())?;
         let path = output.join("tla2tools.jar");
+        sole_entry(&path).map_err(|refusal| refusal.to_string())?;
         write_new(&path, &bytes, Some(0o444))?;
         Ok(Self { path, digest })
     }
