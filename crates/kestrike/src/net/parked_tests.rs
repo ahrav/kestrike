@@ -682,11 +682,16 @@ fn joins_off_answer_a_missing_get_at_once() {
 }
 
 /// A join that runs out of the lookup work leaves the GET at the lookup's
-/// `Missing`, reaches no follower cap and is counted. The shard's fill table
-/// holds 256 records and the key's upload is in flight. The owner starts
-/// under the standard lookup work, and the test then lowers it to 260, which
-/// start refuses: behind the miss, whose cost a lookup of the absent key
-/// measures, 260 funds fewer steps than the table has records.
+/// `Missing`, reaches no follower cap and is counted, with a fill of the
+/// key in flight or with none. A join whose scan finishes and finds no fill
+/// leaves the same `Missing` and the count as it stood. The shard's fill
+/// table holds 256 records. The owner starts under the standard lookup
+/// work, and the test then lowers it to 260, which start refuses: behind
+/// the miss, whose cost a lookup of the absent key measures, 260 funds
+/// fewer steps than the table has records. The first GET ends on 260 while
+/// no upload of the key has begun. The second, under the standard work,
+/// which funds the whole scan, finds no fill. The third ends on 260 with
+/// the key's upload in flight.
 #[test]
 fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
     use crate::storage::{LookupError, WorkBudget};
@@ -705,25 +710,49 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
         miss < WORK && WORK - miss < TABLE,
         "a miss of {miss} steps leaves the scan short"
     );
+    assert!(
+        OWNER.lookup_work - miss > 2 * TABLE,
+        "behind a miss of {miss} steps the standard work pays a visit and a comparison for every record"
+    );
     super::put_tests::scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
-        let (_put, _object) = open_upload(&mut scene);
-        scene.owner.set_lookup_work(WORK);
-        let before = scene.owner.report().parked;
-        let id = get(&mut scene, 1, 30_000_000);
-        let (outcome, _) = collect(&mut scene, 1, id);
-        assert_eq!(outcome, Some(Outcome::Missing));
-        let report = scene.owner.report().parked;
-        assert_eq!(report.joined, 0);
-        assert_eq!(
-            [
-                report.total_saturated - before.total_saturated,
-                report.peer_saturated - before.peer_saturated,
-                report.fill_saturated - before.fill_saturated,
-            ],
-            [0; 3],
-            "the join met no follower cap"
-        );
-        assert_eq!(report.work_exhausted, 1, "the join that ran out is counted");
+        // Each GET's lookup work, whether the key's upload is in flight by then, and the count's rise.
+        let arms = [
+            (WORK, false, 1),
+            (OWNER.lookup_work, false, 0),
+            (WORK, true, 1),
+        ];
+        for (work, in_flight, rise) in arms {
+            if in_flight {
+                // The upload's own calls spend the standard work.
+                scene.owner.set_lookup_work(OWNER.lookup_work);
+                let (_put, _object) = open_upload(&mut scene);
+            }
+            scene.owner.set_lookup_work(work);
+            let before = scene.owner.report().parked;
+            let id = get(&mut scene, 1, 30_000_000);
+            let (outcome, _) = collect(&mut scene, 1, id);
+            let arm = format!("work {work}, upload in flight {in_flight}");
+            assert_eq!(outcome, Some(Outcome::Missing), "{arm}");
+            assert_eq!(parked(&scene), 0, "{arm}: no follower parked");
+            let report = scene.owner.report().parked;
+            assert_eq!(report.joined, 0, "{arm}");
+            assert_eq!(
+                [
+                    report.total_saturated - before.total_saturated,
+                    report.peer_saturated - before.peer_saturated,
+                    report.fill_saturated - before.fill_saturated,
+                ],
+                [0; 3],
+                "{arm}: the join met no follower cap"
+            );
+            assert_eq!(
+                report.work_exhausted - before.work_exhausted,
+                rise,
+                "{arm}: the count rises for a join that ran out, and for that alone"
+            );
+            // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
+            assert!(scene.clients[1].retire(id), "a decided GET retires");
+        }
     });
 }
 
