@@ -1,0 +1,48 @@
+# 2026-12-31. The exercise's client cases have a second transport, an ordinary UDP socket of the kernel
+
+The client cases of the supervised lab owner's exercise, `fill` and
+`check` of `crates/kestrike/src/net/host_pair_tests/exercise.rs`, drive
+the engine's client through the client host's data interface, bound to
+a user-space driver. A child module,
+`crates/kestrike/src/net/host_pair_tests/exercise/observer.rs`, holds
+the same client over an ordinary UDP socket of the kernel, with three
+ignored cases of its own: `fill`, `write` and `check`.
+
+**What the second transport is for.** The exercise asks of its client
+that a real owner serves it across a kill and a restart of the owner's
+serving child. An owner's native receive path takes the session from a
+sender at the client's configured address and base port and answers to
+that port from its eight source ports, so a client on a kernel socket
+reads that service with no device of the client host bound. The socket
+is bound to that address and port and is never connected. It takes an
+answer from the owner's address at the owner's base port or one of the
+seven above it, counts every other datagram under its source, and
+forbids IP fragments.
+
+**What stays one.** The second transport brings no second form of the
+session, of the key rules or of a check. Its cases are the engine's
+client, the loader of the carried key file and the exercise's own load
+and check, over another implementation of the datagram seam.
+
+**What a run through it does not show, and the first still does.** A
+run through the socket shows the owner's side: its native receive and
+transmit path, its storage and its service behind a restart. It shows
+nothing of the hosted client: not the client's transport over a bound
+interface, its bring-up and its port's proven stop, and not a hosted
+client that reconnects behind an owner's restart. The cases of
+`exercise.rs` show those and keep every byte. The module text of
+`observer.rs` holds the sentence that states this beside a result of
+such a run.
+
+**No product path reaches it.** The file is test code, compiled under
+`cfg(test)` alone into the library's test target. Beside it the change
+holds the line that declares the module and one sentence of
+`exercise.rs`, and a row of the ignore registry for each ignored case.
+
+Reason: the result that the exercise owes is the owner's service across
+its restart, and the hosted client's transport asks a bind of the
+client host's data interface that this result does not need. A second
+transport of one client stands beside the first, and the repository
+asks for the reason in the same change.
+
+This replaces no decision.
