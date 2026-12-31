@@ -14,8 +14,8 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `nominate`. For an empty argument list, an unknown
+//! The lab build recognizes sixteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop`, `nominate`, `stop-proven` and `start-kept`. For an empty argument list, an unknown
 //! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
@@ -29,7 +29,7 @@
 //!
 //! Under the lab cfg the test build of this target holds the lab cases (`lab_tests`), which construct both gates
 //! from the qualification of a verified assignment, the cases of the word `run` and the cases of the words
-//! `supervise` and `status` (`supervise_tests`), with those of the word `launch` and of the exercise's four
+//! `supervise` and `status` (`supervise_tests`), with those of the word `launch` and of the exercise's six
 //! words.
 //! Under the lab cfg the binary also answers the three words of its lab module (`lab`), `init`, `reset` and
 //! `format-set`, behind its lab line. The three construct no gate, serve no volume and open no device; `init` and
@@ -63,14 +63,16 @@
 //! the entry shows a regular file. Each line states a digest that was read or
 //! `unread` with its cause. The first is the running supervisor's own digest only where that supervisor
 //! was started from the same file and the file was not replaced since, which the word does not show.
-//! The last four words are the module `exercise`, the commands of the exercise on a lab host pair. `start`
+//! The tenth to the thirteenth word and the last two are the module `exercise`, the commands of the exercise on a lab host pair. `start`
 //! runs the bind command its words give it, asks the supervisor's unit to start behind a bind that ended at
 //! status 0, and ends once the supervisor's record shows its newest child serving, or waiting at the phase
 //! `Standby` as a host the records name standby or in no role does, and that child's process
 //! runs. `kill` sends `SIGKILL`
 //! to the record's newest child alone, through a descriptor held to the identity the record states of it.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
-//! kill. `stop` asks the unit to stop and ends once it reads inactive. None of the four starts an owner.
+//! kill. `stop` asks the unit to stop and ends once it reads inactive. `stop-proven` runs `stop` and ends
+//! at 0 only with the proof of an orderly end, and `start-kept` asks for the unit on the binding that
+//! stands, with no bind command. None of the six starts an owner.
 //! The words themselves open no device and take no owner lock; `start` runs the bind command its caller
 //! gives, which acts on what its own words name, and no word checks that those name the configuration's
 //! volume or state directory; the child that `kill` ends holds its device.
@@ -115,7 +117,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and nominate, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, nominate, stop-proven and start-kept, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.

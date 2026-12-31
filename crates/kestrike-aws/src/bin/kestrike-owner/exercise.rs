@@ -1,5 +1,5 @@
-//! The lab build's four words of the exercise on a lab host pair: `start`, `kill`, `supervised-restart` and
-//! `stop`. Each acts on one volume's supervised owner through its unit and its supervisor's record, and
+//! The lab build's six words of the exercise on a lab host pair: `start`, `kill`, `supervised-restart`,
+//! `stop`, `stop-proven` and `start-kept`. Each acts on one volume's supervised owner through its unit and its supervisor's record, and
 //! each is a thin caller: the bind command's run, the kill, the record's read and the reading of whether a
 //! recorded child runs are functions of the kernel crate (`kestrike::bind::supervise`), and the unit is
 //! asked through the bind tree's tool runner.
@@ -30,10 +30,19 @@
 //!   as `start` reads it, and prints that child.
 //! - `stop --config FILE`: it asks the unit to stop and ends at 0 once the unit reads `inactive`, inside a
 //!   stated bound. It releases nothing: the volume's binding stays as `start` left it.
+//! - `stop-proven --config FILE`: it reads its unit's invocation and control group, runs `stop`, and
+//!   ends at 0 only with the proof of an orderly end (ORDERLY-BY-PROOF), which its line names. Without
+//!   the proof it ends at [`UNPROVEN`] and names what it read: the stop is no event of the exercise, and
+//!   the host is held until its next boot. It sends no signal, releases nothing and starts nothing.
+//! - `start-kept --config FILE`: it runs no bind command and asks for the unit on the binding that
+//!   stands. It ends at [`UNKEPT`], with the unit not asked for, unless a mappings record stands and the
+//!   record's newest child has an end. It then waits as `start` does, for a child started behind that
+//!   end that serves, and prints it with the tenure of its open line, which must stand above the ended
+//!   child's where the open file held both. Both words take FILE and its unit as `stop` does.
 //!
 //! What the words keep:
 //!
-//! - WORDS-RUN-NOTHING-REFUSED: a command line that is none of the four forms, a FILE that is no
+//! - WORDS-RUN-NOTHING-REFUSED: a command line that is none of the six forms, a FILE that is no
 //!   configuration of a unit, a BIND-PROGRAM that is no absolute path and a configuration that is refused
 //!   each end the word at status 2 with nothing run: no bind command, no request of the unit, no signal.
 //!   The clause on a unit is of `start` and `stop`, and it is judged by the file's place and ending and
@@ -123,6 +132,18 @@
 //!   where that child wrote a `status` line, which a short child need not have done, and the successor's
 //!   own where none did. The times of a restart's line compare within one boot: the record
 //!   holds no mark of its boot, so a boot between the kill and the report voids the line.
+//! - ORDERLY-BY-PROOF: a stop was orderly only where two reads agree ([`orderly`]). The supervisor's
+//!   record shows its newest child's end as an exit at status 0, the end of an owner behind a stop it
+//!   proved. And the unit reads as loaded, under the invocation that `stop-proven` read ahead of its
+//!   request, as `inactive`, with the result `success` and a main process that exited by its own code
+//!   (`ExecMainCode=1`, the kernel's `CLD_EXITED`) at status 0 with a stamp of that exit, and the
+//!   kernel's `cgroup.events` of the group the unit named ahead of the request reads `populated 0`, or
+//!   the group is gone. The state `inactive` alone is no proof, since a unit reads so behind a forced
+//!   kill, and neither is the result alone: a unit that the service manager has dropped prints
+//!   `success` and status 0 as its defaults, under no invocation.
+//! - BIND-AHEAD-OF-THE-UNIT holds for `start` as it reads. `start-kept` asks for the unit with no bind,
+//!   and requires in the bind's place what an earlier `start` left: the mappings record of the state
+//!   directory, as the kernel crate rules it, and a newest child with an end, so no owner runs.
 //!
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
 
@@ -135,8 +156,10 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
-use kestrike::bind::{Kernel, SysfsKernel, pause};
+use kestrike::bind::supervise::{
+    Killed, OPEN_NAME, Run, Waited, kill, killed, ran, recorded, running,
+};
+use kestrike::bind::{Kernel, Mappings, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
 
@@ -151,10 +174,14 @@ pub(crate) const UNSTOPPED: u8 = 4;
 /// `kill`: the signal was sent, and the kill file's write was not confirmed or standard output refused
 /// the note.
 pub(crate) const UNNOTED: u8 = 5;
+/// `stop-proven`: the stop gave no proof of an orderly end.
+pub(crate) const UNPROVEN: u8 = 6;
+/// `start-kept`: no mappings record stands or the newest child has no end, and the unit was not asked for.
+pub(crate) const UNKEPT: u8 = 7;
 
-/// The statuses of the four words, each with the words the usage text prints for it. Status 1 and status 2
+/// The statuses of the six words, each with the words the usage text prints for it. Status 1 and status 2
 /// are the ones the words `supervise` and `status` end with for the same two ends.
-pub(crate) const STATUSES: [(u8, &str); 6] = [
+pub(crate) const STATUSES: [(u8, &str); 8] = [
     (DONE, "the word did what its form states"),
     (
         FAILED,
@@ -179,15 +206,28 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
         "kill: the signal was sent, and the kill file's write was not confirmed or standard output refused \
          the note",
     ),
+    (
+        UNPROVEN,
+        "stop-proven: the stop gave no proof of an orderly end; it is no event of the exercise, and the \
+         host is held until its next boot",
+    ),
+    (
+        UNKEPT,
+        "start-kept: no mappings record stands or the record's newest child has no end, and the unit \
+         was not asked for",
+    ),
 ];
 
-/// The four command lines this module answers and what each word prints, ahead of the statuses' table.
+/// The six command lines this module answers and what each word prints, ahead of the statuses' table.
 const FORMS: &str = "\
 usage: kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]
        kestrike-owner kill --config FILE
        kestrike-owner supervised-restart --config FILE
        kestrike-owner stop --config FILE
-start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kestrike-owner@<i>.service. \
+       kestrike-owner stop-proven --config FILE
+       kestrike-owner start-kept --config FILE
+start, stop, stop-proven and start-kept take FILE as /etc/kestrike-owner/<i>.conf and act on the unit \
+kestrike-owner@<i>.service. \
 They are run in the host's own mount namespace, as the bind is.
 start runs BIND-PROGRAM, an absolute path, with its WORDs, once, with this command's environment, working \
 directory and standard error, as the bind runbook runs the bind from its operator's shell. It prints \
@@ -244,6 +284,20 @@ the record it prints `supervised-restart volume=V serving=N` once the newest chi
 reads it: no end of it in the record, its last status line that this build reads of the phase Serving, \
 and its process running at that look.
 stop prints `stop unit=U state=inactive`.
+stop-proven reads the unit's InvocationID and ControlGroup, runs stop, whose line it prints first, and \
+prints `stop-proven unit=U invocation=I volume=V incarnation=N end_us=T result=success group=G` only \
+with the proof of an orderly end: the record's newest child, N, has an end line of exit 0, at T; and \
+the unit reads loaded, under the invocation I, inactive, with the result success and a main process \
+that exited by its own code at status 0 with a stamp of that exit, and the kernel's cgroup.events of \
+the group G reads `populated 0`, or the group is gone. Without the proof it ends at status 6 and names \
+what it read: the stop is no event of the exercise, and the host is held until its next boot. It \
+sends no signal, releases nothing and starts nothing.
+start-kept runs no bind command. Where the state directory's mappings record stands and the record's \
+newest child has an end, it asks for the unit and prints \
+`start-kept volume=V incarnation=N serving_us=T tenure=G.A above=G.A` once a child started behind that \
+end serves, as start reads it: tenure is of that child's open line and above of the ended child's, as \
+the open file held each. It ends at status 1 where the tenure did not rise, and prints `tenure=unread` \
+in the two words' place where the open file held no tenure of the ended child.
 The words read the last 16 MiB of the supervisor's record: a child whose start line stands ahead of \
 them is not seen. They take the record's children as the reader lists them: a whole start line that \
 does not read is no child. While such a line is the record's last whole start line, start and \
@@ -265,7 +319,7 @@ that ends at status 1 there can leave the unit's \
 start queued.
 statuses:";
 
-/// The usage text: the four forms, what each word prints, and each status of [`STATUSES`].
+/// The usage text: the six forms, what each word prints, and each status of [`STATUSES`].
 pub(crate) fn usage() -> String {
     let mut usage = FORMS.to_owned();
     for (status, words) in STATUSES {
@@ -276,6 +330,12 @@ pub(crate) fn usage() -> String {
 
 /// The directory the unit `kestrike-owner@.service` reads its instances' configurations from.
 pub(crate) const UNITS: &str = "/etc/kestrike-owner";
+/// The directory under which the kernel shows each control group at its path.
+pub(crate) const GROUPS: &str = "/sys/fs/cgroup";
+/// The properties of its unit that `stop-proven` reads in one run of `systemctl show`, which prints each
+/// as a line `NAME=VALUE`.
+pub(crate) const SHOWN: &str = "--property=LoadState,ActiveState,InvocationID,Result,ExecMainCode,\
+    ExecMainStatus,ExecMainExitTimestampMonotonic,ControlGroup";
 /// The wait between two looks at the record or at the unit.
 const LOOK: Duration = Duration::from_millis(250);
 /// The most looks `stop` takes at its unit, 310 s of waits: the unit's stop timeout twice, which the
@@ -285,12 +345,14 @@ pub(crate) const STOP_LOOKS: u32 = 1240;
 /// child.
 const SIGKILL: i32 = 9;
 
-/// A command line of one of the four forms: the word it opens with and, for `start`, the bind command.
+/// A command line of one of the six forms: the word it opens with and, for `start`, the bind command.
 enum Asked<'w> {
     Start(&'w OsStr, &'w [OsString]),
     Kill,
     Restarted,
     Stop,
+    Proven,
+    Kept,
 }
 
 /// The run of a bind command: the program and its words in, and its exit status and the first line of its
@@ -298,13 +360,15 @@ enum Asked<'w> {
 /// while the read of its output or the wait for its end failed. Behind the second the bind command ran.
 pub(crate) type Bind<'a> = &'a dyn Fn(&OsStr, &[OsString]) -> io::Result<(ExitStatus, Vec<u8>)>;
 
-/// What a word reads and does beside its files: the unit's configuration directory, the run of
+/// What a word reads and does beside its files: the unit's configuration directory, the directory of the
+/// kernel's control groups, the run of
 /// `systemctl` with its words, which returns that program's standard output, the run of the bind command,
 /// whether a child of the record runs, the wait between two looks, and the two streams it prints to. The
 /// process's own invocation gives the bind tree's tool runner and the kernel crate's run of a bind
 /// command, its reading of a recorded child and its pause.
 pub(crate) struct Exercise<'a> {
     pub(crate) units: &'a Path,
+    pub(crate) groups: &'a Path,
     pub(crate) systemctl: &'a dyn Fn(&[&str]) -> io::Result<String>,
     pub(crate) bind: Bind<'a>,
     pub(crate) running: &'a dyn Fn(&Run) -> bool,
@@ -313,7 +377,7 @@ pub(crate) struct Exercise<'a> {
     pub(crate) err: &'a mut dyn Write,
 }
 
-/// The process's standard output as the four words write their reports to it: a duplicate of descriptor 1
+/// The process's standard output as the six words write their reports to it: a duplicate of descriptor 1
 /// as a file, as the word `format-set` writes its set. The process's own handle answers a write with
 /// success where the descriptor is open for reading alone, and the duplicate's write returns that error,
 /// so the word sees its report refused (REPORTS-OR-NO-ZERO). Where the duplicate could not be made, each
@@ -341,7 +405,7 @@ impl Write for Reports {
     }
 }
 
-/// The process's own invocation, whose words behind its name are `words`: the status of one of the four
+/// The process's own invocation, whose words behind its name are `words`: the status of one of the six
 /// words, or `None` where the first word is none of them.
 pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let own = io::stdout().as_fd().try_clone_to_owned();
@@ -349,6 +413,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let mut err = io::stderr();
     let mut exercise = Exercise {
         units: Path::new(UNITS),
+        groups: Path::new(GROUPS),
         systemctl: &|words| SysfsKernel.run("systemctl", words, ""),
         bind: &ran,
         running: &running,
@@ -442,8 +507,70 @@ fn restart(
     )))
 }
 
+/// The proof of an orderly end (ORDERLY-BY-PROOF), as the words of the report of `stop-proven` that name
+/// the stopped child: the newest child of `runs`, only where its end is an exit at status 0, `shown`,
+/// the unit's properties behind its stop, holds each line the proof asks, under `invocation`, which the
+/// caller read ahead of the stop, and a stamp of the main process's exit, and `events`, the read of the
+/// kernel's `cgroup.events` of the unit's group, shows no process or no such group. Otherwise, what was
+/// read: a read that failed reads nothing.
+pub(crate) fn orderly(
+    runs: &[Run],
+    invocation: &str,
+    shown: &str,
+    events: io::Result<String>,
+) -> Result<String, String> {
+    let newest = runs.last().ok_or("the record shows no child")?;
+    let Some(end) = (newest.end.as_ref()).filter(|end| end.waited == Waited::Exit(0)) else {
+        let end = newest.end.as_ref().map(|end| end.waited.to_string());
+        let end = end.as_deref().unwrap_or("no end");
+        return Err(format!("the record's newest child shows {end}"));
+    };
+    let asked = format!(
+        "LoadState=loaded InvocationID={invocation} ActiveState=inactive Result=success \
+         ExecMainCode=1 ExecMainStatus=0"
+    );
+    let read = |asked: &str| !invocation.is_empty() && shown.lines().any(|line| line == asked);
+    if let Some(unread) = asked.split(' ').find(|asked| !read(asked)) {
+        let shown = shown.trim_end().replace('\n', " ");
+        return Err(format!("the unit does not read {unread}: {shown}"));
+    }
+    let unstamped = [
+        "ExecMainExitTimestampMonotonic=",
+        "ExecMainExitTimestampMonotonic=0",
+    ];
+    let stamped = |line: &str| line.starts_with(unstamped[0]) && !unstamped.contains(&line);
+    if !shown.lines().any(stamped) {
+        return Err("the unit reads no stamp of its main process's exit".to_owned());
+    }
+    match events {
+        Ok(events) if events.lines().any(|line| line == "populated 0") => {}
+        Err(gone) if gone.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => return Err("the unit's control group holds a process".to_owned()),
+        Err(error) => return Err(format!("the events of the unit's control group: {error}")),
+    }
+    let (volume, child) = (newest.start.volume.as_str(), newest.start.incarnation.get());
+    Ok(format!(
+        "volume={volume} incarnation={child} end_us={}",
+        end.at_us
+    ))
+}
+
+/// The tenure `(g, a)` that the open file of `state` holds for `run`: of a line
+/// `open volume=V incarnation=N ... tenure=G.A` that names the child's volume and incarnation. `None` for
+/// a file that names another child, holds a refused open or does not read.
+fn tenure(state: &Path, run: &Run) -> Option<(u64, u32)> {
+    let line = std::fs::read_to_string(state.join(OPEN_NAME)).ok()?;
+    let (volume, child) = (run.start.volume.as_str(), run.start.incarnation.get());
+    let words = line.strip_prefix(&format!("open volume={volume} incarnation={child} "))?;
+    let tenure = words
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("tenure="))?;
+    let (g, a) = tenure.split_once('.')?;
+    Some((g.parse().ok()?, a.parse().ok()?))
+}
+
 impl Exercise<'_> {
-    /// The status of the word `words` name, or `None` where their first word is none of the four
+    /// The status of the word `words` name, or `None` where their first word is none of the six
     /// (WORDS-RUN-NOTHING-REFUSED).
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (word, rest) = words.split_first()?;
@@ -457,7 +584,12 @@ impl Exercise<'_> {
             ("kill", [flag, file]) if flag == "--config" => (Asked::Kill, file),
             ("supervised-restart", [flag, file]) if flag == "--config" => (Asked::Restarted, file),
             ("stop", [flag, file]) if flag == "--config" => (Asked::Stop, file),
-            ("start" | "kill" | "supervised-restart" | "stop", _) => {
+            ("stop-proven", [flag, file]) if flag == "--config" => (Asked::Proven, file),
+            ("start-kept", [flag, file]) if flag == "--config" => (Asked::Kept, file),
+            (
+                "start" | "kill" | "supervised-restart" | "stop" | "stop-proven" | "start-kept",
+                _,
+            ) => {
                 let _ = writeln!(self.err, "{}", usage());
                 return Some(REFUSED);
             }
@@ -471,6 +603,11 @@ impl Exercise<'_> {
             },
             Asked::Stop => match self.placed(word, file) {
                 Ok((unit, _)) => self.stop(&unit),
+                Err(status) => status,
+            },
+            Asked::Proven | Asked::Kept => match self.placed(word, file) {
+                Ok((unit, config)) if word == "stop-proven" => self.stop_proven(&config, &unit),
+                Ok((unit, config)) => self.start_kept(&config, &unit),
                 Err(status) => status,
             },
             Asked::Kill => match loaded(word, file, self.err) {
@@ -679,5 +816,105 @@ impl Exercise<'_> {
         }
         let line = format!("unit={unit} state={state}: the unit does not read inactive");
         self.ended("stop", UNSTOPPED, line)
+    }
+
+    fn stop_proven(&mut self, config: &Config, unit: &str) -> u8 {
+        let word = "stop-proven";
+        let ahead = match (self.systemctl)(&["show", SHOWN, unit]) {
+            Ok(shown) => shown,
+            Err(error) => return self.ended(word, FAILED, unasked(unit, &error)),
+        };
+        let named = |name: &str| {
+            let read = ahead.lines().find_map(|line| line.strip_prefix(name));
+            read.filter(|read| !read.is_empty())
+        };
+        let (Some(invocation), Some(group)) = (named("InvocationID="), named("ControlGroup="))
+        else {
+            let line =
+                format!("unit={unit} reads no invocation or no group, and is not asked to stop");
+            return self.ended(word, FAILED, line);
+        };
+        let events = (self.groups.join(group.trim_start_matches('/'))).join("cgroup.events");
+        // From the request of `stop` on, the word ends with the proof or as a stop that is no event. A
+        // read of the unit or of the record that fails reads nothing, which is no proof.
+        let proven = match self.stop(unit) {
+            DONE => {
+                let shown = (self.systemctl)(&["show", SHOWN, unit]).unwrap_or_default();
+                let runs = recorded(&config.state).unwrap_or_default();
+                orderly(&runs, invocation, &shown, std::fs::read_to_string(events))
+            }
+            status => Err(format!("stop ended at status {status}")),
+        };
+        match proven {
+            Ok(child) => {
+                let unit = format!("unit={unit} invocation={invocation}");
+                self.told(
+                    word,
+                    format!("{word} {unit} {child} result=success group={group}"),
+                )
+            }
+            Err(read) => {
+                let line = format!(
+                    "{read}: no proof of an orderly end, so the stop is no event of the exercise and \
+                     the host is held until its next boot"
+                );
+                self.ended(word, UNPROVEN, line)
+            }
+        }
+    }
+
+    fn start_kept(&mut self, config: &Config, unit: &str) -> u8 {
+        let word = "start-kept";
+        let ended = match (Mappings::ruled_at(&config.state), recorded(&config.state)) {
+            (Ok(_), Ok(runs)) => runs.last().filter(|newest| newest.end.is_some()).cloned(),
+            _ => None,
+        };
+        let Some(ended) = ended else {
+            let line = "no mappings record stands or the record's newest child has no end, and the \
+                        unit is not asked for";
+            return self.ended(word, UNKEPT, line);
+        };
+        let below = tenure(&config.state, &ended);
+        if let Err(error) = (self.systemctl)(&["start", unit]) {
+            return self.ended(word, FAILED, unasked(unit, &error));
+        }
+        loop {
+            let runs = recorded(&config.state).unwrap_or_default();
+            // A child between the ended one and the one that serves, as one that lifted the mark of the
+            // boot and ended, is waited across: the supervisor starts the next behind it.
+            let behind = runs.iter().rposition(|run| run.start == ended.start);
+            let behind = behind.map_or(&[][..], |at| &runs[at + 1..]);
+            let served = serving(behind, self.running);
+            let above = served.and_then(|(run, _)| tenure(&config.state, run));
+            if let (Some(below), Some(above)) = (below, above)
+                && above <= below
+            {
+                let line = format!("the tenure did not rise: {above:?} is not above {below:?}");
+                return self.ended(word, FAILED, line);
+            }
+            // The serving child's open line is waited for where the ended child's tenure is held.
+            if let Some((run, serving_us)) = served.filter(|_| below.is_none() || above.is_some()) {
+                let (volume, child) = (run.start.volume.as_str(), run.start.incarnation.get());
+                let tenure = below.zip(above).map_or_else(
+                    || "unread".to_owned(),
+                    |((g, a), (h, b))| format!("{h}.{b} above={g}.{a}"),
+                );
+                let report = format!(
+                    "start-kept volume={volume} incarnation={child} serving_us={serving_us} tenure={tenure}"
+                );
+                return self.told(word, report);
+            }
+            match self.state(unit) {
+                Ok(state) if state == "inactive" || state == "failed" => {
+                    let line = format!("unit={unit} state={state}: the unit does not run");
+                    return self.ended(word, FAILED, line);
+                }
+                Ok(_) => {}
+                Err(error) => return self.ended(word, FAILED, unasked(unit, &error)),
+            }
+            if let Err(error) = (self.pause)(LOOK) {
+                return self.ended(word, FAILED, format_args!("the wait: {error}"));
+            }
+        }
     }
 }

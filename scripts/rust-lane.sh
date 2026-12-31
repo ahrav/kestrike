@@ -220,7 +220,7 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch` and of the exercise's four words.
+# `status` and `launch` and of the exercise's six words.
 LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
@@ -331,6 +331,9 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::start_ends_at_0_on_a_newest_child_that_waits_at_standby_and_prints_the_time_of_that_status
   supervise_tests::start_asks_for_no_unit_behind_a_bind_that_did_not_end_at_0_and_ends_short_where_its_unit_does
   supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
+  supervise_tests::an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invocation_alone
+  supervise_tests::stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_nothing_started
+  supervise_tests::start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenure_above_the_ended_one_s
   supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
   supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
   supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
