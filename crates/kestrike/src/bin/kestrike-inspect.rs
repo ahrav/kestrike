@@ -881,8 +881,9 @@ mod formats {
         }
     }
 
-    /// The most bytes of a refused line that a refusal quotes whole. Each line of an entry holds fewer: a
-    /// digest line holds 82, and a row holds a family's name and four numbers of at most ten digits.
+    /// The most bytes of a refused line that a refusal quotes whole. A line that `format-set` prints holds
+    /// fewer: its digest line holds 82, and a row holds the name of a family of its build and four numbers of
+    /// at most ten digits. A file's row may name any family, at any length.
     const QUOTED: usize = 128;
 
     /// The entries of the file of sets at `path`. A refusal names the file, states the reader's refusal as its
