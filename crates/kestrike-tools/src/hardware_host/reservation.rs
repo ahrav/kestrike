@@ -54,15 +54,8 @@ pub struct Reservation {
 /// its descriptor.
 pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
     let joined = directory.join("fis.lock");
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .mode(0o644)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(OsStr::from_bytes(&paths::pure_bytes(
-            joined.as_os_str().as_bytes(),
-        )))?;
+    let pure = paths::pure_bytes(joined.as_os_str().as_bytes());
+    let file = lock_file(Path::new(OsStr::from_bytes(&pure)))?;
     loop {
         match file.try_lock() {
             Ok(()) => break,
@@ -95,6 +88,22 @@ pub fn reserve_host(directory: &Path) -> io::Result<Option<Reservation>> {
         return Err(error);
     }
     Ok(Some(Reservation { file: high }))
+}
+
+/// The open of the lock file at `path`, for reading and writing, made with mode 0644 when absent and
+/// refused where a link stands at the name.
+///
+/// # Errors
+///
+/// The open's error.
+fn lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o644)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
 }
 
 impl Reservation {
