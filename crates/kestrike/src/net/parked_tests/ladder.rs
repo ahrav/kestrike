@@ -99,19 +99,29 @@ fn run(wait_us: u64, until_us: u64, frames: Frames, watch_second: bool) -> Run {
     run_refusing(wait_us, until_us, frames, watch_second, None).0
 }
 
-/// [`run`] over a transport that, from the time `refused_from` on, takes
-/// no GET frame of the watched request and no frame behind it in its
-/// poll. The core hands each such frame to its `send`, which takes it, and
-/// the run puts each back behind the poll through `unsend`, as the client
-/// does with the frames of a send that its transport refused. Returns with
-/// the run the times of the polls that handed over a GET of the watched
-/// request which the transport refused.
+/// How a transport's refusal of a frame reaches the core in [`run_refusing`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Refusal {
+    /// The poll's `send` refuses the frame, and the frames behind it in that
+    /// poll with it: the core stages none of them.
+    Send,
+    /// The poll's `send` takes each frame, and the run puts the refused one
+    /// and each frame behind it back through `unsend`, as the client does
+    /// with the frames of a send that its transport refused.
+    PutBack,
+}
+
+/// [`run`] over a transport that, from the time `refused_from` names on,
+/// takes no GET frame of the watched request and no frame behind it in its
+/// poll; the [`Refusal`] beside that time says how the refusal reaches the
+/// core. Returns with the run the times of the polls that offered a GET of
+/// the watched request which the transport refused.
 fn run_refusing(
     wait_us: u64,
     until_us: u64,
     frames: Frames,
     watch_second: bool,
-    refused_from: Option<u64>,
+    refused_from: Option<(u64, Refusal)>,
 ) -> (Run, Vec<u64>) {
     let crc = crate::storage::Crc32c::detect();
     let pool = crate::net::packet::test_pool(16, 2).expect("the pool fits its budget");
@@ -150,7 +160,7 @@ fn run_refusing(
         client.poll(now, 8, |ask| {
             let (named, kind) = (ask.header.request == wire, ask.header.kind);
             let refuses =
-                named && kind == Kind::Get && refused_from.is_some_and(|from| now >= from);
+                named && kind == Kind::Get && refused_from.is_some_and(|(from, _)| now >= from);
             if named {
                 assert_eq!(
                     ask.header.key, key,
@@ -159,6 +169,9 @@ fn run_refusing(
             }
             if refuses {
                 refused.push(now);
+                if refused_from.is_some_and(|(_, by)| by == Refusal::Send) {
+                    return false;
+                }
             }
             if refuses || !put_back.is_empty() {
                 put_back.push(Asked::from(&ask));
@@ -243,38 +256,43 @@ fn a_parked_frame_restarts_the_count_and_keeps_the_doubled_wait() {
 /// A resend that the transport refuses spends the count behind an answer:
 /// the count is of retries that fell due, whether or not the transport took
 /// each one's frame. A PARKED frame names the GET at 7,500, behind its
-/// third resend, and from 8,000 on the transport takes no GET frame of it:
-/// the core hands each to its `send` and the run puts it back, as the
-/// client does. The three retries behind the answer fall due at 15,000,
-/// 23,000 and 31,000. The first of them hands its GET over at 15,000, and a
-/// GET put back is due again at once, so each step from there to the end
-/// hands it over again and none of those frames leaves. The retry behind
-/// the third ends the GET at 39,000, where the answered GET of the case
-/// above ends, and its CANCEL leaves there. A core that counted a retry
-/// only where its frame left, or whose put-back took the retry back from
+/// third resend, and from 8,000 on the transport takes no GET frame of it.
+/// Two rows, one for each way that refusal reaches the core: the core hands
+/// the frame to a `send` that takes it and the run puts it back, as the
+/// client does, and the poll's `send` refuses the frame itself. The three
+/// retries behind the answer fall due at 15,000, 23,000 and 31,000. The
+/// first of them offers its GET at 15,000, and a GET that was put back or
+/// refused is due again at once, so each step from there to the end offers
+/// it again and none of those frames leaves. The retry behind the third
+/// ends the GET at 39,000, where the answered GET of the case above ends,
+/// and its CANCEL leaves there. A core that counted a retry only where its
+/// frame left, or whose put-back or refused send took the retry back from
 /// the count, would keep the GET to its deadline.
 #[test]
 fn a_resend_the_transport_refuses_spends_the_count_behind_an_answer() {
-    let (refused, offers) = run_refusing(
-        WAIT_US,
-        50_000,
-        |wire, _| vec![(7_500, SESSION, parked(wire, KEY))],
-        false,
-        Some(8_000),
-    );
-    assert_eq!(
-        refused,
-        Run {
-            sent: [gets(&[0, 1_000, 3_000, 7_000]), cancel(39_000)].concat(),
-            ended: spent(39_000),
-            parked_answers: 1,
-        }
-    );
-    assert_eq!(
-        offers,
-        (15_000..39_000).step_by(STEP as usize).collect::<Vec<_>>(),
-        "the polls that handed over a GET which the transport refused: each step from the first retry behind the answer to the step ahead of the end"
-    );
+    for by in [Refusal::PutBack, Refusal::Send] {
+        let (refused, offers) = run_refusing(
+            WAIT_US,
+            50_000,
+            |wire, _| vec![(7_500, SESSION, parked(wire, KEY))],
+            false,
+            Some((8_000, by)),
+        );
+        assert_eq!(
+            refused,
+            Run {
+                sent: [gets(&[0, 1_000, 3_000, 7_000]), cancel(39_000)].concat(),
+                ended: spent(39_000),
+                parked_answers: 1,
+            },
+            "a refusal by {by:?}"
+        );
+        assert_eq!(
+            offers,
+            (15_000..39_000).step_by(STEP as usize).collect::<Vec<_>>(),
+            "a refusal by {by:?}: the polls that offered a GET which the transport refused, each step from the first retry behind the answer to the step ahead of the end"
+        );
+    }
 }
 
 /// A PARKED frame at 1,500 names the GET behind its first resend, below the
