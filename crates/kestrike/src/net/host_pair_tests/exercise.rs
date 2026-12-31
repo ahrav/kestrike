@@ -4753,7 +4753,8 @@ const MINUTE_MARGIN_SECONDS: u64 = 10;
 /// # Errors
 ///
 /// The line of a kill that is skipped, `kill skipped: no minute is given`, where the word is unset or
-/// holds no character, and `kill skipped: the minute has passed`; the refusal's line, by the word's
+/// holds no character, `kill skipped: the clock does not read`, where `now` is 0 as a clock that
+/// did not read gives it, and `kill skipped: the minute has passed`; the refusal's line, by the word's
 /// name, for a value in any other form than the word's one and for a minute that begins later than
 /// the case's deadline holds.
 fn minute_named(word: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<u64, String> {
@@ -4762,6 +4763,9 @@ fn minute_named(word: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<u64, 
     let minute = minute_of(&text).ok_or_else(|| {
         format!("{KILL_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z")
     })?;
+    if now == 0 {
+        return Err("kill skipped: the clock does not read".to_owned());
+    }
     if minute > now + MINUTE_AHEAD_SECONDS {
         return Err(format!(
             "{KILL_MINUTE}={text} begins more than {MINUTE_AHEAD_SECONDS} s behind the case's start"
@@ -9994,6 +9998,9 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         Err(late.to_owned())
     );
     assert_eq!(named(Some("2026-12-31T18:40Z"), minute + 59), Ok(minute));
+    // A clock that does not read gives 0: the case says so, and names no minute as too late.
+    let dark = "kill skipped: the clock does not read";
+    assert_eq!(named(Some("2026-12-31T18:40Z"), 0), Err(dark.to_owned()));
     let passed = "kill skipped: the minute has passed";
     assert_eq!(
         named(Some("2026-12-31T18:40Z"), minute + 60),
