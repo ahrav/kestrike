@@ -2059,15 +2059,21 @@ fn the_part_count_refuses_an_empty_slice() {
     fired_on_parts("attach-failed", &[]);
 }
 
-/// Fails unless the catalog's obligation record states `clause` word for word.
-fn recorded(clause: &str) {
+/// The one clause of the catalog's obligation record that opens with `opening`. The record's other clauses can quote
+/// the same words, so a case reads the clause that declares them and no other.
+fn declaring(opening: &str) -> &'static str {
     use crate::net::terminal_tests::{OBLIGATIONS, record};
     let record = record(
         &OBLIGATIONS,
         "alarm-catalog-controls-and-reference-evaluator",
     );
-    let invariant = record["invariant"].as_str().unwrap();
-    assert!(invariant.contains(clause), "the record lacks: {clause}");
+    let clauses = record["invariant"].as_str().unwrap().split(';');
+    let mut opened = clauses
+        .map(str::trim_start)
+        .filter(|c| c.starts_with(opening));
+    let clause = opened.next().expect(opening);
+    assert_eq!(opened.next(), None, "a second clause opens so");
+    clause
 }
 
 /// The ids of the rows that `keep` holds, in the catalog's order, as the obligation record lists ids.
@@ -2092,9 +2098,11 @@ fn the_shipped_catalog_validates() {
     assert_eq!(routes.len(), 9, "nine route classes");
     let at = |most: u64| listed(&catalog, |row| row["condition"]["saturated"] == most);
     let (byte, wide) = (at(254), at(4_294_967_294));
-    recorded(&format!(
+    let named = format!(
         "as saturated, 254 in {byte} and 4294967294 in {wide}, and no other row states one"
-    ));
+    );
+    let clause = declaring("each of its rows names a signal");
+    assert!(clause.contains(&named), "the record lacks: {named}");
 }
 
 /// `budget-lsn`, `budget-attempts` and `budget-generation` share one row form parameterized by `id`, `signal`,
@@ -2131,9 +2139,9 @@ fn the_lsn_budget_row_holds_its_siblings_form() {
 fn the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data() {
     let catalog = catalog();
     let paging = listed(&catalog, |row| row["severity"] == "page");
-    recorded(&format!(
-        "the rows that page are {paging}, each reads missing = quiet"
-    ));
+    let named = format!("the rows that page are {paging}, each reads missing = quiet");
+    let clause = declaring("the rows that page are");
+    assert!(clause.starts_with(&named), "the record lacks: {named}");
     let rows = catalog["rows"].as_array().unwrap();
     for row in rows.iter().filter(|row| row["severity"] == "page") {
         let id = row["id"].as_str().unwrap();
