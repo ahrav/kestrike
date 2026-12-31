@@ -3783,8 +3783,9 @@ it is sent until its next checkpoint is named, so a fill ahead of the verdict co
 
 **What it reads of the owner.** For each start behind the step it takes the open record's word, reason code and
 `fallback`, and the owner's entry of its volume from the bytes of `cell-status.<ordinal>`, through the cache's own
-decoder: the class of the first damage, the counts of failed units, of unread units and of damaged suffixes, and
-the load's refusal with its cause. The report states them for each start, with `bare`, whether the status is the
+decoder: the attach's metadata outcome, the class of the first damage, the counts of failed units, of unread units
+and of damaged suffixes, the other losses of the rules below, and the load's refusal with its cause. The report
+states them for each start, with `bare`, whether the status is the
 one that a committed drop leaves.
 
 **The rules.** `RESULT` of a failed cycle states the first of these that fails, as its `reason_code`:
@@ -3800,8 +3801,9 @@ one that a committed drop leaves.
 | `check:damage-lost` | `checkpoint-unit` and `none`: another key whose last ledger line is a fill answered no hit |
 | `check:damage-revived` | a journal word: a key answered a fill of a session ahead of the second start's |
 
-The entry of a warm start states no refusal and no unread unit, no damaged suffix, and one failed unit of the
-class `Chunk` behind `checkpoint-unit` and none behind `none`.
+The entry of a warm start states open metadata and no refusal. Of its losses it states one failed unit of the class
+`Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix, no suffix
+block left unread and no slot entry withheld for its session. The cache opens warm over none of these.
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
@@ -3810,8 +3812,8 @@ the first start behind the step reads `refused`, the reason code above and `drop
 phase `Starting` and with no entry, and the second start's entry states no refusal and no warm load. The report's
 `account` then reads `open record, counts unread`: that the damage was one block is the step's word alone.
 `account` is null for every other cycle. Where the refused start's status holds an entry, that entry has to state
-the refusal, its cause, one damaged suffix and no failed or unread unit, and the second start's entry has to state
-the cold fallback. The cache records a fallback in the entry of the attach that opened cold behind it (`fell_back`
+the metadata `Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the
+second start's entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load. The cache records a fallback in the entry of the attach that opened cold behind it (`fell_back`
 in `crates/kestrike/src/failover/report.rs` asks for open metadata), so it is the second start's.
 
 **No verdict.** The check exits 2, prints no `RESULT` and publishes no report where the damage is not shown for the

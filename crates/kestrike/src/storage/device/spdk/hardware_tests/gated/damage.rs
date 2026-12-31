@@ -67,7 +67,7 @@ use crate::failover::records::{
     FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeId,
     VolumeRecord, delta_blocks,
 };
-use crate::failover::report::{Damage, Phase, VolumeEntry};
+use crate::failover::report::{Damage, Metadata, Phase, VolumeEntry};
 use crate::index::KeyHasher;
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -1445,22 +1445,42 @@ impl Account {
     }
 }
 
-/// What an entry says of its warm load: the first damage, the failed and the unread units and the damaged suffixes
-/// of its retention account, `None` where it holds none, and the load's refusal with its cause.
+/// What an entry says of its warm load: the attach's metadata outcome, the retention account, `None` where it holds
+/// none, and the load's refusal with its cause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Load {
-    kept: Option<(Option<Damage>, u32, u32, u32)>,
+    metadata: Option<Metadata>,
+    kept: Option<Kept>,
     refused: (Option<LoadRefusal>, Option<LoadCause>),
+}
+
+/// What a retention account says of the load's losses: the first damage, the failed and the unread units and the
+/// damaged suffixes, and beside them two losses that no damage of the step makes: suffix blocks left unread and slot
+/// entries withheld for their session. The decoder of an entry admits no more units and blocks whose two reads differ
+/// than unread ones, so those counts need no look of their own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Kept {
+    first_damage: Option<Damage>,
+    failed_units: u32,
+    unread_units: u32,
+    suffix_damage: u32,
+    suffix_unread: u64,
+    slot_withheld: u64,
 }
 
 impl Load {
     fn of(entry: &VolumeEntry) -> Self {
-        let kept = entry.retention;
+        let kept = entry.retention.map(|kept| Kept {
+            first_damage: kept.first_damage,
+            failed_units: kept.failed_units,
+            unread_units: kept.unread_units,
+            suffix_damage: kept.suffix_damage,
+            suffix_unread: kept.suffix_unread,
+            slot_withheld: kept.slot_withheld,
+        });
         Self {
-            kept: kept.map(|kept| {
-                let counts = (kept.failed_units, kept.unread_units, kept.suffix_damage);
-                (kept.first_damage, counts.0, counts.1, counts.2)
-            }),
+            metadata: entry.metadata,
+            kept,
             refused: (entry.load_refusal, entry.load_cause),
         }
     }
@@ -1468,16 +1488,19 @@ impl Load {
     fn json(&self) -> Value {
         let (refusal, cause) = self.refused;
         let mut value = json!({
+            "metadata": self.metadata.map(|metadata| format!("{metadata:?}")),
             "refusal": refusal.map(|refusal| format!("{refusal:?}")),
             "cause": cause.map(|cause| format!("{cause:?}")),
             "kept": null,
         });
-        if let Some((first, failed, unread, suffixes)) = self.kept {
+        if let Some(kept) = self.kept {
             value["kept"] = json!({
-                "first_damage": first.map(|first| format!("{first:?}")),
-                "failed_units": failed,
-                "unread_units": unread,
-                "suffix_damage": suffixes,
+                "first_damage": kept.first_damage.map(|first| format!("{first:?}")),
+                "failed_units": kept.failed_units,
+                "unread_units": kept.unread_units,
+                "suffix_damage": kept.suffix_damage,
+                "suffix_unread": kept.suffix_unread,
+                "slot_withheld": kept.slot_withheld,
             });
         }
         value
@@ -1559,10 +1582,15 @@ impl Judging<'_> {
     /// damage takes and no suffix fills again answers no hit, and every other key whose last row is a fill answers
     /// one.
     fn warm(&self, start: &Account, damage: Option<&Struck>) -> Failing {
-        let kept = damage.map_or((None, 0, 0, 0), |damage| match damage.class {
-            Class::Chunk => (Some(Damage::Chunk), 1, 0, 0),
+        let kept = damage.map_or(Kept::default(), |damage| match damage.class {
+            Class::Chunk => Kept {
+                first_damage: Some(Damage::Chunk),
+                failed_units: 1,
+                ..Kept::default()
+            },
         });
         let load = Load {
+            metadata: Some(Metadata::Open),
             kept: Some(kept),
             refused: (None, None),
         };
@@ -1625,25 +1653,27 @@ impl Judging<'_> {
             return Ok((refusal, None));
         }
         let road = refused.bare;
+        // An entry reads as a cold fallback, by `VolumeEntry::fell_back`, where it states the refusal beside open
+        // metadata, so it is the cold start's.
+        let cooled = |refused| Load {
+            metadata: Some(Metadata::Open),
+            kept: None,
+            refused,
+        };
         let account = match road {
-            true => cold.stated(Load {
-                kept: None,
-                refused: (None, None),
-            }),
+            true => cold.stated(cooled((None, None))),
             false => {
                 refused.entered()?;
+                let stale = (Some(STALE.0), Some(STALE.1));
                 let load = Load {
-                    kept: Some((None, 0, 0, 1)),
-                    refused: (Some(STALE.0), Some(STALE.1)),
+                    metadata: Some(Metadata::Unloadable),
+                    kept: Some(Kept {
+                        suffix_damage: 1,
+                        ..Kept::default()
+                    }),
+                    refused: stale,
                 };
-                // An entry states a fallback beside open metadata alone, so it is the cold start's.
-                let fell = cold.entry.as_ref().ok().and_then(VolumeEntry::fell_back);
-                let fell = fell.is_some_and(|fell| (fell.refusal, fell.cause) == STALE);
-                let why = format!(
-                    "the entry of start {} states no cold fallback",
-                    cold.ordinal
-                );
-                (refused.stated(load)).or((!fell).then_some(("check:damage-account", why)))
+                (refused.stated(load)).or_else(|| cold.stated(cooled(stale)))
             }
         };
         let own = |key: &u64| self.filled(*key).map(|(session, ..)| session) == cold.open.session;

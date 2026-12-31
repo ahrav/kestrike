@@ -668,7 +668,7 @@ fn failed(rule: &str) -> (i32, Option<String>) {
 /// each fill with a row on it is gone and each other fill is served. The control is the same cycle under `none`.
 ///
 /// Rejects a check that passes a listed key's hit, another key's miss, an entry with no failed unit or with more
-/// damage than the step wrote, and a cold or a refused open.
+/// damage than the step wrote, an entry whose losses the product opens no warm load over, and a cold or a refused open.
 #[test]
 fn a_damaged_unit_costs_its_own_entries_and_no_other() {
     type Edit = fn(&mut Retention);
@@ -691,7 +691,7 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
         };
         behind.changed(&[("status", 2, &status)], &behind.served)
     };
-    let edits: [(&str, Edit); 5] = [
+    let edits: [(&str, Edit); 7] = [
         ("no failed unit", |kept| {
             (kept.first_damage, kept.failed_units) = (None, 0)
         }),
@@ -701,6 +701,8 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
         ("another class", |kept| {
             kept.first_damage = Some(Damage::Header)
         }),
+        ("an unread block", |kept| kept.suffix_unread = 1),
+        ("a withheld entry", |kept| kept.slot_withheld = 1),
     ];
     for (what, edit) in edits {
         assert_eq!(retained(edit), failed("damage-account"), "{what}");
@@ -951,9 +953,21 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
         retention: Some(CLEAN),
         ..unstated
     };
+    let open = VolumeEntry {
+        metadata: own.metadata,
+        ..refused
+    };
+    assert!(open.fell_back().is_some(), "{open:?}");
+    let restored = VolumeEntry {
+        retention: Some(CLEAN),
+        ..fell
+    };
     for (what, first, second) in [
         ("no cold fallback", refused, own),
         ("a warm load", warm, fell),
+        ("the counts beside open metadata, a fallback's", open, fell),
+        ("a warm load of the second start", refused, restored),
+        ("an unread block", kept(|kept| kept.suffix_unread = 1), fell),
         ("no refusal", unstated, fell),
         ("another cause", later, fell),
         (
@@ -1183,7 +1197,11 @@ fn a_cycle_whose_last_start_has_the_last_ordinal_is_judged() {
     }
     let connect = |_: &Exercise, _: &Acts, _: &Opening| Ok(served);
     let (exit, out) = checked(&behind.cycle.exercise, behind.word, connect);
-    assert_eq!((exit, coded(&out).as_deref()), (0, Some("opened warm")), "{out}");
+    assert_eq!(
+        (exit, coded(&out).as_deref()),
+        (0, Some("opened warm")),
+        "{out}"
+    );
 }
 
 /// P-DM-5. A record that names the cycle and its start gives no verdict where no step writes its members together, and
