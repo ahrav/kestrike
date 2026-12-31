@@ -517,6 +517,51 @@ fn a_row_of_a_commit_that_no_noted_report_bears_out_fails_by_name() {
     assert_eq!(violated(world.judged()), (Obligation::Restart, differs));
 }
 
+/// A later load that restores and serves the lost member takes it out of the members that D's account lists as omitted,
+/// and not out of those that D's load left out.
+#[test]
+fn a_later_load_that_serves_a_lost_member_leaves_it_in_the_earlier_loads_count() {
+    let mut world = lost_beside_left_out();
+    let (tenure, cut, left_out) = (Tenure { g: 3, a: 14 }, CUT, 2);
+    let at = world.events.len();
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    world.events.push(Event::Loaded {
+        tenure,
+        cut,
+        left_out,
+    });
+    for n in [3, 4] {
+        let label = first(n);
+        world.events.push(Event::Restore {
+            n,
+            label,
+            tenure,
+            cut,
+        });
+    }
+    for n in [3, 4] {
+        let answer = Answer::Hit(first(n), content(n, first(n)));
+        let high_water = Some(tenure);
+        world.events.push(Event::Read {
+            n,
+            tenure,
+            high_water,
+            answer,
+        });
+    }
+    let mut load = report_match::note(tenure, at);
+    (load.report.warm.installed, load.report.warm.omitted) = (2, left_out);
+    world.loads.push(load);
+    let accounts = world.judged_history();
+    let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let lists = accounts
+        .iter()
+        .map(|of| (of.omitted.len(), of.left_out.len()));
+    assert_eq!(lists.collect::<Vec<_>>(), [(0, 0), (2, 3), (2, 2)]);
+    assert_eq!(violated(world.judged()), MORE);
+}
+
 /// A load that refuses its cut for its entries ends ahead of the conversion, and the world has no row of such a
 /// refusal: the history shows the activation and no restore, as one of a load that omitted every member does. Each
 /// member's page was stored saturated ahead of the load, so only the missing row of the load's end tells the two

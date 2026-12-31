@@ -776,7 +776,7 @@ pub(super) fn judge_omitted(
 /// Whether `account`, summed over the key groups, holds more entries as left out by its load than `left_out`, the count
 /// of the load's commit.
 pub(super) fn past(account: &Preserved, left_out: u64) -> bool {
-    let entries: std::collections::HashSet<_> = account.omitted.iter().collect();
+    let entries: std::collections::HashSet<_> = account.left_out.iter().collect();
     entries.len() as u64 > left_out
 }
 
