@@ -12,7 +12,7 @@ use std::vec::Vec;
 use std::{format, fs, vec};
 
 use crate::generated_tests::install_answers;
-use crate::generators_tests::scratch;
+use crate::generators_tests::{output, scratch};
 
 unsafe extern "C" {
     fn spdk_sys_cpu_refusal(
@@ -695,7 +695,7 @@ fn a_priority_99_entry_is_left_out_only_where_it_starts_the_sanitizer() {
 
 #[test]
 fn the_entry_s_priority_100_is_below_each_constructor_priority_of_the_linked_archives() {
-    let out = Path::new(env!("OUT_DIR"));
+    let out = output();
     let entry = own_constructor_sections(&out.join("libspdk_sys_cpu.a"));
     assert_eq!(entry, [".init_array.00100"]);
     let mut archives: Vec<PathBuf> = fs::read_dir(out.join("archives"))

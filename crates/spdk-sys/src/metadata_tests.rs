@@ -107,13 +107,13 @@ fn fresh_dir(root: &Path, case: &str, count: u32) -> io::Result<PathBuf> {
 }
 
 /// A new libdir holding an empty `lib<name>.a` for each of `archives`, under
-/// the crate's build output directory, which Cargo keeps inside the user's
+/// the judged build output directory, which Cargo keeps inside the user's
 /// target directory. The case, the process and a count name it, so tests
 /// that run together and runs that overlap each make their own.
 fn libdir(case: &str, archives: &[&str]) -> PathBuf {
     static MADE: AtomicU32 = AtomicU32::new(0);
     let dir = fresh_dir(
-        Path::new(env!("OUT_DIR")),
+        crate::generators_tests::output(),
         case,
         MADE.fetch_add(1, Ordering::Relaxed),
     )

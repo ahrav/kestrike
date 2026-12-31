@@ -6,8 +6,9 @@
 //! `LIMIT`, and a row's `env` file holds the environment of a compiled program's run.
 //!
 //! The module also holds `scratch`, the helper from which the `Tree` fixture of `select_tests`
-//! and the cases that call it take their directory, the `judgment` of the resolved `OUT_DIR`
-//! lineage ahead of that directory, and the cases on both.
+//! and the cases that call it take their directory, `output`, which gives the build's output
+//! directory to the cases that read or write under a name of their own there, the `judgment` of
+//! the resolved `OUT_DIR` lineage ahead of both, and the cases on the three.
 
 use std::boxed::Box;
 use std::ffi::{OsStr, OsString, c_int};
@@ -30,14 +31,21 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// `scratch` requests mode 0700 for a new directory for `case` in the resolved `OUT_DIR` and
-/// returns it: it is one call of [`scratch_under`] with the process's cell and `OUT_DIR`. The
-/// process's first call passes `OUT_DIR` to [`judgment`] and the cell keeps the result, and every
-/// call panics with a refusal that result holds, so no case takes a directory from this helper
-/// below a root that the rule refuses. A case that writes below `OUT_DIR` with no call of this
-/// helper stands under no judgment. The output directory is judged once a process: a directory
-/// whose owner or mode changes while the process runs is not judged again. `case` is one
-/// fragment of a file's name: [`made`] refuses one that holds `/`.
+/// `output` returns the resolved output directory of the build, which [`judgment`] passed. The
+/// process's first call, here or through [`scratch`], passes `OUT_DIR` to [`judgment`] and one
+/// cell keeps the result, and every call panics with a refusal that result holds. A case that
+/// reads or writes the output directory under a name of its own takes it from here, so it stands
+/// under the judgment as a case that calls [`scratch`] does: this function holds the one read of
+/// `OUT_DIR` under the crate's `src`. The output directory is judged once a process: a directory
+/// whose owner or mode changes while the process runs is not judged again.
+pub(crate) fn output() -> &'static Path {
+    static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    resolved(&JUDGED, Path::new(env!("OUT_DIR")))
+}
+
+/// `scratch` requests mode 0700 for a new directory for `case` in the directory that [`output`]
+/// gives and returns it, so no case takes a directory from this helper below a root that the rule
+/// refuses. `case` is one fragment of a file's name: [`made`] refuses one that holds `/`.
 ///
 /// A case of this crate that takes a tree or a scratch directory therefore runs only where every
 /// directory from `/` to the resolved output directory belongs to the run's user or to root and
@@ -47,34 +55,42 @@ fn crate_dir() -> &'static Path {
 /// target directory is cleared by the host, by the hand step that `docs/agents/ci.md` gives for
 /// the lanes' cache directories, and not by this helper.
 pub(crate) fn scratch(case: &str) -> PathBuf {
-    static JUDGED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    scratch_under(&JUDGED, Path::new(env!("OUT_DIR")), case)
+    made(output(), case)
 }
 
-/// `scratch_under` is the helper on the cell `judged` and the root `root`. The first call on a
-/// cell passes `root` to [`judgment`] and the cell keeps the result, a refusal as well as a
-/// resolved root. Every call hands [`made`] what the cell holds, so a later call on the same cell
-/// reads no root again. A case passes a cell of its own with a stand-in lineage.
+/// `scratch_under` is [`scratch`] on the cell `judged` and the root `root`. A case passes a cell
+/// of its own with a stand-in lineage.
 fn scratch_under(judged: &OnceLock<Result<PathBuf, String>>, root: &Path, case: &str) -> PathBuf {
-    made(judged.get_or_init(|| judgment(root)), case)
+    made(resolved(judged, root), case)
 }
 
-/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in the root
-/// that `judged` holds, and retries with a fresh count on `AlreadyExists`. `case` is one fragment
-/// of a file's name.
+/// `resolved` returns the resolved root that the cell `judged` holds. The first call on a cell
+/// passes `root` to [`judgment`] and the cell keeps the result, a refusal as well as a resolved
+/// root, so a later call on the same cell reads no root again.
 ///
 /// # Panics
 ///
-/// `made` panics, ahead of any directory, with the refusal that `judged` holds and then where
-/// `case` holds `/`: the lookup of the directory would then pass through a directory below the
-/// root that no judgment read, so the directory can lie elsewhere than in the root. It also
-/// panics where the directory cannot be made.
-fn made(judged: &Result<PathBuf, String>, case: &str) -> PathBuf {
-    static MADE: AtomicU32 = AtomicU32::new(0);
-    let root = match judged {
+/// `resolved` panics with the refusal that the cell holds.
+fn resolved<'judged>(
+    judged: &'judged OnceLock<Result<PathBuf, String>>,
+    root: &Path,
+) -> &'judged Path {
+    match judged.get_or_init(|| judgment(root)) {
         Ok(root) => root,
         Err(refusal) => panic!("{refusal}"),
-    };
+    }
+}
+
+/// `made` requests mode 0700 for a new directory `generators-{case}-{pid}-{count}` in `root`, and
+/// retries with a fresh count on `AlreadyExists`. `case` is one fragment of a file's name.
+///
+/// # Panics
+///
+/// `made` panics, ahead of any directory, where `case` holds `/`: the lookup of the directory
+/// would then pass through a directory below the root that no judgment read, so the directory can
+/// lie elsewhere than in the root. It also panics where the directory cannot be made.
+fn made(root: &Path, case: &str) -> PathBuf {
+    static MADE: AtomicU32 = AtomicU32::new(0);
     assert!(
         !case.contains('/'),
         "the scratch label {case:?} holds '/', so its directory would not lie in {} itself; pass \
@@ -237,9 +253,10 @@ fn judgment_between(
 /// refusal: with the holder and the root then narrowed to mode 0700, a second call on the row's
 /// cell panics with the same text and makes nothing. Below a holder of mode 0700 a root of mode
 /// 0700 is taken: the helper returns a directory in the resolved root, and the cell keeps that
-/// root, so with the link taken away a second call makes a second directory in it. Each root
-/// gets a modification time in the past ahead of the first call, which a directory made in a
-/// refused root and removed again would move.
+/// root, so with the link taken away a second call makes a second directory in it. That
+/// directory's mode gives its group and others nothing, which under a umask of 022 holds only
+/// where the helper asks for it. Each root gets a modification time in the past ahead of the
+/// first call, which a directory made in a refused root and removed again would move.
 #[test]
 fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of_any_directory() {
     let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
@@ -312,6 +329,8 @@ fn a_scratch_root_below_a_directory_that_its_group_can_write_is_refused_ahead_of
         } else {
             let directory = taken.expect("the private lineage is taken");
             assert_eq!(directory.parent(), Some(root.as_path()));
+            let mode = fs::metadata(&directory).unwrap().mode();
+            assert_eq!(mode & 0o077, 0, "the made directory has the mode {mode:o}");
             assert!(
                 directory.is_dir() && entries == 1,
                 "{}",
@@ -461,7 +480,31 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
     }
 }
 
-/// The variable under which [`a_scratch_child_takes_a_directory_and_prints_it`] runs its body.
+/// [`output`] holds the one read of `OUT_DIR` under the crate's `src`, so no case compiles, runs
+/// or writes below the output directory as the variable spells it, which no judgment read. The
+/// case lists each `.rs` file directly under `src` that reads the variable: one that hands its
+/// name to `env!`, `option_env!`, `var` or `var_os`, whatever white space stands between. A line
+/// that sets the variable for a child process or removes it is no read.
+#[test]
+fn the_output_directory_is_read_by_the_judged_helper_alone() {
+    let mut readers = Vec::new();
+    for entry in fs::read_dir(crate_dir().join("src")).unwrap() {
+        let file = entry.unwrap().path();
+        if file.extension() != Some(OsStr::new("rs")) {
+            continue;
+        }
+        let text = fs::read_to_string(&file).unwrap();
+        let text: String = text.split_whitespace().collect();
+        let read = ["env!", "var", "var_os"].map(|reader| format!("{reader}(\"OUT_DIR\""));
+        if read.iter().any(|read| text.contains(read)) {
+            readers.push(file.file_name().unwrap().to_os_string());
+        }
+    }
+    readers.sort();
+    assert_eq!(readers, ["generators_tests.rs"]);
+}
+
+/// The variable that names the kind of [`a_scratch_child_does_what_its_kind_names`].
 const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 
 /// A library for `LD_PRELOAD` whose `getuid` answers the id in `SPDK_SYS_SCRATCH_USER` and whose
@@ -509,16 +552,55 @@ pub unsafe extern "C" fn statx(
 }
 "#;
 
-/// Where `SCRATCH_CHILD` is set, in a child of the case below, this case takes a directory from
-/// [`scratch`] under the label `child`, writes its path to standard error and removes it. On
-/// one test thread the harness writes the case's start line to standard output with no line
-/// feed, so a path on standard output would stand behind it and start no line.
+/// Where `SCRATCH_CHILD` is set, in a child of the case below, this case does what the variable's
+/// value names:
+///
+/// - `scratch` takes a directory from [`scratch`] under the label `child`, writes its path to
+///   standard error and removes it. On one test thread the harness writes the case's start line
+///   to standard output with no line feed, so a path on standard output would stand behind it and
+///   start no line.
+/// - `standing` does the same behind directories that already stand at the two next names of that
+///   label, each with a file in it: the directory it takes is empty and each standing one keeps
+///   its file. The maker's count is one of the process, and no other case runs in this one, so
+///   the next names are known.
+/// - `build-script` compiles the build script, `probe` links and runs the registry probe, and
+///   `tree` and `warm` make the two fixtures of `select_tests` under the label `child`.
 #[test]
-fn a_scratch_child_takes_a_directory_and_prints_it() {
-    if std::env::var_os(SCRATCH_CHILD).is_some() {
-        let dir = scratch("child");
-        std::eprintln!("{}", dir.display());
-        fs::remove_dir(&dir).unwrap();
+fn a_scratch_child_does_what_its_kind_names() {
+    let Ok(kind) = std::env::var(SCRATCH_CHILD) else {
+        return;
+    };
+    match kind.as_str() {
+        "scratch" => {
+            let dir = scratch("child");
+            std::eprintln!("{}", dir.display());
+            fs::remove_dir(&dir).unwrap();
+        }
+        "standing" => {
+            let first = scratch("child");
+            let (stem, count) = first.to_str().unwrap().rsplit_once('-').unwrap();
+            let count: u32 = count.parse().unwrap();
+            let standing = [1, 2].map(|next| PathBuf::from(format!("{stem}-{}", count + next)));
+            for dir in &standing {
+                fs::create_dir(dir).unwrap();
+                fs::write(dir.join("kept"), "").unwrap();
+            }
+            let dir = scratch("child");
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{}", dir.display());
+            for dir in &standing {
+                assert!(dir.join("kept").is_file(), "{}", dir.display());
+                fs::remove_dir_all(dir).unwrap();
+            }
+            std::eprintln!("{}", dir.display());
+            fs::remove_dir(&dir).unwrap();
+            fs::remove_dir(&first).unwrap();
+        }
+        "build-script" => drop(crate::select_tests::compiled_build_script()),
+        "probe" => drop(crate::registry_tests::probe(None)),
+        "tree" => drop(crate::select_tests::Tree::new("child")),
+        #[cfg(not(spdk_sys_asan))]
+        "warm" => drop(crate::select_tests::Warm::new("child")),
+        other => panic!("no kind {other}"),
     }
 }
 
@@ -526,19 +608,24 @@ fn a_scratch_child_takes_a_directory_and_prints_it() {
 /// this process. The case starts this test binary on the child case above, once a row, under the
 /// preloaded library [`ANSWERED`], and `user` is the process's real user id.
 ///
-/// - As `user`, the child takes a directory in the resolved output directory.
+/// - As `user`, the child takes a directory in the resolved output directory, also where
+///   directories stand at the next names of its label.
 /// - As `user`, with `/` read under another group id than its owner's, the child takes one too:
 ///   the walk compares the owner of a directory and not its group.
 /// - As `user`, with `/` read as a sticky directory of root that others can write, the child is
 ///   refused by `/`: the walk reads the write bits of a directory of root as it reads any
 ///   other's, sticky or not. This row also shows that the walk reads `/` through the library.
+///   The same holds for a child that compiles the build script, one that links and runs the
+///   registry probe and one that makes either fixture of `select_tests`: none of them compiles,
+///   runs or writes below an output directory that the judgment refuses.
 /// - As `user` plus one, the child is refused by the first directory, from `/` down to the
 ///   resolved output directory, that neither that id nor root owns. Where root owns every
 ///   directory of that lineage, as in a run by root, the rule refuses no id and the child takes
 ///   its directory.
 ///
 /// A refused child fails with the refusal's text on a line of its own, and the output directory
-/// then holds no directory of the child's label and process id.
+/// then holds no directory of the child's label, which is `probe` for the probe and `child` for
+/// every other kind, and process id.
 #[test]
 fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses() {
     use std::process::Stdio;
@@ -552,17 +639,24 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         let its = fs::metadata(directory).unwrap().uid();
         ![other, 0].contains(&its)
     });
-    for (id, slash, refused) in [
-        (user, "", None),
-        (user, "group", None),
-        (user, "root", Some(Path::new("/"))),
-        (other, "", first),
+    let slash_refused = Some(Path::new("/"));
+    for (kind, id, slash, refused) in [
+        ("scratch", user, "", None),
+        ("standing", user, "", None),
+        ("scratch", user, "group", None),
+        ("scratch", user, "root", slash_refused),
+        ("build-script", user, "root", slash_refused),
+        ("probe", user, "root", slash_refused),
+        ("tree", user, "root", slash_refused),
+        #[cfg(not(spdk_sys_asan))]
+        ("warm", user, "root", slash_refused),
+        ("scratch", other, "", first),
     ] {
         let child = Command::new(std::env::current_exe().unwrap())
             .current_dir(&dir)
             .args(["--exact", "--nocapture"])
-            .arg("generators_tests::a_scratch_child_takes_a_directory_and_prints_it")
-            .env(SCRATCH_CHILD, "1")
+            .arg("generators_tests::a_scratch_child_does_what_its_kind_names")
+            .env(SCRATCH_CHILD, kind)
             .env("SPDK_SYS_SCRATCH_USER", id.to_string())
             .env("SPDK_SYS_SCRATCH_SLASH", slash)
             .env("LD_PRELOAD", "./libanswered.so")
@@ -571,11 +665,12 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let name = format!("generators-child-{}-", child.id());
+        let label = if kind == "probe" { kind } else { "child" };
+        let name = format!("generators-{label}-{}-", child.id());
         let output = child.wait_with_output().unwrap();
         let said = [output.stdout, output.stderr].map(|text| String::from_utf8(text).unwrap());
         let said = said.join("\n");
-        let row = format!("as the user id {id}, `/` read as {slash:?}:\n{said}");
+        let row = format!("{kind} as the user id {id}, `/` read as {slash:?}:\n{said}");
         let Some(refused) = refused else {
             let taken = out.join(&name).display().to_string();
             assert!(

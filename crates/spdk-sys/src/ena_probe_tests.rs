@@ -37,6 +37,7 @@ use std::path::Path;
 use std::process::Command;
 use std::string::String;
 
+use crate::generators_tests::{output, scratch};
 use crate::registry_tests::link;
 
 /// What the program read of one probe.
@@ -234,9 +235,8 @@ const ROWS: [Row; 5] = [
 /// ends the program on this way.
 #[test]
 fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
-    let out = Path::new(env!("OUT_DIR"));
-    let dir = out.join("ena-probe");
-    fs::create_dir_all(&dir).unwrap();
+    let out = output();
+    let dir = scratch("ena-probe");
     let binary = dir.join("probe");
     link(out, "ena_probe.o", &binary, None, &[]);
     for row in ROWS {
@@ -287,4 +287,5 @@ fn a_failed_probe_frees_no_memory_whose_address_the_device_holds() {
         },
         "the stand-in old-version"
     );
+    fs::remove_dir_all(&dir).unwrap();
 }

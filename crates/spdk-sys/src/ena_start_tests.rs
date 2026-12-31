@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::Command;
 use std::string::String;
 
+use crate::generators_tests::{output, scratch};
 use crate::registry_tests::link;
 
 /// `native/ena_probe.c` reports one start attempt and the subsequent stop.
@@ -117,9 +118,8 @@ const ROWS: [Row; 4] = [
 /// device holds. The port's stop returns the posted buffers to the receive pool.
 #[test]
 fn a_failed_start_keeps_what_the_device_may_hold_until_the_stop() {
-    let out = Path::new(env!("OUT_DIR"));
-    let dir = out.join("ena-start");
-    fs::create_dir_all(&dir).unwrap();
+    let out = output();
+    let dir = scratch("ena-start");
     let binary = dir.join("probe");
     link(out, "ena_probe.o", &binary, None, &[]);
     for row in ROWS {
@@ -143,4 +143,5 @@ fn a_failed_start_keeps_what_the_device_may_hold_until_the_stop() {
             row.script
         );
     }
+    fs::remove_dir_all(&dir).unwrap();
 }

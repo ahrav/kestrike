@@ -1,15 +1,14 @@
 //! `native/ena_probe.c` starts a port over its stand-in device, stops it and closes it.
 
-use std::path::Path;
 use std::process::Command;
 use std::string::String;
 use std::{format, fs};
 
-use crate::generators_tests::scratch;
+use crate::generators_tests::{output, scratch};
 use crate::registry_tests::link;
 
 fn printed(word: &str) -> String {
-    let out = Path::new(env!("OUT_DIR"));
+    let out = output();
     let dir = scratch(&format!("ena-{word}"));
     let binary = dir.join("probe");
     link(out, "ena_probe.o", &binary, None, &[]);

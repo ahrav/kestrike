@@ -143,8 +143,8 @@ const HUGE_PAGE_MALLOC: &str = "glibc.malloc.hugetlb=1";
 /// library dynamically, which `-Crpath` lets it find at run time, strips debug
 /// information, and runs the linker with huge-page malloc arenas; each of the
 /// three shortens a GNU ld link.
-fn probe(plain: Option<&str>) -> String {
-    let out = Path::new(env!("OUT_DIR"));
+pub(crate) fn probe(plain: Option<&str>) -> String {
+    let out = crate::generators_tests::output();
     let dir = crate::generators_tests::scratch("probe");
     let binary = dir.join("probe");
     link(out, "probe.o", &binary, plain, &[]);
@@ -165,7 +165,7 @@ pub(crate) fn link(
     plain: Option<&str>,
     wrapped: &[&str],
 ) {
-    let out = Path::new(env!("OUT_DIR"));
+    let out = crate::generators_tests::output();
     let stub = binary.with_file_name("stub.rs");
     fs::write(&stub, "#![no_main]\n").unwrap();
     // The linker inherits the tunable through rustc's environment.

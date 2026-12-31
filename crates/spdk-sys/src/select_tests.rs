@@ -174,9 +174,9 @@ fn build_script() -> PathBuf {
     BUILT.get_or_init(compiled_build_script).clone()
 }
 
-fn compiled_build_script() -> PathBuf {
+pub(crate) fn compiled_build_script() -> PathBuf {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = Path::new(env!("OUT_DIR")).join("bindings-only-build-script");
+    let script = crate::generators_tests::output().join("bindings-only-build-script");
     let compiled = Command::new(env!("SPDK_SYS_RUSTC"))
         .args(["--edition", "2024", "--cap-lints", "allow", "-o"])
         .arg(&script)
@@ -2068,11 +2068,11 @@ fn listed() -> String {
 }
 
 /// `Tree` attempts scratch-directory cleanup even when an assertion unwinds.
-struct Tree(PathBuf);
+pub(crate) struct Tree(PathBuf);
 
 impl Tree {
-    fn new(case: &str) -> Self {
-        Self(std::fs::canonicalize(crate::generators_tests::scratch(case)).unwrap())
+    pub(crate) fn new(case: &str) -> Self {
+        Self(crate::generators_tests::scratch(case))
     }
 }
 
@@ -5859,7 +5859,7 @@ struct Ran {
 }
 
 #[cfg(not(spdk_sys_asan))]
-struct Warm {
+pub(crate) struct Warm {
     tree: Tree,
     lib: PathBuf,
     headers: PathBuf,
@@ -6106,7 +6106,7 @@ fn copied_headers(
 
 #[cfg(not(spdk_sys_asan))]
 impl Warm {
-    fn new(case: &str) -> Self {
+    pub(crate) fn new(case: &str) -> Self {
         let tree = Tree::new(case);
         let root = &tree.0;
         for (name, home) in homes() {

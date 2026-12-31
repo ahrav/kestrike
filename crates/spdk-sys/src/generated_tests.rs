@@ -648,7 +648,7 @@ fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
         .into_iter()
         .chain(cflags.iter().map(String::as_str))
         .collect();
-    let other = Path::new(env!("OUT_DIR")).join("cdpath");
+    let other = crate::generators_tests::output().join("cdpath");
     fs::create_dir_all(other.join("native")).unwrap();
     let scripts: [(&str, &[&str], &str); 2] = [
         ("native/header-digest.sh", &header_args, header),
