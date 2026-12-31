@@ -70,7 +70,10 @@ struct Left {
     resumes: u32,
     refused_ahead_of_the_exit: u32,
     refused: u32,
+    /// The PUTs that ended, each once.
     sent: u64,
+    /// The PUTs that began, each once: `sent`, and the one that was out as the tenure ended.
+    began: u64,
     cut: Option<Volume>,
     durable_at_the_cut: u64,
     block_of: BTreeMap<u64, u64>,
@@ -154,6 +157,7 @@ fn stream_of(
     roll_tests::reset();
     let mut named = volume.shard().checkpoint;
     let (mut upload, mut sent, mut published) = (None, 0_u64, BTreeMap::new());
+    let mut began = 0_u64;
     let mut members = 0_u64;
     let (mut changes, mut started, mut cut_volume) = (0_u32, Vec::new(), None::<Volume>);
     let mut published_behind_resume = 0_u32;
@@ -242,7 +246,10 @@ fn stream_of(
             }
             next_put_us = round.now + offer.fast_us;
         }
-        if let Some(outcome) = put(client, &mut upload, named, &object(n, version), round.now).0 {
+        let asks = upload.is_none();
+        let ended = put(client, &mut upload, named, &object(n, version), round.now).0;
+        began += u64::from(asks && upload.is_some());
+        if let Some(outcome) = ended {
             sent += 1;
             if outcome == UploadOutcome::Published {
                 published.insert(n, version);
@@ -265,6 +272,7 @@ fn stream_of(
         refused_ahead_of_the_exit: ahead,
         refused,
         sent,
+        began,
         cut: cut_volume,
         durable_at_the_cut,
         block_of,
@@ -1505,7 +1513,7 @@ fn six_tenures_in_a_row(put_us: u64) {
     let (plan, bytes, volume) = standby_named();
     let ahead = ExitKind::Roll { publish: false };
     let (mut under, mut passes) = (Vec::new(), Vec::new());
-    let (mut sent, mut refused) = (0_u64, 0_u64);
+    let (mut began, mut published) = (0_u64, 0_u64);
     for tenure in 0..6_u64 {
         let role = match tenure {
             0 => Role::Fresh,
@@ -1528,7 +1536,10 @@ fn six_tenures_in_a_row(put_us: u64) {
         assert_eq!(left.refused_ahead_of_the_exit, 0, "tenure {tenure}");
         under.push(left.under_the_bound_at_the_open.expect("the log opened"));
         passes.push(left.checkpoint_changes);
-        (sent, refused) = (sent + left.sent, refused + u64::from(left.refused));
+        (began, published) = (
+            began + left.began,
+            published + left.sent - u64::from(left.refused),
+        );
     }
     assert_eq!(
         passes, [2; 6],
@@ -1548,14 +1559,14 @@ fn six_tenures_in_a_row(put_us: u64) {
         );
     }
     assert!(
-        sent > 6 * KEYS && 100 * refused <= sent,
-        "the tenures answered {sent} PUTs and refused {refused} of them, each behind its roll's start; 99 \
-         in 100 are published"
+        began > 6 * KEYS && 100 * published >= 99 * began,
+        "the tenures took {began} PUTs and published {published} of them; the rest fell behind \
+         the start of a tenure's roll, and 99 in 100 are published"
     );
 }
 
-/// The client asks for its next PUT with no time stated between them. The 99 in 100 are of the answered PUTs of the six
-/// tenures together.
+/// The client asks for its next PUT with no time stated between them. The 99 in 100 are of the PUTs that began in the
+/// six tenures together, one that was out as its tenure ended among them.
 #[test]
 fn six_tenures_with_no_pause_between_their_puts_publish_99_puts_in_100() {
     six_tenures_in_a_row(0);
