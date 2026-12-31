@@ -12,7 +12,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::datagram::HEADER_LEN;
-use super::frame::tests::{CORPUS, corpus_names, listed, rebody, vector, vectors};
+use super::frame::tests::{
+    CORPUS, corpus_file, corpus_names, listed, rebody, seed_file, vector, vectors, write_seed_file,
+};
 use super::frame::{
     BOOTSTRAP_BODY_LEN, Field, FrameError, Kind, MAGIC, MAX_SLOT_CAP, MAX_WINDOW, Status, VERSION,
     parse,
@@ -328,10 +330,10 @@ fn the_committed_seeds_and_dictionary_equal_the_table() {
         }
         for row in &rows {
             let name = file(row);
-            std::fs::write(corpus.join(&name), &row.bytes)
+            write_seed_file(&corpus.join(&name), &row.bytes)
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
         }
-        std::fs::write(&dict, dictionary())
+        write_seed_file(&dict, dictionary().as_bytes())
             .unwrap_or_else(|error| panic!("{}: {error}", dict.display()));
     }
     let present = corpus_names("reject-");
@@ -349,12 +351,12 @@ fn the_committed_seeds_and_dictionary_equal_the_table() {
     );
     for row in &rows {
         let name = file(row);
-        let committed =
-            std::fs::read(corpus.join(&name)).unwrap_or_else(|error| panic!("{name}: {error}"));
-        assert!(committed == row.bytes, "{name} differs from its row");
+        assert!(
+            corpus_file(&name) == row.bytes,
+            "{name} differs from its row"
+        );
     }
-    let committed =
-        std::fs::read(&dict).unwrap_or_else(|error| panic!("{}: {error}", dict.display()));
+    let committed = seed_file(&dict).unwrap_or_else(|error| panic!("{}: {error}", dict.display()));
     assert!(
         committed == dictionary().as_bytes(),
         "{} differs from the dictionary builder's text",

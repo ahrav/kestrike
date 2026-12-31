@@ -2,12 +2,13 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::run::{Run, decoded, read, within};
+use super::run::{OUTPUT_BYTES, Run, decoded, read, within};
 use super::select::{encoded, package_root, spelling};
-use super::{CRASH, REJECTED, REPRODUCED, Stop, WATCHDOG};
+use super::{CRASH, INTERRUPTED, REJECTED, REPRODUCED, Stop, WATCHDOG};
 use crate::json::{Integer, Object, Value};
 use crate::python;
 use crate::red_green::expected::opening;
+use crate::red_green::runner::RESULTS;
 use crate::selector::{self, parse_summaries};
 use crate::text::{Text, text};
 
@@ -92,8 +93,18 @@ pub fn attempt(
             ));
         }
         Err(refusal @ Stop::Refused { .. }) => {
+            // A refusal with another code than the interruption's is no end by a signal's
+            // record: the open of one of the attempt's outputs turned the attempt down, ahead
+            // of the look at the signal. Its entry reads as the record's `result` then opens,
+            // with the words of a rejected input.
+            let status = match refusal {
+                Stop::Refused {
+                    code: INTERRUPTED, ..
+                } => "interrupted",
+                _ => RESULTS[REJECTED as usize],
+            };
             entry.insert("seconds", seconds());
-            entry.insert("status", string("interrupted"));
+            entry.insert("status", string(status));
             return Err(refusal);
         }
         Err(fault) => return Err(fault),
@@ -128,7 +139,7 @@ fn judged(
     status: i32,
     out: &Path,
 ) -> Result<(), Stop> {
-    let output = decoded(&read(step, out)?);
+    let output = decoded(&read(step, out, OUTPUT_BYTES)?);
     let summary: Vec<Text> = summaries(&output)
         .into_iter()
         .filter(|line| opening(line.as_bytes(), test.as_bytes()).is_none())

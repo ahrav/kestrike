@@ -281,8 +281,10 @@ writes no `target/release/campaign`, a `campaign sim archive` that exits
 with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
-binary past 4 GiB publish nothing, and that head is tried again only after `verified` moves or the
-publisher restarts. Under `--locked` a head whose manifests ask for more
+binary past 4 GiB publish nothing. The publisher skips that head on
+later passes. After fixing the cause, restart the publisher to retry
+the same head. A later head gets its own attempt when `verified`
+advances. Under `--locked` a head whose manifests ask for more
 than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and
 leaves the lock file as it is, so the checkout stays clean for the next
 head. A `campaign sim archive` that exits 4 (a host fault)
@@ -292,6 +294,39 @@ interval. A checkout that a kill cut off
 part way reads as dirty; recover it as `sim` with
 `git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
 and check that `git status --porcelain` prints nothing.
+
+The publisher refuses a fetch that moves its tracking ref backwards.
+The existing `current.json` can still name a mistaken build. On a
+non-fast-forward rejection, stop `sim-host-publish.service`. Each
+runner reads `current.json` even if its assignment stays the same.
+On each runner host run `systemctl stop sim-host.service` and wait
+for the current runs to end. Keep new runners stopped too.
+Ask the build lead to reconcile the branch and its
+publication log. Keep the service stopped until the operator checks the
+corrected tip's full record and confirms the remote still names it.
+As `sim` in `/data/sim-publish/checkout`, set `CHECKED` to that commit
+and `OLD` to the rejected local tip. Fetch the checked object by its
+full ID. Only after that succeeds, restore the local tracking ref.
+
+```sh
+git fetch --no-tags origin "$CHECKED" &&
+  git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
+```
+
+If either command fails or the old tip differs, stop and reconcile
+again. After a successful update, restart only the publisher. Read
+the bucket's `publisher.json` for a pass after that restart. Its
+`outcome` must be `published` or `current`. Its `head` must be the
+checked commit or a successor whose full record the build lead has
+checked. Confirm that `commit` in the bucket's `current.json` matches
+that head before you run `systemctl start sim-host.service` on each
+runner you stopped. Leave runners that were already stopped alone.
+
+A restarted runner first resumes its stored copy. It can sweep the old
+build for another stint. For each runner, wait for a fresh
+`hosts/<instance-id>/health.json` written after the restart. Check that
+its `build` matches the `build` in the checked `current.json` before you
+count that runner as recovered. Keep results from the old build separate.
 
 ### Prepare the watch host
 
@@ -2438,8 +2473,12 @@ Prepare the host once, as root unless a step says otherwise:
    clean. Then compare its patch set with the install's, and build
    `campaign` and the instrumented archive.
 
-   Before each archive build, this step's and each one that follows
-   `verified`, run the comparison below, with the commit id kept in step 2
+   When following [the verified branch](ci.md#the-verified-branch),
+   fetch the commit, check its gate record against the publication log
+   and pin the checked commit before building. A missing or mismatched
+   record stops the update. Use that commit for both builds.
+
+   Before each archive build, run the comparison below, with the commit id kept in step 2
    in place of `BUILT`. Exit status 0 means that the checked-out
    revision holds the install's patches. On exit status 1, or where the
    host holds no commit id for its install, build and install the native
@@ -2613,7 +2652,9 @@ step 3's comparison in the clean checkout of the new revision. On exit
 status 1, or where the host holds no commit id for its install, build
 and install the native SPDK again with that checkout's patches; any
 other exit status but 0 stops the build, as step 3 states.
-To follow `verified`, stop the unit, build a new archive at a new path and
+To follow [the verified branch](ci.md#the-verified-branch), first check
+and pin its commit as in step 3. Leave the running unit alone if that
+check fails. Then stop the unit, build a new archive at a new path and
 reinstall `campaign` from the same checkout, rename `/data/fuzz/archive`
 to a path named for its build digest and put the new one in its place.
 Compare the installed unit with that revision's

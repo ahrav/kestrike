@@ -71,6 +71,7 @@ fn held<'c>(
             Record::Remove { identity, .. } => entries.retain(|own| identity_of(own) != *identity),
             Record::Replace { .. } => panic!("the cases of this file write no REPLACE"),
             Record::Move(_) => panic!("the cases of this file write no MOVE"),
+            Record::Short { .. } => panic!("the cases of this file write no short removal"),
         }
     }
     entries

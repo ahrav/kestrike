@@ -14,7 +14,7 @@ use crate::tools::measure_raw_pair::derive::tests::{
 use crate::tools::measure_raw_pair::derive::{ROWS, Roomless};
 use crate::tools::measure_raw_pair::raw::tests::{
     COMMIT, PATCHES, UNASKED, armed, counted, drained, overdue, paged, part, read, read_for,
-    samples, samples_at, silent, taped, unstated, with_part, workload, workload_at,
+    read_named, samples, samples_at, silent, taped, unstated, with_part, workload, workload_at,
 };
 use crate::tools::measure_raw_pair::raw::{Counts, Part, Raw, Sample, Snapshot, Which};
 
@@ -894,8 +894,8 @@ fn the_record_names_a_made_part_s_regime_or_says_why_it_names_none() {
 /// exceeded times and each histogram's bins, with no member for a queue length and none that is a difference
 /// of two readings. For a file whose first reading did not return each member holds its reason, and each part
 /// behind the first holds its look as `page_look` behind them. For that file in the form the case wrote
-/// ahead of the member `state` the record states no reading and no look of the file and names the file's
-/// form under `page_lines`.
+/// ahead of the member `state`, the first unit's form, the record states no reading and no look of the file
+/// and names the file's form under `page_lines` with the rule's word, `first-unit-form`.
 #[test]
 fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     let (bare, wire) = fixture();
@@ -966,7 +966,7 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     let members = format!(
         "\"page_open\":{{\"failed\":\"{unread}\"}},\"page_close\":{{\"failed\":\"{unread}\"}},\"ops\":"
     );
-    let named = ",\"page_lines\":\"stateless\",\"parts\":[";
+    let named = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
     let older = late
         .replace(unheld, &members)
         .replacen(",\"parts\":[", named, 1);
@@ -974,6 +974,52 @@ fn each_part_of_the_volume_holds_its_readings_of_the_statistics_page() {
     assert_eq!(text(&workload(), &read_older, &wire), older);
     for record in [&plain, &expected, &text(&workload(), &held, &wire)] {
         assert!(!record.contains("page_lines"));
+    }
+}
+
+/// A volume's file of the first unit's form whose every reading returned a page holds no line that shows
+/// its form, so the call names it. The record of a file so named is the record of the same rows with no
+/// page line, with each page member in the failed form under the reader's reason for a named file and the
+/// rule's word between the volume's header and its parts: no stamp, no sequence number, no counter and no
+/// bin of the file's readings stands in the volume's member, and no part holds a look. So it is for the
+/// file of a run that wrote nothing, whose three parts hold six members. The same file read with no name
+/// is a second unit's for the reader, and its record keeps the page values and holds no `page_lines`.
+///
+/// The case rejects a reader that takes the call's name for nothing, under which the named file's record
+/// states the page values and no word.
+#[test]
+fn a_file_that_the_call_names_as_the_first_unit_s_form_states_no_reading_where_every_read_returned()
+{
+    let wire = fixture().1;
+    let unheld = r#""page_open":{"failed":"the file holds no page line"},"page_close":{"failed":"the file holds no page line"},"ops":"#;
+    let reason = "the call names the file as the first unit's form, the form the raw volume case wrote ahead of the member state, and no reading is read from it";
+    let members = format!(
+        "\"page_open\":{{\"failed\":\"{reason}\"}},\"page_close\":{{\"failed\":\"{reason}\"}},\"ops\":"
+    );
+    let named = ",\"page_lines\":\"first-unit-form\",\"parts\":[";
+    for (rows, parts) in [(samples(Which::Volume, 3), 5), (armed(None, true), 3)] {
+        let bare = text(&workload(), &read(Which::Volume, &rows).unwrap(), &wire);
+        assert_eq!(bare.matches(unheld).count(), parts);
+        let expected = bare
+            .replace(unheld, &members)
+            .replacen(",\"parts\":[", named, 1);
+        let held = paged(&rows);
+        let record = text(&workload(), &read_named(&held).unwrap(), &wire);
+        assert_eq!(record, expected);
+        let (volume, _) = record.split_once(",\"wire\":").unwrap();
+        for value in [
+            "asked_us",
+            "returned_us",
+            "sequence",
+            "exceeded",
+            "read_latency",
+            "page_look",
+        ] {
+            assert!(!volume.contains(value), "{value}");
+        }
+        assert_eq!(volume.matches("{\"failed\":").count(), 2 * parts);
+        let unnamed = text(&workload(), &read(Which::Volume, &held).unwrap(), &wire);
+        assert!(unnamed.contains("\"sequence\":1,") && !unnamed.contains("page_lines"));
     }
 }
 

@@ -122,7 +122,7 @@ fn each_table_holds_the_families_that_the_registry_s_case_names_name() {
                  identity board read burst escrow mempool custody settle episode claims pool gate \
                  grace window visit reclaim extent watermark loss lookup allowance report creation \
                  endbind standbys parked register marklog mint saturation keyops join binder overlap starting \
-                 siblings reopen payload rewrite tail displaced shell following";
+                 siblings reopen payload rewrite tail displaced shell following tails";
     assert_eq!(modules, order.split(' ').collect::<Vec<_>>());
     for family in &born() {
         let own = generated.iter().map(Case::fields);

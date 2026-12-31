@@ -278,3 +278,50 @@ fn a_helper_that_fails_with_reads_landed_ends_the_load_and_the_next_start_loads_
         }
     }
 }
+
+#[test]
+fn the_two_halves_of_a_settle_are_out_at_once_under_the_charge_of_one_guard() {
+    use super::super::super::helpers::Output;
+    use crate::storage::recovery::checkpoint::Done;
+    let (store, named, suffix, _) = wide_tenure();
+    let halves = opened(
+        (&store, named, suffix),
+        ONE_BY_ONE,
+        |_, volume, control, _| {
+            let mut halves = Vec::new();
+            for _ in 0..20_000 {
+                if !volume.readiness().initializing() {
+                    break;
+                }
+                control.tick(64);
+                let _ = volume.poll_storage(0, &mut Vec::with_capacity(16));
+                let reading = volume.metadata.reading.as_mut();
+                let guard = reading.map(|reading| reading.reader.decode().guard_bytes());
+                let helpers = volume.metadata.helpers.as_mut();
+                let Some((guard, helpers)) = guard.zip(helpers) else {
+                    volume.release_parked();
+                    continue;
+                };
+                let (live, held) = helpers.held();
+                let ran = helpers.parked().map(|(ran, _)| ran.iter());
+                let kinds = ran
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(_, _, output)| match output {
+                        Ok(Output::Slot(Done::Lists(_))) => Some("lists"),
+                        Ok(Output::Slot(Done::Replay(_))) => Some("rest"),
+                        _ => None,
+                    });
+                let kinds: Vec<_> = kinds.collect();
+                if !kinds.is_empty() {
+                    let windows = (live as usize - kinds.len()) * IO_UNIT;
+                    halves.push((kinds, held.input - windows == guard));
+                }
+                volume.release_parked();
+            }
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            halves
+        },
+    );
+    assert_eq!(halves, [(vec!["lists", "rest"], true)]);
+}

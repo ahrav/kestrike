@@ -594,7 +594,8 @@ module coverageReplacement {
 /// of `capture` and publishes it through the exact-version writes of `prefix`, and its host can be lost in every state:
 /// - `bind`, `publish`, `remove`, `release`, `start` and `scan` are those of `captureSuffix`;
 /// - `place` is the capture's checkpoint, and `slot` takes the lowest slot that prefix holds free. `writeUnit` and
-///   `readBack` are ghosts alone: the pass writes a unit of the slot and reads it back ahead of the next one;
+///   `readBack` are ghosts alone: the pass writes the units of the slot in their order, and it reads each one back, ahead
+///   of the next one's write or behind it;
 /// - `submit` is prefix's capture, once every unit is read back, and `pub` is the id of its Publish;
 /// - `apply` is the store's commit or refusal of a write. The commit of the pass's Publish is the suffix's
 ///   `publishPass` while the tenure waits for the reply, and its `landAsked` once the tenure gave the reply up, behind
@@ -700,7 +701,7 @@ module passPublication {
     stage(P::lowest(P::free(P::possible.union(P::quar))), wrote, back, pub),
   }
   action writeUnit(u: int): bool = all {
-    first, slot >= 0, not(wrote.contains(u)), back == STAGE.filter(v => v < u), joint("writeUnit"), keepC, keepS, keepP,
+    first, slot >= 0, wrote == STAGE.filter(v => v < u), joint("writeUnit"), keepC, keepS, keepP,
     keepIds, stage(slot, wrote.union(Set(u)), back, pub),
   }
   action readBack(u: int): bool = all {
