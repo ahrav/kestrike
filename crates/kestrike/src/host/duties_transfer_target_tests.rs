@@ -12,10 +12,12 @@ use super::{
 use crate::failover::planned::ExitKind;
 use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
+use crate::failover::restart::tests::own;
 use crate::failover::takeover::tests::{c_host, rewrite_volume};
 use crate::host::fallback::reach_tests::Host;
 use crate::host::fallback::tests::owner;
 use crate::host::fallback::{Fallback, fall_back};
+use crate::host::fencer_tests::commands;
 use crate::host::recover_tests::Identity;
 use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on};
 use crate::host::serve::tests::{content, inline};
@@ -29,7 +31,7 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{
     CaptureEntry, ExtentLocator, LoadCause, LoadRefusal, MetadataOutcome, Quiesced, Readiness,
-    Storage, WorkBudget,
+    ReservationCommand, Storage, WorkBudget,
 };
 
 /// The storage a target restarts over.
@@ -112,8 +114,8 @@ struct Placement {
     /// The placed keys in fill order, and the slot a lookup found each in once the last fill published.
     keys: Vec<u8>,
     slots: Vec<Option<usize>>,
-    /// The turns on which the storage refused a fill's begin or its reservation, each of which the tenure tried
-    /// again on its next turn.
+    /// The turns on which the storage refused a fill's begin or its reservation. The key of a refused turn stays
+    /// pending for the tenure's next fill turn, where the tenure reaches one.
     unbegun: u32,
     /// The answers to one GET of each held key, in key order, sent once the last fill published.
     served: Vec<Get>,
@@ -126,11 +128,11 @@ struct Placement {
 ///
 /// A FILL whose publish the storage refuses ends the tenure on that turn. The tenure's exit is then a fault that
 /// names the object and the refusal, unless an exit of the same turn takes precedence: the exit `serve` reads from
-/// the owner's own state, and behind it the exit the duties returned. A fill whose begin or reservation the storage
-/// refuses is tried again on the next turn and counted. A tenure that neither settles nor is refused runs into the
-/// stage's round bound, whose panic `serve` contains: the tenure ends with a rerun for a turn that unwound, the
-/// function returns its readings, and the case fails at a premise of [`assert_placed`], which holds the tenure's
-/// end to a stop.
+/// the owner's own state, and behind it the exit the duties returned. A turn on which the storage refuses a fill's
+/// begin or reservation is counted, and the key stays pending for the tenure's next fill turn, where the tenure
+/// reaches one. A tenure that neither settles nor is refused runs into the stage's round bound, whose panic `serve`
+/// contains; the stage then asserts that its rounds stayed below that bound, and the case fails there, ahead of any
+/// reading of this function.
 fn placement_tenure(keys: &[u8]) -> Placement {
     let mut held = warm_objects();
     held.extend(keys.iter().map(|&n| (n, content(n, n))));
@@ -386,15 +388,36 @@ fn drained(left: &Requested, before: Option<NamedCheckpoint>, held: &Held) -> Ve
     );
     assert_ne!(
         left.record.checkpoint, before,
-        "premise: the requested tenure's drain published a checkpoint"
+        "premise: the record's checkpoint changed across the requested tenure"
     );
     let rows = rows(left);
     let mut keys: Vec<[u8; 32]> = rows.iter().map(|(_, key, _)| *key).collect();
     keys.sort_unstable();
     let mut wanted: Vec<[u8; 32]> = held.keys().map(|&n| object_key(n)).collect();
     wanted.sort_unstable();
-    assert_eq!(keys, wanted, "premise: the keys of the drain's checkpoint");
+    assert_eq!(
+        keys, wanted,
+        "premise: the keys of the checkpoint the record names"
+    );
     rows
+}
+
+/// Asserts that the target's first restart, whose reservation commands the table logged from the command `from` on,
+/// took its reservation by one preempt: the lineage preempt of the owner's key. A self preempt names the target's own
+/// key and does not pass, alone or behind the lineage preempt.
+fn assert_lineage(left: &Requested, from: usize) {
+    let table = left.registry.borrow();
+    let preempts = (table.log[from..].iter()).filter_map(|command| match command {
+        ReservationCommand::PreemptLineage(preempt) => Some(("lineage", preempt.preempted())),
+        ReservationCommand::PreemptAndAbort(alone) => Some(("self", alone.pair().key)),
+        ReservationCommand::PreemptEnded(ended) => Some(("ended", ended.ended())),
+        _ => None,
+    });
+    assert_eq!(
+        preempts.collect::<Vec<_>>(),
+        [("lineage", own().key)],
+        "premise: the preempts of the target's first restart, each with the key it names"
+    );
 }
 
 /// Asserts the placement tenure's part of the fewer-slots premise, for a fill order that puts the last placed key in
@@ -454,11 +477,14 @@ fn assert_resumed(left: &Requested, asked_on: &ShardRecord, held: &Held) {
     assert!(holds(&owner, held), "{owner:?}");
 }
 
-/// After the transfer lands, the restarted standby serves the exact bytes of every object in `held`.
+/// After the transfer lands, the restarted standby serves the exact bytes of every object in `held`, behind a
+/// restart that preempted the owner's registration.
 fn assert_landed(left: &Requested, before: &ShardRecord, held: &Held) {
     assert!(transferred(left, before.attempts), "{:?}", left.record);
     drained(left, before.checkpoint, held);
+    let from = commands(&left.registry).len();
     let target = restarted(Identity::standby(), left, (|| storage(1), OWNER), held);
+    assert_lineage(left, from);
     assert!(holds(&target, held), "{target:?}");
 }
 
@@ -587,6 +613,8 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
     });
 }
 
+/// The target's first restart over the storage `make` builds, behind a landed transfer: the outcome and the cause of
+/// its refused load, and whether the fallback dropped the checkpoint. The restart preempted the owner's registration.
 fn refused_at_the_target(
     left: &Requested,
     (make, wanted): (Make, Limits),
@@ -595,9 +623,10 @@ fn refused_at_the_target(
     let first = make();
     assert_eq!(limits(&first), wanted, "premise: the target's storage");
     let mut status = RecoveryStatus::NO_ATTEMPT;
+    let from = commands(&left.registry).len();
     let host =
         Host::over((store, &left.registry, media), &first).restarting_as(Identity::standby());
-    host.run(|brought, _, _, given| {
+    let ended = host.run(|brought, _, _, given| {
         let Err(unbrought) = brought else {
             panic!("premise: the target's load refuses the owner's checkpoint");
         };
@@ -613,7 +642,9 @@ fn refused_at_the_target(
             refused.1,
             matches!(returned, Fallback::Dropped(_)),
         )
-    })
+    });
+    assert_lineage(left, from);
+    ended
 }
 
 #[test]
