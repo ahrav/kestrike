@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 63 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -145,21 +145,24 @@
   owner entry of the owner the record names ([reading a host report](README.md#reading-a-host-report)). A report
   holds one entry for each volume, so take the entry whose `entries.shard` is the shard, whose `entries.volume` is
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
-  attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
-  `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
-  The three fields are a sample taken when the entry was built, and each of them can change inside one tenure.
-  So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
-  sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
+  attempt count. The owner serves where that entry passes [the serving check](README.md#the-serving-check), which reads four of its fields:
+  `entries.serving` reads `serving`, `entries.withheld` reads false, `entries.refusal` reads null and `entries.phase`
+  neither `held` nor `parked`: an entry of either phase can keep the serving state of the tenure that ended.
+  The four fields are a sample taken when the entry was built, and each of them can change inside one tenure.
+  So take the entry from a report observed to advance when the step decides: read the host's report twice then, spaced
+  and from the host's current writer as step 2 of that check asks, and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
-  read for that host and boot in this pass. This orders the seals; it does not date them to the read interval.
+  read for that host and boot in this pass. The earlier read's entry passes the four fields at the same tenure as
+  well, since one fresh report can carry the last status of a tenure that ended. This orders the seals; it does not date them to the read interval.
   For the first round and the pending round, qualify the spaced pair once per owner host and use the later read
   for that host's shards in that round. Keep the high-water per host and boot; do not reuse an earlier round's pair.
   Share the extra first-round read where due.
   After the deciding report read, on the first pair as on a retry, refresh each shard separately: reread the
   shard record and the record of the active volume it names, both strongly consistent, and reread the row as below.
-  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. If the writer is
-  not the owner now named, regroup under that owner: use its qualified report for this round followed by the
-  refresh. Without such a report a required check stays pending within the same per-shard bound.
+  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. Where the record now
+  names another owner, active volume, `g` or `E` than the pair was read for, as behind a restart on the same host,
+  regroup under the owner named now: take a new pair of its reports behind this read of the record, and then the
+  refresh. A pair read ahead of it says nothing of that tenure. Without such a pair a required check stays pending within the same per-shard bound.
   Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
   host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
   since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
@@ -175,7 +178,7 @@
   shows another `writer.boot` is no advance by itself: a boot is a nonce with no order, and `sequence` starts
   again with each boot. Begin the comparison again from that read, and take no entry from a boot that an
   earlier read of this pass showed before another boot. Where the first pair of reads shows no advance, read the
-  report once more, two sealing periods on. Where the owner's report still does not advance, or none can be
+  report once more, the same span on. Where the owner's report still does not advance, or none can be
   read, whether
   the owner serves stays pending: such a report passes no check, and it does not show that the owner does not
   serve.
@@ -185,13 +188,15 @@
   report from the recorded owner whose entry for the shard and active volume stands above the tenure read
   before it does not show a missing entry: read the shard record again, the record of the active
   volume it now names even if the volume is unchanged, and the row. Apply the target rule below and take
-  the need again for a shard still in scope. Use the reread owner's report and take the entry at the active volume
+  the need again for a shard still in scope. Where that read names another owner, active volume or tenure than the pair was read for, take
+  a new pair behind it, as above. Take the entry at the active volume
   the shard record now names. Judge it only at the tenure it now names; an entry still above that tenure
   leaves the serving check undecided.
   An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of
   the then-named owner and active volume stays below, that report holds no entry at that volume and tenure. Where the
-  report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
-  not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
+  report holds no entry at the record's volume and tenure, whether the owner serves stays pending, as [an entry that a
+  report leaves out](README.md#an-entry-that-a-report-leaves-out) is unknown. Where that entry reads another state or `entries.phase` `held` or
+  `parked`, read the owner as not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
   again, and the record of the active volume that it names then. Read the row again.
@@ -206,13 +211,14 @@
   current reads leave it so. For a required check, an entry still above the reread tenure is pending. If the
   check is still pending at the bound, it closes as pending, without a pass or RB-blocker.
   Take the entry at the owner, active volume and tenure that the record names then,
-  by the rule above for an entry above or below that tenure, and judge all three fields of the check on that
+  by the rule above for an entry above or below that tenure, and judge all four fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
-  another state, or a report that then holds no entry at that volume and tenure, reads the owner as not
-  serving, as above, and the Deviation applies by the need taken again. The later reads have a bound: for each
+  another state or either phase reads the owner as not
+  serving, as above, and the Deviation applies by the need taken again. A report that then holds no entry at that volume
+  and tenure leaves the check pending. The later reads have a bound: for each
   pending shard, one further pair of reads of its owner's report
-  in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
-  advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
+  in this pass. A shard still pending behind them, on a withhold, on a label, on a report with no entry at that volume and
+  tenure or on a report that does not advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
   verification stays open for that shard unless its need is fresh. A later pass starts again at this step's reads.
   The pending reading and its later reads apply to a shard whose need is not known to be fresh, a row recorded undecided
   included. A shard whose need is fresh has an owner that counts as lost for that shard; its host's report may
@@ -223,7 +229,7 @@
   serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded
   cause, or reads `admission`
   where none is recorded, and shows that the owner's read gate would refuse a read when the entry was built. The
-  check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
+  check's four fields are four of the readings that the rollout gate's grade asks of a serving host. The check
   does not ask the entry's served count `entries.served`: the count is of the tenure's completed reads, so no
   traffic since the tenure began is no failed probe. A hit that an operator observed is no reading of the
   entry: record it apart from the check, which it neither passes nor fails.
@@ -246,14 +252,15 @@
   `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
   `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode). An
-  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
-  whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step
+  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, an owner
+  whose report holds no entry at the record's volume and tenure, or one whose report does not advance, is not this
+  deviation: whether its owner serves stays pending, and this step
   opens no RB-blocker for it meanwhile, nor at a pending close of the pass.
 - **Retry or reconcile:** a read made again after its fault is corrected, as the Deviation states, twice at
   most for one record; where the third read leaves the record unread, whatever it prints, record the row undecided and escalate to
   `{escalation_owner}` with the printed lines; and the later reads that the Action states for an owner entry pending on the
   serving check, within their bound; record each readable report's `writer.boot` and `sequence` and the entry
-  and the two fields as read, where present. Record where the reads showed no advance or a report could not be read.
+  and the check's four fields as read, where present. Record where the reads showed no advance or a report could not be read.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records and the entries, with each readable report's `writer.boot` and `sequence` at each
   of the reads that the advance is judged by, even where it holds no matching entry; and, apart from the

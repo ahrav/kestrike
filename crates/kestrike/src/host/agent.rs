@@ -77,7 +77,9 @@
 //!   See `docs/DECISIONS.md` for entry selection and ordering.
 //! - HELD-RESTART-LATCH: the final status of a restart that ended held at a named check
 //!   ([`held_status`](super::recover::held_status)) latches for its volume, outside the freshness rule, and each
-//!   report seals its diagnostic entry while the latch stands; the entry seals from the latch alone and credits no
+//!   report seals its diagnostic entry while the latch stands, with two exceptions: a last or final status that the
+//!   agent kept of the volume for one more report takes the volume's one entry in that report, and the report's
+//!   entry cap, `MAX_ENTRIES`, can leave the latch out. The entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
 //!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
@@ -120,8 +122,8 @@
 //!   time, and the final status behind it in the same turn, so the bit turns when it turns for a hold that hands
 //!   over no final status. A take that the final status's publication refuses returns nothing, as a take refused
 //!   by any publication, and the caller's next take gives what waits. While that latch stands, a fresh row of its
-//!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
-//!   entry cap leaves it out: the report's codec refuses a second
+//!   volume seals no entry, so the latched entry is the volume's one entry in each report, with the two
+//!   exceptions above: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
 //!   The second slot holds the final status of a restart refused at a named check or in its lineage arm
 //!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it as the
