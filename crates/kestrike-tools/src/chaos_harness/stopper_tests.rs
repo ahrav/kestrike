@@ -203,7 +203,7 @@ i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done"#;
 
 const STAMPED: &str = r#"trap 'read -r at rest < /proc/uptime; echo "$at" >> "$PWD/term-ups"' TERM
 read -r up idle < /proc/uptime; echo "$up" > "$PWD/ready"
-i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05; i=$((i+1)); done"#;
+i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05 || exit 3; i=$((i+1)); done"#;
 
 /// The nested path makes `read_link` on `/proc/<pid>/cwd` return `ENAMETOOLONG`.
 const DEEP: &str = r#"name=$(printf '%0250d' 0)
