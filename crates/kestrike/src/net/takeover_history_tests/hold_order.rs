@@ -523,8 +523,9 @@ const D: Tenure = Tenure { g: 3, a: 12 };
 #[test]
 fn a_page_is_handed_as_a_cause_by_its_fence_its_last_version_and_the_history_s_count() {
     use Stored::{Beside, Flag, NoFlag, Prefix, Torn};
+    type Versions = &'static [(Tenure, Stored)];
     let both = [(1, C), (2, C)];
-    let rows: [(&str, u64, &[(Tenure, Stored)], &[(u8, Tenure)]); 11] = [
+    let rows: [(&str, u64, Versions, &[(u8, Tenure)]); 11] = [
         ("past the cap", 85, &[(C, Flag)], &both),
         ("at the cap", 84, &[(C, Flag)], &[]),
         ("the first entry", 1, &[(C, Flag)], &[]),
