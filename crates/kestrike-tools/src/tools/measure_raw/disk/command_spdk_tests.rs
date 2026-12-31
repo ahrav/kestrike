@@ -1124,9 +1124,11 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         cell.write("binder-behavior", &slow);
         let drives = format!("{} {}", cell.drive(0), cell.drive(1));
         let line = format!("{drives} --cpus 0-1 --limit-s {limit} {POINT}");
+        let begun = Instant::now();
         let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("the limit");
         let order = lines(&cell, "order");
         if order.is_empty() {
+            missed(limit, begun.elapsed(), &refusal);
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));

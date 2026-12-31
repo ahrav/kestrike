@@ -1192,15 +1192,19 @@ fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
 
 #[test]
 fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
-    bounded(|limit| {
+    bounded(|bound| {
+        // The fixture's clock gives the point's fio 12 s, and each limit stands above them.
+        let limit = bound + 5;
         let mut cell = Cell::new("measure-raw-finished");
         cell.write("behavior", &format!("echo {limit} > \"$dir/late\"\n"));
         cell.host.number = number_that_outlasts_the_limit;
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
+        let begun = Instant::now();
         let refusal = cell
             .run(Word::Point, &line)
             .expect_err("the limit passed behind the point");
         if !cell.at("outlasted").exists() {
+            missed(limit, begun.elapsed(), &refusal);
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));
