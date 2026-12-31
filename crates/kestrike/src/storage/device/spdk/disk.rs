@@ -70,13 +70,13 @@ use crate::bind::{
     OwnerLock,
 };
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
-use crate::failover::identity::Exhid;
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Kept, Readiness, RegistrationId, Unregistered,
     Watchdog,
 };
 use crate::soak::OwnUnregister;
+use crate::storage::device::evidence::Pair;
+use crate::storage::device::key::Exhid;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(any(test, feature = "measure"))]
@@ -722,12 +722,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (record, reach, built): (
             crate::failover::record::LocalRecord,
-            crate::failover::records::Reach,
+            crate::storage::device::Reach,
             &NvmeBinding,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        if reach == crate::failover::records::Reach::Shared {
+        if reach == crate::storage::device::Reach::Shared {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let held = (record, Some((reach, built)));
@@ -740,7 +740,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         metadata: &dyn crate::bind::Metadata,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+        (admitted, reach): (AttachAuthority, crate::storage::device::Reach),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -764,7 +764,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (record, single): (
             crate::failover::record::LocalRecord,
-            Option<(crate::failover::records::Reach, &NvmeBinding)>,
+            Option<(crate::storage::device::Reach, &NvmeBinding)>,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
@@ -1499,7 +1499,7 @@ pub(super) fn restart_authority(
     host: &Host,
     lock: &OwnerLock,
     record: crate::failover::record::LocalRecord,
-    single: Option<(crate::failover::records::Reach, &NvmeBinding)>,
+    single: Option<(crate::storage::device::Reach, &NvmeBinding)>,
 ) -> Result<AttachAuthority, SpdkAttachError> {
     let authority = lock
         .restart_authority(host, record)
@@ -1524,9 +1524,9 @@ pub(super) fn restart_authority(
 
 pub(super) fn single_entry(
     mapped: &NvmeBinding,
-    reach: crate::failover::records::Reach,
+    reach: crate::storage::device::Reach,
 ) -> Result<(), SpdkAttachError> {
-    let single = reach != crate::failover::records::Reach::Shared
+    let single = reach != crate::storage::device::Reach::Shared
         && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
         && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
     if !single {
@@ -1584,7 +1584,7 @@ pub(super) enum Rule {
 /// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that `rule` refuses.
 fn served(mapped: &NvmeBinding, rule: Rule) -> Result<(), SpdkAttachError> {
     let (kind, pci) = (mapped.kind, mapped.pci);
-    let shared = crate::bind::identity_reach(kind, pci) == crate::failover::records::Reach::Shared;
+    let shared = crate::bind::identity_reach(kind, pci) == crate::storage::device::Reach::Shared;
     let soaked = rule == Rule::Soak && crate::storage::device::soaks_kind(kind, pci);
     if shared || crate::storage::device::serves_kind(kind, pci) || soaked {
         Ok(())

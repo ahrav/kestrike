@@ -414,6 +414,7 @@ fn once(
     }
     // A single-branch clone can track only main. Name both ends so a
     // successful fetch updates the same ref that this pass will read.
+    // Leave off the leading `+` so a rewind needs an operator's check.
     git(
         checkout,
         &[
