@@ -744,6 +744,17 @@ impl Host {
         matched.ok_or(IdentityError::NotFound)
     }
 
+    /// The serial that the controller of the class entry `name` states, where `function` is its PCI function, and
+    /// `None` otherwise or where one of the two cannot be read. Both are read below one open directory of the
+    /// controller, so a controller that takes the name behind the open supplies neither.
+    pub(super) fn serial_on(&self, name: &str, function: &HeldDirectory) -> Option<String> {
+        let entry = self.sys.join("class/nvme").join(name);
+        let controller = HeldDirectory::duplicate(self.held(&entry).ok()?.as_fd()).ok()?;
+        let device = controller.target_metadata(OsStr::new("device")).ok()?;
+        let serial = Self::identity_field(&controller.anchored().join("serial"))?;
+        function.is(&device).ok()?.then_some(serial)
+    }
+
     /// The value the `serial` or `model` attribute file at `path` states:
     /// the file's text less the one newline the kernel prints after the
     /// fixed-width field and the trailing spaces that pad a shorter value to

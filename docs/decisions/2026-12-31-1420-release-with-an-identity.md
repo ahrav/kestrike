@@ -21,6 +21,13 @@ ahead of it, as it stands ahead of every release. Reason: an operator reads a
 record, decides, and starts the release later, and the record can change in
 between.
 
+The comparison is of the three keys and of nothing else. A later bind of the
+same devices leaves a record of the same identity, so a release that is meant
+to clear the record of an earlier boot can meet one of this boot, and then
+restores that record's devices. The help says what an operator does who means
+the earlier record: he reads the record's `boot` once more directly ahead of
+the release, and starts no bind between the two.
+
 **The device.** Over a record of the running boot, such a release also holds
 each device that it is to restore to the recorded identity, behind every
 other refusal ahead of the restore and ahead of the first driver write. The
@@ -28,14 +35,20 @@ driver that the device sits on tells whether its identity can be read, and
 not the presence of an entry under `class/nvme` or `class/net`:
 
 - A controller on `nvme` shows a serial. The look that finds a controller by
-  its serial has to find the recorded one at the recorded address. Every
-  other end of that look refuses with `Unidentified`: another address, no
-  such controller, two of them, a listing that cannot be read.
+  its serial has to find the recorded volume's at the recorded address, and
+  the serial is then read once more on the PCI function that the release
+  holds open and restores. Everything else refuses with `Unidentified`:
+  another address, no such controller, two of them, a listing that cannot be
+  read, and a serial that is not the record's. Reason for the second read:
+  the look goes by a class name, and a controller can leave and another take
+  its name between two reads.
 - An ENI on `ena` shows a MAC. Every release holds it to the recorded one
   there already, and refuses with `Network`.
 - On `vfio-pci` and on no driver a device shows neither. The mark that a
   record of format 5 states stands for the identity, and every release
-  compares it. A record of format 4 states no mark, so a release with an
+  compares it. It names the function on whatever driver, so it still names
+  the device where a driver takes it between this look and the restore. A
+  record of format 4 states no mark, so a release with an
   identity refuses there with `Unidentified` and writes nothing. Reason: it
   cannot tell whose device it would move, and its caller asked for a release
   that can. A release without `--record` restores such a device by its

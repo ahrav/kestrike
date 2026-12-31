@@ -1982,14 +1982,15 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   named, or none, as stated below.
 - `OtherIdentity { expected: .., recorded: .. }`: at a release with
   `--record`, the record is one of another identity than the command
-  named, as stated below. Both stand in the form that `--record` takes.
+  named, as stated below. Both are printed by the record's keys, the
+  recorded one as the record holds it.
 - `Unidentified(<device>)`: at a release with `--record`, a recorded
   device is not shown to be the one that the record names, as stated
   below: a controller on `nvme` that is not shown to carry the recorded
   serial, or a device on `vfio-pci` or on no driver under a record of
-  format 4. The cause says which. For a controller on `nvme` it names the
-  address of the controller that carries the serial, or why none was
-  found.
+  format 4. The cause says what the release read in the place of the
+  identity: the address at which the controller of the recorded volume
+  stands, another serial, or why the look for that controller ended.
 - `Unmarked { bdf: .. }`: at a bind, the tool read no inode number of
   the function's directory at `/sys/bus/pci/devices/<address>`, the mark
   that the record states for each device. The bind wrote no record and
@@ -2243,7 +2244,11 @@ A release with `--record <identity>` names the identity of the record it
 was licensed for: the volume and the PCI address of the record's
 controller and the ID of its ENI, as
 `nvme.volume=<id>,nvme.bdf=<address>,eni.id=<id>`. Copy each value from the
-record's own line of that key. A record of a controller alone is named by
+record's own line of that key. A volume's ID is `vol-`, or `vol`, and
+hexadecimal digits, an address is `dddd:bb:dd.f` in lowercase, and an
+ENI's ID is `eni-` and hexadecimal digits. The digits of an ID keep their
+case. A record can hold a volume or an ENI by a text outside these forms,
+and no `--record` names it. A record of a controller alone is named by
 the first two, which stand together or not at all, and a record of an ENI
 alone by the last. The parts stand in any order, each once. Another text
 exits 2 with the usage line. `--record` beside `--volume`, `--detached`, an
@@ -2259,18 +2264,30 @@ release takes the state directory's lock ahead of its read, and where that
 read finds no `mappings` it refuses with `Mappings(Io(..))` of kind
 `NotFound`, as one with `--volume` does.
 
+The comparison is of the three keys and of nothing else. A later bind of
+the same devices leaves a record of the same identity, so a release that
+is meant to clear the record of an earlier boot can meet one of this boot,
+and it then restores that record's devices. Where the record of an earlier
+boot is meant, read the record's `boot` once more directly ahead of the
+release, and start no bind in that directory between the read and the
+release.
+
 Over a record of this boot, a release with `--record` also holds each
 device that it is to restore to the recorded identity, behind its other
 checks and ahead of its first driver write. The driver that the device
 stands on tells what can be read. A controller on `nvme` shows its serial,
 and the controller of the recorded serial has to stand at the recorded
-address. An ENI on `ena` shows its MAC, which every release compares and
+address. The release reads that serial on the PCI function that it holds
+open and restores. An ENI on `ena` shows its MAC, which every release
+compares and
 refuses with `Network`. On `vfio-pci` and on no driver a device shows
 neither: the mark that a record of format 5 states, which every release
 compares, then stands for the identity, and under a record of format 4,
 which states none, the release refuses. Each of these refusals but that of
-the MAC is `Unidentified(<device>)`, and each keeps the record and writes no
-driver file. An address that the release passes over, as stated above for
+the MAC is `Unidentified(<device>)`. Each keeps the record and writes no
+driver file for any device of the record; a `Network` that the release
+answers later, at its network step, stands behind its driver writes. An
+address that the release passes over, as stated above for
 a function that left the host and for one of another mark, is asked
 nothing. The clear of a record of an earlier boot writes no driver, so it
 compares the record alone and asks no device for its serial or its MAC. A

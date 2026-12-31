@@ -300,6 +300,23 @@ pub enum OtherRecord {
     Other,
 }
 
+/// What a release that names its record's identity read in the place of a
+/// recorded device's identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unshown {
+    /// The device stands on `vfio-pci` or on no driver, where it shows no
+    /// serial and no MAC, and the record states no mark for it.
+    Nothing,
+    /// The controller of the recorded volume stands at this address.
+    At(String),
+    /// The controller of the PCI function that the release holds open at the
+    /// recorded address shows this serial, or none that could be read.
+    Serial(Option<String>),
+    /// The look for the controller of the recorded volume ended with this
+    /// refusal.
+    Look(IdentityError),
+}
+
 /// `Consulted` is a caller's device in [`Binder::check_unrecorded`].
 struct Consulted<'a> {
     bdf: &'a str,
@@ -452,15 +469,12 @@ pub enum BindError {
         recorded: Box<RecordIdentity>,
     },
     /// A release that named the identity of its record could not tell that
-    /// the device in `state` is the record's. For a controller on `nvme`,
-    /// `found` is the end of the look for the controller of the recorded
-    /// serial: the address where it stands, or why none was found. It is
-    /// `None` for a device on `vfio-pci` or on no driver, where the device
-    /// shows no serial and no MAC, and for which the record states no mark.
-    /// The refusal precedes every driver write and keeps the record.
+    /// the device in `state` is the record's: `shown` is what it read in the
+    /// place of the recorded identity. The refusal precedes every driver
+    /// write and keeps the record.
     Unidentified {
         state: DeviceState,
-        found: Option<Result<String, IdentityError>>,
+        shown: Unshown,
     },
     /// The ENI's device did not return under its MAC after release, so its network state was not restored.
     Network(DeviceState),
@@ -3226,14 +3240,20 @@ impl<K: Kernel> Binder<K> {
     /// another mark holds: it passes that address over and writes nothing there, as every release does. The
     /// driver that a device stands on tells what can be asked:
     ///
-    /// - A controller on `nvme` shows a serial, and has to carry the recorded one at the recorded address.
+    /// - A controller on `nvme` shows a serial, and has to carry the recorded one at the recorded address. The
+    ///   serial is read below the class entry that belongs to the PCI function which the release holds open
+    ///   and restores.
     /// - An ENI on `ena` shows a MAC, and every release holds it to the recorded one.
     /// - On `vfio-pci` and on no driver a device shows neither. The record's mark, which every release
     ///   compares, then stands for its identity. Where the record states no mark for it, as a record of
-    ///   format 4 does, the release refuses.
+    ///   format 4 does, the release refuses. A mark names the function and no driver, so it still names the
+    ///   device that reaches its kernel driver between this look and the restore.
     ///
     /// The clear of a record of an earlier boot writes no driver and asks for no live identity: it compares
     /// the record alone.
+    ///
+    /// The comparison is of the three keys and of nothing else. A later bind of the same devices leaves a
+    /// record of the same identity, in the boot of the first or in another.
     ///
     /// # Errors
     ///
@@ -3453,7 +3473,10 @@ impl<K: Kernel> Binder<K> {
         let moved = |bdf: &str| {
             on(bdf, VFIO) || self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
         };
-        let carried = |n: &NvmeBinding| self.carried(n).is_ok();
+        let carried = |n: &NvmeBinding| {
+            let found = self.carrier(n).and_then(Result::ok);
+            found.is_some_and(|found| found.bdf == n.bdf && found.serial == n.serial)
+        };
         let (on, moved, carried) = (&on, &moved, &carried);
         let nvme_held = (mappings.nvme.as_ref()).map(|n| {
             move || earlier || detached || marks.nvme.is_some() || moved(&n.bdf) || carried(n)
@@ -3562,14 +3585,23 @@ impl<K: Kernel> Binder<K> {
         Some(self.host.resolve(&device))
     }
 
-    /// Whether the recorded serial is shown at the recorded address, by the end of [`Self::carrier`]'s look.
-    /// The error holds that end where it is not: the address of the controller that carries the serial, or
-    /// the look's refusal, with no look made reading as `NotFound`.
-    fn carried(&self, nvme: &NvmeBinding) -> Result<(), Result<String, IdentityError>> {
-        match self.carrier(nvme) {
-            Some(Ok(found)) if found.bdf == nvme.bdf && found.serial == nvme.serial => Ok(()),
-            Some(found) => Err(found.map(|controller| controller.bdf)),
-            None => Err(Err(IdentityError::NotFound)),
+    /// `shows_serial` holds the recorded controller, on `nvme`, to its recorded serial. [`Self::carrier`]'s
+    /// look over every controller shows that one of them alone answers for the volume, and where. The serial
+    /// is then read once more on `function`, the PCI function that the release restores, since a controller
+    /// can leave and another take its class name between two reads by name.
+    fn shows_serial(&self, nvme: &NvmeBinding, function: &HeldDirectory) -> Result<(), Unshown> {
+        let look = self.carrier(nvme).unwrap_or(Err(IdentityError::NotFound));
+        let found = look.map_err(Unshown::Look)?;
+        if found.bdf != nvme.bdf {
+            return Err(Unshown::At(found.bdf));
+        }
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("serialRead");
+        let name = found.namespace.rsplit_once('n');
+        let serial = name.and_then(|(name, _)| self.host.serial_on(name, function));
+        match serial.as_ref() == Some(&nvme.serial) {
+            true => Ok(()),
+            false => Err(Unshown::Serial(serial)),
         }
     }
 
@@ -3579,22 +3611,22 @@ impl<K: Kernel> Binder<K> {
     fn shows_identity(
         &self,
         mappings: &Mappings,
-        bdf: &str,
+        (bdf, function): &(&String, HeldDirectory),
         driver: Option<&str>,
     ) -> Result<(), BindError> {
-        let nvme = mappings.nvme.as_ref().filter(|nvme| nvme.bdf == bdf);
+        let nvme = mappings.nvme.as_ref().filter(|nvme| &nvme.bdf == *bdf);
         let (kernel, mark) = match nvme {
             Some(_) => (KERNEL_DRIVER, mappings.marks.nvme),
             None => (ENA_DRIVER, mappings.marks.eni),
         };
-        let found = match nvme.filter(|_| driver == Some(kernel)) {
-            Some(nvme) => self.carried(nvme).err().map(Some),
-            None if driver == Some(kernel) || mark.is_some() => None,
-            None => Some(None),
-        };
-        found.map_or(Ok(()), |found| {
-            let state = self.state(bdf);
-            Err(BindError::Unidentified { state, found })
+        match nvme.filter(|_| driver == Some(kernel)) {
+            Some(nvme) => self.shows_serial(nvme, function),
+            None if driver == Some(kernel) || mark.is_some() => Ok(()),
+            None => Err(Unshown::Nothing),
+        }
+        .map_err(|shown| BindError::Unidentified {
+            state: self.state(bdf),
+            shown,
         })
     }
 
@@ -3698,7 +3730,7 @@ impl<K: Kernel> Binder<K> {
                 .ok_or(BindError::Changed)?;
             pins.push((bdf, function));
             if identified {
-                asked.push((bdf, driver));
+                asked.push((pins.len() - 1, driver));
             }
         }
         let guards = on_vfio
@@ -3709,8 +3741,8 @@ impl<K: Kernel> Binder<K> {
             self.admit_ip()
                 .map_err(|error| self.network_failed(binding, error))?;
         }
-        for (bdf, driver) in &asked {
-            self.shows_identity(mappings, bdf, driver.as_deref())?;
+        for (at, driver) in &asked {
+            self.shows_identity(mappings, &pins[*at], driver.as_deref())?;
         }
         self.restore_recorded(mappings, &on_vfio, &left, &pins)?;
         drop(guards);

@@ -33,9 +33,10 @@ use kestrike::bind::{
     EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
     MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
     PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN, StateDirFault,
-    StateDirRefusal, SysfsKernel, Unmoved, Unruled, VFIO_MODULES, VfioPosture, WcError, WcManifest,
-    admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id, is_serial,
-    is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of, shell_word,
+    StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES, VfioPosture, WcError,
+    WcManifest, admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id,
+    is_serial, is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of,
+    shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -288,7 +289,8 @@ fn choose_one(given: &Given) -> Option<Slip> {
         let apart = match (given.record, given.volume, given.detached) {
             (true, true, _) | (true, _, true) => Some((
                 "--record came with --volume or --detached",
-                "give --record alone, which names the volume as well, or drop it",
+                "give --release --record <identity>, or, for a volume that was detached, --release \
+                 --volume <id> --detached, which compares no ENI",
             )),
             (false, false, true) => Some((
                 "--detached came with no --volume",
@@ -1454,24 +1456,30 @@ fn bind_slip(
             ),
             &record,
         ),
-        BindError::Unidentified { state, found } => {
-            let unread =
-                "where it shows no serial and no MAC, and the record states no mark for it";
-            let shown = match (found, &state.driver) {
-                (Some(Ok(at)), _) => format!(
-                    "stands on nvme, and the controller at {at} carries the recorded serial"
+        BindError::Unidentified { state, shown } => {
+            let read = match (shown, &state.driver) {
+                (Unshown::At(at), _) => {
+                    format!("the controller of the recorded volume stands at {at}")
+                }
+                (Unshown::Serial(Some(serial)), _) => format!(
+                    "the controller there shows the serial {serial}, and the record states another"
                 ),
-                (Some(Err(error)), _) => format!(
-                    "stands on nvme, and the look for the controller of the recorded serial ended \
-                     with identity: {error}"
+                (Unshown::Serial(None), _) => {
+                    "the controller there showed no serial that could be read".to_owned()
+                }
+                (Unshown::Look(error), _) => format!(
+                    "the look for the controller of the recorded volume ended with identity: {error}"
                 ),
-                (None, Some(driver)) => format!("stands on {driver}, {unread}"),
-                (None, None) => format!("stands on no driver, {unread}"),
+                (Unshown::Nothing, driver) => format!(
+                    "it stands on {}, where it shows no serial and no MAC, and the record states no \
+                     mark for it",
+                    driver.as_deref().unwrap_or("no driver")
+                ),
             };
             unlicensed_slip(
                 format!(
-                    "the device at {} is not shown to be the one that the record {record} names: it \
-                     {shown}; no driver file was written",
+                    "the device at {} is not shown to be the one that the record {record} names: \
+                     {read}; no driver file was written",
                     state.bdf
                 ),
                 &record,
@@ -1645,6 +1653,11 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
     }
 }
 
+/// The form of a release that a remedy gives an identified one for a detached volume. `--record` stands beside
+/// neither `--volume` nor `--detached`, so the remedy names the whole command.
+const DETACHED_FORM: &str = "run --release --volume <that volume's ID> --detached in the place of \
+                             this release, a form that compares no ENI";
+
 fn left_in_place(record: &str) -> String {
     kestrike::bind::left_in_place(record, GIVE)
 }
@@ -1666,6 +1679,10 @@ fn other_owner_slip(
                 reached or its command refuses as well, escalate with this output to the owner \
                 of the host's bindings";
     let own = arguments.record();
+    let detached = match arguments.identity {
+        Some(_) => DETACHED_FORM,
+        None => "run this release with --volume and --detached",
+    };
     let (cause, remedy) = match record {
         OtherRecord::Running => {
             let (stands, earlier) = match arguments.action {
@@ -1730,7 +1747,7 @@ fn other_owner_slip(
                  nothing by hand; where that record's volume or ENI stands at another address, \
                  that owner's bind with --earlier-boot replaces that record, behind which this \
                  check passes; where this release's volume was detached and the controller's \
-                 address is empty, run this release with --volume and --detached; {kept}, who \
+                 address is empty, {detached}; {kept}, who \
                  rules on a reboot of the instance, behind which each of the two records is of \
                  an earlier boot and holds its device by serial and ENI ID alone"
             ),
@@ -1827,10 +1844,13 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
                 false => "",
             };
             if *kernel == "nvme" && pci.is_none() && !arguments.detached {
+                let detached = match arguments.identity {
+                    Some(_) => DETACHED_FORM,
+                    None => "give this release --volume with that volume's ID and --detached",
+                };
                 remedy = format!(
                     "where the record's volume was detached from the instance and stays \
-                     detached, give this release --volume with that volume's ID and --detached, \
-                     which clears the record where no PCI function stands at the recorded \
+                     detached, {detached}, which clears the record where no PCI function stands at the recorded \
                      address and no controller on nvme carries the recorded serial; where that \
                      volume is attached to the instance and stands at another address, bind it \
                      again with --earlier-boot, this directory, each device that the record \
@@ -6235,6 +6255,12 @@ mod tests {
                     --other-state-dir for each other owner's state directory, which binds it \
                     where it stands over this record; where the binding meant";
         assert!(unread[2].contains(told), "{unread:#?}");
+        let named = device("0000:00:1f.0", "nvme", None, None);
+        let named = bind_lines(&named, &release_request(&["--record", WHOLE]), None);
+        let whole = "stays detached, run --release --volume <that volume's ID> --detached in the \
+                     place of this release, a form that compares no ENI, which clears the record";
+        assert!(named[2].contains(whole), "{named:#?}");
+        assert!(!named[2].contains("this release --volume"), "{named:#?}");
         let detached = release_request(&["--volume", VOLUME, "--detached"]);
         let empty = || device("0000:00:1f.0", "nvme", None, None);
         let again = bind_lines(&empty(), &detached, None);
@@ -6420,29 +6446,39 @@ mod tests {
         let rows = [
             (
                 Some("nvme"),
-                Some(Ok("0000:00:1d.0".to_owned())),
-                "stands on nvme, and the controller at 0000:00:1d.0 carries the recorded serial",
+                Unshown::At("0000:00:1d.0".to_owned()),
+                "the controller of the recorded volume stands at 0000:00:1d.0",
             ),
             (
                 Some("nvme"),
-                Some(Err(IdentityError::NotFound)),
-                "stands on nvme, and the look for the controller of the recorded serial ended with \
-                 identity: not-found",
+                Unshown::Serial(Some("vol0fedcba9876543210".to_owned())),
+                "the controller there shows the serial vol0fedcba9876543210, and the record states \
+                 another",
+            ),
+            (
+                Some("nvme"),
+                Unshown::Serial(None),
+                "the controller there showed no serial that could be read",
+            ),
+            (
+                Some("nvme"),
+                Unshown::Look(IdentityError::NotFound),
+                "the look for the controller of the recorded volume ended with identity: not-found",
             ),
             (
                 Some("vfio-pci"),
-                None,
-                "stands on vfio-pci, where it shows no serial and no MAC, and the record states no \
-                 mark for it",
+                Unshown::Nothing,
+                "it stands on vfio-pci, where it shows no serial and no MAC, and the record states \
+                 no mark for it",
             ),
             (
                 None,
-                None,
-                "stands on no driver, where it shows no serial and no MAC, and the record states no \
-                 mark for it",
+                Unshown::Nothing,
+                "it stands on no driver, where it shows no serial and no MAC, and the record states \
+                 no mark for it",
             ),
         ];
-        for (driver, found, shown) in rows {
+        for (driver, shown, read) in rows {
             let state = DeviceState {
                 bdf: "0000:00:1f.0".into(),
                 driver: driver.map(str::to_owned),
@@ -6454,9 +6490,9 @@ mod tests {
             );
             let cause = format!(
                 "the device at 0000:00:1f.0 is not shown to be the one that the record \
-                 /run/kb/mappings names: it {shown}; no driver file was written"
+                 /run/kb/mappings names: {read}; no driver file was written"
             );
-            let refused = BindError::Unidentified { state, found };
+            let refused = BindError::Unidentified { state, shown };
             assert_slip(
                 &bind_lines(&refused, &release, None),
                 &first,
@@ -6528,7 +6564,8 @@ mod tests {
                     ..release
                 },
                 "--record came with --volume or --detached",
-                "give --record alone, which names the volume as well, or drop it",
+                "give --release --record <identity>, or, for a volume that was detached, --release \
+                 --volume <id> --detached, which compares no ENI",
             ),
             (
                 Given {
@@ -6536,7 +6573,8 @@ mod tests {
                     ..release
                 },
                 "--record came with --volume or --detached",
-                "give --record alone, which names the volume as well, or drop it",
+                "give --release --record <identity>, or, for a volume that was detached, --release \
+                 --volume <id> --detached, which compares no ENI",
             ),
             (
                 Given {
@@ -7491,6 +7529,11 @@ mod tests {
             ),
             "{lines:#?}"
         );
+        let named = release_request(&["--record", WHOLE]);
+        let named = bind_lines(&refused(OtherRecord::Unheld { boot: boot() }), &named, None);
+        let whole = "address is empty, run --release --volume <that volume's ID> --detached in the place \
+                     of this release, a form that compares no ENI; keep every";
+        assert!(named[2].contains(whole), "{named:#?}");
         let lines = bind_lines(
             &refused(OtherRecord::Unheld { boot: boot() }),
             &release,
@@ -8202,7 +8245,7 @@ mod tests {
             },
             BindError::Unidentified {
                 state: state(),
-                found: None,
+                shown: Unshown::Nothing,
             },
         ]);
         let mut covered = std::collections::BTreeSet::new();
@@ -9601,10 +9644,10 @@ mod tests {
         );
     }
 
-    /// A release that names a volume, over a state directory that holds no record, compared no volume. The
-    /// tool's release refuses it at exit status 1 with the line of the record's read, its cause and its
-    /// remedy, prints no `nothing to release` line and leaves the lock file as the directory's one entry.
-    /// The case above is its control: the release of such a directory with no `--volume` ends at 0 with
+    /// A release that names a volume or the identity of its record, over a state directory that holds no record,
+    /// compared nothing. The tool's release refuses it at exit status 1 with the line of the record's read, its
+    /// cause and its remedy, prints no `nothing to release` line and leaves the lock file as the directory's one
+    /// entry. The case above is its control: the release of such a directory that names neither ends at 0 with
     /// that line. A tool whose named release took the path of a release that names none would end this
     /// case at 0 with the control's line.
     #[test]
@@ -9612,7 +9655,12 @@ mod tests {
      {
         if let Some(dir) = std::env::var_os(REPORT_CHILD) {
             let state_dir = dir.to_str().unwrap();
-            let arguments = request(&["--release", "--volume", VOLUME, "--state-dir", state_dir]);
+            let named = match state_dir.ends_with("record") {
+                true => ["--record", WHOLE],
+                false => ["--volume", VOLUME],
+            };
+            let release = [&["--release", "--state-dir", state_dir][..], &named].concat();
+            let arguments = request(&release);
             let binder = Binder {
                 host: Host::system(),
                 kernel: SysfsKernel,
@@ -9632,39 +9680,42 @@ mod tests {
         }
         let id = "tests::a_named_release_of_a_directory_that_holds_no_record_is_refused_at_1_and_says_nothing_to_release_nowhere";
         let dir = state_scratch("named-nothing");
-        let state = dir.join("kb");
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
-            .create(&state)
-            .expect("premise: a fresh state directory");
-        let (reader, writer) = pipe();
-        let (status, stdout) = child(id, state.to_str().unwrap(), writer);
-        let mut errors = String::new();
-        std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
-        let left = entries(&state);
+        for named in ["volume", "record"] {
+            let state = dir.join(named);
+            std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+                .create(&state)
+                .expect("premise: a fresh state directory");
+            let (reader, writer) = pipe();
+            let (status, stdout) = child(id, state.to_str().unwrap(), writer);
+            let mut errors = String::new();
+            std::io::Read::read_to_string(&mut std::fs::File::from(reader), &mut errors).unwrap();
+            let left = entries(&state);
+            let lines: Vec<&str> = errors.lines().collect();
+            assert_eq!(
+                (status.code(), stdout.contains("nothing to release"), left),
+                (Some(1), false, vec!["bind.lock".to_owned()]),
+                "(status, standard output holds the line of a directory with no record, the directory's \
+             entries) of a release that names a {named}: {stdout:?}, {lines:#?}"
+            );
+            assert_eq!(lines.len(), 3, "{lines:#?}");
+            assert!(
+                lines[0].starts_with("kestrike-bind: Mappings(Io(")
+                    && lines[0].contains("NotFound"),
+                "the refusal's first line names the record's read: {lines:#?}"
+            );
+            assert_eq!(
+                lines[1..],
+                [
+                    format!(
+                        "kestrike-bind: cause: the state directory {} holds no record named mappings",
+                        state.display()
+                    ),
+                    "kestrike-bind: remedy: give --state-dir the directory the bind was made with"
+                        .to_owned(),
+                ]
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
-        let lines: Vec<&str> = errors.lines().collect();
-        assert_eq!(
-            (status.code(), stdout.contains("nothing to release"), left),
-            (Some(1), false, vec!["bind.lock".to_owned()]),
-            "(status, standard output holds the line of a directory with no record, the directory's \
-             entries) of a release that names a volume: {stdout:?}, {lines:#?}"
-        );
-        assert_eq!(lines.len(), 3, "{lines:#?}");
-        assert!(
-            lines[0].starts_with("kestrike-bind: Mappings(Io(") && lines[0].contains("NotFound"),
-            "the refusal's first line names the record's read: {lines:#?}"
-        );
-        assert_eq!(
-            lines[1..],
-            [
-                format!(
-                    "kestrike-bind: cause: the state directory {} holds no record named mappings",
-                    state.display()
-                ),
-                "kestrike-bind: remedy: give --state-dir the directory the bind was made with"
-                    .to_owned(),
-            ]
-        );
     }
 
     #[test]

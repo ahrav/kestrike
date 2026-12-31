@@ -3,13 +3,16 @@
 **The measuring case of the kind io2 takes its owner lock by the state
 path's name, ahead of its comparison with the admitted directory.** The
 tenure is still refused, so no measure of the kind runs over the other
-directory. The fault needs a writer that replaces the directory at the
-state path between the admission and the tenure of one measure. The two
-other tenures compare first.
+directory. Ahead of the comparison the kind's steps can have lifted a stop
+mark that stands in the other directory and started the environment, which
+the refusal then ends. The fault needs a writer that replaces the directory
+at the state path between the admission and the tenure of one measure. The
+two other tenures compare first.
 
-It is left because its cure changes `io2/stand.rs`, or the signature of
-`Steps::bound` in `cell/measure.rs`, which that file implements.
-`io2/stand.rs` is a sealed input of the kind. A measured run counts only
+It is left because its cure changes `io2/stand.rs`, which calls
+`Steps::bound` of `cell/measure.rs`, or the signature of that function,
+which `io2/admission.rs` implements. Both files of `io2` are sealed inputs
+of the kind. A measured run counts only
 where every sealed input reads equal between its commit and the tip, so
 the change would take the count from every run under the present seal.
 The cure is owed at the kind's next seal, whatever the reason of that

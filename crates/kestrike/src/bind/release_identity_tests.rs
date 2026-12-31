@@ -13,9 +13,10 @@
 
 use std::fmt::Debug;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::binder::{BindError, Binder, DeviceState, Left, Released, mappings_path};
+use super::binder::{BindError, Binder, DeviceState, Left, Released, Unshown, mappings_path};
 use super::binder_tests::{aged, bind_eni, kernel_logs, new_binder, observed, rewritten, standing};
 use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{
@@ -25,6 +26,7 @@ use super::host::{INSTANCE_MARK, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::mappings::{Mappings, Marks};
 use super::record_identity::RecordIdentity;
+use super::replay_control::ahead_of;
 
 const OTHER_VOLUME: &str = "vol-0fedcba9876543210";
 const OTHER_SERIAL: &str = "vol0fedcba9876543210";
@@ -74,6 +76,14 @@ fn release(binder: &Binder<FakeKernel>, identity: &str) -> Result<Released, Bind
 /// How a release ended: its outcome, or the first line of its refusal.
 fn ended(result: Result<Released, BindError>) -> Result<Released, String> {
     result.map_err(|refused| refused.to_string())
+}
+
+/// The address of the device that a release refused as unidentified, and what it read there.
+fn unshown(result: Result<Released, BindError>) -> (String, Unshown) {
+    match result {
+        Err(BindError::Unidentified { state, shown }) => (state.bdf, shown),
+        other => panic!("no device is refused as unidentified: {other:?}"),
+    }
 }
 
 /// What a refusal ahead of every write leaves as it stood: the record's entry, time and bytes, the count of
@@ -230,8 +240,9 @@ fn on_nvme_as_another(fixture: &Fixture, marked: bool) -> (PathBuf, Vec<u8>, Str
 
 /// The controller at the recorded address stands on `nvme` and shows the serial of another volume. A release
 /// with the identity refuses ahead of its first driver write, over a record of either format, and tells where
-/// the recorded serial stands. A release that names the volume alone reads no serial and restores. With the
-/// recorded serial at the address the release with the identity restores as well.
+/// the controller of the recorded volume stands. It refuses as well where the record's serial is not that of its
+/// volume, and then names the serial that it read. A release that names the volume alone reads no serial and
+/// restores. With the recorded serial at the address the release with the identity restores as well.
 #[test]
 fn a_release_with_an_identity_refuses_a_controller_on_nvme_that_does_not_show_the_recorded_serial()
 {
@@ -245,17 +256,11 @@ fn a_release_with_an_identity_refuses_a_controller_on_nvme_that_does_not_show_th
         let binder = new_binder(&fixture);
         let before = left(&fixture, &binder, &record);
         let stands = match elsewhere {
-            true => Ok(OTHER_BDF.to_owned()),
-            false => Err(IdentityError::NotFound),
+            true => Unshown::At(OTHER_BDF.to_owned()),
+            false => Unshown::Look(IdentityError::NotFound),
         };
-        match release(&binder, CONTROLLER) {
-            Err(BindError::Unidentified { state, found }) => {
-                let driver = state.driver.as_deref();
-                assert_eq!((state.bdf.as_str(), driver), (BDF, Some("nvme")), "{row}");
-                assert_eq!(found, Some(stands), "{row}");
-            }
-            other => panic!("{row}: {other:?}"),
-        }
+        let refused = unshown(release(&binder, CONTROLLER));
+        assert_eq!(refused, (BDF.to_owned(), stands), "{row}");
         assert_eq!(left(&fixture, &binder, &record), before, "{row}");
         let named = new_binder(&fixture).release_expecting(&[], VOLUME, false).0;
         assert_eq!(
@@ -269,9 +274,88 @@ fn a_release_with_an_identity_refuses_a_controller_on_nvme_that_does_not_show_th
             fs::remove_dir_all(fixture.host.sys.join("class/nvme/nvme7")).unwrap();
         }
         fs::write(serial_file(&fixture), &shown).unwrap();
+        rewritten(&binder, |record| {
+            record.nvme.as_mut().unwrap().serial = OTHER_SERIAL.into();
+        });
+        let before = left(&fixture, &binder, &record);
+        let read = Unshown::Serial(Some(shown.trim().to_owned()));
+        let refused = unshown(release(&binder, CONTROLLER));
+        assert_eq!(
+            refused,
+            (BDF.to_owned(), read),
+            "the record's serial: {row}"
+        );
+        assert_eq!(left(&fixture, &binder, &record), before, "{row}");
+        fs::write(&record, &bytes).unwrap();
         let restored = ended(release(&new_binder(&fixture), CONTROLLER));
         assert_eq!(restored, Ok(Released::Restored), "control: {row}");
         assert!(!record.exists(), "control: {row}: the record is gone");
+    }
+}
+
+/// Another controller takes the class name of the recorded volume's controller behind the look that found it by
+/// its serial. The entry then leads to a controller of another PCI function, which shows the recorded serial
+/// too. A serial counts only where its controller belongs to the function that the release holds, so the release
+/// refuses and writes nothing.
+#[test]
+fn a_serial_read_under_a_class_name_that_another_controller_took_does_not_count() {
+    let fixture = Fixture::new(4096);
+    let (record, _, serial) = on_nvme_as_another(&fixture, false);
+    let file = serial_file(&fixture);
+    fs::write(&file, &serial).unwrap();
+    fixture.controller("nvme7", OTHER_BDF, OTHER_SERIAL, 4096);
+    let device = file.with_file_name("device");
+    let other = fixture.host.pci(OTHER_BDF);
+    let binder = new_binder(&fixture);
+    let before = left(&fixture, &binder, &record);
+    let taken = ahead_of("serialRead", move || {
+        fs::remove_file(&device).unwrap();
+        symlink(other, &device).unwrap();
+    });
+    let refused = unshown(release(&binder, CONTROLLER));
+    drop(taken);
+    assert_eq!(refused, (BDF.to_owned(), Unshown::Serial(None)));
+    assert_eq!(left(&fixture, &binder, &record), before);
+}
+
+/// A record of format 4 holds both devices. One shows its identity on its kernel driver, and the other stands on
+/// `vfio-pci` and shows none. The release refuses the whole record for the second, whichever of the two it is: it
+/// writes no driver file for either device, and the record keeps its bytes.
+#[test]
+fn one_device_that_shows_no_identity_refuses_the_whole_record_ahead_of_every_write() {
+    for (shows, driver, hides) in [(BDF, "nvme", ENI_BDF), (ENI_BDF, "ena", BDF)] {
+        let fixture = Fixture::new(4096);
+        let record = recorded(&fixture, BOTH, false);
+        let kernel = FakeKernel::new(&fixture.host);
+        for (path, value) in [
+            (fixture.host.unbind_file("vfio-pci"), shows),
+            (fixture.host.pci(shows).join("driver_override"), driver),
+            (fixture.host.bind_file(driver), shows),
+        ] {
+            kernel
+                .write(&path, value)
+                .expect("premise: the device's return");
+        }
+        let drivers = [shows, hides].map(|bdf| observed(&fixture, bdf).0);
+        let stand = [driver, "vfio-pci"].map(|driver| Some(driver.to_owned()));
+        assert_eq!(
+            drivers, stand,
+            "premise: {shows} alone is on its kernel driver"
+        );
+        aged(&record);
+        let binder = new_binder(&fixture);
+        let before = left(&fixture, &binder, &record);
+        let refused = unshown(release(&binder, BOTH));
+        assert_eq!(
+            refused,
+            (hides.to_owned(), Unshown::Nothing),
+            "{shows} shows its own"
+        );
+        assert_eq!(
+            left(&fixture, &binder, &record),
+            before,
+            "{shows} shows its own"
+        );
     }
 }
 
