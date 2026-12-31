@@ -44,9 +44,9 @@ const REAP: Duration = Duration::from_secs(10);
 /// kills a case that serves. A search of `crates/kestrike/` for `thread::park()` and for a loop
 /// of sleeps finds such parks, and this file's row of "Rules held twice" in
 /// `docs/agents/tools.md` names those it finds and says why no role runs one of them to a kill
-/// point. A role declares `kill` only over a case whose every park behind a stop that is not
-/// shown goes through `hold` or `hold_once`. No check holds that rule: it is the manifest
-/// editor's to keep.
+/// point. A role of the manifest `scripts/hardware-profiles.json` declares `kill` only over a
+/// case whose every park behind a stop that is not shown goes through `hold` or `hold_once`. No
+/// check holds that rule: it is the manifest editor's to keep.
 pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
 
 /// The shared start truncates `stdout` before `stderr`.
