@@ -6364,7 +6364,9 @@ was made from and the format set that each output but the owner's printed. The p
 `kestrike-owner` of `kestrike-aws` and `kestrike-reconciler` of its own package.
 `bash scripts/tool.sh build-record -h` states each step, the record's lines, each refusal, the exit
 statuses 0, 1, 2 and 120 and what a record does not show. The entry of 2026-12-30 under "Failover
-rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons.
+rollout" in `docs/DECISIONS.md` holds the choices behind it with their reasons, and
+`docs/decisions/2026-12-31-1058-build-record-syncs.md` amends its choices (5) and (6), on the two syncs
+of the record's write and on a last line that no line feed ends.
 
 `DIRECTORY` is an absolute UTF-8 path at which nothing stands, with no `.`, no `..` and no brace. The run
 makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
