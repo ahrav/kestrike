@@ -4877,8 +4877,10 @@ one write its deposed tenure holds. A
 command already executed keeps its bytes, and each test asserts that a tenure
 it keeps stepping holds no waiting command when a takeover preempts it, so no
 test with a takeover preempt establishes or relies on END. The
-deposed-commands history is the one exception: its deposed tenure holds one
-write, submitted ahead of the preempt and not yet executed, and the script
+deposed-commands history and the cut-owner history
+(`takeover_history_tests::cut_owner`) are the two exceptions: the deposed
+tenure of each holds one write, submitted ahead of the preempt and not yet
+executed, and the script
 ends it, which supplies END-foreign there and establishes nothing. The same
 script ends a waiting read after hand removal in the fenced arm of
 `fleet::host_tests::window_step`. The
@@ -4971,7 +4973,8 @@ its terminal without moving a byte. The harness supplies that premise: its
 Reservation Conflict script completes a command the
 device has not executed once the preempt removed the tenure's registration.
 The harness documents that script for a command issued after the preempt, and
-this history is the one exception to the rule that a stepped tenure holds no
+this history is one of the two exceptions to the rule that a stepped tenure
+holds no
 waiting command at a takeover's preempt. The simulated device draws no line
 between a
 write submitted ahead of the preempt and not yet executed and a write issued
