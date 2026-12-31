@@ -56,14 +56,19 @@ pub(crate) fn push(packer: &mut Packer, seq: u64, (kind, body): (u8, &[u8])) {
     packer.push(seq, (kind, body.len()), |out| out.extend_from_slice(body));
 }
 
+/// The block `block` of `bodies`, in the form of the calling thread's device.
 pub(crate) fn sealed_bodies(block: Block, bodies: &[(u8, Vec<u8>)]) -> Box<[u8; UNIT_LEN]> {
-    let mut packer = Packer::default();
+    let write = crate::storage::volume_fixture::block_write();
+    let mut packer = Packer::under(write);
     for (seq, (kind, body)) in (0..).zip(bodies) {
         push(&mut packer, seq, (*kind, body));
     }
     packer.seal();
     assert_eq!(packer.sealed.len(), 1, "the bodies fit one block");
-    seal(Crc32c::detect(), block, &packer.sealed[0])
+    let mut unit = Box::new([0; UNIT_LEN]);
+    let payload = &packer.sealed[0];
+    super::delta::seal_under(Crc32c::detect(), write, block, payload, &mut unit);
+    unit
 }
 
 pub(crate) fn packed(first: u64, records: &[Record]) -> Vec<Box<[u8; UNIT_LEN]>> {
@@ -445,7 +450,7 @@ fn a_block_whose_parts_do_not_chain_or_hold_a_malformed_body_is_a_hole() {
     };
     for (unit, case) in [
         (patch(&one, 11, &[1]), "a nonzero pad byte"),
-        (patch(&one, 10, &[6]), "a kind past 5"),
+        (patch(&one, 10, &[7]), "a kind past 6"),
         (
             patch(&one, 22, &1u16.to_le_bytes()),
             "an index at its count",
@@ -854,6 +859,48 @@ const PLACED_BODY: &str = "03000000000000000000000000000000000000000000000000000
     00000000581001001800000000010000\
     8403000000000000";
 
+fn written(
+    removed: Option<(&Identity, Cause)>,
+    entry: &CaptureEntry,
+    place: Option<u64>,
+) -> Option<(u8, String)> {
+    let change = Change {
+        removed,
+        inserted: Some(entry),
+        place,
+    };
+    let (kind, len) = change.frame(&mut Vec::new())?.parts();
+    let mut body = Vec::new();
+    change.write(&mut body);
+    assert_eq!(body.len(), len, "the frame's length is the body's");
+    Some((
+        kind,
+        body.iter().map(|byte| format!("{byte:02x}")).collect(),
+    ))
+}
+
+#[test]
+fn a_change_with_a_place_writes_the_body_laid_out_by_hand_and_needs_its_place() {
+    let entry = placed(3, 24);
+    let insert = written(None, &entry, Some(TAIL_UNIT));
+    assert_eq!(insert, Some((4, PLACED_BODY.to_owned())));
+    let old = identity_of(&wide(0, 0, 1));
+    let replace = written(Some((&old, Cause::Evict)), &entry, Some(TAIL_UNIT));
+    let (kind, removal) = Record::Remove {
+        identity: old,
+        cause: Cause::Evict,
+    }
+    .body()
+    .unwrap();
+    assert_eq!((kind, removal.len()), (2, 57), "premise: a REMOVE's body");
+    let removal: String = removal.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!(replace, Some((5, removal + PLACED_BODY)));
+    for place in [None, Some(0), Some(24), Some(1 << 37)] {
+        assert_eq!(written(None, &entry, place), None, "{place:?}");
+    }
+    assert_eq!(written(None, &wide(3, 24, 1), Some(TAIL_UNIT)), None);
+}
+
 #[test]
 fn an_insert_and_a_replace_with_a_place_decode_from_bodies_laid_out_by_hand() {
     let entry = placed(3, 24);
@@ -912,7 +959,7 @@ fn a_body_with_a_place_that_names_no_row_of_a_tail_page_decodes_as_no_record() {
     assert_eq!(Record::decode(1, &body), None);
     assert_eq!(Record::decode(1, &body[..80]), None);
     assert_eq!(Record::decode(3, &body), None);
-    assert_eq!(Record::decode(6, &body), None);
+    assert_eq!(Record::decode(7, &body), None);
 }
 
 #[test]
@@ -932,4 +979,38 @@ fn a_block_that_holds_a_record_with_a_place_gives_its_other_records_too() {
             (1, remove(&other, Cause::Invalidate))
         ]
     );
+}
+
+pub(crate) fn move_body(entry: &CaptureEntry, from: u64, to: u64) -> Vec<u8> {
+    let mut body = entry.key.to_vec();
+    let words = [entry.allocation, entry.session, entry.version, from, to];
+    body.extend(words.iter().flat_map(|word| word.to_le_bytes()));
+    body
+}
+
+const MOVE_BODY: &str = "0300000000000000000000000000000000000000000000000000000000000000\
+     020000000300000004000000030000000100000000000000\
+     8403000000000000ffffffff1f000000";
+
+#[test]
+fn a_move_decodes_from_a_body_laid_out_by_hand_and_from_no_other_length_or_unit() {
+    let entry = placed(3, 24);
+    let last = (1 << 37) - 1;
+    let body = move_body(&entry, TAIL_UNIT, last);
+    let hex: String = body.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!((hex.as_str(), body.len()), (MOVE_BODY, 72));
+    let expected = super::delta::Move {
+        identity: identity_of(&entry),
+        from: TAIL_UNIT,
+        to: last,
+    };
+    assert_eq!(Record::decode(6, &body), Some(Record::Move(expected)));
+    assert_eq!(place_of(6, &body), None, "a MOVE brings no entry");
+    let refused = [(0, 1), (1, 0), (1 << 37, 1), (1, 1 << 37)];
+    for (from, to) in refused {
+        let body = move_body(&entry, from, to);
+        assert_eq!(Record::decode(6, &body), None, "{from} to {to}");
+    }
+    assert_eq!(Record::decode(6, &body[..71]), None);
+    assert_eq!(Record::decode(6, &[&body[..], &[0]].concat()), None);
 }

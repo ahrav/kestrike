@@ -19,6 +19,8 @@ struct Case {
     disk: Late<Reserving>,
     control: SimControl,
     now: Rc<Cell<Option<u64>>>,
+    /// The clock unwinds at the reading that brings this count from 1 to 0, and answers at every other.
+    trip: Rc<Cell<u32>>,
     reports: Rc<RefCell<Reports>>,
     arena: &'static BufferArena<TestPlatform>,
 }
@@ -36,15 +38,20 @@ fn case(plan: Plan) -> Case {
     let (disk, control) = sim(config);
     let (disk, _) = gate_fixture::reserving(disk);
     let now = Rc::new(Cell::new(Some(0)));
-    let clock = Rc::clone(&now);
-    let reports = Rc::new(RefCell::new(Reports::new(
-        plan,
-        Box::new(move || clock.get()),
-    )));
+    let trip = Rc::new(Cell::new(0_u32));
+    let (clock, left) = (Rc::clone(&now), Rc::clone(&trip));
+    let read = move || {
+        if left.replace(left.get().saturating_sub(1)) == 1 {
+            std::panic::resume_unwind(Box::new("the clock unwound"));
+        }
+        clock.get()
+    };
+    let reports = Rc::new(RefCell::new(Reports::new(plan, Box::new(read))));
     Case {
         disk: Late::new(disk.with_medium_open(), Rc::clone(&reports)),
         control,
         now,
+        trip,
         reports,
         arena: Box::leak(Box::new(gate_fixture::arena())),
     }
@@ -181,6 +188,57 @@ fn a_pick_whose_clock_read_fails_delivers_the_held_completion() {
     assert_eq!(case.picked(None), [2]);
     let held = case.lines()[1];
     assert_eq!((held.handed, held.handed_us), (true, None));
+}
+
+/// A pick whose clock unwinds at a Report hands on each completion once. The write ahead of the Report reached the
+/// sink, so the next pick takes the Report alone, with its plan, and holds it to its release. A wrapper that kept the
+/// pushed write until its batch's end would hand it on a second time, and one that took the Report's plan ahead of
+/// its clock reading would hand the Report on at once and leave its line with no end and no handing.
+#[test]
+fn a_pick_whose_clock_unwinds_at_a_report_hands_on_the_write_ahead_of_it_once_and_holds_the_report_to_its_release()
+ {
+    let mut case = case(Plan::new(2, 300, Run::One).unwrap());
+    case.report(1, 1_000);
+    assert_eq!(case.picked(Some(1_010)), [1]);
+    let buffer = case.arena.acquire(PoolKind::ReadResponse).unwrap();
+    let device = DeviceRange::new(0, BLOCK).unwrap();
+    // SAFETY: `buffer` holds one block, and the case holds it past the pick that hands on the write's completion.
+    let written = unsafe {
+        (case.disk).submit_write(
+            CommandToken::from_raw(9),
+            device,
+            buffer.range(BLOCK).unwrap(),
+        )
+    };
+    assert_eq!(written, Ok(()));
+    case.report(2, 1_100);
+    case.now.set(Some(1_150));
+    case.control.tick(64);
+    // The pick reads the clock once for itself and once more at the Report, where the clock unwinds.
+    case.trip.set(2);
+    let mut sink = Vec::with_capacity(8);
+    let pick = || (case.disk).pick_completions(&mut CompletionSink::new(&mut sink, 8));
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_err();
+    let handed: Vec<u64> = sink.iter().map(|done| done.token.raw()).collect();
+    assert_eq!(
+        (unwound, handed, case.disk.drained()),
+        (true, vec![9], false),
+        "the pick unwinds at the Report, behind the write's push"
+    );
+    assert_eq!(
+        [case.picked(Some(1_200)), case.picked(Some(1_400))],
+        [vec![], vec![2]],
+        "the next pick takes the Report alone and holds it, and the pick at its release hands it on"
+    );
+    let lines = [
+        line(1, 1_000, None, 1_010, 1_010),
+        line(2, 1_100, Some(1_400), 1_200, 1_400),
+    ];
+    assert_eq!(
+        case.lines(),
+        lines,
+        "the Report's line holds one end, at the pick that took it, and one handing, at its release"
+    );
 }
 
 #[test]

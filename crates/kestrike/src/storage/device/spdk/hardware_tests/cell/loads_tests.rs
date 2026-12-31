@@ -5,9 +5,9 @@ use serde_json::{Map, Value, json};
 
 use super::ahead::status_end;
 use super::loads::{
-    Answer, Ask, Begins, Beside, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned, ROW,
-    Running, Said, Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits, alike, clock, phase,
-    phased, record, tenure,
+    Answer, Ask, Begins, Beside, Bound, End, Flags, LAY_ROUNDS, Life, Load, Pace, Peer, Planned,
+    ROW, Rows, Running, Said, Sealed, Stated, TOP_UP, TURNED_AWAY, Tenure, Times, Told, Waits,
+    alike, clock, phase, phased, record, tenure,
 };
 use super::loads_tape::restarted;
 use super::ops::{BLOCK, BLOCKS, Class, Compare, Op, Pool, Request, key_bytes};
@@ -72,10 +72,13 @@ pub(super) fn answered(send: &Planned, late: u64, took: u64) -> Answer {
         copied: false,
         waited: false,
         again: 0,
+        asked_again: 0,
         written_ahead: 0,
         ahead: [0; 3],
         end_kind: if fill { End::Stored } else { End::Hit },
         changed: None,
+        with_prepare: false,
+        with_data: false,
     }
 }
 
@@ -91,6 +94,7 @@ pub(super) struct Scripted<F> {
     answer: F,
     offered: Vec<Vec<Planned>>,
     pending: Vec<Answer>,
+    pub(super) bounds: Vec<Bound>,
 }
 
 impl<F: FnMut(usize, usize, &Planned) -> Answer + Send> Scripted<F> {
@@ -99,11 +103,16 @@ impl<F: FnMut(usize, usize, &Planned) -> Answer + Send> Scripted<F> {
             answer,
             offered: Vec::new(),
             pending: Vec::new(),
+            bounds: Vec::new(),
         }
     }
 }
 
 impl<F: FnMut(usize, usize, &Planned) -> Answer + Send> Peer for Scripted<F> {
+    fn bound(&mut self, bound: Bound) {
+        self.bounds.push(bound);
+    }
+
     fn ready(&mut self) -> Result<bool, String> {
         Ok(true)
     }
@@ -135,9 +144,14 @@ pub(super) struct Flagged {
     phases: Mutex<Vec<u32>>,
     looks: AtomicUsize,
     evicts_at: usize,
+    pub(super) command: Option<u64>,
 }
 
 impl Flags for Flagged {
+    fn command(&self) -> Option<u64> {
+        self.command
+    }
+
     fn live(&self) -> bool {
         self.live.load(Ordering::SeqCst)
     }
@@ -205,6 +219,86 @@ fn ran_under(
 
 fn counted(pace: Pace, sends: &[Planned], answers: &[Answer]) -> Stated {
     counted_of(pace, sends, answers, 1_000)
+}
+
+#[test]
+fn a_span_fails_a_sealed_phase_that_it_cuts_short_and_a_cycle_that_it_does_not_cut() {
+    const SPAN_NS: u64 = 1_000_000_000;
+    let row = |due_us, key| Row {
+        offset_us: Some(due_us),
+        request: Request {
+            op: Op::Get,
+            key,
+            version: 1,
+            class: (key % 2) as usize,
+        },
+    };
+    let open = [row(0, 0), row(900_000, 9), row(950_000, 1)];
+    let replay = Rows::Open(&open);
+    let sealed = |rows, commanded| {
+        Ask::Sealed(Sealed {
+            name: "part",
+            rows,
+            most: 2,
+            span_ns: Some(SPAN_NS),
+            commanded,
+            patience_ns: 0,
+        })
+    };
+    let short = "part: 1 fills had not begun at the end of its 1000000000 ns";
+    let spent =
+        "part: its 4 planned gets ended ahead of its 1000000000 ns: state more gets a second";
+    let overdue = "part: 1 rows that were due well ahead of its end at 1000000000 ns had not begun";
+    let cases = [
+        (sealed(Rows::Laid, false), 4, None),
+        (sealed(Rows::Laid, false), 3, Some(short)),
+        (sealed(Rows::Cycled(4), false), 4, Some(spent)),
+        (sealed(Rows::Cycled(4), false), 3, None),
+        (sealed(replay, true), 3, None),
+        (sealed(replay, true), 1, Some(overdue)),
+    ];
+    for (ask, begun, failed) in cases {
+        let flags = Flagged {
+            command: Some(77),
+            ..Flagged::default()
+        };
+        let mut peer = Scripted::new(move |round, index, send: &Planned| match round {
+            1 if index >= begun || send.behind => Answer {
+                sent: 0,
+                wrote: 0,
+                end: 0,
+                ..ended(send, End::Unsent)
+            },
+            _ => answered(send, 0, 40_000),
+        });
+        let mut load = load(4, Compare::Whole);
+        let (tenure, ..) = ran_under(
+            &flags,
+            &mut load,
+            &[Ask::Standing, ask],
+            &mut peer,
+            beside(),
+        );
+        let read = tenure.phases[1]
+            .failed
+            .as_ref()
+            .map(|why| format!("part: {why}"));
+        assert_eq!(read.as_deref(), failed, "{ask:?} of {begun}");
+        let commanded = matches!(ask, Ask::Sealed(sealed) if sealed.commanded);
+        let bound = Bound {
+            most: Some(2),
+            span_ns: Some(SPAN_NS),
+            from: commanded.then_some(77),
+        };
+        assert_eq!(peer.bounds, [Bound::default(), bound]);
+    }
+
+    let mut load = load(4, Compare::Whole);
+    load.phase(Ask::Standing).expect("the lay");
+    let phase = load.phase(sealed(replay, true)).expect("the replay");
+    let planned = phase.sends.iter().map(|send| (send.op, send.behind));
+    let (get, fill) = ((Op::Get, false), (Op::Fill, true));
+    assert!(planned.eq([get, fill, get, fill, get, fill]));
 }
 
 fn counted_of(pace: Pace, sends: &[Planned], answers: &[Answer], late_ns: u64) -> Stated {
@@ -471,6 +565,48 @@ fn a_refused_fill_or_get_counts_under_its_reason_is_no_end_and_fails_a_counted_p
     );
 }
 
+/// The wait of a get that was asked again stands in its time, each refusal stands in the client's sum, which the owner's has
+/// to equal, and one get in 1,000 is the most that a phase of 10,000 gets or more takes.
+#[test]
+fn a_get_asked_again_is_counted_with_its_wait_and_more_than_one_in_a_thousand_fail_the_phase() {
+    let mut laid = load(4, Compare::Whole);
+    laid.phase(Ask::Standing).unwrap();
+    let pace = Pace::Half(2_000);
+    let asked = Ask::Hits {
+        pace,
+        sends: 10_000,
+    };
+    let sends = laid.phase(asked).unwrap().sends;
+    let phase = |gets: usize, again: usize| {
+        let answer = |(at, send): (usize, &Planned)| match at < again {
+            true => Answer {
+                asked_again: 3,
+                ..answered(send, 0, 700_000)
+            },
+            false => answered(send, 0, 40_000),
+        };
+        let answers: Vec<Answer> = sends[..gets].iter().enumerate().map(answer).collect();
+        counted(pace, &sends[..gets], &answers)
+    };
+    let mut ten = phase(10_000, 10);
+    let counts = (ten.offered, ten.ended, ten.turned_away);
+    assert_eq!(
+        (counts, ten.failed.as_deref()),
+        ((10_000, 10_000, 30), None)
+    );
+    let said = ten.json(told());
+    assert_eq!(said["gets_asked_again"], 10);
+    let longest = said["gets"].as_array().unwrap().iter();
+    let longest = longest.filter_map(|class| class["max_ns"].as_u64()).max();
+    assert_eq!(longest, Some(700_000));
+    assert_eq!(
+        phase(10_000, 11).failed.as_deref(),
+        Some("11 of 10000 gets were refused under pressure and asked again, more than 1 in 1000")
+    );
+    let few = phase(1_500, 47);
+    assert_eq!((few.gets_asked_again, few.failed), (47, None));
+}
+
 #[test]
 fn a_get_of_an_evicted_key_is_a_miss_and_no_failure() {
     let mut load = load(4, Compare::Whole);
@@ -711,7 +847,10 @@ fn report() -> Value {
         "start": "cold",
         "plan": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
         "ran": {"gets": 64, "puts": 8, "marks": {"low_units": 100}},
-        "drive_seconds": [[[null, null, null, 0]], [[4, 900, 70, 1_024], [5, 800, 60, 2_048]]],
+        "drive_seconds": [
+            [[null, null, null, 0, 0, 0, 0, 0, 0]],
+            [[4, 900, 70, 1_024, 1, 2, 3, 4, 5], [5, 800, 60, 2_048, null, null, null, null, null]],
+        ],
         "owner_refused": [refusals(0), refusals(0)],
         "passes": [{"begun": 1}, {"begun": 0}],
         "stood": [{"writes": 3}, {"writes": 0}],
@@ -751,14 +890,17 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         (&json!(0), &json!(0))
     );
     let seconds = json!({
-        "1-lay": [[null, null, null, 0]],
-        "2-hits": [[4, 900, 70, 1_024], [5, 800, 60, 2_048]],
+        "1-lay": [[null, null, null, 0, 0, 0, 0, 0, 0]],
+        "2-hits": [[4, 900, 70, 1_024, 1, 2, 3, 4, 5], [5, 800, 60, 2_048, null, null, null, null, null]],
     });
     assert_eq!(made["drive_seconds"], seconds);
     assert_eq!(made["phases"][1]["index"], 2);
     assert_eq!(made["phases"][1]["stated_rate"], 1_000);
     assert_eq!(made["phases"][1]["pace"], "half");
     assert_eq!(made["phases"][0]["owner_refused"], refusals(0));
+    let dropped = [0, 1].map(|at| made["phases"][at]["dropped_by"].clone());
+    assert_eq!(dropped, [json!({}), json!({"Unauthenticated": 1})]);
+    assert_eq!(made.get("dropped_by"), None);
     assert_eq!(made["phases"][1]["passes"], json!({"begun": 0}));
     assert_eq!(made["phases"][0]["commands"], json!({"writes": 40}));
     assert_eq!(made.get("owner_refused"), None);
@@ -794,7 +936,7 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         unread,
         Err("the owner's report could not read ran.gets".to_owned())
     );
-    let refused: [&dyn Fn(&mut Value); 14] = [
+    let refused: [&dyn Fn(&mut Value); 17] = [
         &|report| report["dropped_by"] = json!([{}]),
         &|report| report["dropped_by"] = json!([{}, 1]),
         &|report| report["record_waits"] = json!([0]),
@@ -803,7 +945,10 @@ fn the_record_joins_the_owner_s_report_and_fails_on_a_part_it_could_not_read() {
         &|report| report["owner_refused"] = json!([{}, 3]),
         &|report| report["owner_refused"] = json!([{"serve_errors": null}, refusals(0)]),
         &|report| report["drive_seconds"] = json!([[]]),
-        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, null, 1, 2, 3, 4, 5]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024, 1, 2, 3, 4, "5"]]]),
+        &|report| report["drive_seconds"] = json!([[], [[4, 900, 70, 1_024, 1, 2, 3, 4, 5, 6]]]),
         &|report| report["store_ms"] = Value::Null,
         &|report| report["owner_code"] = json!("of the cell"),
         &|report| report["card"] = Value::Null,
@@ -909,6 +1054,41 @@ fn an_owner_whose_life_ends_ahead_of_the_stop_cuts_the_run() {
     assert_eq!(ended.report, Ok(()));
 }
 
+/// The thread that hands a frame over can stand still between the hand-over and its second mark. The owner then has the
+/// frame, and the peer sends the body, ahead of that mark. DATA ahead of the frame's write is still refused, and the send
+/// counts as late by the mark.
+#[test]
+fn a_fill_s_body_may_leave_ahead_of_the_mark_behind_its_first_frame_and_not_ahead_of_the_write() {
+    let mut load = load(4, Compare::Whole);
+    let pace = Pace::Half(2_000);
+    let fills = Ask::Fills {
+        pace,
+        sends: 2,
+        passes: 1,
+    };
+    let phase = load.phase(fills).unwrap();
+    let last = phase.sends.len() - 1;
+    let with = |wrote: u64, first_data: u64| {
+        let begun = |at: usize| BEGIN + phase.sends[at].at;
+        let mut answers: Vec<Answer> = (phase.sends.iter())
+            .map(|send| answered(send, 0, 40_000))
+            .collect();
+        answers[last].sent = begun(last) + 7_186;
+        answers[last].wrote = if wrote == 0 { 0 } else { begun(last) + wrote };
+        answers[last].first_data = begun(last) + first_data;
+        let mut stated = Stated::new("fills", pace, CLASSES.len(), 10_000);
+        stated.count(&phase.sends, phase.lead, BEGIN, &answers, false);
+        stated.judge();
+        (stated.failed, stated.late)
+    };
+    assert_eq!(with(34, 3_163), (None, 0));
+    let contradicts = Some(format!(
+        "the peer's answer to send {last} contradicts the send"
+    ));
+    assert_eq!(with(34, 33).0, contradicts);
+    assert_eq!(with(0, 3_163).0, contradicts);
+}
+
 #[test]
 fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither() {
     let mut load = load(4, Compare::Whole);
@@ -924,6 +1104,7 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
         let answers: Vec<Answer> = answers
             .map(|(index, send)| Answer {
                 own: if index < 4 + 11 { 5_000 } else { 200 },
+                with_data: index < 4 + 3,
                 copied: index < 4 + copied,
                 ..answered(send, 0, 90_000)
             })
@@ -947,6 +1128,12 @@ fn a_phase_states_a_fill_s_own_time_and_its_copied_bodies_and_fails_by_neither()
         (&json!(200), &json!(5_000))
     );
     assert_eq!(said["fills_from_data"][0]["p99_ns"], 89_990);
+    let began: u64 = CLASSES
+        .map(|class| said["began_with_data"][(class.metadata + class.body).to_string()].as_u64())
+        .into_iter()
+        .map(|fills| fills.expect("each size of a fill states its count"))
+        .sum();
+    assert_eq!(began, 3);
     let mut many = state(500);
     assert_eq!((many.copied, many.failed.clone()), (500, None));
     let said = many.json(told());
@@ -1502,6 +1689,21 @@ fn a_phase_of_fills_on_a_full_volume_evicts_or_gives_no_figure() {
 }
 
 #[test]
+fn a_refusal_behind_a_get_that_still_drains_counts_once_in_the_owner_s_sum() {
+    // One get of the phase finds its key absent, and one is refused for want of a place.
+    let edit = |report: &mut Value| {
+        let mut counts = refusals(1);
+        counts["serve_refused_peer"] = json!(1);
+        counts["serve_refused_draining"] = json!(1);
+        report["owner_refused"][1] = counts;
+    };
+    let refused = Some((2, End::Refused(STORAGE_PRESSURE)));
+    let ended = judged(Life::Asked, json!([0, 0]), refused, &edit).unwrap();
+    let sums = json!({"client": 2, "owner": 2, "given_up": 0});
+    assert_eq!(ended["phases"][1]["turned_away"], sums);
+}
+
+#[test]
 fn a_phase_whose_client_and_owner_count_other_refusals_fails_with_both_sums() {
     let hits = |miss: Option<(usize, End)>, errors: u64| {
         let edit = |report: &mut Value| report["owner_refused"][1] = refusals(errors);
@@ -1716,6 +1918,10 @@ struct Together<P> {
 }
 
 impl<P: Peer> Peer for Together<P> {
+    fn bound(&mut self, bound: Bound) {
+        self.peer.bound(bound);
+    }
+
     fn ready(&mut self) -> Result<bool, String> {
         self.peer.ready()
     }
@@ -1849,6 +2055,10 @@ struct Timed<P> {
 }
 
 impl<P: Peer> Peer for Timed<P> {
+    fn bound(&mut self, bound: Bound) {
+        self.peer.bound(bound);
+    }
+
     fn ready(&mut self) -> Result<bool, String> {
         self.peer.ready()
     }

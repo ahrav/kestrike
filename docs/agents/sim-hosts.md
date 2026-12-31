@@ -2379,17 +2379,20 @@ Prepare the host once, as root unless a step says otherwise:
    another prefix therefore has the record's digest and passes that
    check. An install stands under a path of plain ASCII that holds no
    space: the build reads each answer of `pkg-config` in the one closed
-   form that `crates/spdk-sys/native/answer.rs` states as a table, words
+   form that `crates/kestrike-tools/src/tools/native_install/reader.rs`
+   states as a table, words
    of the bytes `0x21` to `0x7E` without the backslash, and refuses an
    install whose metadata prints another byte by a line that names the
    query and the row. SPDK's libraries name the tree the install was
    built in, so the `TMPDIR` of `install.sh build` is held to the same
    form, and `build` itself ends ahead of its clone where the build
    tree's path, as spelled or as resolved, holds a byte outside
-   `A-Za-z0-9/._+-`, bytes that lie inside that form. An
-   install whose headers differ in a byte outside the quoted lead of a
-   path at its prefix has another digest, and
-   step 3's archive build then fails and names that digest and the
+   `A-Za-z0-9/._+-`, bytes that lie inside that form. The digest is
+   the SHA-256 of the stream of each header's name, a NUL byte and the
+   header's bytes, and the build claims no more of an install's headers
+   than that their stream is the record's. Where an install's digest is
+   another,
+   step 3's archive build fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
    or empty, which `/usr/local` is not, so build from the SPDK tree as
    "Prerequisite install" in `crates/spdk-sys/src/lib.rs` states for a
@@ -2403,13 +2406,15 @@ Prepare the host once, as root unless a step says otherwise:
    reads `/usr/local/lib/pkgconfig`.
 
    The install holds the patch set of one revision, and every archive
-   the host builds links it. The archive build checks seven of the
-   patches by the symbols or the code of the install's archives, as the
-   documentation of `crates/spdk-sys` lists, and reads the ENA driver's
-   archive for the marks of the other two, for which it refuses no
-   install. So it links an install built from another text of a patch
-   that passes those checks, or from a set without one of those two,
-   and reports nothing. A start that attaches an ENA port over a driver
+   the host builds links it. The archive build checks eight of the
+   twelve patches by the symbols or the code of the install's archives,
+   as the documentation of `crates/spdk-sys` lists, and reads one symbol
+   for each of the other four, `0008` to `0011`. Over an install that
+   lacks one of the four, a release build stops and a debug build goes on
+   with one warning. The archive build is a debug build. So it links an
+   install built from another text of a patch that passes those checks and
+   reports nothing, and one built from a set without one of the four with
+   that warning. A start that attaches an ENA port over a driver
    without a mark notes one line for each mark the driver lacks: the
    program `kestrike-client` writes it, and a linked `start` and the C
    interface's start write none of it

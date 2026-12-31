@@ -1,3 +1,5 @@
+//! [`SpdkDisk`], the driver over one attached controller: the attach, the submits, the picks and the stop.
+
 use std::collections::BTreeSet;
 use std::ffi::{CString, c_void};
 use std::marker::PhantomData;
@@ -23,6 +25,8 @@ use super::super::acceptance::{
     AcceptedIdentity, DeviceAcceptance, Mechanism, Provenance, Supply, SupplyVerdict,
     facts_hold_grown, mechanism,
 };
+#[cfg(any(test, kestrike_lab))]
+use super::super::acceptance::{Exclusion, exclusion};
 use super::super::disk::LossLatch;
 use super::super::disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
@@ -35,6 +39,7 @@ use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, QueueGrant,
     ReadShare, TransferLimits,
 };
+use super::super::parts::Shares;
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
@@ -49,6 +54,7 @@ use super::checks::{
     IdentityPart, disconnect_outcome, identity_matches, list_spares, namespace_listed,
     recorded_geometry, recorded_identity, recorded_namespace, refusal_for,
 };
+use super::completion_ring::{Ring, ring_bytes};
 use super::connect::{Inspected, Within};
 use super::holder::{Holder, SeatPhase, Sole};
 use super::limits::{Limits, LimitsError, NamespaceFacts, Slice, completion_cap};
@@ -89,7 +95,7 @@ pub(super) const PICKS_PER_REMOVAL_READ: u32 = 64;
 /// `PICKS_BEFORE_REMOVAL_READ` counts the picks with room between successive removal reads.
 const PICKS_BEFORE_REMOVAL_READ: u32 = PICKS_PER_REMOVAL_READ - 1;
 
-/// A long write spans at most `LONG_PARTS` transfers.
+/// A long write or read spans at most `LONG_PARTS` transfers.
 pub(crate) const LONG_PARTS: u32 = 4;
 
 /// Controller addresses a driver in this process attached. SPDK hands a
@@ -400,7 +406,11 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     ctrlr: NonNull<sys::spdk_nvme_ctrlr>,
     ns: NonNull<sys::spdk_nvme_ns>,
     pairs: Box<[NonNull<sys::spdk_nvme_qpair>]>,
-    rung: Box<[u32]>,
+    /// `ring_memory` retains every completion ring from the attach, including rings for refused queue pairs. The
+    /// controller may write to any ring until controller shutdown, so the driver frees the rings after detach.
+    ring_memory: Vec<NonNull<sys::spdk_nvme_cpl>>,
+    /// The most entries one completion poll takes.
+    reaps: u32,
     turn: usize,
     lane: Option<(u32, u64)>,
     segments: u16,
@@ -411,9 +421,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     slots: Option<Slots>,
     limits: Limits,
     part: u32,
-    pace: super::super::parts::Pace,
-    /// The start of the time that `pace` reads.
-    attached: Instant,
     /// Every read and write lands inside this part of the namespace, and `geometry` answers its length.
     slice: Slice,
     reservation_limits: Option<ReservationLimits>,
@@ -422,7 +429,6 @@ pub struct SpdkDisk<'l, N: Native = Spdk, H: Holder = Sole> {
     state: State,
     /// Each assignment of `State::Gone` to `state` is followed by a store of `true` to `loss` with `Ordering::Release`.
     loss: LossLatch,
-    /// A pick sets `drained` to `true` only if its healthy poll reaps fewer entries than the effective budget, the driver remains `Running`, and no certified terminals remain.
     drained: bool,
     /// The data gate records the arena bounds after a successful canary, or at medium admission the bounds the
     /// reservation gate verified; a running driver refuses reads and writes `NotVerified` while it is `None`.
@@ -514,6 +520,10 @@ impl<N: Native, H: Holder> Drop for SpdkDisk<'_, N, H> {
             drop(unsafe { Box::from_raw(request.as_ptr()) });
             #[cfg(test)]
             FREED.set(FREED.get() + 1);
+        }
+        for ring in self.ring_memory.drain(..) {
+            // SAFETY: `ring` is a live allocation of `N::completion_ring`, and the controller is detached.
+            unsafe { N::free_completion_ring(ring) };
         }
     }
 }
@@ -736,27 +746,13 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if !config.is_valid() {
             return Err(SpdkAttachError::Config);
         }
-        let entry = admitted.mapped();
-        single_entry(entry, reach)?;
-        let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
-        if current.nvme.as_ref() != Some(entry) {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
-        if address_held(lock) {
-            return Err(SpdkAttachError::AlreadyAttached);
-        }
-        let reread = lock
-            .prepare_authority(host, metadata)
-            .map_err(SpdkAttachError::Authority)?;
-        if !reread.matches(&admitted) {
-            return Err(SpdkAttachError::Authority(AdmissionError::Binding));
-        }
+        let authority = single_authority(host, lock, metadata, (admitted, reach), None)?;
         Self::connect_admitted(
             host,
             lock,
             registration,
             config,
-            admitted,
+            authority,
             (Some(reservation_limits), None),
         )
     }
@@ -1154,7 +1150,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ) -> Result<Self, SpdkAttachError> {
         let nvme =
             (inventory.nvme.as_ref()).ok_or(SpdkAttachError::Identity(IdentityPart::Record))?;
-        if !reserves(nvme.kind, nvme.pci) {
+        if !reserves(nvme.kind, nvme.pci)
+            && !crate::storage::device::serves_kind(nvme.kind, nvme.pci)
+        {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let read = Checked::Read {
@@ -1213,7 +1211,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         lock: &OwnerLock,
         registration: &ArenaRegistration<'_>,
         (entry, config): (&NvmeBinding, SpdkConfig),
-        authority: AttachAuthority,
+        (authority, form): (AttachAuthority, Exclusion),
     ) -> Result<Pair, InstallRefusal> {
         use super::connect::Unready;
         debug_assert!(self.authority.is_none() && self.own.is_none() && self.medium_withheld);
@@ -1240,25 +1238,27 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         if stated != self.slice {
             return Err(install(SpdkAttachError::Identity(IdentityPart::Namespace)));
         }
-        let own = authority.pair();
-        let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) else {
+        if exclusion(entry.kind.name(), entry.pci) != Some(form) {
             return Err(install(SpdkAttachError::Authority(AdmissionError::Binding)));
-        };
-        let timeout = Duration::from_micros(config.timeout_admin_us);
-        let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
-        self.host_id_command(Some(exhid.bytes()), timeout)
-            .map_err(unconfirmed)?;
-        if self.state != State::Running {
-            return Err(InstallRefusal::Controller);
         }
-        let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
-        if held != exhid.bytes() {
-            return Err(install(SpdkAttachError::HostIdMismatch));
-        }
-        self.revalidate(entry, config.queue_depth)
-            .map_err(install)?;
-        if !self.reach_ready() {
-            return Err(InstallRefusal::Controller);
+        let own = authority.pair();
+        if let Some(exhid) = sent(entry.kind, entry.pci, Some(own)) {
+            let timeout = Duration::from_micros(config.timeout_admin_us);
+            let unconfirmed = |failure| install(SpdkAttachError::HostIdUnconfirmed(failure));
+            self.host_id_command(Some(exhid.bytes()), timeout)
+                .map_err(unconfirmed)?;
+            if self.state != State::Running {
+                return Err(InstallRefusal::Controller);
+            }
+            let held = self.host_id_command(None, timeout).map_err(unconfirmed)?;
+            if held != exhid.bytes() {
+                return Err(install(SpdkAttachError::HostIdMismatch));
+            }
+            self.revalidate(entry, config.queue_depth)
+                .map_err(install)?;
+            if !self.reach_ready() {
+                return Err(InstallRefusal::Controller);
+            }
         }
         self.install_authority(authority.into_record());
         Ok(own)
@@ -1535,6 +1535,40 @@ pub(super) fn single_entry(
     recorded_namespace(mapped).map_err(SpdkAttachError::Identity)
 }
 
+pub(super) fn single_authority(
+    host: &Host,
+    lock: &OwnerLock,
+    metadata: &dyn crate::bind::Metadata,
+    (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+    withheld: Option<&NvmeBinding>,
+) -> Result<AttachAuthority, SpdkAttachError> {
+    let entry = admitted.mapped();
+    single_entry(entry, reach)?;
+    let current = lock.mappings().map_err(|_| SpdkAttachError::Mappings)?;
+    if current.nvme.as_ref() != Some(entry) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    unattached(entry, withheld)?;
+    let reread = lock
+        .prepare_authority(host, metadata)
+        .map_err(SpdkAttachError::Authority)?;
+    if !reread.matches(&admitted) {
+        return Err(SpdkAttachError::Authority(AdmissionError::Binding));
+    }
+    Ok(admitted)
+}
+
+pub(super) fn unattached(
+    mapped: &NvmeBinding,
+    withheld: Option<&NvmeBinding>,
+) -> Result<(), SpdkAttachError> {
+    match withheld {
+        None if address_attached(&mapped.bdf) => Err(SpdkAttachError::AlreadyAttached),
+        Some(entry) if entry != mapped => Err(SpdkAttachError::Authority(AdmissionError::Binding)),
+        _ => Ok(()),
+    }
+}
+
 /// The rule [`served`] applies to a single-reach entry.
 #[derive(PartialEq, Eq)]
 pub(super) enum Rule {
@@ -1622,14 +1656,16 @@ fn parts_of(kind: DeviceKind, boundary: u32, limits: &Limits) -> Option<(u32, u3
     Some((part, records))
 }
 
-fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32) {
-    parts_of(kind, boundary, limits)
-        .filter(|&(_, records)| records <= limits.commands)
-        .unwrap_or((limits.transfer, limits.depth))
-}
-
-fn pace_of(kind: DeviceKind, capacity: u64) -> super::super::parts::Pace {
-    super::super::parts::Pace::at(AttachShape::near_full_rate(kind, capacity))
+fn parted(kind: DeviceKind, boundary: u32, limits: &Limits) -> (u32, u32, Option<Shares>) {
+    let whole = (limits.transfer, limits.depth, None);
+    let Some((part, records)) = parts_of(kind, boundary, limits) else {
+        return whole;
+    };
+    if records <= limits.commands {
+        return (part, records, None);
+    }
+    AttachShape::shares(kind, limits.commands)
+        .map_or(whole, |shares| (part, limits.commands, Some(shares)))
 }
 
 fn asked_entries(kind: DeviceKind) -> Option<u32> {
@@ -1691,6 +1727,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
     ) -> Result<Self, SpdkAttachError> {
         let lease = registration.device_attached();
         let request = NonNull::from(Box::leak(Box::new(AdminRequest::<16>::new())));
+        let mut rings = Vec::new();
         // SAFETY: the caller's contract, and `request` stays allocated until the detach below or until `configure`
         // returns with its command completed.
         let configured = match unsafe {
@@ -1701,7 +1738,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                 config,
                 reservation_limits,
                 sent(kind, expected.pci, own),
-                (request, deadline),
+                (request, deadline, &mut rings),
             )
         } {
             Ok(configured) => configured,
@@ -1729,6 +1766,10 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
                         }
                         // SAFETY: the detach ended every admin command, so SPDK holds no pointer to the request.
                         drop(unsafe { Box::from_raw(request.as_ptr()) });
+                        for ring in rings.drain(..) {
+                            // SAFETY: `ring` is a live allocation of `N::completion_ring`, and the detach succeeded.
+                            unsafe { N::free_completion_ring(ring) };
+                        }
                         #[cfg(test)]
                         ROLLBACK_FREED.set(ROLLBACK_FREED.get() + 1);
                     }
@@ -1749,8 +1790,9 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             authority: None,
             ctrlr,
             ns: configured.ns,
-            rung: vec![0; configured.pairs.len()].into(),
             pairs: configured.pairs,
+            ring_memory: rings,
+            reaps: completion_cap(configured.limits.io_queue_size),
             turn: 0,
             lane: None,
             segments,
@@ -1759,8 +1801,6 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
             slots: Some(configured.slots),
             limits: configured.limits,
             part: configured.part,
-            pace: pace_of(kind, configured.slice.length),
-            attached: Instant::now(),
             slice: configured.slice,
             reservation_limits: reservation_limits.filter(|_| reserves(kind, expected.pci)),
             own,
@@ -1888,7 +1928,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         config: SpdkConfig,
         reservation_limits: Option<ReservationLimits>,
         exhid: Option<Exhid>,
-        (request, deadline): (NonNull<AdminRequest<16>>, Option<&Watchdog>),
+        (request, deadline, rings): (
+            NonNull<AdminRequest<16>>,
+            Option<&Watchdog>,
+            &mut Vec<NonNull<sys::spdk_nvme_cpl>>,
+        ),
     ) -> Result<Configured, SpdkAttachError> {
         use SpdkAttachError::Identity;
         // SAFETY: the controller's identity data and namespace live as long as it stays attached, and no admin completion runs in this block, so nothing writes either structure during the copy.
@@ -1993,15 +2037,24 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let most = parts_of(kind, facts.boundary, &most).map_or(0, |(_, records)| records);
         let requests = qopts.io_queue_requests.max(limits.io_queue_requests);
         qopts.io_queue_requests = requests.max(most);
-        // A submit writes its queue entry; the next completion poll rings the
+        // A submit writes its queue entry; the next ordinary completion poll rings the
         // submission doorbell once for all entries written since the last ring.
         qopts.__bindgen_anon_1.delay_cmd_submit = true;
+        let entries = limits.io_queue_size;
         let mut pairs = Vec::new();
         while (pairs.len() as u64) < u64::from(config.queue_pairs) {
             super::connect::admit_within(
                 deadline,
                 "the attach outlived its deadline ahead of its queue pair",
             );
+            // SAFETY: the controller is connected.
+            let ring = unsafe { N::completion_ring(ctrlr.as_ptr(), entries) };
+            let Some(ring) = NonNull::new(ring) else {
+                break;
+            };
+            rings.push(ring);
+            qopts.cq.vaddr = ring.as_ptr();
+            qopts.cq.buffer_size = ring_bytes(entries) as u64;
             // SAFETY: the controller is connected and `qopts` holds its defaults with the sizes above.
             let pair = unsafe { N::alloc_io_qpair(ctrlr.as_ptr(), &qopts) };
             let Some(pair) = NonNull::new(pair) else {
@@ -2014,14 +2067,19 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let taken = pairs.len() as u32;
         let limits = limits.over(config.queue_depth, taken);
-        let (part, records) = parted(kind, facts.boundary, &limits);
+        let (part, records, shares) = parted(kind, facts.boundary, &limits);
+        attach_facts.identify.share(shares);
         attach_facts.identify.grant(QueueGrant {
             entries: limits.io_queue_size,
             commands: limits.commands,
             pairs: taken,
             part,
         });
-        let slots = Slots::over(records, taken, limits.commands);
+        let placed = rings.iter().take(pairs.len());
+        let placed: Vec<Ring> = placed
+            .map(|ring| Ring::new(ring.as_ptr(), entries))
+            .collect();
+        let slots = Slots::over(records, &placed, limits.commands);
         super::connect::admit_within(
             deadline,
             "the attach outlived its deadline ahead of its timeout registration",
@@ -2135,9 +2193,11 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             TransferLimits { boundary, ..kept },
         );
         disk.facts.kind = DeviceKind::Hdd;
-        let (part, records) = parted(DeviceKind::Hdd, boundary, &limits);
+        let (part, records, shares) = parted(DeviceKind::Hdd, boundary, &limits);
+        disk.facts.identify.share(shares);
         if records != limits.depth {
-            let slots = Slots::over(records, pairs, limits.commands);
+            let rings = disk.staging().rings();
+            let slots = Slots::over(records, &rings, limits.commands);
             let contexts = [0, records - 1].map(|index| slots.context(index).addr());
             super::disk_tests::scripted_sector(contexts, limits.sector_size);
             if let Some(first) = disk.slots.replace(slots) {
@@ -2147,11 +2207,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         }
         disk.part = part;
         disk
-    }
-
-    /// `paced` makes `limit` bytes a second the rate from which on the parts of a write are wide.
-    pub(crate) fn paced(&mut self, limit: u64) {
-        self.pace = super::super::parts::Pace::at(Some(limit));
     }
 
     /// A scripted driver holding a lease from `registration`.
@@ -2178,7 +2233,12 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             attached().insert(address.to_owned()),
             "{address} is already attached"
         );
-        let slots = Slots::over(limits.depth, pairs, limits.commands);
+        let rings = super::disk_tests::scripted_rings(pairs, limits.io_queue_size);
+        let placed = rings.iter();
+        let placed: Vec<Ring> = placed
+            .map(|ring| Ring::new(ring.as_ptr(), limits.io_queue_size))
+            .collect();
+        let slots = Slots::over(limits.depth, &placed, limits.commands);
         let contexts = [0, limits.depth - 1].map(|index| slots.context(index).addr());
         super::disk_tests::scripted_sector(contexts, limits.sector_size);
         let facts = AttachFacts {
@@ -2216,11 +2276,12 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             authority: None,
             ctrlr: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_CTRLR)).unwrap(),
             ns: NonNull::new(std::ptr::without_provenance_mut(SCRIPTED_NS)).unwrap(),
-            rung: vec![0; pairs as usize].into(),
             pairs: (0..pairs as usize)
                 .map(|pair| std::ptr::without_provenance_mut(SCRIPTED_QPAIR + pair))
                 .map(|handle| NonNull::new(handle).unwrap())
                 .collect(),
+            ring_memory: rings,
+            reaps: completion_cap(limits.io_queue_size),
             turn: 0,
             lane: None,
             segments: super::disk_tests::SCRIPT
@@ -2231,8 +2292,6 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
             slots: Some(slots),
             limits,
             part: limits.transfer,
-            pace: super::super::parts::Pace::at(None),
-            attached: Instant::now(),
             slice: Slice::whole(limits.capacity),
             reservation_limits: None,
             own: Some(Pair {
@@ -2751,6 +2810,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 
     /// `failed` records the first incarnation-ending `event`. A running driver, or one gone without a code, turns gone
     /// with `code`, so the driver refuses every later submit.
+    #[cold]
+    #[inline(never)]
     fn failed(&mut self, event: ControllerEvent, code: Option<i32>) {
         self.event.get_or_insert(event);
         match self.state {
@@ -2793,6 +2854,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             let ended = polled.is_ok() && !open(self.staging());
             let failed = ended && self.staging().failed_write;
+            if failed {
+                self.holder.unwritten();
+            }
             if (failed || quiet(&self.holder)) && self.leave(SeatPhase::Quiet) {
                 self.staging().failed_write = failed;
             }
@@ -2810,9 +2874,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 
     fn leave(&mut self, phase: SeatPhase) -> bool {
+        let rings = self.staging().rings();
         let left = self.holder.turned(phase);
         if left {
-            self.slots = Some(Slots::over(1, self.pairs.len() as u32, 1));
+            self.slots = Some(Slots::over(1, &rings, 1));
         }
         left
     }
@@ -3103,10 +3168,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             device.start(),
             device.end(),
         );
-        let long = match data {
-            Data::Read => limits.transfer,
-            Data::Write => self.long_bytes(),
-        };
+        let long = self.long_bytes();
         let Some(at) = placed.filter(|_| {
             memory.byte_len() == device.byte_len()
                 && device.byte_len() <= long
@@ -3120,13 +3182,15 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         if !within(registered, memory) {
             return Err(refusal(RefusalReason::InvalidRange, None));
         }
-        let most = match data {
+        let shares = self.facts.identify.shares();
+        let most = match (data, shares) {
             _ if device.byte_len() > limits.transfer => limits.transfer,
-            Data::Read => self.part,
-            Data::Write => {
-                let now = self.attached.elapsed().as_nanos() as u64;
-                self.pace.most(now, self.part).min(limits.transfer)
+            (Data::Read, Some(shares)) => {
+                let standing = self.staging().reading();
+                shares.most(device.byte_len(), self.part, standing)
             }
+            (Data::Write, Some(_)) => limits.transfer,
+            (_, None) => self.part,
         };
         let one = super::super::parts::share(device.byte_len(), most);
         let parts = super::super::parts::count(device.byte_len(), most);
@@ -3183,9 +3247,6 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (0, Some(first)) => Err(first),
             (taken, refused) => {
                 (self.staging().parts).open(token.raw(), taken, refused.is_some());
-                if data == Data::Write {
-                    self.pace.sent(device.byte_len());
-                }
                 Ok(())
             }
         }
@@ -3295,25 +3356,6 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let (payload, lba, count) = (read.payload, read.lba, read.count);
         let done: sys::spdk_nvme_cmd_cb = Some(staging::complete);
         self.outside_poll(|| unsafe { N::read(ns, qpair, payload, lba, count, done, arg) })
-    }
-
-    #[inline(always)]
-    fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
-        self.staging().poll(Some(pair));
-        // SAFETY: the qpair is live and polled only on this thread; callbacks reach only the staging cell.
-        let rc = unsafe { N::process_completions(self.pairs[pair].as_ptr(), limit) };
-        self.staging().poll(None);
-        // SAFETY: reads the controller's failure flag, which only a successful poll consults.
-        let failed = rc >= 0 && unsafe { N::is_failed(self.ctrlr.as_ptr()) };
-        self.latch_staged_event();
-        let healthy = certify::certifies(rc, failed) && self.staging().crossed == 0;
-        if healthy {
-            self.staging().certify();
-        } else {
-            self.failed(ControllerEvent::Reset, (rc < 0).then_some(-rc));
-        }
-        self.rung[pair] = self.staging().out(pair);
-        (rc, healthy)
     }
 
     /// Delivers certified staged terminals, at most the sink's remaining room.
@@ -3448,6 +3490,187 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     }
 }
 
+/// The body of the driver's two polls of one queue pair, [`SpdkDisk::poll_pair`] and [`SpdkDisk::reap_pair`],
+/// which differ in their native completion poll of the pair, `$poll` of [`Native`], and in `$took`, their
+/// statement on the staging cell's queue of the pair, an expression over the cell, bound to `$staging`, and the
+/// native poll's result, bound to `$rc`.
+///
+/// The poll names `$pair` to the staging cell, makes the native poll once with `$limit`, reads the controller's
+/// failure flag behind a native poll that returned no error, and takes the name back. `$took` then records the
+/// poll in the cell's queue of the pair, which holds both of the pair's counts and its place in its completion
+/// ring: it keeps `out - rung` at the count of the entries written to the pair's submission queue and not yet
+/// rung, which [`Disk::ring`] and the picks read, and moves the place by the entries the native poll returned,
+/// so the place stays at the first entry the pair's next poll checks, which the picks read through
+/// [`Native::posted`]. A poll is healthy where `certify::certifies` holds for it and the cell has counted no
+/// crossed terminal, one staged while the cell's poll names no pair or another pair than its command's. A
+/// healthy poll certifies every staged terminal and any other poll certifies nothing. The poll then fails the
+/// driver with the controller event the cell keeps from a staged status, where it keeps one, and a poll that
+/// was not healthy fails the driver. The result is the native poll's result and whether the poll was healthy.
+///
+/// The body is a macro and no function generic over the native poll, so each of the two polls expands its own
+/// body, with no generic call between the poll and that body.
+macro_rules! poll_pair_through {
+    ($disk:ident, $pair:ident, $limit:ident, $poll:ident, |$staging:ident, $rc:ident| $took:expr) => {{
+        $disk.staging().poll(Some($pair as u32));
+        // SAFETY: the qpair is live: the driver that holds the controller frees it behind its proven stop
+        // alone, which under a holder on another thread follows this driver's last native call (`drive`,
+        // DISABLE-LAST). This thread alone polls it through the call: a running driver of such a holder
+        // serves a range that reads `Lent` or `Overdue`, where the holder polls none of the range's pairs
+        // (LEND-QUIET), and the driver that holds a drive's controller polls only inside `Drive::over`, for
+        // its read of the drive's head while no range is lent (HEAD-ONCE). The callbacks either poll runs
+        // are `staging::complete` and the controller's
+        // timeout callback, `staging::timed_out` or under such a holder `drive::timed_out`, which reports
+        // to the cell of the polled pair's range, this driver's cell. They write that cell alone, and none
+        // frees a queue pair or polls one, which the reaping poll requires.
+        let $rc = unsafe { N::$poll($disk.pairs[$pair].as_ptr(), $limit) };
+        // SAFETY: reads the controller's failure flag, which only a successful poll consults.
+        let failed = $rc >= 0 && unsafe { N::is_failed($disk.ctrlr.as_ptr()) };
+        let $staging = $disk.staging();
+        $staging.poll(None);
+        $took;
+        let healthy = certify::certifies($rc, failed) && $staging.crossed == 0;
+        if healthy {
+            $staging.certify();
+        }
+        if let Some(event) = $staging.event {
+            $disk.failed(event, None);
+        }
+        if !healthy {
+            $disk.failed(ControllerEvent::Reset, ($rc < 0).then_some(-$rc));
+        }
+        ($rc, healthy)
+    }};
+}
+
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
+    /// The ordinary poll of `pair` (`poll_pair_through`) over `spdk_nvme_qpair_process_completions`, which reaps
+    /// and then rings the submission doorbell for every entry written since the last ring, so each command still
+    /// out on the pair behind the poll is rung: [`Staging::took`] sets the cell's count of rung entries of the
+    /// pair to its count of commands out and moves the pair's place in its completion ring by the entries the
+    /// poll returned.
+    #[inline(always)]
+    fn poll_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
+        poll_pair_through!(self, pair, limit, process_completions, |staging, rc| {
+            staging.took(pair, rc)
+        })
+    }
+
+    /// The reaping poll of `pair` (`poll_pair_through`) over `spdk_nvme_qpair_reap_completions`, which rings no
+    /// entry (I13). Each terminal it stages for the pair ends a command that was rung, since the device takes no
+    /// entry ahead of its doorbell, so the cell's count of rung entries of the pair falls by the terminals the
+    /// poll staged for the pair, and each entry the poll left unrung keeps its place in [`Disk::ring`]'s count.
+    /// The count saturates at 0, where `ring` polls the pair once more. The poll takes its entries from the
+    /// completion queue as the ordinary poll does, so the pair's place in its completion ring moves by the
+    /// entries the poll returned ([`Staging::reaped`]).
+    #[inline(always)]
+    fn reap_pair(&mut self, pair: usize, limit: u32) -> (i32, bool) {
+        // A poll's callbacks stage terminals and accept no command, so the pair's `out` does not rise inside the poll.
+        let out = self.staging().out(pair);
+        poll_pair_through!(self, pair, limit, reap_completions, |staging, rc| staging
+            .reaped(pair, rc, out))
+    }
+}
+
+/// The body of the driver's two picks, [`Disk::pick_completions`] and [`Disk::pick_arrived`], which differ in
+/// their poll of a queue pair, `$poll`, [`SpdkDisk::poll_pair`] for the first and [`SpdkDisk::reap_pair`] for
+/// the second, and in their result: nothing for the first, and for the second the sum of the counts its polls
+/// returned.
+///
+/// The pick first fails the driver where its holder saw the controller lost ([`Holder::loss_seen`]). With room
+/// in the sink, one pick in `PICKS_PER_REMOVAL_READ` then reads the device's removal flag, and each submits the
+/// reads the driver holds and delivers certified terminals. Where commands then await terminals, it goes once
+/// through the queue pairs, from the pair whose turn it is, and stops at the first pair with a command out that
+/// it reaches with no room left in the sink or on a driver that no longer runs. It passes over a pair with a
+/// command out, with no native poll, where the pick is not the one that read the removal flag, the pair holds
+/// no more commands out than the staging cell's count of its rung entries, and [`Native::posted`] reads no
+/// posted entry at the pair's place in its completion ring. It makes the poll `$poll` of each other pair with
+/// a command out once, with a limit no larger than the sink's room or the depth. Behind a healthy poll, which
+/// certified every staged terminal, the pick delivers again; any other poll certified nothing and failed the
+/// driver, and the pick polls no further pair. Each delivery requires a certified terminal
+/// (`certified() > 0`). Behind the pairs, a pick that passed over a pair reads the controller's failure flag
+/// while the driver runs and, where the flag is set, makes the poll `$poll` of the pair it passed over last
+/// once with limit 1, so a controller that failed and posts nothing still fails the driver through a poll.
+/// `$none` is the pick's result where it makes no poll, and `$answer` its result behind each poll, the late
+/// poll of a passed pair included, an expression over the result ahead of that poll, bound to `$taken`, and
+/// the native poll's own result, bound to `$rc`.
+///
+/// The body is a macro and no function generic over the poll, so each of the two picks expands its own body,
+/// with no generic call between the pick and that body.
+macro_rules! pick_through {
+    ($disk:ident, $sink:ident, $poll:ident, $none:expr, |$taken:ident, $rc:ident| $answer:expr) => {{
+        $disk.drained = false;
+        if let Some(event) = $disk.holder.loss_seen() {
+            $disk.failed(event, None);
+        }
+        if $sink.remaining() == 0 {
+            return $none;
+        }
+        let whole = $disk.picks_to_removal_read == 0;
+        if whole {
+            $disk.read_removal_flag();
+        } else {
+            $disk.picks_to_removal_read -= 1;
+        }
+        $disk.submit_held();
+        if $disk.staging().certified() > 0 {
+            $disk.deliver($sink);
+        }
+        if $disk.staging().accepted() == $disk.staging().staged() {
+            return $none;
+        }
+        let pairs = $disk.pairs.len();
+        let first = $disk.turn;
+        $disk.turn = if first + 1 == pairs { 0 } else { first + 1 };
+        let (mut polled, mut dry, mut passed) = (false, true, None);
+        let mut next = first;
+        let mut $taken = $none;
+        for _ in 0..pairs {
+            let pair = next;
+            next = if pair + 1 == pairs { 0 } else { pair + 1 };
+            let queue = *$disk.staging().queue(pair);
+            if queue.out == 0 {
+                continue;
+            }
+            if $sink.remaining() == 0 || $disk.state != State::Running {
+                dry = false;
+                break;
+            }
+            polled = true;
+            let ring = queue.ring;
+            if !whole
+                && queue.out <= queue.rung
+                // SAFETY: The driver keeps every completion ring allocated while it runs.
+                && !unsafe { N::posted(ring.next(), ring.phase()) }
+            {
+                passed = Some(pair);
+                continue;
+            }
+            let limit = $sink.remaining().min($disk.limits.depth as usize) as u32;
+            let ($rc, healthy) = $disk.$poll(pair, limit);
+            if $disk.staging().certified() > 0 {
+                $disk.deliver($sink);
+            }
+            dry &= healthy && $rc.cast_unsigned() < limit.min($disk.reaps);
+            $taken = $answer;
+        }
+        if let Some(pair) = passed
+            && $disk.state == State::Running
+            // SAFETY: A running driver's controller is attached.
+            && unsafe { N::is_failed($disk.ctrlr.as_ptr()) }
+        {
+            #[allow(
+                unused_variables,
+                reason = "the ordinary pick's answer reads no poll's result"
+            )]
+            let ($rc, _) = $disk.$poll(pair, 1);
+            $taken = $answer;
+        }
+        $disk.drained =
+            polled && dry && $disk.state == State::Running && $disk.staging().certified() == 0;
+        $taken
+    }};
+}
+
 // SAFETY: the driver upholds I1 to I10: a refusal returns before SPDK queues
 // anything; one terminal per accepted token comes from its record; SPDK
 // transfers within the given range; a terminal is delivered only after a
@@ -3462,6 +3685,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 // controller reads enabled and ready with CSTS.CFS and the failure flag
 // clear, and only for `own`, the pair `admit_medium` opens for.
 // I12: Each successful sink push counts as the token's sole report even if the pick later unwinds. On unwind, the driver retains the remaining queued terminals for a later pick.
+// I13: `pick_arrived` is the same pick over the library's reaping poll, which writes no submission doorbell of the driver's queue pairs, each made with delayed submission by the attach of the driver that holds the controller, so it reports under the rules above and leaves each entry a submit wrote unrung until the next ordinary poll of its pair: the next `pick_completions`, a `ring`, which polls each pair that holds an unrung entry, or under a holder on another thread the drain of its range (`drive::poll_out`). Each poll the pick makes is the reaping poll, the late poll of a pair it passed over included, so the pick makes no ordinary poll. The staging cell keeps, for each pair, the count of its commands out and the count of its rung entries. A reaping poll lowers its pair's count of rung entries by the terminals it staged for the pair, so `ring` counts the entries the poll left unrung and no pick passes over a pair that holds one. Either poll moves its pair's place in its completion ring by the entries it took, so a pick passes over a pair only where no entry is posted behind the last one a poll took. An entry the library wrote again for a completion it retried would stay unrung as well; the connect sets the transport's retry count to 0, so the library writes none.
 // When `H::DRIVER` is true, `quiesce` reports `Stopped` after observing `CC.EN = 0` and `CSTS.RDY = 0`.
 unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     fn geometry(&self) -> DeviceGeometry {
@@ -3741,57 +3965,49 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         self.long_bytes()
     }
 
+    fn long_read(&self) -> u32 {
+        self.long_bytes()
+    }
+
+    /// The driver's pick (`pick_through`) over the ordinary poll of a pair (`poll_pair`), whose native poll,
+    /// `spdk_nvme_qpair_process_completions`, reaps and then rings the submission doorbell for entries written
+    /// since the last ring. The pick polls no admin queue:
+    /// [`quiesce`](Disk::quiesce) and [`service`](Disk::service) of the driver that holds the controller
+    /// handle it.
+    #[expect(
+        clippy::unused_unit,
+        reason = "the shared body takes the unit as this pick's answer"
+    )]
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
-        self.drained = false;
-        if let Some(event) = self.holder.loss_seen() {
-            self.failed(event, None);
-        }
-        if sink.remaining() == 0 {
-            return;
-        }
-        if self.picks_to_removal_read == 0 {
-            self.read_removal_flag();
-        } else {
-            self.picks_to_removal_read -= 1;
-        }
-        self.submit_held();
-        if self.staging().certified() > 0 {
-            self.deliver(sink);
-        }
-        if self.staging().accepted() == self.staging().staged() {
-            return;
-        }
-        let pairs = self.pairs.len();
-        let first = self.turn;
-        self.turn = if first + 1 == pairs { 0 } else { first + 1 };
-        let (mut polled, mut dry) = (false, true);
-        for step in 0..pairs {
-            let pair = if first + step < pairs {
-                first + step
-            } else {
-                first + step - pairs
-            };
-            if self.staging().out(pair) == 0 {
-                continue;
-            }
-            if sink.remaining() == 0 || self.state != State::Running {
-                dry = false;
-                break;
-            }
-            let limit = u32::try_from(sink.remaining())
-                .unwrap_or(u32::MAX)
-                .min(self.limits.depth);
-            let (rc, healthy) = self.poll_pair(pair, limit);
-            if self.staging().certified() > 0 {
-                self.deliver(sink);
-            }
-            // SPDK's PCIe poll reaps at most `min(limit, completion_cap(entries))` entries, so a poll that reaches that budget leaves queue exhaustion unconfirmed.
-            let budget = limit.min(completion_cap(self.limits.io_queue_size));
-            dry &= healthy && u32::try_from(rc).is_ok_and(|reaped| reaped < budget);
-            polled = true;
-        }
-        self.drained =
-            polled && dry && self.state == State::Running && self.staging().certified() == 0;
+        pick_through!(self, sink, poll_pair, (), |taken, rc| ())
+    }
+
+    /// The driver's pick (`pick_through`) over the reaping poll of a pair (`reap_pair`), whose native poll,
+    /// `spdk_nvme_qpair_reap_completions`, releases no submission
+    /// on the driver's I/O queue pairs. The attach of the driver that holds the controller made each of them
+    /// with delayed submission (`configure`, which alone makes a queue pair), and a driver whose holder is
+    /// another thread serves pairs of that attach. Each stays live until the holding driver's proven stop.
+    /// While this driver can call the native layer no other thread polls a pair this driver has a command on:
+    /// such a holder polls a lent pair only behind its driver's drop (`drive`, LEND-QUIET). The callbacks a
+    /// poll runs neither free a pair nor poll one. The poll writes the completion queue's head doorbell as any
+    /// poll does and no submission doorbell: an entry a submit wrote since the pair's last ordinary poll stays
+    /// unrung (I13), and so would one the library wrote again inside the poll for a completion it retried.
+    /// The connect of each controller a driver serves, its own or its holder's, sets the transport's retry
+    /// count to 0 (`connect_entry`), so the library writes no command again. Each poll lowers the staging cell's
+    /// count of its pair's rung entries by the terminals it staged for the pair, so a [`ring`](Disk::ring) behind
+    /// the pick polls each pair that holds an unrung entry and counts those entries. Each poll also moves its
+    /// pair's place in its completion ring by the entries it took, as the ordinary poll does. On a device of
+    /// kind `nvme` the pick sends the reads the driver held to their pair, as the ordinary pick does, and rings
+    /// none of them. The fail on a loss the holder saw, the pass over a pair with no entry posted, certification
+    /// with its bar on a crossed terminal, the failure flag, a staged controller event and `drained` are the
+    /// ordinary pick's. A pair that holds an unrung entry is not passed over: the pick reaps it and leaves the
+    /// entry unrung. The late poll of a pair the pick passed over is the reaping poll as well. The count is the
+    /// sum of the counts its polls returned, that late poll's included, the entries they took from the
+    /// completion queues: a pick that made no poll counts 0, a poll that returned an error adds 0, and a terminal
+    /// that an earlier pick took and this one delivers adds nothing.
+    fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
+        pick_through!(self, sink, reap_pair, 0, |taken, rc| taken
+            + usize::try_from(rc).unwrap_or(0))
     }
 
     fn drained(&self) -> bool {
@@ -3822,7 +4038,8 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         self.submit_held();
         let mut sent = 0;
         for pair in 0..self.pairs.len() {
-            let kept = self.staging().out(pair).saturating_sub(self.rung[pair]);
+            let queue = self.staging().queue(pair);
+            let kept = queue.out.saturating_sub(queue.rung);
             if kept > 0 && self.state == State::Running {
                 self.poll_pair(pair, self.limits.depth);
                 sent += kept;
@@ -3852,6 +4069,16 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
     /// once the register reads prove it; until then, a removed controller
     /// included, every later call reports `Pending`.
     fn quiesce(&mut self) -> QuiesceStatus {
+        self.quiesced(true)
+    }
+}
+
+impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
+    pub(super) fn disable_shown(&self) -> bool {
+        self.stop.is_some_and(|report| report.proven)
+    }
+
+    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {
         if !H::DRIVER {
             return self.drain();
         }
@@ -3869,11 +4096,12 @@ unsafe impl<N: Native, H: Holder> Disk for SpdkDisk<'_, N, H> {
         if let Some(stall) = self.stall.take() {
             stall();
         }
-        // SAFETY: advances the disable state machine and reads the registers
-        // of the attached controller; the masks come from the native layout.
-        let report = unsafe { Self::disable_step(self.ctrlr) };
-        self.stop = Some(report);
-        if !report.proven {
+        if !self.disable_shown() {
+            // SAFETY: advances the disable state machine and reads the registers
+            // of the attached controller; the masks come from the native layout.
+            self.stop = Some(unsafe { Self::disable_step(self.ctrlr) });
+        }
+        if !self.disable_shown() || !frees {
             return QuiesceStatus::Pending;
         }
         // SAFETY: the controller is disabled, so it no longer reads the queues or the arena; freeing aborts every record, which the discard below supersedes.

@@ -59,13 +59,55 @@
 //!   one an admission read as stale, and never unlinks the mark's name. It looks at the name and, where the
 //!   name links another file, refuses with no rename. Else it renames the entry to a name of its own
 //!   process, with no entry replaced, compares the entry there with its file and, where they are one,
-//!   unlinks the process's name. It renames the entry back, with no entry replaced, and refuses for two
+//!   unlinks the process's name. It renames the entry back, with no entry replaced, and refuses for three
 //!   reasons: the entry at the process's name is another file than its own, as an entry of another writer is
-//!   that reached the mark's name between the look and the rename, or its look at the process's name failed.
+//!   that reached the mark's name between the look and the rename; its first look at the process's name
+//!   failed; or that look found a name that links nothing.
 //!   Where that return fails, as it does where a third entry took the mark's name meanwhile, the entry stays
-//!   at the process's name and the removal refuses with the return's error. An admission's removal also
+//!   at the process's name and the removal refuses with the return's error. Behind a look that found a name
+//!   that links nothing the return fails where nothing came to that name since, and the removal refuses
+//!   with the return's error, with no directory sync. An admission's removal also
 //!   reads its file a second time, at the process's name, and renames the entry back and refuses where that
-//!   read fails or finds the bytes stale no longer.
+//!   read fails or finds the bytes stale no longer. Each look of a removal holds the entry it reads to the
+//!   directory's mount, as an admission's read does: for an entry on another mount,
+//!   as a file mounted over the name is, also where that file is the removal's own, for one whose mount ID
+//!   the kernel does not give and for one whose mount does not read, the look fails with an error of invalid
+//!   data that names the entry. A look that fails at the mark's name ends the removal with no rename. An
+//!   entry that the first look at the process's name finds on another mount is never unlinked. The removal
+//!   renames what stands at the process's name to the mark's name, with no entry replaced. That return
+//!   moves the entry that stands at the process's name at its own lookup: it shows neither that this entry
+//!   nor that a mount found there came from the mark's name. Where the removal's own rename carried the
+//!   entry and the mount from the mark's name, nothing changed at the process's name since and the removing
+//!   thread stands outside the mount's namespace, the entry is then back at the mark's
+//!   name under that mount, where it stood at the removal's rename. Where the kernel refuses the return, as
+//!   it does for a mount of the thread's own namespace, the entry stays at the process's name, where an
+//!   admission judges it, and the removal refuses with the return's error. So the removal unlinks no entry
+//!   that a look found under a file mounted at either name, and it moves such an entry only from the
+//!   process's name to the mark's name, with no entry replaced. It rests on
+//!   no refusal of the kernel for that: the kernel refuses the rename and the unlink of a mount point only
+//!   for a mount of the calling thread's mount namespace, while a lookup through the directory's descriptor
+//!   crosses a mount of the mount namespace the descriptor was opened in.
+//!   The look at the mark's name reads the file's link count as each look does, and acts on the identity
+//!   alone there: a file whose entry was unlinked behind that look's pin
+//!   is the removal's file still, and the rename takes what stands at the name then. The first look at the
+//!   process's name acts on the count too: the count of the file's links over all its names, and no count
+//!   of the name.
+//!   Where the entry it pinned is the removal's file and that file has no link left, the removal unlinks
+//!   nothing there and renames
+//!   nothing back, and looks at the name again. It counts as removed, behind the directory's sync, a name
+//!   that links nothing, and no other. A look that finds its file once more with no link left shows no end:
+//!   an unlink of the name and a rename of another file over it each drop the file's link count ahead of
+//!   the name's change, for the span of one call in the kernel. So the removal looks again, a bounded number
+//!   of times. It refuses in the process's name where a look finds another file there, which the removal
+//!   leaves as it is, and where the
+//!   last of those looks still finds its own file with no link left. Where one of those looks fails, the
+//!   removal refuses with the look's error, in the process's name as well. Each of these refusals leaves
+//!   nothing renamed
+//!   back, nothing unlinked and no directory sync, and the removal leaves what stands at that name as it
+//!   is. A file with another
+//!   link hides the loss of its name from the first look: the count stays above 0, the look answers for the
+//!   file it pinned, and the unlink takes by name what stands at the process's name then. No writer of this
+//!   tree links the mark's file a second time.
 //!
 //! Each of the three acts in the locked state directory, through the lock's held descriptor of it. The cell's
 //! commands write the same record by the directory's path, and a removal does not rest on every writer of the
@@ -75,7 +117,14 @@
 //! process's name, where an admission judges it; an entry that stands at the process's name refuses the
 //! removal; the comparison at the process's name is one lookup, and the unlink and the return each take that
 //! name by another, so the removal rests on no other writer moving or replacing the entry at its process's
-//! name between them, and each writer of this tree renames to a name of its own process alone; and a stale
+//! name between them, or mounting a file over it there: the look sees the loss of the file's last link ahead
+//! of its read of the link count, and neither a replacement behind that read nor the loss of the name of a
+//! file that another link holds. Each writer of this tree renames to a name of
+//! its own process alone; a file that
+//! is mounted over the mark's name between a removal's look and its rename, in the mount namespace of the
+//! directory's descriptor and not in the removing thread's, goes to the process's name with the entry under
+//! it, where the removal's second look finds it on another mount, and the return brings both back to the
+//! mark's name: no look closes that window; and a stale
 //! mark whose bytes a writer changes in place behind the admission's second read is removed as that read
 //! found it. No writer of the mark changes its bytes in place: each replaces the entry, and the soak refuses
 //! a receipt under the mark's name, or under a name that opens with it, in the state directory whose lock it
@@ -89,10 +138,11 @@ use std::fmt;
 use std::fs::{File, Permissions};
 use std::io::{self, Write};
 use std::os::unix::fs::{FileExt, PermissionsExt};
+use std::path::PathBuf;
 
 use super::binder::formed_boot_id;
 use super::canonical_number;
-use super::held_directory::{HeldDirectory, Misplaced};
+use super::held_directory::{HeldDirectory, Misplaced, PlacedLink};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
 use super::record_step::{RecordStep, StepWriter, step};
@@ -104,6 +154,12 @@ pub const BOOT_MARK_NAME: &str = "cell-unstopped";
 /// The most bytes of a mark an admission reads: one more than a boot's id holds. A longer entry holds no
 /// boot's id, so a mark reads as stale only where the whole entry is one id.
 const READ_BYTES: usize = 37;
+
+/// The most looks a removal makes at its process's name behind a look there that found its file with no link
+/// left. A look that finds that file once more shows a call in the kernel that is under way, an unlink of
+/// the name or a rename of another file over it, and that state lasts for the span of the one call: the
+/// bound leaves it room to end and keeps the removal's work bounded where it does not.
+const LOST_LINK_LOOKS: usize = 32;
 
 /// The boot a mark holds, as the running boot's id reads it (REFUSED-BY-BOOT).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,16 +207,32 @@ pub enum BootMarkRefusal {
     /// The mark's name links an entry at a lay, which stands as it stood.
     Taken,
     /// The mark's name links another file than the one a removal names or a lay laid; what stands there
-    /// stays. A lay also gives it where the file it laid has no link left at its look's comparison.
+    /// stays. Inside [`Self::Aside`] the name is the removing process's own, the one the other file was
+    /// looked up at, and the removal leaves that file as it is.
     Displaced,
+    /// The file a lay laid has no link left at the lay's look behind the directory's sync: the entry that
+    /// the look pinned at the mark's name is that file, and the file's link count reads 0. The count is the
+    /// file's over all its names: a laid file with another link hides the loss of its name from the look,
+    /// and no writer of this tree links the mark's file a second time.
+    Unlinked,
     /// The named step on the mark's entry or on its directory failed.
     Step(&'static str, io::Error),
-    /// The entry at the name given, a listed name of the form a removal sets the mark aside to, is refused
-    /// by the refusal beside the name, the one that judging the entry at that name gave. The name stands
-    /// in its listed spelling and shows nothing of who put the entry there. It holds `Unread`, `Current`,
-    /// `Malformed`, `Unbooted` or `Step`, and no other refusal; a `Step` can stand ahead of the entry's
-    /// bytes and then says nothing of the boot the entry holds.
+    /// The entry that was looked up at the name given, a name of the form a removal sets the mark aside to,
+    /// is refused by the
+    /// refusal beside the name. An admission gives it for a listed name, in its listed spelling, which
+    /// shows nothing of who put the entry there, with the refusal that judging the entry at that name gave:
+    /// `Unread`, `Current`, `Malformed`, `Unbooted` or `Step`; a `Step` can stand ahead of the entry's
+    /// bytes and then says nothing of the boot the entry holds. A removal gives it with the name of its own
+    /// process, the one it renamed the mark's entry to, where its look at that name finds its file with no
+    /// link left: with `Displaced` where a look behind that one finds another file at that name, which the
+    /// removal leaves as it is, and
+    /// with a `Step` of the look where each of its bounded looks behind that one finds its file once more,
+    /// and where one of them fails.
+    /// It holds no other refusal.
     Aside(OsString, Box<BootMarkRefusal>),
+    /// The refusal of a mark in the directory given, which stands above the bound `owner.<k>`. Its line is the
+    /// one of the refusal beside the directory.
+    Above(PathBuf, Box<BootMarkRefusal>),
 }
 
 impl fmt::Display for BootMarkRefusal {
@@ -171,11 +243,12 @@ impl fmt::Display for BootMarkRefusal {
 
 impl BootMarkRefusal {
     /// Writes the refusal as one of the entry named `entry`: the mark's name, or for [`Self::Aside`] the
-    /// listed name the entry stands at.
+    /// name it holds, the one the entry was looked up at.
     fn told(&self, entry: &dyn fmt::Display, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reboot = "reboot the host before the next start";
         match self {
             Self::Aside(aside, refusal) => refusal.told(&aside.display(), f),
+            Self::Above(_, refusal) => refusal.told(entry, f),
             Self::Current => write!(
                 f,
                 "{entry} holds this boot's id: a process may have taken this state directory's device in \
@@ -199,6 +272,10 @@ impl BootMarkRefusal {
                 f,
                 "{entry}: its name links another file than the one this process laid or read, which \
                  stays as it stands"
+            ),
+            Self::Unlinked => write!(
+                f,
+                "{entry}: the file this process laid has no link left at its name"
             ),
             Self::Step(step, error) => write!(f, "{entry}: {step}: {error}"),
         }
@@ -243,9 +320,21 @@ fn at(step: &'static str) -> impl Fn(io::Error) -> BootMarkRefusal {
     move |error| BootMarkRefusal::Step(step, error)
 }
 
-/// Whether `name` links `file` in `directory`, and `None` where it links nothing.
-fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Option<bool>> {
-    match step(RecordStep::Probe, || directory.links(name, file)) {
+/// What the entry of `directory` at `name` is beside `file`, and `None` where the name links nothing. The
+/// look holds the entry to the directory's mount ([`HeldDirectory::link_placed`]) and answers for the entry
+/// it pinned: [`PlacedLink::Unlinked`] where that entry is `file` and `file` has no link left. The link count
+/// is the file's over all its names, so a file with another link reads [`PlacedLink::Linked`] also where the
+/// pinned entry was unlinked behind the pin: the look does not see that loss. No writer of this tree links
+/// the mark's file a second time.
+///
+/// # Errors
+///
+/// The errors of [`HeldDirectory::link_placed`] but a `NotFound` of the name's pin: an error of invalid data
+/// that carries [`Misplaced`] and names the entry, for an entry on another mount than its directory, for
+/// one whose mount ID the kernel does not give and for one whose mount does not read; the pin's own error;
+/// and the error of either file's `fstat`, which names its descriptor.
+fn links(directory: &HeldDirectory, name: &OsStr, file: &File) -> io::Result<Option<PlacedLink>> {
+    match step(RecordStep::Probe, || directory.link_placed(name, file)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         looked => looked.map(Some),
     }
@@ -309,10 +398,46 @@ fn judged<'b>(
     }
 }
 
+/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry.
+pub(super) fn judged_marks<'b>(
+    directory: &HeldDirectory,
+    boot: Option<&'b str>,
+) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
+    // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
+    // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
+    // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
+    // at the look.
+    let asides = directory.names_where(set_aside).map_err(at("listing"))?;
+    for aside in asides {
+        if let Err(refusal) = judged(directory, &aside, boot) {
+            return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
+        }
+    }
+    judged(directory, name(), boot)
+}
+
 /// Removes the mark's entry of `directory` while it is `file` and syncs the directory (REMOVES-ITS-FILE). A
 /// name that links nothing counts as removed behind the directory's sync. `stale` is the running boot's id
 /// beside which an admission read `file` as stale: the removal then reads `file` a second time, behind its
-/// look at the process's name, and unlinks the entry only where those bytes are stale still.
+/// look at the process's name, and unlinks the entry only where those bytes are stale still. Each look holds
+/// the entry it reads to the directory's mount ([`links`]): a look that fails at the mark's name ends the
+/// removal with no rename, and an entry that the first look at the process's name finds on another mount is
+/// never unlinked: what stands at that name goes to the mark's name, as behind every other failure of that
+/// first look. Where the first look
+/// at the process's name finds that the removal's
+/// file has no link left, the removal unlinks nothing and renames nothing back: it looks at that name
+/// again, up to [`LOST_LINK_LOOKS`] times. A name that links nothing counts as removed behind the
+/// directory's sync. A look that finds the removal's file once more with no link left shows neither a name
+/// that is gone nor another file: an unlink of the name and a rename of another file over it each drop the
+/// file's link count ahead of the name's change, so the removal looks again. Where a look finds another
+/// file there, the removal leaves that file as it is and refuses as
+/// [`BootMarkRefusal::Aside`] around [`BootMarkRefusal::Displaced`], in the process's name. Where the last
+/// of those looks still finds its own file, the removal refuses in the process's name as `Aside` around a
+/// [`BootMarkRefusal::Step`] of the look. Where one of those looks fails, the removal refuses with the
+/// look's error as `Aside` around its [`BootMarkRefusal::Step`], in the process's name. Each of these
+/// refusals leaves nothing
+/// renamed back, nothing unlinked and no directory sync, and the removal leaves what stands at that name as
+/// it is.
 fn removed(
     directory: &HeldDirectory,
     file: &File,
@@ -321,8 +446,10 @@ fn removed(
     let synced = || Mappings::sync_in(directory).map_err(at("directory sync"));
     match links(directory, name(), file).map_err(at("look"))? {
         None => return synced(),
-        Some(false) => return Err(BootMarkRefusal::Displaced),
-        Some(true) => {}
+        Some(PlacedLink::Another) => return Err(BootMarkRefusal::Displaced),
+        // A file whose entry was unlinked behind this look's pin is the removal's file still: the rename
+        // takes what stands at the name then, and the look at the process's name judges it.
+        Some(PlacedLink::Linked | PlacedLink::Unlinked) => {}
     }
     let aside = aside();
     match step(RecordStep::Rename, || {
@@ -333,20 +460,57 @@ fn removed(
         Err(error) => return Err(BootMarkRefusal::Step("rename aside", error)),
     }
     // What keeps the entry the removal took aside: another file than the removal's, a look that failed, or
-    // bytes that an admission's second read finds stale no longer.
+    // bytes that an admission's second read finds stale no longer. A name that links nothing at the look
+    // falls to the same return, which fails where nothing came to that name since.
     let kept = match links(directory, &aside, file) {
-        Ok(Some(true)) => stale.and_then(|boot| match held(file) {
+        Ok(Some(PlacedLink::Linked)) => stale.and_then(|boot| match held(file) {
             Ok(held) => refused(MarkedBoot::of(&held, boot)),
             Err(error) => Some(BootMarkRefusal::Step("read", error)),
         }),
+        // The removal's file has no link left: the name is not unlinked and nothing goes back, and the
+        // removal looks at the name again, up to the bound. Nothing goes back from here on and what stays
+        // stands at the process's name, so each refusal of these looks is told in that name.
+        Ok(Some(PlacedLink::Unlinked)) => {
+            let in_name = |refusal| BootMarkRefusal::Aside(aside.clone(), Box::new(refusal));
+            for _ in 0..LOST_LINK_LOOKS {
+                let looked = links(directory, &aside, file).map_err(at("look"));
+                match looked.map_err(in_name)? {
+                    // A name that links nothing counts as removed behind the directory's sync.
+                    None => return synced(),
+                    // The name still resolves to the removal's file, which has no link left. That shows
+                    // no end: an unlink of the name and a rename of another file over it each drop the
+                    // file's link count ahead of the name's change. The state lasts for the span of that
+                    // one call in the kernel, so the removal yields the processor and looks again.
+                    Some(PlacedLink::Unlinked) => std::thread::yield_now(),
+                    // Another file stands at the name and stays, and the refusal is told in that name,
+                    // where an admission judges the entry. `Linked` is refused with it, and nothing is
+                    // unlinked: the kernel links no file again whose link count fell to 0, so it gives no
+                    // such answer here.
+                    Some(PlacedLink::Another | PlacedLink::Linked) => {
+                        return Err(in_name(BootMarkRefusal::Displaced));
+                    }
+                }
+            }
+            // At the bound the name still resolves to the removal's file and no look showed another: the
+            // removal refuses in that name by what its looks read, with nothing unlinked, nothing renamed
+            // back and no directory sync.
+            let unsettled = "the file this process laid or read has no link left, and its name still \
+                             resolves to it";
+            let look = BootMarkRefusal::Step("look", io::Error::other(unsettled));
+            return Err(in_name(look));
+        }
         Ok(_) => Some(BootMarkRefusal::Displaced),
         Err(error) => Some(BootMarkRefusal::Step("look", error)),
     };
     let Some(kept) = kept else {
         return Mappings::remove_in(directory, &aside).map_err(at("removal"));
     };
-    // The entry goes back to the mark's name, with no entry replaced, and the directory is synced ahead of
-    // the refusal: a failed return or sync is reported in the place of what kept the entry.
+    // What stands at the process's name goes to the mark's name, with no entry replaced, and the directory
+    // is synced ahead of the refusal: a failed return or sync is reported in the place of what kept the
+    // entry. The return moves the entry that stands there at its own lookup, and shows neither that this
+    // entry nor that a mount the look found there came from the mark's name. It unlinks nothing and takes
+    // no mount away, and it undoes this removal's own rename where that rename carried the entry and
+    // nothing changed at the process's name since.
     step(RecordStep::Rename, || {
         directory.rename_noreplace(&aside, name())
     })
@@ -376,11 +540,25 @@ impl OwnerLock {
     /// mark's [`MarkedBoot`]; and [`BootMarkRefusal::Step`] for an entry that is no regular file, does not
     /// read or is not held by the directory's mount. For a stale mark, the refusals of its removal:
     /// [`BootMarkRefusal::Displaced`] where the name
-    /// links another file than the one read, which stays; `Current` or `Malformed` where the file, read a
+    /// links another file than the one read, which stays; [`BootMarkRefusal::Aside`] with this process's
+    /// name and `Displaced` where the file read has no link left at the
+    /// removal's look at the process's name and a look behind it finds another file at that name, which the
+    /// removal leaves as it is; `Aside` with this process's name and a `Step` of the look where each of the removal's bounded
+    /// looks behind that one finds the file read once more with no link left; `Current` or
+    /// `Malformed` where the file, read a
     /// second time at the process's name, is stale no longer, with the entry back at the mark's name; and
     /// `Step` for a step that failed, behind which the stale mark stands at its name, stands at the
-    /// process's name or is gone. Behind a return that failed, the entry at the process's name can be another
-    /// writer's mark, which the mark's name no longer links and which the next admission judges there.
+    /// process's name or is gone. A look of the removal is such a step: it fails, by an error of invalid data
+    /// that names the entry, for an entry that the directory's mount does not hold, as a file mounted over
+    /// the name behind the admission's read is. Behind such a look at the mark's name nothing is renamed, and
+    /// an entry that the removal's first look at the process's name finds on another mount is never
+    /// unlinked: what stands at that name is renamed to the mark's name. Where that first look found the
+    /// file read with no link left and a look that follows it at that name fails, the removal ends there,
+    /// by `Aside` with this process's name around the look's `Step`,
+    /// with nothing renamed back, nothing unlinked and no directory sync, and the removal leaves what stands
+    /// at the process's name as it is. Behind a return that
+    /// failed the entry at the process's name can be another writer's mark, which
+    /// the mark's name no longer links and which the next admission judges there.
     pub fn admit_boot(&self, boot: Option<&str>) -> Result<(), BootMarkRefusal> {
         match self.judged_marks(boot)? {
             Some((file, boot)) => removed(self.directory(), &file, Some(boot)),
@@ -396,18 +574,7 @@ impl OwnerLock {
         &self,
         boot: Option<&'b str>,
     ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
-        let directory = self.directory();
-        // The listing stands ahead of the look at the mark's name: an entry that a removal returns to the
-        // mark's name behind the listing is read there. One that a removal sets aside behind the listing is
-        // read only where it reaches a listed name ahead of that name's open or is back at the mark's name
-        // at the look.
-        let asides = directory.names_where(set_aside).map_err(at("listing"))?;
-        for aside in asides {
-            if let Err(refusal) = judged(directory, &aside, boot) {
-                return Err(BootMarkRefusal::Aside(aside, Box::new(refusal)));
-            }
-        }
-        judged(directory, name(), boot)
+        judged_marks(self.directory(), boot)
     }
 
     /// Lays a mark that holds `boot`, the running boot's id, and syncs the directory behind it (CREATE-ONLY).
@@ -427,8 +594,11 @@ impl OwnerLock {
     /// name or is gone with its removal not synced, and a mark at either name refuses the boot's later
     /// starts. Behind the directory's sync the lay looks at the name once more and answers with the mark only
     /// where the directory's own entry at the name, on the directory's mount, is the file it laid:
-    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays, and where
-    /// the file the lay laid has no link left at the comparison; and `Step` where the name links nothing or
+    /// [`BootMarkRefusal::Displaced`] where the name links another file on that mount, which stays;
+    /// [`BootMarkRefusal::Unlinked`] where the entry the look pinned is the file the lay laid and that file
+    /// has no link left, by an unlink of its last entry or a rename of another file over that entry, behind
+    /// the pin or under way at it; and
+    /// `Step` where the name links nothing or
     /// the look fails. The look fails, with an error of invalid data that names the entry, for an entry that
     /// the directory's mount does not hold: one on another mount, as a file mounted over the name is, also
     /// where that file is the one the lay laid; one whose mount ID the kernel does not give; and one whose
@@ -436,10 +606,21 @@ impl OwnerLock {
     /// the name stays as it stands, with the mounted file and the entry under it. Where the entry under the
     /// mount is the mark the lay laid, that mark refuses the boot's later starts once the mount is gone.
     /// Behind every other refusal of the look, as behind the failed directory sync, the lay removes its own
-    /// mark where that still stands. That cleanup is a removal: it looks at the name by device and inode,
-    /// through a mount, and renames the entry to the process's name, and the kernel refuses the rename of a
-    /// mount point only in the calling thread's mount namespace. Behind a return of its that failed, the
-    /// entry at the process's name can be another writer's mark, which the mark's name no longer links.
+    /// mark where that still stands. That cleanup is a removal, and each of its looks holds the entry it
+    /// reads to the directory's mount as the lay's look does. The comparison reads the directory's mount
+    /// first and the entry's behind it: where the directory's read fails or gives no mount ID, the
+    /// comparison leaves there and the entry's mount is not read. So where a read of the
+    /// comparison fails, or gives no mount ID, at the lay's look and again at the cleanup's look at the
+    /// mark's name, the cleanup's look fails as the lay's did and the cleanup ends there: it renamed nothing
+    /// and unlinked nothing. The two failures show nothing of which file the name links by then: the mark
+    /// the lay linked
+    /// refuses the boot's later starts while it still stands at the name. A kernel that gives no mount ID
+    /// does not reach that state: the
+    /// lock's acquisition compares the lock file's mount with the directory's and fails in that comparison
+    /// ([`OwnerLock::acquire`]), ahead of
+    /// every lay, so the state takes reads that fail behind the acquisition. Behind a return of the cleanup
+    /// that failed the entry at
+    /// the process's name can be another writer's mark, which the mark's name no longer links.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);
@@ -463,9 +644,10 @@ impl OwnerLock {
         let stood = Mappings::sync_in(directory)
             .map_err(at("directory sync"))
             .and_then(|()| {
-                match step(RecordStep::Probe, || directory.links_placed(name(), &file)) {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(BootMarkRefusal::Displaced),
+                match step(RecordStep::Probe, || directory.link_placed(name(), &file)) {
+                    Ok(PlacedLink::Linked) => Ok(()),
+                    Ok(PlacedLink::Unlinked) => Err(BootMarkRefusal::Unlinked),
+                    Ok(PlacedLink::Another) => Err(BootMarkRefusal::Displaced),
                     Err(error) => Err(BootMarkRefusal::Step("look", error)),
                 }
             });
@@ -473,8 +655,7 @@ impl OwnerLock {
             Ok(()) => Ok(BootMark(file)),
             Err(refusal) => {
                 // Where the look saw the entry on another mount, the lay makes no removal and the name stays
-                // as it stands: a removal looks by device and inode, and the kernel refuses a rename of a
-                // mount point only in the calling thread's mount namespace.
+                // as it stands: while that mount stands, a removal's look refuses the entry as this look did.
                 if !on_another_mount(&refusal) {
                     let _ = removed(directory, &file, None);
                 }
@@ -489,9 +670,23 @@ impl OwnerLock {
     /// # Errors
     ///
     /// [`BootMarkRefusal::Displaced`] where the name links another file, which stays;
+    /// [`BootMarkRefusal::Aside`] with this process's name and `Displaced` where the laid
+    /// file has no link left at the removal's look at the process's name and a look behind it finds another
+    /// file at that name, which the removal leaves as it is; `Aside` with this process's name and a `Step` of the look
+    /// where each of the removal's bounded looks behind that one finds the laid file once more with no link
+    /// left;
     /// [`BootMarkRefusal::Step`] for a step that failed, behind which the mark stands at its name, stands
-    /// at the process's name or is gone. Behind a return that failed, the entry at the process's name can be
-    /// another writer's mark, which the mark's name no longer links.
+    /// at the process's name or is gone. A look of the removal is such a step: it fails, by an error of
+    /// invalid data that names the entry, for an entry that the directory's mount does not hold, as a file
+    /// mounted over the name is. Behind such a look at the mark's name nothing is renamed, and an entry that
+    /// the removal's first look at the process's name finds on another mount is never unlinked: what stands
+    /// at that name is renamed to the mark's name. Where that first look found the laid file with no link
+    /// left and a look that follows it at that name fails, the removal ends there, by `Aside` with this
+    /// process's name around the look's `Step`, with nothing renamed
+    /// back, nothing unlinked and no directory sync, and the removal leaves what stands at the process's
+    /// name as it is. Behind a
+    /// return that failed the entry at the process's name can be another writer's mark,
+    /// which the mark's name no longer links.
     pub fn lift_boot_mark(&self, laid: BootMark) -> Result<(), BootMarkRefusal> {
         removed(self.directory(), &laid.0, None)
     }

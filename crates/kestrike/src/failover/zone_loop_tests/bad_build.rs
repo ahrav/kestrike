@@ -13,7 +13,8 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::rollout::tests::{at, kept};
 use crate::failover::rollout::{
-    Authorization, Bounds, Command, Decision, FormatSet, Order, Reason, Release, State, Wave,
+    Authorization, Bounds, Command, Decision, FormatSet, Order, Reason, Release, State,
+    TickOutcome, Wave,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
@@ -26,6 +27,8 @@ use super::config::config_of;
 use super::directory::{host_key, instance};
 use super::observe::{S, ZONE, entry};
 use super::takeover_fence::{FRESH_US, marked, nominating};
+
+mod back;
 
 const HOSTS: u64 = 8;
 const SHARDS_A_HOST: u64 = 4;
@@ -76,12 +79,14 @@ struct Process {
 enum Fault {
     Own,
     Pairs,
+    Either,
     Sound,
 }
 
 struct Day {
     cell: Cell,
     fault: Fault,
+    ahead: bool,
     struck: BTreeSet<u32>,
     taken: usize,
     late: (u64, usize),
@@ -173,6 +178,7 @@ impl Day {
             sent: cell.fixture.world.requests.len(),
             cell,
             fault,
+            ahead: false,
             struck: BTreeSet::new(),
             taken: 0,
             late: (0, 0),
@@ -214,11 +220,15 @@ impl Day {
         day
     }
 
-    fn opened(mut self) -> Self {
+    fn opened(self) -> Self {
+        self.opened_under(1)
+    }
+
+    fn opened_under(mut self, cap: u32) -> Self {
         for _ in 0..100 {
             self.tick();
         }
-        let bounds = Bounds::new(1, 1, WINDOW_US, PROGRESS_US, 300 * S, 30 * S, 0, LIFE_US);
+        let bounds = Bounds::new(cap, 1, WINDOW_US, PROGRESS_US, 300 * S, 30 * S, 0, LIFE_US);
         let deadline = NonZeroU32::new(20_000_000).unwrap();
         let gate = StandbyGate::qualified();
         let opened = (self.cell.zone).open_served(&gate, bounds.unwrap(), deadline, PHASE_S);
@@ -240,6 +250,7 @@ impl Day {
         let generation = u32::try_from(record.generation.get()).unwrap();
         let checkpoint = Some(NamedCheckpoint {
             session: session_of(generation, record.attempts * 2),
+            units: 1,
             ..Default::default()
         });
         let named = ShardRecord {
@@ -258,7 +269,7 @@ impl Day {
     fn bad(&self, number: u32) -> bool {
         let ends = match self.fault {
             Fault::Own => self.processes[&number].build == NEW,
-            Fault::Pairs => true,
+            Fault::Pairs | Fault::Either => true,
             Fault::Sound => false,
         };
         ends && self.faulty.contains(&number)
@@ -266,18 +277,23 @@ impl Day {
 
     fn strike(&mut self) {
         let now_us = self.cell.now_us;
+        let records = self.records();
         let digests = &self.cell.fixture.digests;
         let (delay_us, since) = (self.late.0, &self.since);
-        let on = |at: Host| digests[&at.get()] == NEW;
+        let runs = |record: &ShardRecord| self.processes[&record.shard.get()].build == NEW;
+        let on = |at: Host| match self.ahead {
+            true => (records.iter()).any(|record| record.owner == at && runs(record)),
+            false => digests[&at.get()] == NEW,
+        };
         let due = |at: Host| {
             let first_us = since.get(&at.get());
             first_us.is_some_and(|&first_us| now_us >= first_us + delay_us)
         };
         let ends = |record: &&ShardRecord| {
             let named = record.standby.filter(|&named| named != record.owner);
-            named.is_some_and(|named| on(named) && due(named)) && !on(record.owner)
+            named.is_some_and(|named| on(named) && due(named))
+                && (self.fault == Fault::Either || !on(record.owner))
         };
-        let records = self.records();
         let faulty: BTreeSet<u32> = (records.iter().filter(ends))
             .map(|record| record.shard.get())
             .collect();
@@ -583,8 +599,11 @@ impl Day {
     fn leave(&mut self, number: u32, to: Host) {
         let now_us = self.cell.now_us;
         self.restarts += 1;
-        self.cell.fixture.digests.insert(to.get(), NEW);
-        self.since.entry(to.get()).or_insert(now_us);
+        let target = (self.installed.as_ref()).map_or(NEW, |(release, _)| release.target);
+        self.cell.fixture.digests.insert(to.get(), target);
+        if target == NEW {
+            self.since.entry(to.get()).or_insert(now_us);
+        }
         if self.fault == Fault::Own {
             self.faulty.insert(number);
         }
@@ -599,15 +618,18 @@ impl Day {
     }
 
     fn take_over(&mut self) {
-        let records = self.records();
-        let declared = self.declared(&records);
-        for record in records {
+        for record in self.records() {
             let number = record.shard.get();
-            let fenced = || marked(&self.cell.volume(number), record.owner);
-            if !self.nominated(&record, &declared) || !fenced() {
+            let volume = self.cell.volume(number);
+            let waits = |&named: &Host| {
+                named != record.owner && !self.quiet(named) && volume.enrolled(named).is_some()
+            };
+            let Some(successor) = record.standby.filter(waits) else {
+                continue;
+            };
+            if !marked(&volume, record.owner) {
                 continue;
             }
-            let successor = record.standby.unwrap();
             let mut client = owner_client(self.cell.store());
             let read = client.read::<ShardRecord>(Key::Shard(shard(number)));
             let read = read.unwrap();
@@ -634,7 +656,7 @@ impl Day {
         let watched = self.restarts == 1 && self.looked < self.late.1;
         self.looked += usize::from(watched);
         self.cell.fixture.listing.as_mut().unwrap().zone_hold = watched;
-        if self.fault == Fault::Pairs {
+        if matches!(self.fault, Fault::Pairs | Fault::Either) {
             self.strike();
         }
         self.advance();
@@ -659,6 +681,7 @@ impl Day {
             None => {}
         }
         self.deliver();
+        self.go_ahead(&outcome);
         self.take_over();
         self.cell.fixture.world.log.borrow_mut().clear();
         self.cell.after_actuate();
@@ -668,6 +691,16 @@ impl Day {
                 .map_or(State::Idle, |outcome| outcome.state),
             reason: outcome.as_ref().and_then(|outcome| outcome.reason),
             admitted: outcome.map_or(0, |outcome| outcome.admitted.len()),
+        }
+    }
+
+    fn go_ahead(&mut self, outcome: &Option<TickOutcome>) {
+        let target = self.installed.as_ref().map(|(release, _)| release.target);
+        if !self.ahead || target != Some(OLD) {
+            return;
+        }
+        for action in outcome.iter().flat_map(|outcome| &outcome.admitted) {
+            self.cell.fixture.digests.insert(action.host.get(), OLD);
         }
     }
 
@@ -686,19 +719,26 @@ impl Day {
             until_us,
         };
         let order = Order::of(PHASE_S, 0);
-        let command = Command::Start {
-            release,
-            authorization,
-            order,
+        let command = match release.target {
+            OLD => Command::Rollback {
+                release,
+                authorization,
+                order,
+            },
+            _ => Command::Start {
+                release,
+                authorization,
+                order,
+            },
         };
         let command = at(self.order(), command);
         self.cell.zone.command(command).unwrap();
     }
 
-    fn plan(&mut self, colors: &[u16]) {
-        self.left = colors.iter().copied().collect();
+    fn plan(&mut self, release: Release) {
+        self.left = release.colors.iter().map(|color| color.0).collect();
         let first = self.left.pop_front().unwrap();
-        self.install(release(colors), first);
+        self.install(release, first);
     }
 
     fn next_color(&mut self) -> bool {
@@ -736,9 +776,12 @@ enum End {
 }
 
 fn wave(day: &mut Day, colors: &[u16], stands: usize) -> End {
-    day.plan(colors);
+    day.plan(release(colors));
+    follow(day, stands)
+}
+
+fn follow(day: &mut Day, stands: usize) -> End {
     let (mut ticks, mut last) = (0, 0);
-    let mut lost = false;
     loop {
         let restarts = day.restarts;
         let read = day.tick();
@@ -747,8 +790,7 @@ fn wave(day: &mut Day, colors: &[u16], stands: usize) -> End {
             last = ticks;
         }
         ticks += 1;
-        if !lost && day.fault == Fault::Own && !day.faulty.is_empty() {
-            lost = true;
+        if day.lost.is_empty() && day.fault == Fault::Own && !day.faulty.is_empty() {
             let first = *day.faulty.first().unwrap();
             day.lose(day.cell.shard(first).standby.unwrap());
         }
@@ -811,10 +853,9 @@ fn a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_
 }
 
 #[test]
-fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_stands_on_four_hosts_and_none_is_taken_over()
- {
-    let held = End::Stands(State::Held, Some(Reason::OwnerNotServing));
-    assert_eq!(shown_late(0), (held, 4, 0, 16));
+fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_takes_out_the_owners_beside_four_hosts() {
+    let halted = End::Halted(Reason::Takeover);
+    assert_eq!(shown_late(0), (halted, 4, 16, 0));
 }
 
 #[test]

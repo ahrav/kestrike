@@ -17,7 +17,7 @@
 //!
 //! Both endpoints run on one thread each and do bounded, nonblocking work per call, outside the owner volume's warm bootstrap, whose ticks the `volume` module's Tick bounds state, and outside a recovery of the owner's transport's device, which holds the turn's reclaim for its pause; the caller owns the loop and the clock, passing the current time in microseconds to every call that takes `now_us`. Clients on several threads share one [`ShardRoutes`] table. A client call whose session tenure is its shard's Bound tenure reads the table without a lock. So does a call whose frame leaves a route that holds a tenure, as a Candidate or Bound, unchanged: a response below that tenure, or an ownership frame that merges as a candidate and names that tenure or a lower one. Every other call that merges a frame into a route, and a read of a route that holds no tenure, waits for the table's lock, held for one route merge, read or count.
 //!
-//! An owner starts from a [`Bundle`] of one storage's cache facade, registration and attached volume, its peers' [`Keys`] with their PUT grant, a [`Datagrams`] transport and a receive [`PacketPool`]; [`Owner::start`] checks the bundle and charges every structure once, and a refusal returns the bundle whole in [`Refused`]. The caller then calls [`Owner::poll`] each turn; when the bootstrap reads `Unformatted`, it calls [`Owner::format`] once and, on `Ok`, keeps polling while the RESET writes land; on `Err` the bootstrap is withheld, and the caller closes the owner, polls until [`Owner::blockers`] returns `None` and shuts it down. Once [`Owner::readiness`] reads `Loaded`, the caller calls [`Owner::begin_replay`], and over restored bindings [`Owner::complete_replay`]; PUT reservations refuse `Bootstrapping` until readiness reads `Live`. Between turns it may stream local fills through [`Owner::receive_fill`] and [`Owner::publish_fill`], invalidate through [`Owner::invalidate`], or, with a fencing installed by [`Owner::install_coverage`], through [`Owner::invalidate_interval`] with [`Owner::cover_pending`] writing the coverage pages that acknowledge it, or [`Owner::cover_begin`] and [`Owner::cover_end`] around store requests the caller runs, and re-key with [`Owner::rekey`] while no request is live. [`Owner::close`] stops admission and sends and closes the volume; the caller keeps polling until [`Owner::blockers`] returns `None`, then [`Owner::shutdown`] returns the facade, the registration, the quiesce proof, the volume's driver, the transport and the counters in a [`Shutdown`], or the owner whole with its blockers. A turn that unwound poisons admission, reported by [`Owner::poisoned`], while every read keeps its custody until it drains.
+//! An owner starts from a [`Bundle`] of one storage's cache facade, registration and attached volume, its peers' [`Keys`] with their PUT grant, a [`Datagrams`] transport and a receive [`PacketPool`]; [`Owner::start`] checks the bundle and charges every structure once, and a refusal returns the bundle whole in [`Refused`]. The caller then calls [`Owner::poll`] each turn; when the bootstrap reads `Unformatted`, it calls [`Owner::format`] once and, on `Ok`, keeps polling while the RESET writes land; on `Err` the bootstrap is withheld, and the caller closes the owner, polls until [`Owner::blockers`] returns `None` and shuts it down. Once [`Owner::readiness`] reads `Loaded`, the caller calls [`Owner::begin_replay`], and over restored bindings [`Owner::complete_replay`]; PUT reservations refuse `Bootstrapping` until readiness reads `Live`. Between turns it may stream local fills through [`Owner::receive_fill`] and [`Owner::publish_fill`], invalidate through [`Owner::invalidate`], or, with a fencing installed by [`Owner::install_coverage`], through [`Owner::invalidate_interval`] with [`Owner::cover_begin`], [`Owner::cover_commit`] and [`Owner::cover_answers`] around store requests the caller runs, and re-key with [`Owner::rekey`] while no request is live. [`Owner::close`] stops admission and sends and closes the volume; the caller keeps polling until [`Owner::blockers`] returns `None`, then [`Owner::shutdown`] returns the facade, the registration, the quiesce proof, the volume's driver, the transport and the counters in a [`Shutdown`], or the owner whole with its blockers. A turn that unwound poisons admission, reported by [`Owner::poisoned`], while every read keeps its custody until it drains.
 //!
 //! A client initializes from a [`ClientConfig`], its [`ClientMemory`] and one peer key with [`Client::initialize`]. A refused initialization returns the transport it was given in a [`ClientRefusal`]: the caller builds over it again or, for a native [`Burst`](crate::native::Burst), takes its port back, stops the port for the device's stop proof, releases the packet mempools with that proof and undoes the registration. The application builds one [`ShardRoutes`] table, whose capacity covers every shard its clients route over the table's life, charges it to its budget, and gives each client's memory a clone of the table's `Arc`. A client opens a session with [`Client::session`], and calls [`Client::poll`] in its own loop, sleeping no later than [`Client::next_deadline_us`] when it has nothing else to do. Under an active session, [`Client::get`] starts a GET or refuses it with a [`GetRefused`]; [`Client::take`] hands out its fragments in order as [`FragmentLease`]s, [`Client::outcome`] reports its one [`Outcome`], [`Client::cancel`] ends it early, and [`Client::retire`] frees its slot once its outcome is decided and any CANCEL went out. Taken leases stay readable after a timeout, a cancel or the client's close, and return their buffers when they drop. [`Client::put`] starts a PUT or refuses it with a [`PutRefused`]; [`Client::prepare`] declares its metadata and body lengths and TTL, [`Client::supply`] copies in one fragment's bytes, [`Client::put_outcome`] reports its one [`UploadOutcome`], and [`Client::abandon`] lets [`Client::retire`] free a PUT whose outcome is `Unknown`. GETs and PUTs share each endpoint's one request table, peer shares and wire generations, so a client's own uploads can fill its session slot cap and refuse its GET locally with [`GetRefused::RequestPressure`], while the owner's GET reserves keep slots of the owner's table for GETs and the application bounds its concurrent uploads to keep its own slots free for GETs. [`Client::close`] cancels every undecided GET, decides each live PUT `Unknown` or `NotStarted` as its possible send makes it, and sends the GETs' CANCELs, a batch per turn, until every one went out or the transport refuses a send, then returns the transport, whose device the caller stops before undoing its registration.
 //!
@@ -145,6 +145,8 @@ mod client_route_full_table_tests;
 #[cfg(test)]
 test_module! { mod closed_put_drain_tests; }
 #[cfg(test)]
+mod common_gets_tests;
+#[cfg(test)]
 test_module! { mod composed_custody_tests; }
 #[cfg(test)]
 test_module! { mod composed_down_link_tests; }
@@ -243,6 +245,8 @@ test_module! { mod host_loss_recovery_tests; }
 mod hot_cold_tests;
 #[cfg(test)]
 mod late_chunk_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod late_write_tests;
 #[cfg(test)]
 test_module! { mod left_tests; }
 #[cfg(test)]
@@ -275,7 +279,7 @@ mod observe;
 #[cfg(test)]
 test_module! { mod orphan_lease_tests; }
 #[cfg(test)]
-test_module! { mod owner_purge_tests; }
+mod owner_purge_tests;
 #[cfg(test)]
 test_module! { mod owner_put_begin_unavailable_tests; }
 #[cfg(test)]
@@ -322,6 +326,8 @@ test_module! { mod owner_peer_queue_pressure_tests; }
 mod owner_start_maintenance_tests;
 #[cfg(test)]
 test_module! { mod owner_start_refusal_budget_tests; }
+#[cfg(test)]
+mod owner_tail_page_tests;
 #[cfg(test)]
 pub(crate) mod owner_tests;
 mod owner_view;
@@ -375,6 +381,8 @@ test_module! { mod poll_time_tests; }
 test_module! { mod prepare_ttl_tests; }
 mod put;
 #[cfg(test)]
+mod put_ack_opens_tests;
+#[cfg(test)]
 mod put_ahead_tests;
 #[cfg(test)]
 test_module! { mod put_at_get_row_tests; }
@@ -394,6 +402,8 @@ mod put_conflict_tests;
 mod put_ebs_checks_tests;
 #[cfg(test)]
 test_module! { mod put_expired_clock_tests; }
+#[cfg(test)]
+mod put_kept_run_tests;
 #[cfg(test)]
 test_module! { mod put_fragment_length_tests; }
 #[cfg(test)]
@@ -432,6 +442,8 @@ pub(crate) mod put_tests;
 pub(crate) mod put_turn_tests;
 #[cfg(test)]
 mod put_waiter_bound_tests;
+#[cfg(test)]
+mod put_window_tests;
 #[cfg(test)]
 mod read_answer_tests;
 #[cfg(test)]
@@ -607,6 +619,8 @@ pub use datagram::{
     DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
     MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
+#[cfg(test)]
+pub(crate) use fetch::GAP_WAIT_US;
 pub use fetch::{
     Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
     FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
@@ -618,7 +632,7 @@ pub use frame::{
     MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION, encode, mac_input_for,
     parse, seal,
 };
-pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+pub(crate) use frame::{FLAGS_AT, INDEX_AT, KIND_AT, PUT_AHEAD, REQUEST_AT};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
@@ -629,7 +643,9 @@ pub use geometry::{
 };
 pub(crate) use geometry::{FLOWS, GET_WINDOW};
 #[cfg(test)]
-pub(crate) use geometry::{gets_backed, read_backed};
+pub(crate) use geometry::{buffers_a_read, gets_backed, read_backed};
+#[cfg(test)]
+pub(crate) use hit_walk::LEAVES_HITS;
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
     sources, sources_charge,
@@ -638,14 +654,14 @@ pub use namespace::{
     Cached, Namespace, Operated, Operation, Refusal as NamespaceRefusal, Route, WireSlot,
 };
 pub(crate) use owner::INVALIDATIONS;
-#[cfg(test)]
-pub(crate) use owner::MAINTAIN_REST_US;
 pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
-    TurnSources,
+    Tail, TurnSources,
 };
+#[cfg(test)]
+pub(crate) use owner::{HOLD_VERDICTS, MAINTAIN_REST_US, VERDICT_HELD};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use owner::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US};
 pub use pace::Pacer;
@@ -664,8 +680,8 @@ pub use requests::{
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use serve::header as frame_header;
 pub use serve::{
-    Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
-    Serve, ServeConfig, ServeCore, ServeReport,
+    Chunk, ChunkInput, Fragment, Frames, GetOutcome, GetRow, Manifest, Out, PressureRefusals,
+    ReadEnd, Retained, Serve, ServeConfig, ServeCore, ServeReport,
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
 pub use session::{
@@ -675,3 +691,5 @@ pub use session::{
 pub use upload::{
     PrepareRefused, SourceSlot, SupplyRefused, Upload, UploadConfig, UploadCore, UploadOutcome,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use upload::{formed_ahead, sends_ahead};

@@ -700,6 +700,7 @@ impl<'s, P: Platform> Reserved<'s, P> {
             Hit::WithRight,
             budget,
         )?;
+        validated.counters.age(validated.id.slot_index());
         Ok(Self {
             counters: validated.counters,
             credit,

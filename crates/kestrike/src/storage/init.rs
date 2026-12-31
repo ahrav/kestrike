@@ -408,6 +408,7 @@ impl<P: Platform> Transaction<P> {
                     next_serial: NextFillSerial::new(),
                     cursor: AtomicUsize::new(0),
                     top: AtomicUsize::new(0),
+                    free: AtomicUsize::new(0),
                 });
                 table.custody.init(&self.root, |_| FillCustody {
                     record: AtomicUsize::new(NO_RECORD),
@@ -753,7 +754,9 @@ pub(crate) fn initialize<P: Platform>(
         close: super::closing::CloseCursor::start(),
         maintain: super::maintain::MaintainCursor::start(),
         rest: Default::default(),
+        unlent: Default::default(),
         returns: super::recovery::ReturnWords::default(),
+        returned: super::reserve::ReturnedSlots::new(),
         left: std::sync::Mutex::default(),
         finalize: super::finalize::FinalizeCursor::start(),
     })

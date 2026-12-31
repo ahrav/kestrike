@@ -22,12 +22,12 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that leaves the set only through a cancelled or timed-out
 //! publication, replacement or invalidation, which may or may not have
-//! landed, makes the judgment inconclusive, since the history records no
-//! evidence that the entry left. A cancelled or timed-out publication or
-//! replacement of a captured entry's own label is a known effect: the
-//! capture shows that a publication of that label landed, and the
-//! publication's version decides which interval invalidations cover the
-//! entry.
+//! landed, makes the judgment inconclusive where no fact row settles it,
+//! since the history records no evidence that the entry left. A cancelled
+//! or timed-out publication or replacement of a captured entry's own label
+//! is a known effect: the capture shows that a publication of that label
+//! landed, and the publication's version decides which interval
+//! invalidations cover the entry.
 //! Under a live cancelled or timed-out invalidation of the entry's key
 //! invoked ahead of the activation, a fact row of that key and the entry's
 //! label recorded ahead of the activation can decide whether the entry is a

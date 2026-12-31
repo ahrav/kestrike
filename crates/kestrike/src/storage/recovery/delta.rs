@@ -18,9 +18,7 @@
 //!   commands of one block. A writer states a distance below [`COMMAND_BLOCKS`]. A reader admits a distance below
 //!   [`COMMAND_BLOCKS_READ`] on every device kind. `decode` returns `Content` if the distance exceeds the block's
 //!   LSN.
-//! - A body is an INSERT (key, allocation, session, version, deadline, lifetime, tail, extent count and locators), a
-//!   REMOVE (the identity and a cause byte) or a REPLACE (a REMOVE body then an INSERT body) in one record.
-//!   RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
+//! - RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
 //!   decodes whole, every part arrived and [`Record::decode`] returning it. What each half of a decoded REPLACE then
 //!   does is the replay's: FRONTIER and NO-SKIP of `delta_replay`, under which the REMOVE half excludes its identity
 //!   also where the INSERT half fails the reader's check, which leaves a content hole in place of the insert.
@@ -164,6 +162,23 @@ pub enum Record {
         cause: Cause,
         new: CaptureEntry,
     },
+    Move(Move),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Move {
+    pub identity: Identity,
+    pub from: u64,
+    pub to: u64,
+}
+
+#[cfg(any(test, fuzzing))]
+impl Move {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        put_identity(out, &self.identity);
+        out.extend_from_slice(&self.from.to_le_bytes());
+        out.extend_from_slice(&self.to.to_le_bytes());
+    }
 }
 
 const INSERT: u8 = 1;
@@ -173,6 +188,7 @@ const REPLACE: u8 = 3;
 pub(crate) const INSERT_PLACED: u8 = 4;
 /// The INSERT half of a REPLACE body of kind `REPLACE_PLACED` ends with the eight bytes of its entry's place.
 pub(crate) const REPLACE_PLACED: u8 = 5;
+pub(crate) const MOVE: u8 = 6;
 
 #[cfg(test)]
 thread_local! {
@@ -186,11 +202,14 @@ fn kinds_read() -> u8 {
     if KINDS_TO_REPLACE.with(std::cell::Cell::get) {
         return REPLACE;
     }
-    REPLACE_PLACED
+    MOVE
 }
+
+const PLACE_LEN: usize = 8;
 
 /// The bytes of a REMOVE body.
 pub(super) const REMOVE_LEN: usize = 57;
+pub(super) const MOVE_LEN: usize = 72;
 /// The bytes of an INSERT body before its extents.
 pub(super) const INSERT_FIXED: usize = 72;
 /// The bytes of the widest body, a REPLACE of `EXTENT_LIMIT` extents.
@@ -208,6 +227,7 @@ pub(super) const fn replace_len(extents: usize) -> usize {
 pub struct Change<'a> {
     pub removed: Option<(&'a Identity, Cause)>,
     pub inserted: Option<&'a CaptureEntry>,
+    pub place: Option<u64>,
 }
 
 /// The kind byte and body length of a [`Change`] whose entry, when it has one, passed [`shaped`]; only
@@ -228,14 +248,24 @@ impl Change<'_> {
     /// The change's [`Frame`], or `None` for a change with neither half or an entry that fails [`shaped`];
     /// `sorted` is the check's scratch space.
     pub fn frame(&self, sorted: &mut Vec<u64>) -> Option<Frame> {
-        let kind = match (self.removed, self.inserted) {
-            (None, Some(_)) => INSERT,
-            (Some(_), None) => REMOVE,
-            (Some(_), Some(_)) => REPLACE,
-            (None, None) => return None,
+        let kind = match (self.removed, self.inserted, self.place) {
+            (None, Some(_), None) => INSERT,
+            (None, Some(_), Some(_)) => INSERT_PLACED,
+            (Some(_), None, _) => REMOVE,
+            (Some(_), Some(_), None) => REPLACE,
+            (Some(_), Some(_), Some(_)) => REPLACE_PLACED,
+            (None, None, _) => return None,
         };
-        let mut wide =
-            |entry| shaped_in(entry, sorted).then_some(INSERT_FIXED + 8 * entry.extents.len());
+        let mut wide = |entry: &CaptureEntry| {
+            let (shaped, place) = match self.place {
+                Some(place) => (
+                    apart(entry) && names_apart(entry.extents[0], place),
+                    PLACE_LEN,
+                ),
+                None => (shaped_in(entry, sorted), 0),
+            };
+            shaped.then_some(INSERT_FIXED + 8 * entry.extents.len() + place)
+        };
         let len =
             self.removed.map_or(0, |_| REMOVE_LEN) + self.inserted.map_or(Some(0), &mut wide)?;
         Some(Frame { kind, len })
@@ -256,6 +286,9 @@ impl Change<'_> {
             for extent in &entry.extents {
                 out.extend_from_slice(&extent.to_le_bytes());
             }
+            if let Some(place) = self.place {
+                out.extend_from_slice(&place.to_le_bytes());
+            }
         }
     }
 }
@@ -269,14 +302,22 @@ impl Record {
             Self::Insert(entry) => Change {
                 removed: None,
                 inserted: Some(entry),
+                place: None,
             },
             Self::Remove { identity, cause } => Change {
                 removed: Some((identity, *cause)),
                 inserted: None,
+                place: None,
             },
             Self::Replace { old, cause, new } => Change {
                 removed: Some((old, *cause)),
                 inserted: Some(new),
+                place: None,
+            },
+            Self::Move(_) => Change {
+                removed: None,
+                inserted: None,
+                place: None,
             },
         }
     }
@@ -293,6 +334,9 @@ impl Record {
 
     /// The record of kind byte `kind` with body `bytes`, or `None` when the bytes are not exactly one body.
     pub fn decode(kind: u8, bytes: &[u8]) -> Option<Self> {
+        if kind == MOVE {
+            return moved(bytes).map(Self::Move);
+        }
         match halves(kind, bytes)? {
             (None, Some(new)) => Some(Self::Insert(new.entry())),
             (Some((identity, cause)), None) => Some(Self::Remove { identity, cause }),
@@ -410,10 +454,14 @@ fn placed(bytes: &[u8]) -> Option<Inserted<'_>> {
         return None;
     };
     let place = u64::from_le_bytes(*place);
-    let (start, end) = span(extent);
-    let named = (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place);
+    let named = set_apart(extent, new.tail) && names_apart(extent, place);
     let place = Some(place);
-    (named && set_apart(extent, new.tail)).then_some(Inserted { place, ..new })
+    named.then_some(Inserted { place, ..new })
+}
+
+fn names_apart(extent: u64, place: u64) -> bool {
+    let (start, end) = span(extent);
+    (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place)
 }
 
 fn laid(bytes: &[u8]) -> Option<Inserted<'_>> {
@@ -430,7 +478,17 @@ fn laid(bytes: &[u8]) -> Option<Inserted<'_>> {
     Some(new)
 }
 
-#[cfg(any(test, fuzzing))]
+pub fn moved(bytes: &[u8]) -> Option<Move> {
+    let bytes: &[u8; MOVE_LEN] = bytes.try_into().ok()?;
+    let [from, to] = [56, 64].map(|at| u64_at(bytes, at));
+    let units = 1..LOCATOR_START_LIMIT;
+    (units.contains(&from) && units.contains(&to)).then(|| Move {
+        identity: identity(bytes),
+        from,
+        to,
+    })
+}
+
 pub fn apart(entry: &CaptureEntry) -> bool {
     let [extent] = entry.extents[..] else {
         return false;
@@ -686,6 +744,12 @@ pub fn restate(payload: &mut [u8], distance: u64) {
         "a decode admits the distance"
     );
     payload[COMMAND_AT] = distance as u8;
+}
+
+/// The first eight bytes of `payload` encode the sequence number of the record whose part begins the payload.
+pub fn first_seq(payload: &[u8]) -> Option<u64> {
+    let seq = payload.first_chunk::<COUNT_AT>()?;
+    Some(u64::from_le_bytes(*seq))
 }
 
 // The unit header and `COMMAND_AT` place the distance byte in the first sector.

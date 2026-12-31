@@ -35,12 +35,12 @@ use crate::failover::single_reach::tests::{
 };
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
 use crate::host::cause::Cause;
-use crate::host::duties::Periods;
 use crate::host::duties::tests::fill_bytes_until;
+use crate::host::duties::{PassEnd, Periods, Unpublished};
 use crate::host::fencer::{Admitted, Connect, Connected, Release};
 use crate::host::lane::Lane;
 use crate::host::link::tests::run;
-use crate::host::link::{Link, Status};
+use crate::host::link::{Link, Run, Status};
 use crate::host::recover::{Role, Sources, survey};
 use crate::host::recover_reach_tests::{admission_of, admitted, compared, lent, mapped_at};
 use crate::host::recover_tests::{Watch, WatchedClock, inputs, role_pair};
@@ -99,6 +99,8 @@ fn mapped(reach: Reach) -> NvmeBinding {
 pub(crate) struct Ran {
     pub(crate) exit: Exit,
     left: Option<Exit>,
+    counted: Option<(crate::storage::VolumeReport, crate::net::PutReport)>,
+    passes: Vec<PassEnd>,
     pub(crate) open: Opening,
     connects: u32,
     admits: u32,
@@ -148,6 +150,8 @@ pub(crate) enum Step {
     Covers(u8),
     Names,
     Captures,
+    /// A capture pass runs.
+    Passes,
     Drops,
     Cuts,
 }
@@ -180,7 +184,7 @@ impl Drive {
 
     fn capture(self) -> Option<(CaptureConfig, EngineBudget, super::PassShape)> {
         let mut steps = self.steps().into_iter();
-        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures));
+        let names = steps.any(|step| matches!(step, Step::Names | Step::Captures | Step::Passes));
         names.then(|| {
             let (config, headroom, pass) = super::capturing().capture.expect("a capture policy");
             let config = CaptureConfig {
@@ -400,6 +404,22 @@ impl Getting {
 pub(crate) fn started<'x, D, C, R>(
     store: &Shared,
     local: &mut R,
+    device: (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
+    drive: Drive,
+    rig: &impl Rig<D>,
+) -> Ran
+where
+    D: Disk,
+    C: Connect<D>,
+    R: HoldSource + HoldRecords,
+{
+    started_as(run(2), store, local, device, drive, rig)
+}
+
+pub(crate) fn started_as<'x, D, C, R>(
+    run: Run,
+    store: &Shared,
+    local: &mut R,
     (connect, single, arena): (C, Option<Single<'x>>, &'x BufferArena<TestPlatform>),
     drive: Drive,
     rig: &impl Rig<D>,
@@ -447,7 +467,7 @@ where
     let composition = Composition {
         announce: Announce {
             link,
-            run: run(2),
+            run,
             ended: None,
             unsettled: false,
             tries: std::num::NonZeroU32::MIN,
@@ -455,7 +475,7 @@ where
         },
         inputs: &fixed,
         instance: &unbound,
-        execution: execution_bytes(),
+        execution: run.1.execution(),
         client,
         local,
         state: std::path::Path::new("/srv/state"),
@@ -584,6 +604,7 @@ where
                 true
             }
             Some(Step::Names) => shard_now(store).checkpoint.is_some(),
+            Some(Step::Passes) => duties.passing(),
             Some(Step::Captures) => {
                 let record = shard_now(store);
                 let session = owner.tenure().get();
@@ -672,6 +693,8 @@ where
     Ran {
         exit: ending.exit,
         left: ending.left,
+        counted: ending.counted,
+        passes: ending.passes,
         open: ending.open,
         connects: 0,
         admits: 0,
@@ -2142,4 +2165,46 @@ fn an_owner_over_another_or_a_blank_device_parks_at_one_attempt_and_the_recorded
             &arm,
         );
     }
+}
+
+/// The incarnation's end carries the volume's counters from the owner's shutdown: the root that a fresh tenure wrote is
+/// counted and each metadata command that it sent has ended. An end that carried none, or a fresh count, says nothing
+/// of the tenure. An incarnation that never served carries none.
+#[test]
+fn an_incarnation_s_end_carries_the_counters_that_its_owner_s_shutdown_read() {
+    let (store, mut local) = fresh_at(attached());
+    let device = media(MEDIA);
+    let handed = (Handed::Single(attached()), false);
+    let served = incarnation((&store, &device), &mut local, handed, Drive::Stops);
+    assert_eq!(served.exit, Exit::Stopped, "{:?}", served.open);
+    let (counted, _) = served.counted.expect("the owner shut down");
+    assert!(counted.metadata_done > 0, "{counted:?}");
+    let ended = counted.metadata_done + counted.metadata_failed;
+    assert_eq!(counted.metadata_submitted, ended, "{counted:?}");
+    let refused = incarnation((&store, &device), &mut local, handed, Drive::Unvetted);
+    assert_eq!(refused.counted, None, "{:?}", refused.open);
+}
+
+/// A stop on the turn behind a pass's start cuts the pass off, and the incarnation's end says so. The next tenure stops
+/// behind its first Publish, and its end names that pass published at the record's cut. An end that carried the
+/// published passes alone gives the first tenure none.
+#[test]
+fn an_incarnation_s_end_carries_the_pass_that_its_stop_cut_off_and_the_one_that_published() {
+    let (store, device, before) = warm_single(instance());
+    let mut local = holding();
+    let handed = (Handed::Single(instance()), false);
+    let drive = Drive::Serves(&[Step::Passes]);
+    let stopped = incarnation((&store, &device), &mut local, handed, drive);
+    let ends = |ran: &Ran| {
+        let ends = ran.passes.iter();
+        ends.map(|end| (end.capture, end.published, end.began_us_ago > 0))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&stopped), [(1, Err(Unpublished::Stopped), true)]);
+    assert!(stopped.passes[0].log.is_some(), "{:?}", stopped.passes);
+    assert_eq!(shard_now(&store).checkpoint, before.checkpoint);
+    let drive = Drive::Serves(&[Step::Captures]);
+    let named = incarnation((&store, &device), &mut local, handed, drive);
+    assert_eq!(ends(&named), [(1, Ok(()), true)]);
+    assert_eq!(named.passes[0].cut, shard_now(&store).cut);
 }

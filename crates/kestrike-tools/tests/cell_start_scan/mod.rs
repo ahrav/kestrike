@@ -157,6 +157,7 @@ const CREDITED: &[&str] = &[
     "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",
+    "device_tests.rs a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads run crate::exact_child",
     "device_tests.rs a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller run crate::exact_child",
     "device_tests.rs the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock run crate::exact_child",
     "measure_steps_tests.rs a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts run crate::exact_child",
@@ -168,6 +169,8 @@ const CREDITED: &[&str] = &[
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
+    "tools_tests.rs each_child_executes_beside_threads_of_atomic_operations run crate::exact_child",
+    "tools_tests.rs each_child_executes_beside_threads_of_atomic_operations spawn_under crate::exact_child",
     "tools_tests.rs ended_by spawn crate::exact_child",
 ];
 

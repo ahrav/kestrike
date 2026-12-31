@@ -33,8 +33,9 @@
 //! storage without an index counts each clean call as covering its one empty
 //! table. A Reclaim stage whose service call counted a nonzero
 //! `awaiting_journal` has work left. The count holds each parked resident
-//! the call's park pass retired while a volume was attached and each
-//! retired slot with no right or anchor left that `reusable` refused.
+//! the call's park pass retired while a volume was attached, each
+//! retired slot with no right or anchor left that `reusable` refused, and
+//! each slot that an eviction retired while its anchor alone held it.
 //! A later call's retired pass returns a
 //! counted slot once no right or anchor remains and `reusable` admits its
 //! position: service releases an anchor once the slot's retirement era lies
@@ -139,7 +140,7 @@ use super::evict::{
     Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, HAND_PASS, SELECT_MIN,
     SweepWords,
 };
-use super::expire::NO_HAND;
+use super::expire::Hands;
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -231,6 +232,7 @@ pub(super) struct MaintainCursor {
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
     pub(super) sweep: SweepWords,
+    pub(super) horizon: super::horizon::Horizon,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
     /// After a failed read, a stage runs between attempts to complete the pending eviction.
     stages_first: std::sync::atomic::AtomicBool,
@@ -253,11 +255,12 @@ pub(super) struct MaintainCursor {
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
     pub(super) hand_back: AtomicU64,
+    /// The last oldest member whose commit was refused, as [`hand_back`](Self::hand_back) names one. While it stands
+    /// at the tail the hand selects.
+    pub(super) oldest_refused: AtomicU64,
     pub(super) refused: AtomicU64,
     pub(super) hand_backs: AtomicU64,
-    /// The expiry sweep's hand: the slot, in the high half, and the incarnation of the member that stood behind
-    /// the sweep's last victim, or [`NO_HAND`].
-    pub(super) expiry_hand: AtomicU64,
+    pub(super) expiry_hands: Hands,
     pub(super) runs: RunWords,
     window: std::sync::Mutex<Window>,
     /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
@@ -275,6 +278,7 @@ impl MaintainCursor {
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
             sweep: SweepWords::none(),
+            horizon: super::horizon::Horizon::unknown(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
             stages_first: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
@@ -290,9 +294,10 @@ impl MaintainCursor {
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
             hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
+            oldest_refused: AtomicU64::new(super::evict::NO_HAND_BACK),
             refused: AtomicU64::new(0),
             hand_backs: AtomicU64::new(0),
-            expiry_hand: AtomicU64::new(NO_HAND),
+            expiry_hands: Hands::none(),
             runs: RunWords::none(),
             window: std::sync::Mutex::new(Window::idle()),
             seen: Seen::none(),
@@ -722,6 +727,21 @@ impl MaintainReport {
             Some(Commit::Absent) | None => {}
         }
     }
+
+    pub(crate) fn lets_turns_pass(&self) -> bool {
+        let stalled = matches!(
+            self.certify_stall,
+            Some(CertifyStall::Busy | CertifyStall::Poisoned | CertifyStall::InProgress)
+        );
+        self.headroom.ran
+            && self.expiry.done
+            && self.expired == 0
+            && !self.budget_exhausted
+            && !self.clock_unavailable
+            && self.contended == 0
+            && !stalled
+            && self.domain.is_some_and(|domain| !domain.runs_short())
+    }
 }
 
 /// An open call's report, or the close service's once admission closed.
@@ -860,6 +880,7 @@ impl<P: Platform> Storage<P> {
         budget
             .preflight(self.maintain_minimum())
             .map_err(|_| MaintainError::BudgetExhausted)?;
+        let apart = self.apart_steps();
         budget
             .debit(WorkKind::CoordinationAttempt)
             .expect("the preflight covered the root attempt");
@@ -869,6 +890,7 @@ impl<P: Platform> Storage<P> {
         })?;
         let cursor = &self.maintain;
         let io_before = (budget.operations_used(), budget.bytes_used());
+        let mut held = budget.withhold(apart);
         let mut stage = MaintainStage::ALL[cursor.stage.load(Ordering::Relaxed)];
         report.started_in = stage;
         if !self.readiness.attach_unfinished() {
@@ -917,7 +939,11 @@ impl<P: Platform> Storage<P> {
                     self.fill_stage(reserve, budget, report);
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
-                MaintainStage::Reclaim => whole &= self.reclaim_stage(budget, report),
+                MaintainStage::Reclaim => {
+                    budget.restore(held);
+                    whole &= self.reclaim_stage(budget, report);
+                    held = budget.withhold(apart);
+                }
                 MaintainStage::Expiry => {
                     (pressed, sampled) =
                         self.expiry_stage(minima[stage as usize], budget, report, removed);
@@ -934,6 +960,10 @@ impl<P: Platform> Storage<P> {
             }
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
+        }
+        budget.restore(held);
+        if stage == MaintainStage::Headroom && report.headroom.ran {
+            (cursor.stage).store(MaintainStage::Expiry as usize, Ordering::Relaxed);
         }
         // A clean call adds the tables its Fills run covered, one for a
         // storage without an index, and done needs the run to cover every
@@ -1011,6 +1041,10 @@ impl<P: Platform> Storage<P> {
             .store(pool.sweep_owed.load(Ordering::Relaxed), Ordering::Relaxed);
     }
 
+    pub(crate) fn set_large_places(&self, places: u32) {
+        (self.maintain.runs.large_places).store(places, Ordering::Relaxed);
+    }
+
     pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
         self.maintain
             .runs
@@ -1083,14 +1117,21 @@ impl<P: Platform> Storage<P> {
         }
     }
 
-    /// The least allowance an open call accepts: the root gate attempt plus
-    /// the largest stage minimum.
+    /// An open call requires an allowance of at least the root gate attempt plus the largest stage minimum plus
+    /// [`apart_steps`](Self::apart_steps).
     pub fn maintain_minimum(&self) -> usize {
         self.stage_minima()
             .into_iter()
             .fold(0, usize::max)
-            .checked_add(1)
+            .checked_add(1 + self.apart_steps())
             .expect("validation bounds every stage minimum below usize::MAX")
+    }
+
+    pub(crate) fn maintain_steps(&self, multiple: usize) -> usize {
+        let apart = self.apart_steps();
+        (self.maintain_minimum() - apart)
+            .saturating_mul(multiple)
+            .saturating_add(apart)
     }
 
     /// Victims evicted, residents expired, short headroom stages and the
@@ -1144,7 +1185,7 @@ impl<P: Platform> Storage<P> {
         [
             1 + FILL_SERVICE_PER_RECORD,
             CERTIFY_SIGHTING + certify_minimum(self.root_image.registrations.len()),
-            self.service_minimum(),
+            self.service_minimum() - self.apart_steps(),
             removal,
             removal,
         ]
@@ -1660,7 +1701,6 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if evicted.commit == Some(Commit::History) {
-                // No removal record fits until the suffix writes, certifies, extends or hands off; a later call retries.
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
                 return;
@@ -1843,7 +1883,9 @@ impl<P: Platform> Storage<P> {
         let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
         Reading {
             tail: self.pool.suffix_tail.load(Ordering::Acquire),
-            under: first.map_or(certified, |block| block.min(certified)),
+            under: (first.into_iter())
+                .chain(self.returns.held_from())
+                .fold(certified, u64::min),
             kept: kept_run,
             taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
@@ -1853,6 +1895,7 @@ impl<P: Platform> Storage<P> {
                 0 => marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
                 _ => 1,
             },
+            large_places: u64::from(self.maintain.runs.large_places.load(Ordering::Relaxed)),
             now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
         }
     }

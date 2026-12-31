@@ -148,11 +148,12 @@ fn recovery(e: &VolumeEntry) -> Value {
             "retained_us": t.retained_us,
             "fill_us": t.fill_us,
         },
+        "connect_us": e.connect_us,
     })
 }
 
-/// The fields of an entry that count: its retention, its backlog, its recovery I/O, its store outcomes and its
-/// volume's holdings.
+/// The fields of an entry that count: its retention, its backlog, its recovery I/O, its store outcomes, its
+/// refused uploads and its volume's holdings.
 fn counts(e: &VolumeEntry) -> Value {
     let retention = e.retention.map(|kept| {
         json!({
@@ -174,7 +175,7 @@ fn counts(e: &VolumeEntry) -> Value {
             "slot_withheld": kept.slot_withheld,
         })
     });
-    let store = e.store;
+    let (store, puts) = (e.store, e.put_refusals);
     json!({
         "retention": retention,
         "suffix": { "blocks": gauge(e.suffix.blocks), "flush_lag_us": e.suffix.flush_lag_us },
@@ -202,12 +203,30 @@ fn counts(e: &VolumeEntry) -> Value {
         "read_failed": e.read_failed,
         "write_failed": e.write_failed,
         "holds_refused": e.holds_refused,
+        "put_refusals": {
+            "journal": puts.journal,
+            "class": puts.class,
+            "slots": puts.slots,
+            "runs": puts.runs,
+            "retired": puts.retired,
+            "client": puts.client,
+            "other": puts.other,
+        },
+        "fills_waiting": e.fills_waiting,
+        "store_silent": e.store_silent,
         "holdings": {
             "members": e.holdings.members,
             "free_slots": e.holdings.free_slots,
             "free_units": gauge(e.holdings.free_units),
             "slots_floor": e.holdings.slots_floor,
         },
+        "exceeded": e.exceeded.map(|over| json!({
+            "volume_iops_us": over.volume_iops_us,
+            "volume_throughput_us": over.volume_throughput_us,
+            "instance_iops_us": over.instance_iops_us,
+            "instance_throughput_us": over.instance_throughput_us,
+        })),
+        "grown_bytes": e.grown_bytes,
     })
 }
 
@@ -247,6 +266,7 @@ pub fn view(report: &HostReport) -> Value {
         "entries_refused": host.entries_refused,
         "other_version_frames": host.other_version_frames,
         "other_version_statuses": host.other_version_statuses,
+        "unstarted_owners": host.unstarted_owners,
         "entries": entries.collect::<Vec<_>>(),
     })
 }

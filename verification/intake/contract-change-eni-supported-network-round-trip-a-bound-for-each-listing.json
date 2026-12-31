@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eni-supported-network-round-trip-a-bound-for-each-listing",
+  "kind": "contract-change",
+  "changed": "One clause in the invariant of the obligation record eni-supported-network-round-trip in verification/obligations.json. The clause read \"each run of the read keeps the output bound of a tool run\" and reads \"each listing of the read, a process of its own, keeps the output bound of a tool run\". A run of a release's route read printed its two IPv4 route listings from one ip process, under the one bound of a tool's output, 1 MiB, and its link listing from a second. Each of the two route listings is now printed by an ip process of its own, which takes its command as arguments and under no -batch, since ip asks the kernel for a strict route listing only so, and each process has that bound to itself, as the link listing behind them has. A run of the read can therefore print up to the bound for each of its listings, where its two route listings shared one. A listing that passes the bound by itself is refused as before: the release fails at its network step with the record kept, ahead of every route command. Two route listings that each end inside the bound and together pass it failed the release before and are read now. The cited case bind::release_same_key_tests::a_route_listing_past_the_bound_of_a_tool_run_fails_the_network_step_with_the_record_kept holds both: a complete listing past the bound by itself fails the release with the record kept, and two listings that pass the bound only together are read and the release replaces its route and removes the record.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eni-supported-network-round-trip",
+    "reason": "Its invariant states the new contract in the clause this row names: each listing of a release's route read is printed by a process of its own and keeps the output bound of a tool run. The record keeps the tests it cited. The case it cites for the bound holds a listing past the bound by itself and two listings that pass it only together, and bind::release_same_key_tests::every_run_of_a_release_keeps_the_one_bound_of_a_tool_run holds that no run of a release asks for a bound wider than a tool run's."
+  }
+}

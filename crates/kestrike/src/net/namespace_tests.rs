@@ -803,8 +803,8 @@ fn the_refused_identity_keeps_no_row(free: Free) {
                 "{case}: the settled identity is refused as busy while the binding lasts"
             );
             assert_eq!(
-                names.admissible(PEER, refused),
-                Err(Refusal::Busy),
+                names.vacancy(PEER, refused).err(),
+                Some(Refusal::Busy),
                 "{case}"
             );
             // The bound request sends its terminal: the slot retains its row beside the refused generation.
@@ -854,8 +854,8 @@ fn the_refused_identity_keeps_no_row(free: Free) {
                 "{case}: the refused identity is stale once the binding frees"
             );
             assert_eq!(
-                names.admissible(PEER, refused),
-                Err(Refusal::Stale),
+                names.vacancy(PEER, refused).err(),
+                Some(Refusal::Stale),
                 "{case}"
             );
             assert_eq!(

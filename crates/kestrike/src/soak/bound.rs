@@ -33,9 +33,9 @@ use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
     CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, InitError, InitPhase,
-    LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind, PoolSpec,
-    RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk, Storage,
-    StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
+    KeptBytes, LinuxPlatform, Native, NodeMask, PhysicalClock, PlacementConfig, Platform, PoolKind,
+    PoolSpec, RecordConfig, Released, SegmentV2, ServingAuthority, Session, SpdkConfig, SpdkDisk,
+    Storage, StorageConfig, StoreLabel, TickConfig, ValidatedBufferConfig, ValidatedConfig, Volume,
     VolumeConfig, VolumeWatermarks,
 };
 
@@ -292,9 +292,9 @@ const FEED: FeedContract = FeedContract {
     contract: 1,
 };
 /// Attempts one bounded-clock reading makes before it re-evaluates its cached snapshot.
-const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub const CLOCK_READ_ATTEMPTS: u32 = 4;
 /// The widest suspend bracket a bounded-clock reading admits.
-const CLOCK_BRACKET_NS: u64 = 1_000_000;
+pub const CLOCK_BRACKET_NS: u64 = 1_000_000;
 const METADATA_CAP: usize = 64;
 /// With `SMOKE.pressure` leases and `SHAPE.read_ops` live reads on one key, the next read needs one more object right.
 pub(super) const OBJECT_RIGHTS: usize = 13;
@@ -548,6 +548,7 @@ const _: () = assert!(
 pub(super) fn arena_with<P: Platform>(
     platform: P,
     reservations: Option<ReservationLimits>,
+    maintenance: PoolSpec,
     shape: &AttachShape,
     files: Option<&HeldStart>,
 ) -> Result<BufferArena<P>, String> {
@@ -562,11 +563,7 @@ pub(super) fn arena_with<P: Platform>(
             count: 8,
             buffer_len: shape.buffer_bytes,
         },
-        PoolSpec {
-            kind: PoolKind::Maintenance,
-            count: 1,
-            buffer_len: 16384,
-        },
+        maintenance,
     ];
     pools.extend(reservations.map(reservation_pool));
     pooled(platform, &pools, files)
@@ -678,6 +675,7 @@ pub(super) fn storage_config(
         feed: FEED,
         block_roots: 0,
         kept_tails: 0,
+        kept_bytes: KeptBytes::NONE,
         shared_tails: false,
         reserve_units: 1,
         record: RecordConfig { chunk_len: CHUNK },
@@ -810,7 +808,6 @@ pub(super) fn storage_indexed<P: Platform>(
 /// Before `storage.register()`, `shape_admitted` checks the attach with `AttachShape::admit_granted`.
 /// The first attach shape uses a table depth of 24 and 131,072-byte buffers for `nvme`, or a table depth of 16 and 262,144-byte buffers for `ebs` and `hdd`.
 /// `arena_with` maps 2 MiB hugepages on NUMA node 0.
-/// The [`AttachShape::EBS`] pools occupy 6,316,032 bytes, which rounds up to four 2 MiB hugepages.
 ///
 /// ```compile_fail,E0308
 /// use kestrike::soak::{SMOKE, SMOKE_BOUND, soak_bound};
@@ -878,7 +875,7 @@ pub(super) fn bound_run<W: Write>(
     receipt: W,
     guard: &mut Option<Serving>,
 ) -> Outcome {
-    parks_behind(&Ok(None), PARK_ACT);
+    parks_behind(&Ok(None), false, PARK_ACT);
     // A host clock reading before UNIX_EPOCH yields None for wall_clock.
     let wall_clock = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1149,7 +1146,13 @@ impl<'l, N: Native> Attaching<'l, LinuxPlatform, N> for Shipped<'l, '_, N> {
     ) -> Result<(Storage<LinuxPlatform>, BufferArena<LinuxPlatform>), String> {
         let (config, bound, recovery) = self.built;
         let mut storage = storage(config, bound, recovery, shape)?;
-        match arena_with(LinuxPlatform, self.limits, shape, self.files) {
+        match arena_with(
+            LinuxPlatform,
+            self.limits,
+            shape.maintenance_pool(self.nvme.kind),
+            shape,
+            self.files,
+        ) {
             Ok(arena) => Ok((storage, arena)),
             Err(error) => Err(early_exit(error, &mut storage, None)),
         }
@@ -1196,7 +1199,7 @@ pub(super) fn attach_and_drive<'l, 'c, P: Platform, N: Native, W: Write>(
     receipt: W,
 ) -> Result<(Outcome, Watchdog, BufferArena<P>), String> {
     let mut registration = steps.register(env, &arena)?;
-    parks_behind(&Ok(None), park_act(&arena));
+    parks_behind(&Ok(None), false, park_act(&arena));
     unasked()?;
     let disk = steps.attach(&mut registration, spdk_for(&first_shape))?;
     let selected = match AttachShape::granted(&disk, CHUNK) {
@@ -1938,16 +1941,14 @@ fn drive_under<'c, N: Native, P: Platform, W: Write>(
         }
         Err(error) => (Err(error), disk),
     };
-    parks_behind(&outcome, park_act(arena));
     let shared = disk.reservation_limits().is_some();
+    parks_behind(&outcome, shared, park_act(arena));
     let watchdog = stop(disk, registration, config.patience).map_err(|error| match &outcome {
         Ok(Some(failure)) => {
             format!("{error}; ahead of this stop the run recorded the failure {failure:?}")
         }
         Err(earlier) => format!("{error}; ahead of this stop the run ended with: {earlier}"),
-        Ok(None) if shared => {
-            format!("{error}; ahead of this stop a Report showed the run's registration removed")
-        }
+        Ok(None) if shared => format!("{error}; ahead of this stop {REMOVED}"),
         Ok(None) => error,
     })?;
     let drained = drain(storage);
@@ -2144,6 +2145,8 @@ fn run<'l, N: Native, P: Platform, W: Write>(
 
 const NO_FAILURE: &str = "kestrike-soak: the soak recorded no failure ahead of this park";
 
+const REMOVED: &str = "a Report showed the run's registration removed";
+
 const PARK_ACT: &str = "this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
 const HELD_ACT: &str = "this process is parked and still holds the device's commands, and files under the mark of the boot keep its device memory once it has ended: start no run, release, bind or zeroing on this host, keep a soak's receipt as it stands, end this process with SIGKILL, then start this state directory's owner once, whose proofs lift the mark, or reboot the host where no owner is set up here or that start is refused, and escalate with these lines";
@@ -2166,12 +2169,18 @@ pub(super) fn park_lines(failure: Option<SoakFailure>, act: &str) -> String {
     }
 }
 
-pub(super) fn parks_behind(outcome: &Outcome, act: &str) {
-    let lines = match outcome {
-        Ok(failure) => park_lines(*failure, act),
-        Err(error) => format!("kestrike-soak: {error}\nkestrike-soak: remedy: {act}"),
+/// Leaves the lines that a later park prints ahead of its notice. `removed` says that an `outcome` with no failure
+/// stands behind a release whose last Report lacked the run's registration.
+pub(super) fn parks_behind(outcome: &Outcome, removed: bool, act: &str) {
+    let line = match outcome {
+        Ok(None) if removed => format!("{NO_FAILURE}, and {REMOVED}"),
+        Ok(failure) => {
+            connect::ahead_of_a_park(Some(park_lines(*failure, act)));
+            return;
+        }
+        Err(error) => format!("kestrike-soak: {error}"),
     };
-    connect::ahead_of_a_park(Some(lines));
+    connect::ahead_of_a_park(Some(format!("{line}\nkestrike-soak: remedy: {act}")));
 }
 
 fn parked(failure: Option<SoakFailure>, why: &str, act: &str) -> ! {

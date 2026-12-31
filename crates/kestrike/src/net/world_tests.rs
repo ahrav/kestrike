@@ -1095,6 +1095,7 @@ fn poll_owner(
 ) {
     let before = owner.report();
     owner.poll(now);
+    owner.assert_writes_counted();
     let report = owner.report();
     let tried = report.maintained > before.maintained
         || report.maintenance_refused > before.maintenance_refused;
@@ -3895,7 +3896,7 @@ fn a_generated_upload_publishes_and_a_later_get_reads_its_bytes() {
 /// events in different orders.
 #[test]
 fn equal_time_events_run_in_distinct_orders_across_roots() {
-    let at_start: Vec<Vec<Candidate>> = (1..=8)
+    let at_start: Vec<Vec<Candidate>> = (1..=64)
         .map(|root| {
             let ran = mixed(&upload_profile(root), UPLOAD_PLAN, published_then_read);
             let start = ran
@@ -4904,7 +4905,8 @@ fn conservation_is_judged_after_every_turn_and_clock_move() {
 }
 
 /// With `drain = 0`, `mixed_run` reports the peer's swallowed lease after
-/// the final emission; with `drain = 400` a clock move's emission records
+/// the final emission, since the read of two fragments ends at one clock;
+/// with `drain = 400` a clock move's emission records
 /// the failure. Each `Plant::None` run finishes with `first = None`.
 #[test]
 fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
@@ -4917,6 +4919,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
             peer_owner: true,
             plant: Plant::UncountedPeer,
             drain,
+            object_len: 16_000,
             ..UPLOAD_PLAN
         };
         let chooser = profile.recorder(&sites_for(&plan));
