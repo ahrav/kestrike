@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::handle::{
     Completion, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted, Taken,
-    Ticket,
+    Ticket, micros,
 };
 use super::lock::Report;
 use super::runtime::StartError;
@@ -1277,18 +1277,7 @@ fn timed_turn(shell: &Shell, us: u64) {
 
 /// A report of a turn that changed no counter and no row.
 fn reported(shell: &Shell) {
-    let engine = driver::Counters {
-        fetch: FetchReport::default(),
-        refusals: AdmissionRefusals::default(),
-        entries_in_use: 0,
-        late_results: 0,
-        failed_polls: 0,
-        last_failure: None,
-        strangers: 0,
-        received: 0,
-        stale: 0,
-    };
-    shell.report(engine, None, 0);
+    shell.report(quiet(), None, 0);
 }
 
 /// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
@@ -1331,4 +1320,16 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
     let _ = handle.counters_opening();
     timed_turn(&shell, 0);
     assert_eq!(read(), (8, Some(0)), "a turn of no whole microsecond");
+}
+
+/// A clock's reading is stated in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds, with the rest dropped. A reading of 2 seconds and 345,678,999 nanoseconds is 2,345,678 microseconds, which a conversion to nanoseconds, to milliseconds or of the seconds alone does not give, and neither does one that rounds up. A reading with a negative member is no reading, and so is one whose microseconds pass a `u64`: neither reads as 0.
+#[test]
+fn a_clock_s_reading_is_stated_in_whole_microseconds() {
+    let read = |tv_sec, tv_nsec| micros(&libc::timespec { tv_sec, tv_nsec });
+    assert_eq!(read(2, 345_678_999), Some(2_345_678));
+    assert_eq!(read(0, 999), Some(0));
+    assert_eq!(read(0, 1_000), Some(1));
+    assert_eq!(read(-1, 0), None);
+    assert_eq!(read(0, -1), None);
+    assert_eq!(read(i64::MAX, 0), None);
 }

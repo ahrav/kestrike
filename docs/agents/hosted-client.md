@@ -511,6 +511,8 @@ impl Handle {                       // Send + Sync + Clone
     pub fn cancel(&self, ticket: Ticket) -> bool;
     pub fn rekey(&self, key_epoch: u32, key: PrincipalKey, deadline_us: u64) -> Rekeyed;
     pub fn counters(&self) -> Counters;
+    pub fn counters_opening(&self) -> Counters;
+    pub fn poll_cpu_us(&self) -> Option<u64>;
     pub fn peers(&self, rows: &mut [PeerRow]) -> usize;
 }
 impl Lent {
@@ -520,7 +522,7 @@ impl Lent {
 }
 ```
 
-A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` also takes the lock of the polling thread's last report, and holds it while it builds its record, and `peers` takes that lock alone, for one copy. A `take` of a request that has no terminal, ahead of its deadline, answers `Pending` and waits for no lock. `wait` and `rekey` alone block, each no longer than the deadline it is given. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
+A `Handle` is `Send`, `Sync` and `Clone`; a `Lent` and a `Completion` move between threads. A call waits for the table's lock alone, whose sections are bounded; `counters` and `counters_opening` also take the lock of the polling thread's last report, and hold it while they build their record, and `peers` takes that lock alone, for one copy. `poll_cpu_us` takes neither: it waits for the lock of the polling thread's clock alone, which that thread takes twice in its life ([the polling thread's CPU time](#the-polling-threads-cpu-time)). A `take` of a request that has no terminal, ahead of its deadline, answers `Pending` and waits for no lock. `wait` and `rekey` alone block, each no longer than the deadline it is given. `get`, `invalidate` and `put` return `Submitted { ticket, attempted_us }` or `Refused { cause, attempted_us }`.
 
 ### The clock and a deadline
 
@@ -1270,8 +1272,17 @@ Give every client of a service the same slot order, count, key function and decl
 - **What kind of time.** Wall time on the runtime's clock. Where the system had the thread off its processor inside a turn, the length holds that time. It is no bound on the wait of a datagram, which also waits through what the thread does between two turns.
 - **Which turns.** Every turn that made a report: an idle turn and a turn whose poll failed among them. A pass that finds admission closed is neither counted nor timed.
 - **Where it reads absent.** The member is `None`, and never zero in a missing reading's place, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not returned from its call, so its length is not in the maximum yet; a snapshot taken behind that return states it. The runtime keeps no lengths beside the maximum, so it states no median and no 99th percentile of them, and a record that has none states them absent and never zero.
-- **What a turn pays.** One reading of the clock at its return, one section of the report's lock, a compare, and one or two stores.
+- **What a turn pays.** One reading of the clock at its return, one section of the report's lock, a compare, and one or two stores. The reading stands ahead of that section, so a wait for the report's lock and the fold itself are in no turn's length.
 - **The span has one opener.** The span is the runtime's: a second caller that opens one ends the first caller's. A service gives the reading one owner, which opens a span where what it measures begins and reads plain snapshots where it ends.
+
+### The polling thread's CPU time
+
+`Handle::poll_cpu_us()` returns the CPU time, in microseconds, that the polling thread has run over its life, read at the call from that thread's own CPU-time clock. It is no member of the snapshot and has no C form.
+
+- **Which clock.** The polling thread names the id of its own CPU-time clock to the runtime behind the block of its write signals, ahead of the start's stages, and takes the name back as the last act of its body. A call reads that clock inside a section of the lock under which the name is written, so the thread that the id names runs its body for the whole read. It is the clock of that one thread: no time of a caller's thread, of the native log's writer or of any other thread of the process is in it.
+- **Where it reads absent.** `None`, and never zero in a missing reading's place, until the polling thread has named its clock, from the end of that thread's body on, which a stop's join stands behind, and where the system gives no reading.
+- **What it holds.** The thread's whole life: the start's stages run on it and are in the time. A caller that measures a range reads the time where the range begins and where it ends and takes the difference.
+- **What a turn pays.** Nothing: no turn reads the clock and no turn takes the lock. The call leaves no note and asks the polling thread nothing.
 
 ### Frames that come too late
 

@@ -7,9 +7,13 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::super::handle::{Handle, Shell};
+use super::super::lock::SIMULATED_US;
+use super::port_counts::{SIX, over_endpoints};
 use super::{
     Custody, FAR_US, Gate, KEY, PROMPT, link_config, link_start, one_row, settled, stop_returned,
 };
+use crate::native::mock::{self, Counted};
 use crate::net::driver::{Outcome, Refusal};
 
 /// The count of turns is the polling thread's own: at each stalled pass it equals the passes the fixture counted at the gate, one behind each turn that ended. With no request submitted it stands above zero; a second read, through a clone and behind a pause, with no turn between, gives the same number; and each step adds exactly one, the step whose turn activates the session and the step behind it among them. Behind the stop and the thread's join a kept handle reads the fixture's last count, which holds every turn that reported and not the pass that found admission closed, and reads it again.
@@ -126,4 +130,48 @@ fn a_turn_s_length_ends_at_its_return_and_holds_no_time_at_the_gate_and_no_wait(
         (held.poll_turns, held.poll_longest_us),
         "the pass that found admission closed is neither counted nor timed"
     );
+}
+
+/// A TURN'S LENGTH ENDS AT ITS RETURN, in the timer's own numbers: the body runs on the case's thread over the mock port, in the timer's scripted time, which moves 7 microseconds inside the one turn whose poll reads a reset of the port, 500 behind each turn's return, and nowhere else. A span opened behind the first turn counts three turns more, and its snapshot states a longest turn of exactly 7: the two readings of the one turn that the clock moved in, 7 apart, and nothing of the 500 behind any return.
+///
+/// A runtime that folded no length, or a zero for every turn, states none or 0; one whose length ran on to the turn's next drain, or began at the last turn's return, states 500 or more; and one that read the host's clock in the script's place states what the host took.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_s_length_is_its_two_readings_apart_and_holds_nothing_behind_its_return() {
+    let moved = |us: u64| SIMULATED_US.set(SIMULATED_US.get().map(|now_us| now_us + us));
+    let armed = |script: &Counted, _: &Arc<Shell>| {
+        script.at_reset.set(Some(Box::new(move || moved(7))));
+    };
+    let mut opened = None;
+    let step = |script: &Counted, handle: &Handle, turn: u32| {
+        moved(500);
+        match (turn, opened) {
+            (1, _) => {
+                let opening = handle.counters_opening();
+                assert_eq!(opening.poll_longest_us, None, "no span stood open");
+                opened = Some(opening.poll_turns);
+                script.reset.set(true);
+            }
+            (2, _) => assert!(
+                !script.reset.get(),
+                "the premise: the second turn's poll read the reset"
+            ),
+            (4, Some(opened)) => {
+                let counters = handle.counters();
+                assert_eq!(
+                    (counters.poll_turns - opened, counters.poll_longest_us),
+                    (3, Some(7))
+                );
+                return false;
+            }
+            _ => {}
+        }
+        true
+    };
+    SIMULATED_US.set(Some(1_000_000));
+    over_endpoints(false, SIX, |_| {}, mock::watch(), armed, |_| {}, step);
+    SIMULATED_US.set(None);
 }
