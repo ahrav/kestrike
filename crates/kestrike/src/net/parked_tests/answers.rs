@@ -1391,8 +1391,10 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// turns behind the wake, in which no frame of the request arrives: no
 /// PARKED frame leaves for it there, and no DATA of it, since the standing
 /// read's bytes are out. No DATA of it leaves in a turn ahead of the wake
-/// either: the case reads the frames of each of those turns. The case then
-/// releases the standing read and reads
+/// either: the case reads the frames of each of those turns. Where the hold
+/// ends, with no turn between that read and the release, the request still
+/// stands in the list and the standing read's bytes are still counted. The
+/// case then releases the standing read and reads
 /// the turn of each frame against the turn of the release: the request's
 /// first DATA leaves in no turn ahead of it. An owner that took the
 /// standing read's bytes off its count while the device held the read
@@ -1484,6 +1486,11 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
         assert!(
             sent.iter().all(|(_, sent)| sent.kind != Kind::Parked),
             "the wake empties the answer queued in its turn: {sent:?}"
+        );
+        assert_eq!(
+            (scene.owner.get_waits(), scene.owner.gets_out()),
+            ([1, 0], (1, 25_088, 2)),
+            "where the hold ends the woken GET still waits for its bytes, and the standing read's record bytes are still out"
         );
         let released = scene.turn;
         scene.control.release(token);
