@@ -1284,13 +1284,14 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
-Before starting either gate, reserve the batch and its base in the shared
+Before starting a full gate, reserve the batch and its base in the shared
 queue under [Landing](../DECISIONS.md#landing). Record the assigned
 worker, batch order, base commit, pull request heads, merged tree, gate
-profile and required commands. Check them again before publishing to
-`main`. Have the worker record the path and digest of its completed
-result with the reservation. The publisher checks the original record
-against that digest before it can advance `verified`.
+profile and required commands. When the run ends, the assigned worker
+adds the path and SHA-256 digest of its completed record to the result
+for that reservation. Before publishing to `main`, read the worker's
+original record, check its digest against the result and match the run
+to the reservation. A missing record or a mismatch holds the batch.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
@@ -1300,8 +1301,7 @@ The first parent isolates each pull request and its acknowledgements.
 A failure holds the batch. At the last merge run
 `bash scripts/tool.sh no-python --commit HEAD --since "$base"` with
 `base` set to the reserved batch base. It walks the first-parent chain.
-Run the full suite and the remaining commands there once. Only
-[small batches](#small-batches) can finish the suite after publication.
+Run the full suite and the remaining commands there once.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
@@ -1596,49 +1596,6 @@ error for a whole comparison return the text behind that line. A
 gate command's
 pass is no lane evidence: only a lane's receipt credits a record, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state.
-
-#### Small batches
-
-The build lead must first confirm that every writer checks the same
-durable reservation before updating `main`. New work, benchmarks and
-releases must pin the commit proved by the publication log for `verified`.
-Keep existing pins. Reserve a clean worker for the full gate before
-choosing the shorter path. Missing support requires the usual full gate.
-
-1. Require `main` and `verified` at the same confirmed commit. The queue
-   checks each merge against its first parent and the batch against its
-   base. Count at most four changed files and 200 added plus removed lines
-   across the individual merges, counting repeated edits each time.
-   Accept only regular text files with no mode change. Reject removals,
-   moves, copies, conflicts and empty or unreadable changes.
-2. An independent reader must confirm the scope for the exact heads.
-   Allow only explanatory edits to `README.md` or `docs/sizing.md`, new
-   dated Markdown files in the `decisions/` directory under `docs/`,
-   and additions of argument or help tests in `crates/kestrike/tests/` to `bind_cli.rs`,
-   `client_cli.rs`, `inspect_cli.rs`, `record_cli.rs` or `soak_cli.rs`.
-   Use the full gate first for policy, gate inputs, shared interfaces,
-   frozen paths, storage formats, recovery, consensus or any uncertainty.
-   Never split a ready batch to obtain the exception.
-3. On a clean worker outside the author's control run every usual check
-   except the workspace suite. Also run `cargo check --locked --workspace`
-   and all affected documentation checks. For each changed test file
-   run `cargo test --locked -p kestrike --test NAME` with its file stem
-   on 64-bit Linux. Require every added case to run and pass. Keep the
-   commands, counts and results with the reservation.
-4. Before the conditional update, record the pending batch, base, ordered
-   heads, tip, tree, profile and full gate assignment. Recheck both
-   branches, the reservation and all usual preconditions. On success
-   start the full gate immediately on that exact published tip. Credit
-   only completed checks with identical trusted inputs and settings.
-   The next batch may build while this one runs.
-5. Except for the repair below, block every writer while the batch is
-   pending. A failure, cancellation, missing result or restart leaves the
-   hold in place. Compare the reservation with both branches. If the push
-   never landed, prove that before clearing it. Otherwise resume the run
-   or publication of its result. Clear the hold only after reading back
-   the confirmed tip on `verified`. For a red gate follow the repair rule
-   under [Landing](../DECISIONS.md#landing) and confirm the repair tip
-   before clearing the hold.
 
 ## Scheduled and manual tier
 
