@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-closed-end-model-a-healed-block-is-no-damaged-block",
+  "kind": "contract-change",
+  "changed": "One clause of ClosedEndExact in quint/suffix.qnt, which the invariant of suffix-closed-end-model quotes, read: where a fault damaged a block below a certified end, the load is refused. It read the ghost damagedLsns, which keeps each LSN that a fault ever damaged. A schedule of ringStep, eight turns behind a root on a turning tenure's second lap, broke it on a load that is right: the write of block 4 ends with a made-up completion, its retry's attempt lands unseen, a fault damages that copy, the stray first attempt lands a whole copy on the same unit, and the load reads block 4 and raises the certified end past it. The clause now reads: where a block below a certified end stands damaged by a fault, the load is refused; a damaged copy that a late landing of the same block replaced is no damaged block. No lane search reached the schedule: the ring's searches run seven turns. The run healedBlockIsRead holds the schedule with the new clause, and the control suffix-mutant-load-reads-a-damaged-block shows that the clause still refuses a load that goes past a block which stands damaged. landStray, landHidden and RecoveredIntact stand as they were. The clause changed on 30 December 2026 at 05:40 UTC, on the lead's ruling of 02:52 and the head lead's yes of 02:59.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-closed-end-model",
+    "reason": "That record holds ClosedEndExact. Its tests gain the run healedBlockIsRead and its reach twin, and its controls the mutant load-reads-a-damaged-block: a load that takes a damaged block for a valid one goes past block 4 of the same history with no late landing, raises the certified end over it and is not refused, which breaks ClosedEndExact."
+  }
+}

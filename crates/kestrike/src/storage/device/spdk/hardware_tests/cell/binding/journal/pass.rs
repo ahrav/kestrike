@@ -171,9 +171,10 @@ fn walked<D: Disk>(
     let storage = volume.storage();
     let budget = unbounded();
     let mut copied = true;
-    let walked = storage.capture_visit(counter, most, |entry| {
-        copied = copied && cut.push(entry, &budget).is_ok();
+    let walked = storage.capture_walk(counter, most, |entry, captured| {
+        copied = copied && cut.push_captured(entry, captured, &budget).is_ok();
     });
+    let walked = walked.map_err(|unvisited| unvisited.error);
     let walking = |cut, slots: usize| Pass::Walking {
         counter,
         cut,
@@ -285,10 +286,16 @@ fn proved<D: Disk>(
         publish(client, possible, read, held, pass, &mut staged).map(|committed| *read = committed)
     };
     match published {
-        Ok(()) => Pass::Ending {
-            counter,
-            ended: Ended::Published { members },
-        },
+        Ok(()) => {
+            volume.replaced();
+            while volume.returning() {
+                volume.return_left();
+            }
+            Pass::Ending {
+                counter,
+                ended: Ended::Published { members },
+            }
+        }
         Err(refused) => abandoned(
             counter,
             staged,

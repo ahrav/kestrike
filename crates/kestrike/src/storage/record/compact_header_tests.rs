@@ -5,7 +5,7 @@ use super::header::{claim_header, header_crc};
 use super::vector_tests::IDENTITY;
 use super::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
-    RecordLayout, ValidRecordConfig, check_header, verify_header,
+    RecordLayout, ValidRecordConfig, check_header, encode_header, verify_header,
 };
 
 const UNIT: usize = 4096;
@@ -362,4 +362,31 @@ fn each_forged_field_of_a_version_4_header_yields_its_own_mismatch() {
         verify_header(crc, &config, &record[..header - 1], &expected(units)).err(),
         Some(HeaderMismatch::Truncated { .. })
     ));
+}
+
+#[test]
+fn a_compact_layout_encodes_to_the_record_laid_by_hand() {
+    for chunk in [4096, 8192, 65_536] {
+        let config = RecordConfig { chunk_len: chunk }.validate().unwrap();
+        for (metadata, body) in [
+            (0, 1),
+            (3, 4000),
+            (0, 4096),
+            (0, 4136),
+            (7, 8192),
+            (0, 61_440),
+        ] {
+            let (record, header) = laid(metadata, body, chunk);
+            let layout = config.compact_layout(metadata, body).unwrap();
+            let end = header + (metadata + body) as usize;
+            let mut bytes = vec![0xEE; end];
+            bytes[header..].copy_from_slice(&record[header..end]);
+            let crc = Crc32c::detect();
+            encode_header(crc, &layout, &IDENTITY, ExtentPosition::FIRST, &mut bytes).unwrap();
+            assert_eq!(layout.header_bytes(), header, "{metadata} {body} {chunk}");
+            assert!(bytes == record[..end], "{metadata} {body} {chunk}");
+            let priced = config.compact_payload_of(end as u64);
+            assert_eq!(priced, Some(u64::from(metadata + body)), "{body} {chunk}");
+        }
+    }
 }

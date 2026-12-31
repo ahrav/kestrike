@@ -72,10 +72,10 @@ use crate::storage::{
 mod boot_mark;
 mod card;
 mod frame_held;
-mod owner_ports;
+pub(crate) mod owner_ports;
 mod pin_order;
 mod runner;
-mod several;
+pub(crate) mod several;
 
 /// The bytes of one page the made library takes.
 const LIBRARY_PAGE: usize = 2 << 20;
@@ -329,6 +329,7 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    pub(super) lending: Cell<Option<(u32, usize, Duration)>>,
     /// Each case can override `(payload pool descriptor count, transport batch size)` as a pair.
     pub(super) counts: Cell<Option<(u32, usize)>>,
     /// `reserves` counts every call of the scripted stages' `reserve`, including calls a set latch refuses.
@@ -459,6 +460,11 @@ impl Script {
     /// The receive ring's bound and the reserve the stages are to be given: the case's own where it set them, else the bring-up cases' configuration's.
     fn sizes(&self) -> (u32, u32) {
         (self.sized.get()).unwrap_or((config().receive, config().reserve))
+    }
+
+    fn lent(&self) -> (u32, usize, Duration) {
+        let (descriptors, batch) = self.counts();
+        (self.lending.get()).unwrap_or((descriptors, batch, config().recovery))
     }
 
     /// The scripted payload pool and burst stages expect bring-up to supply the returned descriptor count and batch size.
@@ -895,7 +901,7 @@ impl Stages<TestPlatform> for Scripted {
             .driver_stop(move |_| {
                 if !unproven {
                     if let Some(wire) = &wire {
-                        wire.borrow_mut().complete();
+                        wire.borrow_mut().stopped();
                     }
                     card.driver_stopped();
                     return 0;
@@ -944,6 +950,9 @@ impl Stages<TestPlatform> for Scripted {
         let mock =
             unsafe { mock::unarmed_pool_over(arena, PoolKind::PacketReceive, Role::Receive) };
         mock.arm();
+        if let Some(wire) = &*self.script.wire.borrow() {
+            wire.borrow_mut().receive = Some(mock.state);
+        }
         self.receive = Some(mock);
         PacketPool::new(arena, PoolKind::PacketReceive, reserve)
     }
@@ -990,7 +999,7 @@ impl Stages<TestPlatform> for Scripted {
         // A count of no descriptor has no size by the native pool's own function: the stage refuses it as the native pool does, ahead of its charge and of the check of the fixture's count.
         let charge = PacketMempool::payload_charge(descriptors).ok_or(MempoolError::Count)?;
         budget.charge(charge).map_err(MempoolError::Budget)?;
-        assert_eq!(descriptors, self.script.counts().0);
+        assert_eq!(descriptors, self.script.lent().0);
         // SAFETY: the returned pool borrows the arena, so it and every handle made through it end ahead of the arena's release and of its drop.
         let mock = unsafe { mock::payload_pool_over(arena, descriptors) };
         Ok(pool(&mock, device))
@@ -1089,12 +1098,9 @@ impl Stages<TestPlatform> for Scripted {
         }
         let roles = pools.map(|pool| pool.ops().role());
         assert_eq!(roles, [Role::Header, Role::Payload, Role::Receive]);
-        assert_eq!(batch, self.script.counts().1);
-        assert_eq!(
-            watch.deadline(),
-            config().recovery,
-            "the recovery's deadline"
-        );
+        let (_, stated, recovery) = self.script.lent();
+        assert_eq!(batch, stated);
+        assert_eq!(watch.deadline(), recovery, "the recovery's deadline");
         // Under the plant the stage's real check gets a watch whose worker's start failed, in place of the bring-up's own.
         let watch = if self.script.plants(Plant::NoRecoveryWorker) {
             mock::unarmed_watch()
@@ -1531,7 +1537,7 @@ const POOLS: [PoolSpec; 3] = [
 ];
 
 /// The peer the fixture's inventory records a next hop for.
-const PEERS: [(Ipv4Addr, u16); 1] = [(Ipv4Addr::new(10, 0, 2, 7), 9000)];
+pub(crate) const PEERS: [(Ipv4Addr, u16); 1] = [(Ipv4Addr::new(10, 0, 2, 7), 9000)];
 
 pub(super) fn config() -> DataplaneConfig<'static> {
     DataplaneConfig {

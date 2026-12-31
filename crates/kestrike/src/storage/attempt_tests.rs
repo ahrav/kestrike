@@ -1444,6 +1444,34 @@ fn every_budget_cut_charges_the_scan_as_one_debit_per_step() {
     drop(first);
 }
 
+#[test]
+fn begin_most_pays_a_begin_over_a_table_with_one_free_record_and_over_a_full_one_and_one_step_fewer_neither()
+ {
+    const RECORDS: u8 = 6;
+    let most = super::attempt::begin_most(usize::from(RECORDS), 1);
+    for live in [RECORDS - 1, RECORDS] {
+        for (steps, funded) in [(most, true), (most - 1, false)] {
+            let storage = ready(usize::from(RECORDS));
+            let _held: Vec<_> = (0..live)
+                .map(|at| begin(&storage, &key(1 + at)).expect("a free record"))
+                .collect();
+            let mut work = WorkBudget::new(steps);
+            let version = crate::storage::CacheVersion(0);
+            let begun = storage.begin_fill(&key(100), version, 1, &mut work);
+            let expected = match (funded, live < RECORDS) {
+                (true, true) => None,
+                (true, false) => Some(BeginError::FillSlotsFull),
+                (false, _) => Some(BeginError::BudgetExhausted),
+            };
+            assert_eq!(
+                begun.err(),
+                expected,
+                "{live} live of {RECORDS} at {steps} steps"
+            );
+        }
+    }
+}
+
 /// The failed-try counter saturates at its maximum and decides nothing.
 #[test]
 fn failed_tries_saturates_at_the_maximum_and_changes_no_outcome() {
