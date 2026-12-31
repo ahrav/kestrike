@@ -58,12 +58,12 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
-    Commit, EvictError, Kept, Retained, SELECT_MIN, SELECT_PER_VISIT, Victim, funded_visits,
-    pay_visits, prefetch_retirement_lines, retention,
+    Commit, EvictError, Kept, Retained, SELECT_MIN, Victim, funded_visits, pay_visits,
+    prefetch_retirement_lines, retention,
 };
 use super::maintain::PREDICATE_READ;
 use super::os::Platform;
@@ -176,16 +176,6 @@ impl<P: Platform> Storage<P> {
             }
             let visits = funded_visits(budget, reserve).min(most);
             let ordered = self.write_join > 0;
-            let hands = &self.maintain.expiry_hands;
-            let bounded = ordered && owed == 0;
-            // With `owed == 0`, a volume with watermarks reaches this line only while `read.short()` holds.
-            let short = bounded && marks.is_some();
-            // When `short`, the expiry search reserves up to `HEADROOM_VISITS` for eviction from the budget above
-            // `WALK`.
-            let visits = match short {
-                true => visits.saturating_sub(HEADROOM_VISITS).max(visits.min(WALK)),
-                false => visits,
-            };
             let by_place = match ordered {
                 false => None,
                 true => self.by_place(tables, live, sample, visits, &mut report),
@@ -195,15 +185,14 @@ impl<P: Platform> Storage<P> {
                 Some((victim, hand)) => (Some(victim), hand),
                 None => {
                     let left = visits - looked;
-                    let left = match bounded && left < live.records().len() {
-                        true if !short || hands.barren.load(Ordering::Relaxed) >= BARREN => {
-                            left.min(WALK)
-                        }
-                        _ => left,
+                    let left = match ordered && owed == 0 && left < live.records().len() {
+                        true => left.min(WALK),
+                        false => left,
                     };
-                    let victim = sweep(tables, live, sample, left, &mut report, &mut next);
-                    hands.walked(report.visited - looked, victim.is_some());
-                    (victim, None)
+                    (
+                        sweep(tables, live, sample, left, &mut report, &mut next),
+                        None,
+                    )
                 }
             };
             if ordered && let Some(victim) = &chosen {
@@ -369,10 +358,6 @@ const HANDS: usize = 8;
 
 const WALK: usize = 16;
 
-const BARREN: usize = 16_384;
-
-const HEADROOM_VISITS: usize = (PREDICATE_READ + SELECT_MIN).div_ceil(SELECT_PER_VISIT);
-
 const NEAR: u64 = 1_000_000_000;
 
 /// The hand that names no member.
@@ -381,8 +366,6 @@ const NO_HAND: u64 = u64::MAX;
 pub(super) struct Hands {
     members: [AtomicU64; HANDS],
     due_s: [AtomicU32; HANDS],
-    /// The slots the walk read since it last chose a victim.
-    barren: AtomicUsize,
 }
 
 impl Hands {
@@ -390,7 +373,6 @@ impl Hands {
         Self {
             members: [const { AtomicU64::new(NO_HAND) }; HANDS],
             due_s: [const { AtomicU32::new(u32::MAX) }; HANDS],
-            barren: AtomicUsize::new(0),
         }
     }
 
@@ -406,14 +388,6 @@ impl Hands {
         };
         self.members[at].store(member, Ordering::Relaxed);
         self.due_s[at].store(due_s, Ordering::Relaxed);
-    }
-
-    fn walked(&self, slots: usize, chose: bool) {
-        let barren = match chose {
-            true => 0,
-            false => self.barren.load(Ordering::Relaxed).saturating_add(slots),
-        };
-        self.barren.store(barren, Ordering::Relaxed);
     }
 
     #[cfg(test)]
