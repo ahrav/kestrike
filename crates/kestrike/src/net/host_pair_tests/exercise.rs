@@ -425,9 +425,31 @@
 //! mark, under a configuration without the key or on a host whose IOMMU contains its devices, the
 //! supervisor's next child serves. The case holds the line to the killed
 //! child alone and to no number of the successor. Where the start under the mark is refused, it ends
-//! with status 10 as well and leaves the mark; the supervisor starts the next child behind it, and while
-//! each is refused `supervised-restart` waits, up to the lane's deadline of the case. The hold-device
-//! runbook (`docs/runbooks/failover/RB-hold-device.md`) then restores the host. No recorded run has
+//! with status 10 as well and leaves the mark, and the supervisor would start the next child behind it,
+//! under the same mark. The record alone does not tell the two ends at status 10 apart, and the mark
+//! does. So between `kill` and `supervised-restart` the case follows the starts behind the kill in the
+//! supervisor's record, and reads the mark of the running boot once, behind the `end` line of the first
+//! child behind the killed one and never ahead of it, since a proof that passes removes the mark ahead
+//! of its own end:
+//!
+//! - That child reaches `Serving`: the case goes on.
+//! - It ends at status 10 and the state directory holds no mark: its proofs passed. The child behind it
+//!   decides. It reaches `Serving`, and the case goes on; it ends with no `Serving`, by any end, and the
+//!   cycle is not met.
+//! - It ends at status 10 and the mark of the running boot stands, or the mark did not read, which
+//!   counts as a mark that stands: its proof was refused, or is not shown to have passed. The cycle is
+//!   not met.
+//! - It ends by any other end with no `Serving`: the cycle is not met.
+//!
+//! Each outcome prints one line, `observe: restart: ...`, with the child's incarnation and its end.
+//! Where the cycle is not met the case asks the unit's stop once, through `stop`, sends no signal,
+//! reads the record once more behind the stop, prints `observe: restart: the cycle is not met: ...;
+//! the unit is stopped` and fails with that line; its marker of exclusive use stays, and the
+//! hold-device runbook (`docs/runbooks/failover/RB-hold-device.md`) restores the host. What the case
+//! cannot hold: the supervisor's backoff behind a child that did not serve is 2 s here, so a start can
+//! begin ahead of the case's stop. The line then names it, `a start stands behind the start that was
+//! turned down, incarnation=N`, from the record as it reads behind the stop: a child behind a refused
+//! proof or behind another end, and a fourth child behind a proof that passed. No recorded run has
 //! shown a restart under the mark.
 //!
 //! No run of either case on a host is recorded. The lab build answers each command line a case sends, and
@@ -449,7 +471,8 @@
 //! witness. The second reads a service once more, through `supervised-restart`, which ends at 0 only
 //! where a child behind the killed one reached `Serving`; it can end ahead of its `stop` at three
 //! readings behind its serve time's half: the status of `kill`, the status of `supervised-restart`, and
-//! the child that the kill's note and the restart's line name.
+//! the child that the kill's note and the restart's line name. At a fourth, a start behind the kill
+//! that is turned down, it asks the unit's stop itself and ends behind it.
 //!
 //! A case that ends short restores nothing, and what restores the host follows from the stage the case
 //! reached. A case that ended ahead of its `start`, on a mappings file that stood there or at a probe of
@@ -473,7 +496,9 @@
 //! does not show that no kill was sent. From that line on the host first awaits the deployment owner's
 //! containment and is restored as behind a kill. What a failure behind the kill leaves follows from its
 //! place. One ahead of the `stop`, at the status of `kill` or of `supervised-restart` or at the child
-//! that their lines name, has stopped nothing and released nothing. One at the `stop` has run it: the
+//! that their lines name, has stopped nothing and released nothing. One at a start behind the kill that
+//! was turned down has asked the unit's stop and released nothing, and its line says what the record
+//! held behind that stop. One at the `stop` has run it: the
 //! unit stands as that `stop` left it, and nothing is released. One at the release has stopped the unit
 //! and run the release, and the case's message names what the release gave: another status, another
 //! verdict or a second one, or a mappings file that still stands; the record and the devices stand as
@@ -3680,6 +3705,208 @@ fn one_directory(config: &std::path::Path, state: &std::path::Path) -> Result<()
     Ok(())
 }
 
+/// What the supervisor's record and the mark of the boot show of the starts behind the kill of the second
+/// owner-side case ([`followed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Followed {
+    /// Nothing is decided: the case looks again.
+    Pending,
+    /// The first child behind the killed one ended at status 10 and the mark is not read: it is read
+    /// now, behind that child's `end` line, once.
+    Mark,
+    /// A child behind the killed one serves: the case goes on, with this line.
+    Serves(String),
+    /// The cycle is not met: the unit is stopped, with this line.
+    Unmet(String),
+}
+
+/// Judges the starts behind the kill of the child that the readiness line `serving` names, from `runs`,
+/// the children of the supervisor's record in its order, and `mark`, the one reading of the mark of the
+/// running boot behind the `end` line of the first child behind the killed one: `Some(true)` where it
+/// stands, `Some(false)` where the state directory holds no mark, `None` inside where the reading failed
+/// or the mark is no mark of the running boot, and `None` outside while it is not made.
+///
+/// - The first child behind the killed one reached `Serving`: the case goes on.
+/// - It ended at status 10 and no mark stands: its proofs passed and lifted the mark. The child behind
+///   it decides: it reached `Serving`, and the case goes on; it ended with no `Serving`, by any end, and
+///   the cycle is not met.
+/// - It ended at status 10 and the mark stands, or the mark did not read: its proof was refused, or is
+///   not shown to have passed. The cycle is not met.
+/// - It ended by any other end with no `Serving`: the cycle is not met.
+///
+/// A start that stands behind a start that was turned down, which is a child behind the second or the
+/// third of those and a fourth child behind the first one's proof, is named in the line: the
+/// supervisor's backoff let it begin ahead of the case's stop. A record that holds no child of the
+/// readiness line, and a child behind one that has no `end` line, are no cycle either.
+fn followed(
+    runs: &[crate::bind::supervise::Run],
+    serving: &str,
+    mark: Option<Option<bool>>,
+) -> Followed {
+    use crate::bind::supervise::{Run, Waited};
+    let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
+    let killed = |run: &Run| {
+        named("volume=") == Some(run.start.volume.as_str())
+            && named("incarnation=") == Some(run.start.incarnation.get().to_string().as_str())
+    };
+    let unmet = |what: String, behind: &[Run]| {
+        let behind = behind.first().map(|run| {
+            let number = run.start.incarnation.get();
+            format!("; a start stands behind the start that was turned down, incarnation={number}")
+        });
+        let behind = behind.unwrap_or_default();
+        Followed::Unmet(format!(
+            "observe: restart: the cycle is not met: {what}; the unit is stopped{behind}"
+        ))
+    };
+    let Some(at) = runs.iter().position(killed) else {
+        let what = "the supervisor's record holds no child of the readiness line";
+        return unmet(what.to_owned(), &[]);
+    };
+    let Some((second, rest)) = runs[at + 1..].split_first() else {
+        return Followed::Pending;
+    };
+    let number = second.start.incarnation.get();
+    let ended = |run: &Run| run.end.as_ref().map(|end| end.waited);
+    let second_line = format!("the start behind the kill, incarnation={number}");
+    if second.serving_us.is_some() {
+        return Followed::Serves(format!("observe: restart: {second_line}, serves"));
+    }
+    let proved = match (ended(second), mark) {
+        (None, _) if rest.is_empty() => return Followed::Pending,
+        (None, _) => {
+            return unmet(
+                format!("{second_line}, has no end line and a start stands behind it"),
+                &[],
+            );
+        }
+        (Some(Waited::Exit(10)), None) => return Followed::Mark,
+        (Some(Waited::Exit(10)), Some(Some(false))) => {
+            format!("{second_line}, ended at exit=10 and left no mark: its proofs passed")
+        }
+        (Some(Waited::Exit(10)), Some(Some(true))) => {
+            let what = "ended at exit=10 beside the mark of the running boot: its proof was refused";
+            return unmet(format!("{second_line}, {what}"), rest);
+        }
+        (Some(Waited::Exit(10)), Some(None)) => {
+            let what = "ended at exit=10 and the mark of the boot did not read: its proof is not \
+                        shown to have passed";
+            return unmet(format!("{second_line}, {what}"), rest);
+        }
+        (Some(other), _) => {
+            return unmet(
+                format!("{second_line}, ended at {other} with no service"),
+                rest,
+            );
+        }
+    };
+    let Some((third, more)) = rest.split_first() else {
+        return Followed::Pending;
+    };
+    let number = third.start.incarnation.get();
+    let third_line = format!("the start behind it, incarnation={number}");
+    match ended(third) {
+        _ if third.serving_us.is_some() => {
+            Followed::Serves(format!("observe: restart: {proved}; {third_line}, serves"))
+        }
+        None if more.is_empty() => Followed::Pending,
+        None => unmet(
+            format!("{proved}; {third_line}, has no end line and a start stands behind it"),
+            &[],
+        ),
+        Some(end) => unmet(
+            format!("{proved}; {third_line}, ended at {end} with no service"),
+            more,
+        ),
+    }
+}
+
+/// Follows the starts behind the kill of the second owner-side case until [`followed`] decides, and gives
+/// the lines of the run's record: `recorded` reads the children of the supervisor's record, `None` where
+/// it did not read; `marked` reads the mark of the running boot as [`followed`] takes it, and is called
+/// once, behind a record that holds the `end` line of the first child behind the killed one; `stop` asks
+/// the unit's stop through the owner program's `stop` and gives its status; `pause` waits between two
+/// looks. Where the cycle is not met it asks the stop once, sends no signal, and reads the record once
+/// more behind the stop, so that a start which began ahead of the stop is named.
+///
+/// # Errors
+///
+/// The lines of a cycle that is not met, the last of them the line of its failure.
+fn restart_followed(
+    serving: &str,
+    recorded: &mut dyn FnMut() -> Option<Vec<crate::bind::supervise::Run>>,
+    marked: &mut dyn FnMut() -> Option<bool>,
+    stop: &mut dyn FnMut() -> Option<i32>,
+    pause: &mut dyn FnMut(),
+) -> Result<Vec<String>, Vec<String>> {
+    let unread = || {
+        let what = "the supervisor's record does not read";
+        Followed::Unmet(format!(
+            "observe: restart: the cycle is not met: {what}; the unit is stopped"
+        ))
+    };
+    let mut mark = None;
+    let mut lines = Vec::new();
+    loop {
+        let judged = recorded().map_or_else(unread, |runs| followed(&runs, serving, mark));
+        match judged {
+            Followed::Pending => pause(),
+            Followed::Mark => mark = Some(marked()),
+            Followed::Serves(line) => {
+                lines.push(line);
+                return Ok(lines);
+            }
+            Followed::Unmet(line) => {
+                let status = stop();
+                let again = recorded().map(|runs| followed(&runs, serving, mark));
+                let line = match again {
+                    Some(Followed::Unmet(behind)) => behind,
+                    _ => line,
+                };
+                lines.push(match status {
+                    Some(0) => line,
+                    other => format!("{line}; the stop ended at {other:?}"),
+                });
+                return Err(lines);
+            }
+        }
+    }
+}
+
+/// The starts behind the kill of the second owner-side case on this host ([`restart_followed`]), whose
+/// lines it prints: the supervisor's record of `state`, the mark of the boot in `state` beside the
+/// running boot's id, and the stop through `binary`'s `stop` of the unit that reads `config`. A mark
+/// counts as gone only where the state directory holds none; one that is no mark of the running boot,
+/// and one beside a boot id that did not read, did not read.
+///
+/// # Panics
+///
+/// With the line of a cycle that is not met, printed first. The unit was asked to stop, no signal was
+/// sent, and the marker of exclusive use stays.
+fn restarted(binary: &str, config: &str, state: &std::path::Path, serving: &str) {
+    let mut recorded = || crate::bind::supervise::recorded(state).ok();
+    let mut marked = || {
+        use crate::bind::MarkedBoot;
+        let Some(held) = mark_in(state) else {
+            return Some(false);
+        };
+        let boot = crate::bind::Host::system().shown_instance_and_boot();
+        let (_, boot) = boot?;
+        (MarkedBoot::of(&held, &boot) == MarkedBoot::Current).then_some(true)
+    };
+    let mut stop = || ran(binary, &["stop", "--config", config]).0;
+    let mut pause = || std::thread::sleep(Duration::from_millis(250));
+    let lines = restart_followed(serving, &mut recorded, &mut marked, &mut stop, &mut pause);
+    let (lines, met) = match lines {
+        Ok(lines) => (lines, true),
+        Err(lines) => (lines, false),
+    };
+    for line in &lines {
+        eprintln!("{line}");
+    }
+    assert!(met, "{}", lines.last().map_or("", String::as_str));
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -3739,6 +3966,9 @@ fn supervised(beside: Beside) {
         reserve_exclusive("owner-supervised-sigkill", &binary, &config, serving);
         let (status, note) = ran(&binary, &["kill", "--config", &config]);
         assert_eq!(status, Some(0), "kill: {note}");
+        // The starts behind the kill, by the supervisor's record and the mark of the boot: a start
+        // that is turned down stops the unit, and the case ends there with its marker kept.
+        restarted(&binary, &config, std::path::Path::new(&state), serving);
         let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
         assert_eq!(
             status,
@@ -5924,6 +6154,160 @@ fn a_kill_form_starts_only_over_a_log_of_the_reset_and_the_seed_alone_and_no_loc
         look(Some(&seeded), None),
         Err("the state directory does not list".to_owned())
     );
+}
+
+/// The starts behind the kill of the second owner-side case ([`restart_followed`], [`followed`]), over
+/// the supervisor's record as it reads at each look, the last record standing for every later look. The
+/// first child behind the killed one serves: the case goes on, and neither the mark is read nor the
+/// stop asked. It ends at status 10 and left no mark: its proofs passed, the follower waits for the
+/// child behind it, and goes on where that child serves, which is the good cycle of a host with no
+/// IOMMU. It ends at status 10 beside the mark of the running boot, or beside a mark that did not read:
+/// the stop is asked once and the cycle is not met. It ends by another end with no service, or the
+/// child behind a proof that passed ends with none: the same. A start that began ahead of the stop is
+/// named, from the record as it reads behind the stop: a third start behind a refused proof, and a
+/// fourth child. A record with no child of the readiness line, one that did not read and a stop that
+/// ended above 0 each give their line. The mark is read once, and only behind a record that holds the
+/// `end` line of the first child behind the killed one.
+///
+/// A follower that stopped at the first start which ends with no service fails the good cycle of a
+/// host with no IOMMU; one that took each end at status 10 for a proof that passed waits on behind a
+/// refused one, which the bound of this case's looks ends; one that read the mark ahead of the `end`
+/// line reads a mark that a passing proof has yet to lift; and one that asked the stop at each look
+/// asks it twice.
+#[test]
+fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle_is_not_met() {
+    use std::cell::Cell;
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let start = |n: u64| {
+        format!(
+            "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n"
+        )
+    };
+    let serves = |n: u64| format!("status volume=vol-0a incarnation={n} at_us=110 phase=Serving\n");
+    let end = |n: u64, waited: &str| {
+        format!("end volume=vol-0a incarnation={n} at_us=120 {waited} label=none\n")
+    };
+    let killed = format!("{}{}{}", start(2), serves(2), end(2, "signal=9"));
+    let second = format!("{killed}{}", start(3));
+    let proved = format!("{second}{}", end(3, "exit=10"));
+    // One run of the follower: its lines, how often it read the mark and how often it asked the stop.
+    let run = |records: &[&str], mark: Option<bool>, stopped: Option<i32>| {
+        let (looks, reads, stops, pauses) = (Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0));
+        let at = || records[(looks.get() - 1_usize).min(records.len() - 1)];
+        let mut recorded = || {
+            looks.set(looks.get() + 1);
+            Some(crate::bind::supervise::runs(at().as_bytes()))
+        };
+        let mut marked = || {
+            let ended = at().contains("end volume=vol-0a incarnation=3 ");
+            assert!(ended, "the mark is read behind the end line: {}", at());
+            reads.set(reads.get() + 1);
+            mark
+        };
+        let mut stop = || {
+            stops.set(stops.get() + 1);
+            stopped
+        };
+        let mut pause = || {
+            pauses.set(pauses.get() + 1);
+            assert!(pauses.get() < 8, "the follower waits on a record that does not change");
+        };
+        let lines = restart_followed(serving, &mut recorded, &mut marked, &mut stop, &mut pause);
+        (lines, reads.get(), stops.get())
+    };
+    let line = |words: &str| vec![format!("observe: restart: {words}")];
+    let unmet =
+        |words: &str| line(&format!("the cycle is not met: {words}; the unit is stopped"));
+    let third = "the start behind the kill, incarnation=3";
+    let passed = format!("{third}, ended at exit=10 and left no mark: its proofs passed");
+    let behind = "; a start stands behind the start that was turned down, incarnation=";
+
+    // The successor serves: no read of the mark, no stop.
+    let served = format!("{second}{}", serves(3));
+    assert_eq!(
+        run(&[&killed, &second, &served], Some(true), Some(0)),
+        (Ok(line(&format!("{third}, serves"))), 0, 0)
+    );
+    // The proof passed and the child behind it serves.
+    let fourth = format!("{proved}{}", start(4));
+    let good = format!("{fourth}{}", serves(4));
+    assert_eq!(
+        run(&[&second, &proved, &fourth, &good], Some(false), Some(0)),
+        (
+            Ok(line(&format!("{passed}; the start behind it, incarnation=4, serves"))),
+            1,
+            0
+        )
+    );
+    // The proof was refused: the stop is asked once.
+    let refused = format!(
+        "{third}, ended at exit=10 beside the mark of the running boot: its proof was refused"
+    );
+    assert_eq!(
+        run(&[&proved], Some(true), Some(0)),
+        (Err(unmet(&refused)), 1, 1)
+    );
+    // A third start began ahead of the stop: the record behind the stop names it.
+    let mut named = unmet(&refused);
+    named[0].push_str(&format!("{behind}4"));
+    assert_eq!(
+        run(&[&proved, &proved, &fourth], Some(true), Some(0)),
+        (Err(named), 1, 1)
+    );
+    // A mark that did not read counts as one that stands.
+    let unread = format!(
+        "{third}, ended at exit=10 and the mark of the boot did not read: its proof is not shown \
+         to have passed"
+    );
+    assert_eq!(run(&[&proved], None, Some(0)), (Err(unmet(&unread)), 1, 1));
+    // Another end with no service: the mark is not read.
+    let failed = format!("{second}{}", end(3, "exit=1"));
+    assert_eq!(
+        run(&[&failed], Some(false), Some(0)),
+        (
+            Err(unmet(&format!("{third}, ended at exit=1 with no service"))),
+            0,
+            1
+        )
+    );
+    // The child behind a proof that passed ends with no service, and a fourth child stands behind it.
+    let again = format!("{fourth}{}", end(4, "exit=10"));
+    let turned = format!("{passed}; the start behind it, incarnation=4, ended at exit=10 with no service");
+    assert_eq!(
+        run(&[&again], Some(false), Some(0)),
+        (Err(unmet(&turned)), 1, 1)
+    );
+    let fifth = format!("{again}{}", start(5));
+    let mut named = unmet(&turned);
+    named[0].push_str(&format!("{behind}5"));
+    assert_eq!(run(&[&fifth], Some(false), Some(0)), (Err(named), 1, 1));
+    // A record of another child, and a stop that ended above 0.
+    let other = format!("{}{}", start(7), serves(7));
+    let none = "the supervisor's record holds no child of the readiness line";
+    assert_eq!(
+        run(&[&other], Some(false), Some(0)),
+        (Err(unmet(none)), 0, 1)
+    );
+    let mut unstopped = unmet(none);
+    unstopped[0].push_str("; the stop ended at Some(1)");
+    assert_eq!(
+        run(&[&other], Some(false), Some(1)),
+        (Err(unstopped), 0, 1)
+    );
+    // A record that did not read.
+    let stops = Cell::new(0);
+    let lines = restart_followed(
+        serving,
+        &mut || None,
+        &mut || panic!("no mark is read behind a record that did not read"),
+        &mut || {
+            stops.set(stops.get() + 1);
+            Some(0)
+        },
+        &mut || panic!("no pause behind a record that did not read"),
+    );
+    let unread = "the supervisor's record does not read";
+    assert_eq!((lines, stops.get()), (Err(unmet(unread)), 1));
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
