@@ -68,7 +68,7 @@ use crate::host::cycle::CycleEnd;
 use crate::host::duties::capture_tests::policy_bounded;
 use crate::host::duties::{Open, Periods};
 use crate::storage::WritableFill;
-use crate::storage::store::sim::{ActorFaults, Faulted, MemLog};
+use crate::storage::store::sim::{ActorFaults, Faulted, MemLog, Sent};
 
 /// The objects the seeded checkpoint holds.
 const OBJECTS: u8 = 4;
@@ -252,8 +252,9 @@ impl Cut<'_, '_> {
 /// What a run of the history read.
 #[derive(Debug, PartialEq, Eq)]
 struct Ran {
-    /// The views of C's that the outage refused, from the cut's start to the preempt.
-    refused: u64,
+    /// C's requests on the shard record inside the cut, from the outage's start to the end of step 3: its stopped
+    /// reads are the views the outage refused, and they are views alone where it counts no write.
+    views: Sent,
     /// The first cause C's authority recorded, as the report labels it.
     label: Option<Withdrawal>,
     /// Whether that cause stood ahead of D's preempt.
@@ -283,6 +284,9 @@ fn run(order: Order, status: Status, severed: bool) -> Ran {
         let mut cut = Cut::over(world, c);
         cut.open();
         assert_eq!(cut.ended, None, "ahead of the cut the tally names no end");
+        let key = crate::storage::store::Key::Shard(world.shard);
+        let sent = |cut: &Cut<'_, '_>| cut.faults.borrow().sent(C_ACTOR, &key);
+        let started = sent(&cut);
         if severed {
             // The outage stands from the next request of C's reach on, so no read of C's follows an enrollment
             // inside it.
@@ -292,6 +296,7 @@ fn run(order: Order, status: Status, severed: bool) -> Ran {
             world.designate_fresh();
         }
         cut.inside();
+        let views = sent(&cut).since(started);
         let version = world.record_version();
         let (mut held, mut ahead) = (None, None);
         cut.c.detaches = false;
@@ -313,13 +318,11 @@ fn run(order: Order, status: Status, severed: bool) -> Ran {
         assert!(cut.c.deposed(), "D's preempt removed C's registration");
         let preempted = cut.c.turn;
         let standing = cut.duties.observed().store.as_ref().and_then(CycleEnd::of);
-        let key = crate::storage::store::Key::Shard(world.shard);
-        let refused = cut.faults.borrow().sent(C_ACTOR, &key).stopped;
         let behind = held.is_some().then(|| cut.fenced(status)).flatten();
         // The fill ends here, behind its write's terminal.
         drop(held);
         Ran {
-            refused,
+            views,
             label: ahead.or(behind).map(Withdrawal::from),
             ahead: ahead.is_some(),
             cycle: cut.ended.map(|(at, end)| (end, preempted - at)),
@@ -337,9 +340,9 @@ const ORDERS: [(Order, &str); 2] = [
 /// An owner that is cut off from the store serves through the cut and into the window behind its successor's
 /// takeover write, and withdraws first on the status its held write ends with: under `Conflict` for Reservation
 /// Conflict and under `PreemptAborted` for the status of a command that a Preempt-and-Abort aborted, whether the
-/// standby enrolled ahead of the cut or inside it. The outage refused a view in each view period of the cut. A
-/// serving machine that withdrew on a refused view would record its cause ahead of the preempt, and one that
-/// recorded a held write's status under the Report's label would fail the label.
+/// standby enrolled ahead of the cut or inside it. Inside the cut the outage refused one view a view period, and C
+/// sent no write of its shard record. A serving machine that withdrew on a refused view would record its cause
+/// ahead of the preempt, and one that recorded a held write's status under the Report's label would fail the label.
 #[test]
 fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_write_in_either_order()
 {
@@ -347,6 +350,11 @@ fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_wri
         (Status::Conflict, Withdrawal::Conflict),
         (Status::Aborted, Withdrawal::PreemptAborted),
     ];
+    let refused = Sent {
+        reads: CUT / VIEW,
+        writes: 0,
+        stopped: CUT / VIEW,
+    };
     for (order, name) in ORDERS {
         for (status, label) in statuses {
             let ran = run(order, status, true);
@@ -355,10 +363,9 @@ fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_wri
                 (Some(label), false),
                 "{name}, {status:?}"
             );
-            assert!(
-                ran.refused >= CUT / VIEW,
-                "{name}, {status:?}: the outage refused a view in each view period of the cut: {}",
-                ran.refused
+            assert_eq!(
+                ran.views, refused,
+                "{name}, {status:?}: inside the cut the outage refused one view a view period, and C sent no write"
             );
         }
     }
@@ -377,7 +384,7 @@ fn control_an_owner_that_still_reads_the_store_withdraws_on_its_record_ahead_of_
             ran.ahead && ran.label.is_some_and(|label| !device.contains(&label)),
             "{name}: {ran:?}"
         );
-        assert_eq!((ran.refused, ran.cycle), (0, None), "{name}");
+        assert_eq!((ran.views.stopped, ran.cycle), (0, None), "{name}");
     }
 }
 
