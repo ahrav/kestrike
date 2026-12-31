@@ -3014,5 +3014,13 @@ fn moved(held: &VolumeRecord, seq: u32, kind: EventKind) -> Option<VolumeRecord>
 }
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "reconcile_supersession_tests.rs"]
 mod supersession_tests;
+}
+}
+}
+}

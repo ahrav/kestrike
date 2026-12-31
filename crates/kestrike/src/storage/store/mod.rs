@@ -16,7 +16,15 @@ mod sim_tests;
 pub(crate) mod tally_tests;
 mod watermark;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod watermark_tests;
+}
+}
+}
+}
 
 pub(crate) use client::Naming;
 #[cfg(test)]

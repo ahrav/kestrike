@@ -3894,4 +3894,10 @@ fn sent_frames(net: &Rc<RefCell<Net<'_>>>) -> Vec<(Kind, u64, u64)> {
     frames
 }
 
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod packed;
+}
+}
+}

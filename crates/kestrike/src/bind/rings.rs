@@ -789,5 +789,13 @@ fn numeric(name: &std::ffi::OsStr) -> bool {
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "rings_thread_listing_tests.rs"]
 mod thread_listing_tests;
+}
+}
+}
+}

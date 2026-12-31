@@ -1,7 +1,9 @@
 //! Crash-window coverage within a recovery profile.
 
 mod census;
+crate::beyond_failover! {
 mod tests;
+}
 
 pub(crate) use census::{Row, Status, census};
 

@@ -1501,8 +1501,24 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 }
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod successor_control_tests;
+}
+}
+}
+}
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod volume_memo_tests;
+}
+}
+}
+}

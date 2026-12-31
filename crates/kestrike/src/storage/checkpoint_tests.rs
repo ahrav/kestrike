@@ -4836,8 +4836,16 @@ fn slot_found_counts_the_slots_entries_beside_a_live_suffix_insert() {
     }
 }
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "saturation_tests.rs"]
 mod saturation;
+}
+}
+}
+}
 
 /// `WriteRefused::Superseded`: "a later success or a refusal before sending moved its slot out, and the stage can
 /// never publish." The tenure starts with slot 0 named. A Publish of slot 1 frees slot 0, a stage reserves it, and

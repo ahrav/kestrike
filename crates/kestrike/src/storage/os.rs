@@ -522,7 +522,15 @@ pub(crate) fn order_loads() {
 mod fault_tests;
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod raw_words_tests;
+}
+}
+}
+}
 
 #[inline(always)]
 fn linux_open(path: &CStr, flags: i32) -> i32 {

@@ -462,5 +462,13 @@ impl Drop for Reset {
     }
 }
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "label_position_tests.rs"]
 mod positions;
+}
+}
+}
+}

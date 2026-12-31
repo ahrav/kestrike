@@ -74,15 +74,39 @@ pub use serve::{
 };
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod agent_composed_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod exit_tests;
+}
+}
+}
+}
 #[cfg(test)]
 pub(crate) mod fencer_tests;
 #[cfg(test)]
 mod inputs_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod recover_reach_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod recover_tests;
 #[cfg(test)]

@@ -71,7 +71,15 @@ mod records;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod records_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod records_tests;
+}
+}
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scratch;
@@ -80,20 +88,38 @@ mod scratch;
 mod seccomp;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod seccomp_tests;
+}
+}
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod exact_child;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod exact_child_tests;
+}
+}
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 #[warn(clippy::disallowed_methods)]
 mod oracle;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_failover! {
 mod clients_closed_tests;
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[cfg_attr(test, warn(clippy::disallowed_methods))]
@@ -108,7 +134,15 @@ mod sim;
 pub mod soak;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod soak_tests;
+}
+}
+}
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod host;

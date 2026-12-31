@@ -65,7 +65,13 @@
 //! for each of its state directories returns its devices to their kernel
 //! drivers.
 
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod hit_gate;
+}
+}
+}
 
 use std::cell::RefCell;
 use std::net::Ipv4Addr;

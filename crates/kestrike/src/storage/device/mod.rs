@@ -43,75 +43,251 @@
 
 mod acceptance;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod acceptance_tests;
+}
+}
+}
+}
 mod area;
 #[cfg(kani)]
 mod area_kani;
 mod arena;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod arena_tests;
+}
+}
+}
 mod config;
 mod custody;
 #[cfg(test)]
 pub(crate) mod custody_witness;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod custody_witness_tests;
+}
+}
+}
+}
 mod disk;
 #[cfg(test)]
 mod disk_contract;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod disk_contract_control_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod dropped_posting_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod fidelity_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod fit_tests;
+}
+}
+}
+}
 mod geometry;
 mod identify;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod identify_bytes_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod identify_capture_tests;
+}
+}
+}
+}
 #[cfg(test)]
 pub(crate) mod identify_fixture;
 #[cfg(test)]
 mod identify_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod nic_held_return_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod nic_tests;
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod nvme_status_table_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod own_record_count_tests;
+}
+}
+}
+}
 mod packet;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod persistence_contract;
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod persistence_tests;
+}
+}
+}
+}
 mod pool;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod pool_census_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod pool_replay_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod pool_tests;
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod power_cut_tests;
+}
+}
+}
+}
 mod profile;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod profile_tests;
+}
+}
+}
+}
 mod reach;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod refused_report_bytes_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod report_over_bound_tests;
+}
+}
+}
+}
 mod reservation;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reserved_completion_tests;
+}
+}
+}
+}
 #[cfg(test)]
 pub(crate) mod sim;
 #[cfg(test)]
@@ -125,23 +301,95 @@ mod spdk;
 mod status;
 mod table;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_admit_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_cancel_closed_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_capacity_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_charge_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_custody_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_driver_refusal_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_stopped_drain_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod table_unaligned_tests;
+}
+}
+}
+}
 mod torn_write;
 #[cfg(test)]
 mod write_cache;

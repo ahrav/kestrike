@@ -336,5 +336,13 @@ impl Drop for Watchdog {
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "watchdog_rearm_tests.rs"]
 mod rearm_tests;
+}
+}
+}
+}

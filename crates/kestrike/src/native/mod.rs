@@ -68,45 +68,157 @@
 //!   limitation explicitly.
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod arena_pool_charge_tests;
+}
+}
+}
+}
 mod burst;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod burst_poison_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod burst_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod bus_master_clear_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod chain_tests;
+}
+}
+}
+}
 mod containment;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod containment_lost_channel_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod containment_tests;
+}
+}
+}
+}
 mod dataplane;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod dataplane_tests;
+}
+}
+}
+}
 mod dma;
 mod ena;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod ena_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod ended_watch_tests;
+}
+}
+}
+}
 mod env;
 #[cfg(test)]
 mod env_latch_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod env_tests;
+}
+}
+}
+}
 mod mempool;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod mempool_forget_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod mempool_tests;
+}
+}
+}
+}
 #[cfg(test)]
 pub(crate) mod mock;
 mod pci;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod pci_tests;
+}
+}
+}
+}
 mod recovery;
 mod registration;
 #[cfg(test)]
@@ -116,11 +228,33 @@ mod watchdog;
 pub(crate) mod watchdog_tests;
 mod wire;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod wire_checksum_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod wire_fuzz_tests;
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod wire_tests;
+}
+}
+}
+}
 
 pub use burst::{
     Burst, BurstError, BurstRefusal, BurstReport, Health, Link, Port, Prepared, TxBurst, Unproven,

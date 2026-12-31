@@ -1756,5 +1756,13 @@ mod releases_kani;
 mod wire_generation_kani;
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "fetch_close_tests.rs"]
 mod close_tests;
+}
+}
+}
+}

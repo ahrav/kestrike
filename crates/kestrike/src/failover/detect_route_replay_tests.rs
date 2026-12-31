@@ -824,6 +824,18 @@ fn a_start_issued_under_a_relative_temporary_directory_is_claimed() {
     assert!(matches!(outcome, Outcome::Completed { .. }), "{outcome:?}");
 }
 
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "../restart/mod.rs"]
 mod restart;
+}
+}
+}
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod witness;
+}
+}
+}

@@ -587,4 +587,8 @@ fn a_child_that_exits_after_entry_lacks_the_blocked_drop_witness_and_fails() {
     assert!(matches!(stall.outcome, Outcome::Failed { .. }), "{stall:?}");
 }
 
+crate::beyond_net! {
+crate::beyond_worker! {
 mod replay;
+}
+}

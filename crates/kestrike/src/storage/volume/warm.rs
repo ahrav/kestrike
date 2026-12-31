@@ -2054,14 +2054,28 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "warm_read_tests.rs"]
 mod read_tests;
+}
+}
+}
 #[cfg(test)]
 #[path = "warm_sim_tests.rs"]
 pub(crate) mod sim_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "suffix_sim_tests.rs"]
 mod suffix_sim_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "warm_tests.rs"]
 mod tests;

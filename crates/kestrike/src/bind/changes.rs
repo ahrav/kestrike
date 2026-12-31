@@ -162,5 +162,13 @@ impl Pass<'_> {
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "changes_absent_tests.rs"]
 mod absent_tests;
+}
+}
+}
+}

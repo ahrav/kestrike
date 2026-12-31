@@ -2886,8 +2886,28 @@ fn a_naming_read_of_shared_reach_extends_no_window_a_single_reach_read_opened() 
     }
 }
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "serve_label_tests.rs"]
 mod label_tests;
+}
+}
+}
+}
+}
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "serve_reach_fallback_tests.rs"]
 mod reach_fallback_tests;
+}
+}
+}
+}
+}

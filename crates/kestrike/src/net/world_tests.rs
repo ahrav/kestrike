@@ -81,7 +81,13 @@ mod parked;
 
 pub(crate) mod bundle;
 
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod campaign_fuzz;
+}
+}
+}
 pub(crate) mod catalog;
 pub(crate) mod cluster;
 pub(crate) mod fleet;
@@ -89,17 +95,33 @@ mod peer;
 mod recovery;
 mod relation;
 mod relaunch;
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod session;
+}
+}
+}
 
 pub(crate) mod replay;
 
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod schedule;
+}
+}
+}
 
 pub(crate) mod histories;
 
 pub(crate) mod narrate;
 
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod suffix;
+}
+}
 
 /// Bytes of the object the world uploads and fills: three fragments, the
 /// last short.

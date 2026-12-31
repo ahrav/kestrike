@@ -14,58 +14,208 @@ mod arithmetic;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_fuzz_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod claim_session_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod context_crc_cover_tests;
+}
+}
+}
+}
 mod crc32c;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod crc32c_arms_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod crc32c_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod crc_reference_tests;
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod division_rule_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod fuzz_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod geometry_fuzz_tests;
 mod header;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod header_check_order_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod header_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod inspect;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod inspect_read_error_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod inspect_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod inspect_unit_advance_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod inspect_verified_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod inspect_window_end_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod key_bits_tests;
+}
+}
+}
+}
 mod layout;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod layout_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod layout_total_tests;
+}
+}
+}
+}
 mod predicate;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod predicate_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod scan_fuzz_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod sealed_header_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod vector_tests;
+}
+}
+}
+}
 mod window;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod window_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) use crc32c::take_zero_run_builds;

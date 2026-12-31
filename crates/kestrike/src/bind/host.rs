@@ -893,5 +893,13 @@ pub(crate) fn volume_id_of(volume: &str) -> Option<String> {
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "host_batch_tests.rs"]
 mod batch_tests;
+}
+}
+}
+}

@@ -503,114 +503,376 @@ macro_rules! unit_test {
 
 mod block_order;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod blocked_reading_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod blocks;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod blocks_push_full_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod blocks_tests;
+}
+}
+}
+}
 mod budget;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod builder;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod builder_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod certify_pass_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod claim_preflight_tests;
+}
+}
+}
+}
 mod config;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod coverage_rejected_write_tests;
+}
+}
+}
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod credit;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod credit_lost_attempt_tests;
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod credit_model;
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod credit_steps;
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod escrow_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod extent_census_churn_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod facade_drop_tests;
+}
+}
+}
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod fill;
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod fill_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod fill_replay_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod fixture_ledger_tests;
+}
+}
+}
+}
 mod geometry;
 pub(crate) use geometry::EXTENT_PAYLOAD;
 #[cfg(all(test, loom, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod durable_prefix_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod geometry_tests;
+}
+}
+}
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod grace;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod grace_kani;
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod grace_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod grace_replay_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod gray_read_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod held;
 #[cfg(all(kani, target_os = "linux", target_pointer_width = "64"))]
 mod held_kani;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod held_successor_eviction_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod later_header_key_tests;
+}
+}
+}
+}
 mod layout;
 mod ledger;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_deadline_oracle_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod place_claim;
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod publication_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reclaim_replay_tests;
+}
+}
+}
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod row;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_read_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod sequence_replay_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod sequence_reserve_abort_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod sequence_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod sequence_write_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod visit_replay_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod visit_tests;
+}
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod writable_model;
+}
+}
+}
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod acquire;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod admission;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod admit_claim_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod allocation;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod anchor_certificate_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod anchor_grace_ledger_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod arena_owner_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod attempt;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -626,21 +888,81 @@ mod barrier_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod batch;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod batch_elements_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod batch_lookahead_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod batch_prepayment_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod batch_spent_budget_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod batch_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod begin_fill_gate_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod boundary_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod budget_exhaustion_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod cache;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -650,13 +972,37 @@ pub(crate) mod churn_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod claim_exit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod claimable_units_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod clean_reserve_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod closing;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod closing_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod completed;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -666,201 +1012,765 @@ mod control;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod coverage;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod departed_attempt_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod departed_record_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod depth_bound_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod device;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod drain_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod drop_unmap_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 pub(crate) mod entropy_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod evict;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod evict_departed_attempt_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod evict_invalidated_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod evict_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod expire;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod expire_clock_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod expire_incumbent_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod expire_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod extent;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod extent_census_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod extent_payload_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod extent_return_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod failed_tries_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod held_extents_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod store_crash_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod store_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod store_transfer_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use extent::work_bound;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod capture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
 mod capture_tests;
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod check_bound_policy_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod checkpoint;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod chunk_defect_page_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod claim_reserve_bound_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod clean_service_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod clock_sample_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod colliding_header_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod config_index_limit_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod config_reserve_fit_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod coverage_advance_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod coverage_hull_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod fill_close_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod final_return_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod finalize;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod first_pass_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod foreign_return_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod fragmented_refusal_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod free;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod funded_interval_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod funded_recovery_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod gate;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod grace_reader_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod grace_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod hand_refused_commit_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod header_mismatch_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hit_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod holder_panic_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod image;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod in_flight_headroom_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod incarnation_retire_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod init;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod insert_summary_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod invalidate_full_key_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod invalidate_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod join_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod keyops_replay_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod leaked_guard_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lease;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lease_deadline_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lease_fault_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lease_limit_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod lenses;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod locator_start_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod lookup;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_excluded_charge_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_excluded_tag_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_missing_tests;
+}
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_replay_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_shared_tag_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_short_budget_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lookup_stale_candidate_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod lookup_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod lost_capacity_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod maintain;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod maintain_closed_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod maintain_minimum_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 pub(crate) mod maintain_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod maintain_unconfigured_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod maintain_unfunded_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod maintenance_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod mapping;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod media_fault_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod new_session_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod no_enabled_shard_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod node_list_descriptor_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod omitted_read_custody_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod oracle_custody_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod os;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
@@ -872,79 +1782,271 @@ pub(crate) mod owner_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod owner_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod page_node_defect_index_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod park_decision_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod parked_cancel_tests;
+}
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod parked_model;
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod pending;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod pending_walk_reads_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod placed_claim_hint_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod placement;
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod policy;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod policy_bit_write_tests;
+}
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod policy_model;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod policy_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod pool_index_drops_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod portable;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod prefetch;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod prefix_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod prepare;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod prepare_ahead_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod prepare_take_route_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod prepare_tests;
+}
+}
+}
 #[cfg(any(all(target_os = "linux", target_pointer_width = "64"), all(test, loom)))]
 mod probe;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod promise_clean_reserve_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publication;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod publication_close_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publication_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod publish;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod publish_refund_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod publish_refusal_cause_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod publish_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod read_lease_credit_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod read_refusal_lease_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod read_right_bound_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod readiness;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod readiness_table_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod readiness_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod ready_held_command_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reclaim_certified_era_tests;
+}
+}
+}
+}
 #[cfg(not(test))]
 mod record;
 #[cfg(test)]
@@ -952,152 +2054,602 @@ pub(crate) mod record;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod recovery;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod refund_bound_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod refused_unmap_retained_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod register;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod register_close_pin_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod register_replay_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod release;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod release_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod release_unwind_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod remove;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod remove_absent_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod remove_fingerprint_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod remove_overflow_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod remove_pool_gate_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod remove_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reservation_cutoff_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reservation_pinned_extent_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reservation_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod reserve;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reserve_clean_first_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reserve_readiness_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reserve_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod retire_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod retirement_era_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod retry_unwind_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod return_phase_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reused_victim_slot_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod revoked_producer_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod run_bound_return_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod sector_damage_tests;
+}
+}
+}
+}
 #[cfg(any(test, all(target_os = "linux", target_pointer_width = "64")))]
 pub(crate) mod seeded;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod service_held_slot_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod service_malformed_row_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod service_sequence_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod service_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod service_underfunded_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod service_visit_sequence_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod shards;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod short_budget_service_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod short_budget_submit_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod slot;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod slot_publication_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod slot_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod snapshot;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod stale_return_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod strength_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod superseded_session_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod tables;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod tables_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod terminal_era_pin_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod terminal_invalidate_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod terminal_replace_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod test_platform;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod timed_out_terminal_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod visited_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod volume;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use volume::activation;
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod litmus_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod volume_fixture;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod waiting_flag_progress_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod waiting_flag_refusal_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod walk_link_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom), target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod weak_memory_tests;
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod witness_tests;
+}
+}
+}
+}
 mod word;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod word_stale_park_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod word_tests;
+}
+}
+}
+}
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 mod writable;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod writable_extent_header_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod writable_layout_cutoff_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod writable_revoked_receive_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod writable_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod write_quota_held_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod write_quota_refused_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod write_right_interval_tests;
+}
+}
+}
+}
 
 pub use budget::{
     BudgetDimension, BudgetExhausted, BudgetShort, WorkBudget, WorkCounters, WorkKind,

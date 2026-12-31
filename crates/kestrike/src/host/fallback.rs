@@ -335,8 +335,16 @@ fn planted() -> Option<Plant> {
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "fallback_handover_tests.rs"]
 mod handover_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "fallback_reach_tests.rs"]
 pub(crate) mod reach_tests;

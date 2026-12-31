@@ -1219,12 +1219,28 @@ pub(crate) fn enrolled(holder: &Holder, volume: &VolumeRecord, pair: Pair) -> Re
 }
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "restart_lineage_tests.rs"]
 mod lineage_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "restart_tests.rs"]
 pub(crate) mod tests;
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "restart_request_tests.rs"]
 mod request_tests;
+}
+}
+}
+}

@@ -1173,14 +1173,30 @@ pub fn wait_with<S: Store, L: WatermarkLog, X>(
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "serve_clock_line_tests.rs"]
 mod clock_line_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "serve_loop_tests.rs"]
 pub(super) mod loop_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "serve_record_tests.rs"]
 mod record_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "serve_tests.rs"]
 pub(crate) mod tests;

@@ -22,7 +22,15 @@ use super::placement::PlacementConfig;
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod escrow_replay;
+}
+}
+}
+}
 
 /// The body of a two-extent object.
 const TWO: usize = EXTENT_PAYLOAD as usize + 1000;

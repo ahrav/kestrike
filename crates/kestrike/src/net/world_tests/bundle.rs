@@ -287,7 +287,13 @@ pub(crate) fn stop_event(end: End, composed: Option<Composed>) -> Event {
 pub(crate) mod tests;
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod chaos_tests;
+}
+}
+}
 
 /// How far the world's emission has reached.
 #[derive(Debug, Default)]

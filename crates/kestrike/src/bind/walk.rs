@@ -387,33 +387,131 @@ use super::joined_threads::joined;
 use super::tool::{Word, raw};
 
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod closing_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod early_id_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod exec_window_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod fd_move_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod id_order_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod late_join_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod leader_unshare_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_failover! {
 mod listing_tests;
+}
 #[cfg(all(test, not(loom)))]
 mod refused_attributes_tests;
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod reused_id_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod task_change_tests;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod task_stat_tests;
+}
+}
+}
+}
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod walk_model;
+}
+}
+}
+}
 #[cfg(all(test, not(loom)))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod walk_tests;
+}
+}
+}
+}
 
 #[cfg(all(test, not(loom)))]
 mod tests;

@@ -4,8 +4,16 @@ use super::super::gate_fixture::{foreign, own};
 use super::{Fenced, GateRefusal};
 use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "gate_replay.rs"]
 mod gate_replay;
+}
+}
+}
+}
 
 /// A Report's reservation type, its header count when it differs from the entries, its entries, and the verdict.
 type Case = (

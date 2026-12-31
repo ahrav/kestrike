@@ -1633,11 +1633,27 @@ pub(crate) mod capture_tests;
 #[path = "duties_cover_tests.rs"]
 pub(super) mod cover_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "duties_lapse_tests.rs"]
 mod lapse_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "duties_observed_tests.rs"]
 mod observed_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "duties_reclaim_tests.rs"]
 mod reclaim_tests;
@@ -1647,8 +1663,16 @@ mod roll;
 #[path = "duties_roll_tests.rs"]
 pub(crate) mod roll_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "duties_status_tests.rs"]
 mod status_tests;
+}
+}
+}
+}
 #[cfg(test)]
 #[path = "duties_step_tests.rs"]
 pub(crate) mod step_tests;

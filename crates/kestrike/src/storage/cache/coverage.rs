@@ -59,11 +59,35 @@ use crate::net::ownership::Shard;
 use crate::storage::{CacheVersion, Session};
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod ack_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod crash_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod index_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod tests;
 

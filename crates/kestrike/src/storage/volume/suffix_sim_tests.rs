@@ -3592,5 +3592,13 @@ fn a_failed_clock_sample_keeps_the_flush_interval_between_unstaged_tries() {
     assert_eq!(tries_after_a_stage_whose_clock_sample_was(None), 0);
 }
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "suffix_entry_cap_tests.rs"]
 mod entry_cap;
+}
+}
+}
+}

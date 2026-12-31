@@ -68,7 +68,11 @@ use crate::oracle::{
 use crate::sim::round::{Act, Actor, round};
 
 pub(crate) mod long_run;
+crate::beyond_net! {
+crate::beyond_failover! {
 pub(crate) mod scaled;
+}
+}
 
 const READERS: usize = 16;
 /// Leases a churn holds across actions; every other lease ends within the

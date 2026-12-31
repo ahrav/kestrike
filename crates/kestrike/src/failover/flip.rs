@@ -437,8 +437,16 @@ pub(crate) mod plant {
 }
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "flip_drop_tests.rs"]
 mod drop_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 mod tests {

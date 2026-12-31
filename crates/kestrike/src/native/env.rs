@@ -649,8 +649,16 @@ impl Environment {
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "env_init_tests.rs"]
 mod init_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 mod tests {

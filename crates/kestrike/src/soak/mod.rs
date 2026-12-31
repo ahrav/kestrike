@@ -30,7 +30,15 @@
 
 mod acceptance;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod acceptance_tests;
+}
+}
+}
+}
 mod bound;
 mod monitor;
 mod open;
@@ -40,17 +48,49 @@ use monitor::{Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod full_ledger_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod monitor_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod reach_tests;
+}
+}
+}
+}
 mod receipt;
 #[cfg(test)]
 mod scripted;
 mod store;
 #[cfg(all(test, target_os = "linux"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod writer_tests;
+}
+}
+}
+}
 
 pub use acceptance::{Judged, device_acceptance, exit_status};
 pub use bound::{BoundConfig, SMOKE_BOUND, allows_no_iommu, names_mappings, soak_bound};

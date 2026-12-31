@@ -1364,8 +1364,16 @@ unsafe fn set_lengths(
 }
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "burst_expiry_tests.rs"]
 mod expiry_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 mod tests {

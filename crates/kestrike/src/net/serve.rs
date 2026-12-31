@@ -2961,9 +2961,23 @@ fn next_clear_of(words: &[u64], mask: &[u64], from: u32) -> Option<u32> {
 }
 
 #[cfg(test)]
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "serve_chunk_tests.rs"]
 mod chunk_tests;
+}
+}
+}
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "serve_rows_tests.rs"]
 mod rows_tests;
+}
+}
+}
+}

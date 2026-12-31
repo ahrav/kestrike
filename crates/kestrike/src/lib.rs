@@ -142,6 +142,52 @@ macro_rules! storage_unit_test {
 #[cfg(test)]
 pub(crate) use storage_unit_test;
 
+// A test-only module that no test of one root reaches stands in the tree inside
+// that root's `beyond_*!` macro: `beyond_failover!` holds what `failover_unit`
+// never reaches. The root a macro names drops the module unread, so it neither
+// parses nor checks the module's file, and every other root compiles it. Under
+// `cfg(clippy)` the library's target keeps every test, so it keeps every module.
+
+#[cfg(all(test, not(clippy)))]
+macro_rules! beyond_library {
+    ($($module:tt)*) => {};
+}
+
+#[cfg(all(test, clippy))]
+macro_rules! beyond_library {
+    ($($module:tt)*) => { $($module)* };
+}
+#[cfg(test)]
+pub(crate) use beyond_library;
+
+#[cfg(test)]
+macro_rules! beyond_net {
+    ($($module:tt)*) => { $($module)* };
+}
+#[cfg(test)]
+pub(crate) use beyond_net;
+
+#[cfg(test)]
+macro_rules! beyond_failover {
+    ($($module:tt)*) => { $($module)* };
+}
+#[cfg(test)]
+pub(crate) use beyond_failover;
+
+#[cfg(test)]
+macro_rules! beyond_storage {
+    ($($module:tt)*) => { $($module)* };
+}
+#[cfg(test)]
+pub(crate) use beyond_storage;
+
+#[cfg(test)]
+macro_rules! beyond_worker {
+    ($($module:tt)*) => { $($module)* };
+}
+#[cfg(test)]
+pub(crate) use beyond_worker;
+
 // `cargo fmt` formats only modules declared outside macros, so this
 // declaration, which no build compiles, gives it the module tree the
 // `include!` above brings in.

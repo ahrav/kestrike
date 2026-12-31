@@ -60,7 +60,13 @@ thread_local! {
 }
 
 #[cfg(test)]
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod early_retire;
+}
+}
+}
 pub mod route;
 
 /// The owner, the client's only peer.
@@ -1771,5 +1777,11 @@ impl Sent {
 }
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "client_inbox_tests.rs"]
 mod inbox_tests;
+}
+}
+}

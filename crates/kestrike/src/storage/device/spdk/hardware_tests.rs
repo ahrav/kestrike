@@ -49,8 +49,20 @@ macro_rules! unit_test {
 }
 
 mod cell;
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod gated;
+}
+}
+}
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod warm_cycle;
+}
+}
+}
 
 pub(crate) use cell::owner::cpus_of;
 

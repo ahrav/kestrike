@@ -2215,4 +2215,10 @@ pub(crate) fn built_at_the_shipped_tick() {
     );
 }
 
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod recovery_tests;
+}
+}
+}

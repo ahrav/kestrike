@@ -51,7 +51,15 @@
 //!   reserved.
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod accepted_submit_tests;
+}
+}
+}
+}
 mod admin;
 #[cfg(test)]
 mod attach_tests;
@@ -60,49 +68,151 @@ mod authority_tests;
 mod certify;
 mod checks;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod checks_tests;
+}
+}
+}
+}
 pub mod connect;
 #[cfg(test)]
 mod connect_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod ctratt_attach_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod deposition_tests;
+}
+}
+}
+}
 mod disk;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(test)]
 mod hardware_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod inline_refusal_tests;
+}
+}
+}
+}
 mod limits;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod limits_tests;
+}
+}
+}
+}
 mod native;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod notice_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod outstanding_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reach_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod record_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod report_share_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod reservation_tests;
 mod staging;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod staging_tests;
+}
+}
+}
 mod statistics;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod statistics_picks_tests;
+}
+}
+}
+}
 #[cfg(test)]
 mod statistics_tests;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod stop_register_tests;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod stop_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) use attach_tests::{Live, bind_driver, on_detach, recorded_attach};

@@ -18,7 +18,13 @@ use loom::sync::MutexGuard;
 use statistics_model::{Flag as AtomicBool, Lock as Mutex};
 
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod statistics_model;
+}
+}
+}
 
 pub(super) const LOG_PAGE: u8 = 0xD0;
 pub(super) const PAGE_LEN: usize = 4096;

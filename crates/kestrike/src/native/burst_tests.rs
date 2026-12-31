@@ -38,7 +38,11 @@ const PEER: Station = Station {
 };
 pub(super) const PEERS: [Station; 1] = [PEER];
 
+crate::beyond_net! {
+crate::beyond_worker! {
 mod replay;
+}
+}
 
 struct Fixture {
     arena: &'static BufferArena<TestPlatform>,

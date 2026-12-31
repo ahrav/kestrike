@@ -28,7 +28,15 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub(crate) mod controls;
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod emitters;
+}
+}
+}
+}
 
 pub(crate) const CATALOG: &str = include_str!("../alarms.json");
 const REPORT_CONTRACT: &str = include_str!("../contract.json");

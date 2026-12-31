@@ -57,7 +57,15 @@
 //! per visible key under churn at the configured load.
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod activation_order_tests;
+}
+}
+}
+}
 mod bucket;
 #[cfg(kani)]
 mod bucket_kani;
@@ -65,16 +73,48 @@ mod geometry;
 mod hash;
 mod lanes;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod reduce_oracle_tests;
+}
+}
+}
+}
 mod scan;
 #[cfg(all(test, loom))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod scan_model;
+}
+}
+}
+}
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod scan_pending_pair_tests;
+}
+}
+}
+}
 mod sequence;
 mod summary;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod summary_rate_tests;
+}
+}
+}
+}
 
 pub use bucket::{
     BucketLayout, BucketLayoutMismatch, CONTROL_MASK, FILTER_MASK, Identity, LANE_BITS,

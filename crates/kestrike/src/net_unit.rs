@@ -51,3 +51,34 @@ macro_rules! storage_unit_test {
     ($($test:tt)*) => {};
 }
 pub(crate) use storage_unit_test;
+
+// A test-only module that no test of one root reaches stands in the tree inside
+// that root's `beyond_*!` macro: `beyond_failover!` holds what `failover_unit`
+// never reaches. The root a macro names drops the module unread, so it neither
+// parses nor checks the module's file, and every other root compiles it. Under
+// `cfg(clippy)` the library's target keeps every test, so it keeps every module.
+
+macro_rules! beyond_library {
+    ($($module:tt)*) => { $($module)* };
+}
+pub(crate) use beyond_library;
+
+macro_rules! beyond_net {
+    ($($module:tt)*) => {};
+}
+pub(crate) use beyond_net;
+
+macro_rules! beyond_failover {
+    ($($module:tt)*) => { $($module)* };
+}
+pub(crate) use beyond_failover;
+
+macro_rules! beyond_storage {
+    ($($module:tt)*) => { $($module)* };
+}
+pub(crate) use beyond_storage;
+
+macro_rules! beyond_worker {
+    ($($module:tt)*) => { $($module)* };
+}
+pub(crate) use beyond_worker;

@@ -2749,7 +2749,13 @@ fn ended(exit: &Exit) -> bool {
 pub(crate) mod alarm_tests;
 mod sha256;
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod sha256_tests;
+}
+}
+}
 pub mod status;
 #[cfg(test)]
 pub(crate) mod tests;

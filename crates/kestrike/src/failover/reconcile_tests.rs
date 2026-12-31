@@ -32,18 +32,54 @@ use crate::storage::store_tests::{
 
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "endbind_replay_tests.rs"]
 mod endbind_replay;
+}
+}
+}
+}
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "loss_replay_tests.rs"]
 mod loss_replay;
+}
+}
+}
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "reconcile_reach_tests.rs"]
 mod reach;
+}
+}
+}
+}
 #[path = "replay_driver_tests.rs"]
 pub(in crate::failover) mod replay_driver;
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "reconcile_settle_tests.rs"]
 mod settle;
+}
+}
+}
+}
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "standbys_replay_tests.rs"]
 mod standbys_replay;
+}
+}
+}
 
 fn vol(name: &str) -> VolumeId {
     VolumeId::new(name).unwrap()

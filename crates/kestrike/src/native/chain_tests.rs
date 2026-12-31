@@ -1,6 +1,14 @@
 //! A returned address ends one episode; reuse carries another incarnation.
 
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod real;
+}
+}
+}
+}
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -709,5 +709,13 @@ fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
 }
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "watermark_decode_tests.rs"]
 mod decode_tests;
+}
+}
+}
+}

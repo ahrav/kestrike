@@ -586,5 +586,11 @@ impl ShardRoutes {
 pub(in crate::net) mod tests;
 
 #[cfg(all(test, loom))]
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "route_model.rs"]
 mod route_model;
+}
+}
+}

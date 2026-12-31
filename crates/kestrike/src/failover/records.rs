@@ -6261,8 +6261,16 @@ mod tests {
 }
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 #[path = "records_reach_tests.rs"]
 mod reach_tests;
+}
+}
+}
+}
 
 #[cfg(kani)]
 mod verification {

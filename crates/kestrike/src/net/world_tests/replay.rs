@@ -991,4 +991,12 @@ fn candidates((edit, manifest): &(Edit, Manifest), turns: u64) -> Vec<(Change, E
 mod tests;
 
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod recovery_tests;
+}
+}
+}
+}

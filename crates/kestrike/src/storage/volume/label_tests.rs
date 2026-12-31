@@ -281,5 +281,13 @@ fn a_sealed_cold_attach_under_a_label_decides_its_label_once_the_scan_finds_no_w
     );
 }
 
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 #[path = "label_position_tests.rs"]
 mod positions;
+}
+}
+}
+}

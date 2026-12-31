@@ -25,39 +25,91 @@ pub(crate) mod action;
 pub(crate) mod choice;
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod activation_tests;
+}
+}
+}
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_storage! {
 mod attach_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
 mod capture_tests;
+}
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod coverage_tests;
+}
+}
+}
+}
 
 pub(crate) mod chaos;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
 pub(crate) mod chaos_guard_tests;
+}
+}
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod choice_tests;
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod cut;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 pub(crate) mod cut_guard_tests;
+}
+}
+}
+}
 
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+crate::beyond_storage! {
 mod device_tests;
+}
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod cut_tests;
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod entropy;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 pub(crate) mod entropy_tests;
+}
+}
+}
 
 #[cfg(test)]
 #[allow(
@@ -67,11 +119,17 @@ pub(crate) mod entropy_tests;
 pub(crate) mod fork;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
 #[allow(
     clippy::disallowed_methods,
     reason = "these fixtures exercise child watchdog deadlines and refusal to fork a multithreaded process"
 )]
 pub(crate) mod fork_tests;
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod fuzz;
@@ -83,7 +141,15 @@ pub(crate) mod ledger;
 pub(crate) mod ledger_tests;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod lint_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod long_run_tests;
@@ -98,25 +164,57 @@ pub(crate) mod manifest_tests;
 pub(crate) mod recovery;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 pub(crate) mod recovery_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod round;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 pub(crate) mod round_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod trace;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 pub(crate) mod trace_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod turn;
 
 #[cfg(test)]
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 pub(crate) mod turn_tests;
+}
+}
+}
+}
 
 #[cfg(test)]
 pub(crate) mod unwind;

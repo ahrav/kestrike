@@ -114,13 +114,45 @@ use super::owner::{Bundle, Keys, Owner};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, collect, entries};
 use super::requests::RequestId;
 
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod alarm_histories;
+}
+}
+}
+}
 pub(crate) mod cycles;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod gameday_export;
+}
+}
+}
+}
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod hold_order;
+}
+}
+}
+}
+crate::beyond_library! {
+crate::beyond_failover! {
+crate::beyond_storage! {
+crate::beyond_worker! {
 mod stale_owner;
+}
+}
+}
+}
 
 /// The hypothesis the recovery rows are recorded under.
 const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");

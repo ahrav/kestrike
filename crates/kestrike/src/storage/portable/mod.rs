@@ -10,19 +10,51 @@
 mod clock;
 mod contract;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod contract_provider_tests;
+}
+}
+}
+}
 mod expiry;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod expiry_tests;
+}
+}
+}
+}
 mod pair;
 #[cfg(test)]
 pub(crate) mod plant;
 mod reason;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod reason_tests;
+}
+}
+}
+}
 pub(crate) mod recovery;
 #[cfg(test)]
+crate::beyond_library! {
+crate::beyond_net! {
+crate::beyond_failover! {
+crate::beyond_worker! {
 mod recovery_tests;
+}
+}
+}
+}
 #[cfg(test)]
 pub(crate) mod scripted;
 mod segment_v2;
