@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-who-calls-the-fallback",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end changes its words, and no other clause changes. The clause names the compositions that call the cold fallback. It read: \"and the owner's composition calls the fallback, which the gated composition of the crate's test build alone does\". It reads: \"and the owner's composition calls the fallback, which only a composition of a test build or a lab build does\". The old words left out the lab builds. settle of crates/kestrike/src/host/incarnation.rs is the one caller of fall_back outside its module, and incarnate of the same file reaches it for a bring-up that ends short of Live. Outside test code incarnate has three callers: the word run of kestrike-owner for its one owner (run/tenure.rs), the module host/range_tenure.rs, which runs an owner of a range, and the measuring cell of kestrike-measure (hardware_tests/cell/shipped.rs). Each of them takes or holds a HostGate, which no build with neither the test cfg nor the lab cfg constructs. No code and no test changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record said that the test build alone calls the cold fallback, and a lab build of the owner program and the measuring cell call it as well. What the record claims of the replay and of the load does not move, and no test, control, judgment or test outcome changes."
+  }
+}
