@@ -1793,15 +1793,24 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   `Wc(Loaded("<name>"))`: a check of the kernel, its configuration or the
   approved modules, as stated above. A `proc` at `/proc` that is mounted
   with `subset=` counts as a cover of every entry below `/proc`, of an
-  entry that a shell there can read as well. Where it shows no `sys`, a
-  bind and a release end at the state directory's check, with the name
-  `/proc/sys/kernel/overflowuid` and the error of its open; where a
-  mount of its `sys` directory still shows that directory, a bind ends
-  with `Wc(Kernel)`, and a bind with `--earlier-boot` and a release of a
-  record end with `Host`. The last field of the `proc` record in
-  `/proc/thread-self/mountinfo` names the option, and the cure is a
-  `proc` mounted without it, which under systemd is a unit without
-  `ProcSubset=pid`.
+  entry that a shell there can read as well, so a bind or a release under
+  it ends at the first of its checks that reads below `/proc`. Whatever
+  message that check prints, the last field of the `proc` record in
+  `/proc/thread-self/mountinfo` names the option: know the cause by the
+  mount table and not by the message. The cure is a `proc` mounted
+  without the option, which under systemd is a unit without
+  `ProcSubset=pid`. The ends named here were read in the tool's code,
+  and the list is not whole: another start can end at another check that
+  reads below `/proc` first. Where the `proc` shows no `sys`, a bind and
+  a release end at the state directory's check, with the name
+  `/proc/sys/kernel/overflowuid` and the error of its open. Where a
+  mount of its `sys` directory still shows that directory, a bind with
+  `--owner-file` ends with a line that opens `owners:` where `meminfo`
+  does not read; behind it, a state directory that holds the mark of a
+  boot, of this one or of another, or an entry that a removal set
+  aside, ends a bind and a release with `Marked`, since the boot ID
+  does not read; any other bind ends with `Wc(Kernel)`, and a bind with
+  `--earlier-boot` and a release of a record end with `Host`.
 - `identity: <code>`, with what the check read. `not-found`,
   `kind-model`, `kind-pci`, `serial-stated` and `serial-missing` are
   stated above. `duplicate`: more than one controller reports the serial
@@ -2011,7 +2020,12 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   memory: reboot the host, then bind with `--earlier-boot`. Inside that boot
   release no device of the directory, bind none and remove no such
   entry. The mark of another boot bars neither command, and neither
-  removes it. `--move-kept` reads no mark: it moves no device.
+  removes it. Under a `proc` mounted with `subset=` whose `sys`
+  directory still shows, the boot ID does not read, so the mark of any
+  boot and an entry set aside each end the command with this code, and
+  the line asks for a reboot: a reboot does not cure that while the unit
+  or the boot sets the option again, and a `proc` mounted without the
+  option does. `--move-kept` reads no mark: it moves no device.
 - `Root(<rule>) { state_dir: .. }`: at a bind, the state directory, its
   record or the command breaks a rule of a drive that several owners
   share, as stated below under the root of a shared drive. `<rule>` is
