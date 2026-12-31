@@ -43,7 +43,8 @@
 //! retains over its walks; an including file of a tools package whose package holds no
 //! regular file `build.rs` at its top; a sibling file that a root includes at a scope the lookup takes
 //! and that the reader cannot take as the build does, which is one it cannot read,
-//! one whose delimiters do not close within it, one that ends in a line comment with no
+//! one whose delimiters do not close within it, one that opens with an inner attribute,
+//! one that ends in a line comment with no
 //! line feed, and one with such an `r`; and, with the root's path, an include by another path
 //! than `::core::include!`, by a file name that holds a backslash, or in a root that gives the name
 //! `core` to another crate, and an include of a sibling file that stands under an outer

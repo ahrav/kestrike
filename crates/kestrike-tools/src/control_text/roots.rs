@@ -29,7 +29,7 @@ use crate::text::{LONE_RETURN, lone_return, newlines};
 #[cfg(target_os = "linux")]
 use crate::verify_receipts::{DESCRIPTORS, open_followed, reopened};
 
-use super::declarations::{Depths, balanced, blank};
+use super::declarations::{Depths, balanced, blank, opens_with_inner};
 use super::generated;
 
 pub(super) const LIMIT: u64 = 8 << 20;
@@ -594,7 +594,11 @@ pub(crate) fn source_root(package: &Path, name: &str) -> Result<Option<Root>, Pa
 /// walk's build leaves out among them, is not opened and refuses nothing. `spliced`
 /// refuses the same way a sibling that ends in a line comment with no line feed behind it:
 /// in the place of its include the comment would run on through the rest of the include's
-/// line, and hide from the reader what the build reads there.
+/// line, and hide from the reader what the build reads there. And it refuses the same way a
+/// sibling that opens with an inner attribute, `#!` and a bracket or an inner doc comment,
+/// read behind the interpreter line that [`lexed`] blanks: the compiler refuses one in an
+/// included file, and spliced as text it would stand behind the root's items, where no
+/// read of a scope's head finds the gate it can be.
 ///
 /// The read is bound in its work as in its result. A sibling file is opened and read once,
 /// whatever the count of its includes and whether its text is spliced or left as written,
@@ -705,7 +709,8 @@ impl Siblings {
     /// in all; behind that, each name not yet asked for gets the same refusal and no file
     /// is opened. [`Self::unspliced`] for a file that is absent or no regular file, resolves
     /// outside the package, fails to open or to read, holds more than [`LIMIT`] bytes or
-    /// bytes outside UTF-8, and the error of [`lexed`]. The splice asks for the
+    /// bytes outside UTF-8, and for one that opens with an inner attribute, behind its
+    /// interpreter line where it has one; and the error of [`lexed`]. The splice asks for the
     /// sibling of each include it would take, at a scope it takes, ahead of the include's
     /// own attributes, so it refuses a file it cannot read under a `cfg` that leaves the
     /// include out of the build as well: a file it cannot read stands for items no reader
@@ -754,6 +759,11 @@ impl Siblings {
             return Err(returned(file, line));
         }
         let body = lexed(body, file)?;
+        if opens_with_inner(&body) {
+            let words = "the file opens with an inner attribute, which the compiler refuses in \
+                         an included file";
+            return Err(self.unspliced(file, &words));
+        }
         if trails_a_line_comment(&body) {
             let words = "the file ends in a line comment with no line feed behind it, which \
                          would run on through the rest of its include's line";

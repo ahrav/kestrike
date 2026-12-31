@@ -1327,3 +1327,73 @@ fn a_strict_splice_refuses_a_sibling_that_ends_in_a_line_comment_with_no_line_fe
         assert!(!read.unwrap(), "{closed:?}");
     }
 }
+
+/// The compiler refuses an inner attribute in an included file, wherever the include stands:
+/// at a root's head, behind an item and inside an inline module. So a splice refuses, with
+/// the sibling's path, a sibling whose first token is one: `#` and `!` behind blanks and
+/// comments, in any spacing, or an inner doc comment. The sibling's interpreter line is
+/// blank first, as the compiler discards it: a line that opens a block comment hides
+/// nothing of the gate below it. A reader that asks the sibling's text as written reads
+/// that gate as a comment, and one that asks the head of the root's spliced text finds the
+/// gate behind the root's item, where no scope's head is read: both take the sibling's
+/// test, which no build holds. A sibling that opens with an interpreter line alone, with
+/// an outer doc comment or with plain comments is spliced.
+#[test]
+fn a_placed_root_refuses_a_sibling_that_opens_with_an_inner_attribute() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start};
+
+    let scratch = Scratch::new("sibling-inner-attribute");
+    let source = scratch.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    let (lib, part) = (source.join("lib.rs"), source.join("part.rs"));
+    let k = OsStr::new("k");
+    let test = "#[test]\nfn t() {}\n";
+    let roots = [
+        ("fn root_item() {}\n::core::include!(\"part.rs\");\n", "t"),
+        ("::core::include!(\"part.rs\");\nfn root_item() {}\n", "t"),
+        (
+            "mod held {\n    ::core::include!(\"part.rs\");\n}\n",
+            "held::t",
+        ),
+    ];
+    for head in [
+        "#!/usr/bin/env tool /*\n#![cfg(any())] // */\n",
+        "#![cfg(any())]\n",
+        "#![allow(unused)]\n",
+        "// a note\n/* b */ # ! [allow(unused)]\n",
+        "//! An inner doc comment.\n",
+        "// a note\n/*! An inner doc comment. */\n",
+    ] {
+        fs::write(&part, format!("{head}{test}")).unwrap();
+        for (root, id) in roots {
+            fs::write(&lib, root).unwrap();
+            let mut reader = Reader::new(&scratch.0);
+            let read = reader.declares_test_from(id, k, Start::Library);
+            let Err(refused) = read else {
+                panic!("{head:?} below {root:?} is read: {read:?}");
+            };
+            assert_eq!(refused.path(), part, "{head:?}");
+            assert_eq!(refused.error().kind(), std::io::ErrorKind::InvalidData);
+            let words = refused.error().to_string();
+            assert!(words.contains(&lib.display().to_string()), "{words}");
+            assert!(words.contains("opens with an inner attribute"), "{words}");
+        }
+    }
+    for head in [
+        "",
+        "#!/usr/bin/env tool\n",
+        "#!/usr/bin/env tool #![cfg(any())]\n",
+        "// a note\n/// An outer doc comment.\n",
+        "//// A plain comment of four slashes.\n/***/ /**/\n",
+    ] {
+        fs::write(&part, format!("{head}{test}")).unwrap();
+        for (root, id) in roots {
+            fs::write(&lib, root).unwrap();
+            let mut reader = Reader::new(&scratch.0);
+            let read = reader.declares_test_from(id, k, Start::Library);
+            assert!(read.unwrap(), "{head:?} below {root:?}");
+        }
+    }
+}

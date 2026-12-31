@@ -118,16 +118,29 @@ pub(super) fn disabled(attributes: &str) -> bool {
 /// comments ahead of them and between them: the head of an inner attribute. A text that fails this
 /// holds no inner attribute at its head, so its masked code need not be read for one.
 pub(super) fn opens_inner(source: &str) -> bool {
-    let marked = behind_trivia(source).strip_prefix('#');
-    marked.is_some_and(|rest| behind_trivia(rest).starts_with('!'))
+    let marked = behind_trivia(source, false).strip_prefix('#');
+    marked.is_some_and(|rest| behind_trivia(rest, false).starts_with('!'))
+}
+
+/// Whether `source`, the text of an included file with its interpreter line blank, opens
+/// with an inner attribute in either form the compiler reads: `#` and `!` ([`opens_inner`]),
+/// or an inner doc comment, `//!` or `/*!`, behind blanks and plain comments. The compiler
+/// refuses both in an included file, wherever its include stands.
+pub(super) fn opens_with_inner(source: &str) -> bool {
+    let head = behind_trivia(source, true);
+    head.starts_with("//!") || head.starts_with("/*!") || opens_inner(source)
 }
 
 /// `source` behind the blanks and the comments at its head, as masking reads them: a line
 /// comment runs to its line feed, and block comments nest. A block comment that never closes
-/// takes the rest of the text.
-fn behind_trivia(mut source: &str) -> &str {
+/// takes the rest of the text. With `docs`, an inner doc comment, `//!` or `/*!`, is no
+/// comment to pass over: the answer starts at the first one.
+fn behind_trivia(mut source: &str, docs: bool) -> &str {
     loop {
         source = source.trim_start_matches(blanks);
+        if docs && (source.starts_with("//!") || source.starts_with("/*!")) {
+            return source;
+        }
         if source.starts_with("//") {
             source = source.find('\n').map_or("", |end| &source[end..]);
         } else if source.starts_with("/*") {
