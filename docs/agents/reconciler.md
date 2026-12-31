@@ -5805,9 +5805,18 @@ zone, the unit `kestrike-reconciler` there is a service of the zone
 under that rule: it reads back `disabled` and `inactive` or `failed`,
 and it stands under no hold. A run of the zone that the census shows
 there, and a
-service of the zone that does not read back so, is ended as the
-paragraphs below end one on the former host, and the census is made there
-again.
+service of the zone that does not read back so, is ended as the paragraphs below
+end one on the former host, and the census is made there again. Ahead of the
+first such ending on the new host, and ahead of the words `whatever its state`
+below, hold every run and service that it would end to the rule above for a
+former host's unit. Where an outside write of the `watermark` in the state
+directory of one of them is known, or the unit `kestrike-reconciler` there fails
+the check of step 3's evidence ahead of the enable below, disable, stop and
+signal nothing there, take nothing over, leave all of them as found and escalate
+as that rule states, with the host, the manager and the unit or process named.
+The two protections that the rule names are for the system manager's unit
+`kestrike-reconciler` alone: ask neither for a service of a user's manager, also
+of that name, and name the restart of every other service as unbarred.
 
 1. The managers:
    `systemctl list-units --type=service --all --no-legend --plain --full 'user@*.service'`,
