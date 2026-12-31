@@ -138,14 +138,16 @@ fn a_worktree_s_git_file_is_a_regular_file_that_names_a_directory() {
 }
 
 /// `added` makes a repository `top` of one commit in `scratch` with the worktrees `tree` and `other`
-/// of it, and returns `tree` as a caller holds it that has read nothing behind its add.
-fn added(scratch: &Scratch) -> Worktree {
+/// of it, added under Git's `config`, and returns `tree` as a caller holds it that has read nothing
+/// behind its add.
+fn added(scratch: &Scratch, config: &str) -> Worktree {
     let top = scratch.0.join("top");
     fs::create_dir(&top).expect("the repository's directory is made");
     git(&top, &["init", "--quiet"]);
     commit(&top, "a commit");
     for name in ["../tree", "../other"] {
-        git(&top, &["worktree", "add", "--quiet", "--detach", name]);
+        let add = ["worktree", "add", "--quiet", "--detach", name];
+        git(&top, &[&["-c", config], &add[..]].concat());
     }
     Worktree::new(Made::at(scratch.0.join("tree")).expect("its status"))
 }
@@ -162,11 +164,18 @@ fn parted(stray: Option<Stray>) -> Option<PathBuf> {
 /// The two files that join a worktree to the directory that Git keeps for it are read at each
 /// question, whether or not the caller still needs the worktree. A child that rewrites one of them
 /// behind the add, to lead to another worktree of the same commit, has Git take that one for this:
-/// each file is named, and with both as Git wrote them the question passes.
+/// each file is named, and with both as Git wrote them the question passes, by paths from the root
+/// and by paths from the file that holds each.
 #[test]
 fn a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question() {
+    for relative in [false, true] {
+        named_where_rewritten(&format!("worktree.useRelativePaths={relative}"));
+    }
+}
+
+fn named_where_rewritten(config: &str) {
     let scratch = Scratch::new("pre-push-parted");
-    let tree = added(&scratch);
+    let tree = added(&scratch, config);
     let kept = tree.registered().map(|kept| kept.path.clone());
     let kept = kept
         .map_err(|unread| unread.to_string())
@@ -178,7 +187,10 @@ fn a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question
     ] {
         let own = fs::read(&file).expect("it reads");
         for needs in [true, false] {
-            assert!(strayed(None, &tree, needs).is_none(), "{file:?} is Git's");
+            assert!(
+                strayed(None, &tree, needs).is_none(),
+                "{file:?} under {config}"
+            );
             fs::write(&file, fs::read(&theirs).expect("it reads")).expect("it is written");
             assert_eq!(parted(strayed(None, &tree, needs)), Some(file.clone()));
             fs::write(&file, &own).expect("it is written back");
@@ -188,13 +200,14 @@ fn a_worktree_whose_pointer_was_rewritten_is_named_by_that_file_at_each_question
 
 /// An add that failed can have registered the worktree, as one does whose checkout ends in an error
 /// behind Git's own files: the `.git` file that it wrote names the directory, and the question is
-/// asked of that directory too, here one that another replaced. A worktree with no such file is one
+/// asked of that directory too, here one whose own file leads elsewhere. A worktree with no `.git`
+/// is one
 /// that Git's removal refuses, by its own validation, with the registration left whole, so the
 /// question passes without it.
 #[test]
 fn the_directory_of_an_add_that_failed_is_asked_of_where_the_worktree_names_it() {
     let scratch = Scratch::new("pre-push-failed-add");
-    let tree = added(&scratch);
+    let tree = added(&scratch, "worktree.useRelativePaths=false");
     let [link, away] = ["tree/.git", "tree/away"].map(|name| scratch.0.join(name));
     let top = scratch.0.join("top");
     let kept = top.join(".git/worktrees/tree");

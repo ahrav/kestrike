@@ -5914,8 +5914,8 @@ another user owns or can write is exit 2, and so is a receipt whose
 directory, at the run's end, no longer stands where the run checked it: a
 directory that was moved, with a link left at its old name, takes no
 receipt. A receipt's `run` names the judged commit, says in `evidence`
-whether the judged lane run was `stored` or one from a `clean-tree`, or `none` where a
-signal ended the run ahead of that judgment, and
+whether the judged lane run was `stored` or one from a `clean-tree`, or
+`none` where a signal ended the run ahead of that judgment, and
 holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the
 judgment read it, `null` where it read none. Its `key` has no member for the
 three, and its detail names the commit for a credited row and a surviving

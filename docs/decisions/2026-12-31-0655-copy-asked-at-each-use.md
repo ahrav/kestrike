@@ -6,11 +6,7 @@ worktree and whether it still holds its commit.
 
 This adds to the entry [Keep a row's removals and writes inside its scratch
 copy](2026-12-30-1502-row-scratch-copy.md), which asks for the identity behind
-a run's children, ahead of a check and ahead of the removals, and replaces its
-sentence "Such a worktree stays whole and registered, one line on standard
-error names it with the reason, and the exit of the hook stays the result of
-its checks." only so far as that a check whose worktree has left its commit is
-now one of the push's failures too.
+a run's children, ahead of a check and ahead of the removals.
 
 The commit: `departure` of
 `crates/kestrike-tools/src/verify_receipts/pointer_sides.rs` compares a
