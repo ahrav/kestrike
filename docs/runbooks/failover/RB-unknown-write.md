@@ -210,8 +210,8 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
 - **Target proof:** the series of the alarm, or of the ticket `exit-restarting`, names the writer host, the shard and the volume; for the blocker, the
   shard's row names the shard, and the host and volume are the owner and active volume its shard record names;
   for the entry of RB-zone-return step 2's referral, the shard and the volume are the entry's and the host is
-  its report's writer; for the denied call of RB-blocker's referral, the host and the volume are the owner and the
-  active volume that the record of the key's shard names;
+  its report's writer; for the denied call of RB-blocker's referral, the key names the shard, and nothing names the writer: the owner that
+  the record names now is no evidence of it;
   for a planned transfer seen in a report entry, the entry names the shard (`entries.shard`) and
   the volume (`entries.volume`), and its report names the writer host.
 - **Action:** this step reads the record, then the report entry, then the record again. First read the record
@@ -372,6 +372,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   For the blocker, step 1's Action reads the entry again where the repeat's item names another owner, another
   active volume or a tenure that the entry cannot stand at. Match the result against the repeat's item as in
   step 1. Apply its missing- or unmatched-entry rule where needed and judge step 1's Deviation again.
+  The denied call of RB-blocker's referral has no unknown reply on record, so its read is an observation of the record
+  at its time: it decides no tenure, credits no write and names no writer. Record it beside the denied call, take no
+  later step, and stop at the header's Escalation, `{escalation_store}`.
 - **Expected invariant:** the record names one `(g, owner, E)` and at most one standby.
 - **Timeout:** the read's own deadline; repeat once after a store error.
 - **Deviation:** the commands print `read failed`, and the message on standard error names the store or the read's

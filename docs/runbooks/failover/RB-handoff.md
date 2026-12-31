@@ -1002,7 +1002,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   shard record names the target owner and the target serves nothing, this step owes neither an exit nor step C1's end:
   its reads and the reads of its Deviation are open on the record alone, and they show no release.
 - **Target proof:** the shard record names the target owner.
-- **Action:** take [the serving check](README.md#the-serving-check) of the target. In the same entries read
+- **Action:** take [the serving check](README.md#the-serving-check) of the target. In the later of its two entries read
   `entries.recovery.outcome` `completed` and `entries.served` above 0, with the record at `E + 2` or above and the
   entry's `entries.tenure` `(g, a)` at the record's
   own tenure, `a` twice the record's attempt counter: the gate accepts a record the target bumped again within the
@@ -1162,9 +1162,10 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) lists them) and the drop's one
   exact-version write commits. The shard record's checkpoint, cut and ancestry are then cleared, which a read of the
   record shows: the refusing incarnation ends held. Where it unwound behind the commit it ends `Rerun(Unwound)`, and on
-  a lab host no next start follows by itself: the `run` ends with status 9, behind which the supervisor starts no child
+  a lab host no next start follows by itself: where the `run` ends, it ends with status 9, behind which the supervisor starts no child
   and the unit stays down until an operator has made the `reset` ([RB-activation](RB-activation.md) states what follows
-  status 9). The `reset` empties the store's records, so no start behind it reads the cleared record or the named
+  status 9). A `run` that keeps its custody has not ended
+  ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states how it reads). The `reset` empties the store's records, so no start behind it reads the cleared record or the named
   checkpoint. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
   cold: at a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
   of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives

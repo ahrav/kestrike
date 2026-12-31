@@ -1501,10 +1501,14 @@ session. The dropping incarnation ends held; the next one bumps `E`,
 fences every coverage page again and opens cold, where its own checks pass and its bootstrap refuses nothing, so the
 record then reads the same `g`, `E` two higher than before the refused restart, and no checkpoint. An incarnation whose
 fallback unwinds behind the commit ends `Rerun(Unwound)` in the place of the hold (`settle`, module
-`host::incarnation`), and no next start follows by itself on a lab host: the `run` ends with status 9, an end of its
+`host::incarnation`), and no next start follows by itself on a lab host: where the `run` ends, it ends with status 9, an end of its
 store cycle that is not proven, behind which the supervisor starts no child and the unit stays down until an operator
-has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). An unanswered write ends a lab
-`run` with status 9 as well. The `reset` empties the store's records, so no start behind it reads the cleared record or
+has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). A `run` that cannot show its
+device out of reach ends by itself only on a host that is listed to run with no IOMMU. On every other host it keeps
+its process: `status` prints
+`phase=KeepsCustody`, the supervisor still waits for it, and no `reset` goes ahead of its end
+([RB-activation](RB-activation.md) states that stop). An unanswered write ends a lab
+`run` in the same two ways. The `reset` empties the store's records, so no start behind it reads the cleared record or
 the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients that
 go ahead of it. After a crash with no `reset` behind it the next start reads either record, and where it
 acquires its tenure its bootstrap follows the record that it read: cold over the cleared one, and over one that still
@@ -1539,8 +1543,8 @@ in `Unbrought::unpublished` for the supervisor's hand-over, and its entry reads 
 an unanswered write, a log write that failed behind the commit and a regression put no held status out. Where the
 attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnation `Rerun(Unwound)` and puts no held
 status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
-records no drop, also where its clear committed. On a lab host that end is status 9, and no start follows it until an
-operator has made the `reset`. The `reset` empties the store's records, so no start behind it reads the cleared record
+records no drop, also where its clear committed. On a lab host a `run` that ends there ends with status 9, and no start follows it until an
+operator has made the `reset`; one that keeps its custody has not ended, as above. The `reset` empties the store's records, so no start behind it reads the cleared record
 or the named checkpoint. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients
 that go ahead of it. A next incarnation with no `reset` ahead of it that passes its restart's own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
@@ -2448,7 +2452,8 @@ The code tells a volume of another format from a damaged one by the root pair:
   checkpoint unit or a delta block of the other encoding as a failed header (row `header-identity` of the
   corruption table). The warm load then does what rows `unit-header` and `block-header` state: it refuses
   `Unloadable(StaleWrite)` when the failed data units leave no whole entry of the slot, or when the first failed block of a suffix
-  lies below the certified end or before a block of a later command of its suffix that passed its identity and crc checks, and the bring-up holds
+  lies below the certified end or before a block of its suffix that passed its identity and crc checks and that the replay takes for a later
+  command's, by the command start that the block names, or by its own LSN where its content does not decode, and the bring-up holds
   with the checkpoint still named; the cold fallback covers that refusal
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Its cause follows the source: failed
   checkpoint units read `stale-write` with the cause `Limit` where every failed unit verifies under the other
@@ -3051,7 +3056,7 @@ While the remedy is open, the operator does not:
   absent nor well-formed: the load refuses it with the cause `saved` where that insert is the first failed record
   of its block and that block holds its suffix's first hole, and its block passes its identity and
   checksum checks, so a read of the device shows no damaged block behind it.
-  One further cause of a `stale-write` entry is a write that landed late on a volume whose tenures write a unit again: a journal block of a displaced owner, or of an earlier turn of the same tenure's region, that lands over a unit which a later block has taken, as where the taker's head has passed that unit, or an earlier publication's unit in the named slot. The reader holds each block to its session and LSN and each checkpoint unit to its own publication, so the older bytes read as damage and none of them is served: the account counts `suffix_damage` 1 with `suffix_dropped` the inserts behind the hole, or `failed_units` with its `first_damage`, and an earlier publication's unit 0 alone costs no entry and holds no start. No report field tells such a write from other damage, and a read of the device shows a whole block of another LSN or session there. The act is this section's: behind a committed clear of the cold fallback a bootstrap that an incarnation reaches over the cleared record is cold, and a refusal that the fallback does not clear is escalated with the readings below. One such write reads otherwise: a journal block that lands so at or above the certified end, as its suffix's first hole, with no block of a later command behind it in its suffix that passes its identity and crc checks, is the suffix's unflushed tail and no damage (NO-SKIP in `storage/recovery/delta_replay.rs`). That tail by itself refuses no load: `suffix_damage` counts nothing for it, and no `stale-write` entry shows it. The load goes on without that suffix's records from that block on where its second reads agree and no other check refuses it.
+  One further cause of a `stale-write` entry is a write that landed late on a volume whose tenures write a unit again: a journal block of a displaced owner, or of an earlier turn of the same tenure's region, that lands over a unit which a later block has taken, as where the taker's head has passed that unit, or an earlier publication's unit in the named slot. The reader holds each block to its session and LSN and each checkpoint unit to its own publication, so the older bytes read as damage and none of them is served: the account counts `suffix_damage` 1 with `suffix_dropped` the inserts behind the hole, or `failed_units` with its `first_damage`, and an earlier publication's unit 0 alone costs no entry and holds no start. No report field tells such a write from other damage, and a read of the device shows a whole block of another LSN or session there. The act is this section's: behind a committed clear of the cold fallback a bootstrap that an incarnation reaches over the cleared record is cold, and a refusal that the fallback does not clear is escalated with the readings below. One such write reads otherwise: a journal block that lands so at or above the certified end, as its suffix's first hole, with no block behind it in its suffix that passes its identity and crc checks and that the replay takes for a later command's, by the command start that the block names, or by its own LSN where its content does not decode, is the suffix's unflushed tail and no damage (NO-SKIP in `storage/recovery/delta_replay.rs`). That tail by itself refuses no load: `suffix_damage` counts nothing for it, and no `stale-write` entry shows it. The load goes on without that suffix's records from that block on where its second reads agree and no other check refuses it.
   Read the device's persistence
   unit where it can be read, and escalate to `{escalation_owner}` with the label, both readings and, for a
   `stale-write` entry, `entries.load_cause` and the `entries.retention` account as read or unread. Where the last
@@ -3852,11 +3857,10 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   1. A fresh report of the host ([reading a host report](README.md#reading-a-host-report)) shows the shard's owner
      out of service: in two reports of the host that advance, its entry for the shard, the record's active volume and
      the tenure `(g, 2E)` reads `entries.phase` `held` or `parked`, or a serving state other than `serving`. Where no
-     report holds that entry, as beside an owner that ends at each start, the host itself shows it: the owner's
-     supervisor has no child, or the word `status` of the owner's program prints on the `start` line of the child that
-     runs a phase other than `Serving` and `none`. A child whose statuses the supervisor refuses reads `phase=none` also
-     while it serves. A missing or mismatched entry alone is no proof, and with neither read make no
-     change. For the other case this
+     report holds that entry, as beside an owner that ends at each start, one read of the host shows it: the owner's
+     supervisor has no child. The phase that the word `status` of the owner's program prints for a child that runs is
+     the last one recorded, of unknown age, and no proof by itself. A missing or mismatched entry is no proof either.
+     With none of these make no change. For the other case this
      proof reads otherwise: shard-record reads ([reading a store record](README.md#reading-a-store-record)) name the
      host as owner at one generation while `attempts:` rises twice or more with no planned roll, takeover or handoff
      to explain a rise, and a report of the host sealed between two rises shows the shard's entry `entries.serving`

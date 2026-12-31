@@ -17,12 +17,15 @@
 //! | `fence(t, p)`, then its `apply` and its `reply` or `timeout` | one [`Fencing::fence`], whose read is the first of the three steps, whose write is the second and whose return is the third |
 //! | `fence(t, p)` that finds a newer fence | one [`Fencing::fence`], which ends at its read |
 //! | `invalidate(t, k, v)` | [`Fencing::cover_begin`], which returns the page request |
-//! | `hold(t, k, v)` | [`Fencing::hold`] |
-//! | `cover(t, p)` | [`Fencing::cover_begin`] of the entries held on the page, which returns the page request |
+//! | `hold(t, k, v, full)` | [`Fencing::hold`] |
+//! | `cover(t, p, full)` | [`Fencing::cover_begin`] of the entries held on the page, which returns the page request |
 //! | a cover's `apply` or `reject` | [`PageRequest::run`] |
 //! | a cover's `reply` or `timeout` | [`Fencing::cover_end`] of what the run returned |
 //! | `reread(t, p)`, `saturate(r)` | the run of the re-read that `cover_end` returned, then `cover_end` |
 //! | `fill(t, k, v)` | [`Fencing::admits`] |
+//!
+//! `full` is the model's choice to saturate the page. A trace states it, and no call takes it: the client judges the
+//! page's size by itself.
 //!
 //! A request's run brings the store's reply with it, so the driver arms the store ahead of the write where the trace
 //! ends the request with a `timeout`. A `reject` is the store's size rule under a limit lowered for that one run.

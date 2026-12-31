@@ -615,8 +615,8 @@ ends the tenure short of `live`, so its entry never reads `serving`.
 - **Expected invariant:** each returning owner reaches its tenure only by its own acknowledged bump, and a host
   that takes a shard over does so by the takeover's own bump: one owner for each attempt.
 - **Timeout:** `{restart_wait}` per batch.
-- **Deviation:** no rate from before the outage can be read, or one that lacks a fact that the Entry conditions ask of
-  it: the budget cannot be judged; start no batch and
+- **Deviation:** no rate from before the outage can be read, one lacks a fact that the Entry conditions ask of
+  it, or its coverage leaves out a part of its window: the budget cannot be judged; start no batch and
   escalate to `{escalation_owner}`. An owner's restart holds or parks on another shard than a named row's: the batch
   is not verified (step 4); start
   no further batch, keep the operator hold, and open [RB-blocker](RB-blocker.md) for the shard. A restart of an
@@ -796,7 +796,7 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   selector leaves out a host of the batch, one whose bucket does not open behind the last start of the
   batch, one whose coverage leaves out a part of its bucket, and a service-wide rate each leave the batch decision "not
   established": start no further batch from it. A baseline that lacks one of the facts that the Entry conditions ask of
-  it leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the zone
+  it, or whose coverage leaves out a part of its window, leaves every batch so, and nobody supplies the fact behind the outage. The decision waits for a rate of the zone
   that has none of these faults, up to this step's Timeout. Behind it the batch is unverified as one that is still
   pending: escalate to `{escalation_owner}` with the rates as saved. A host of the batch does not run or report: the
   batch is not verified; start no further batch and escalate to `{escalation_owner}`. An owner entry short of a

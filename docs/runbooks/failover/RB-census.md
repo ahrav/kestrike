@@ -149,8 +149,8 @@
   `entries.serving` reads `serving`, `entries.withheld` reads false, `entries.refusal` reads null and `entries.phase`
   neither `held` nor `parked`: an entry of either phase can keep the serving state of the tenure that ended.
   The four fields are a sample taken when the entry was built, and each of them can change inside one tenure.
-  So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
-  sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
+  So take the entry from a report observed to advance when the step decides: read the host's report twice then, spaced
+  and from the host's current writer as step 2 of that check asks, and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
   read for that host and boot in this pass. The earlier read's entry passes the four fields at the same tenure as
   well, since one fresh report can carry the last status of a tenure that ended. This orders the seals; it does not date them to the read interval.
@@ -159,9 +159,10 @@
   Share the extra first-round read where due.
   After the deciding report read, on the first pair as on a retry, refresh each shard separately: reread the
   shard record and the record of the active volume it names, both strongly consistent, and reread the row as below.
-  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. If the writer is
-  not the owner now named, regroup under that owner: take a new pair of its reports behind this read of the record, and then the
-  refresh. A pair read ahead of it says nothing of that owner's tenure. Without such a pair a required check stays pending within the same per-shard bound.
+  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. Where the record now
+  names another owner, active volume, `g` or `E` than the pair was read for, as behind a restart on the same host,
+  regroup under the owner named now: take a new pair of its reports behind this read of the record, and then the
+  refresh. A pair read ahead of it says nothing of that tenure. Without such a pair a required check stays pending within the same per-shard bound.
   Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
   host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
   since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
@@ -177,7 +178,7 @@
   shows another `writer.boot` is no advance by itself: a boot is a nonce with no order, and `sequence` starts
   again with each boot. Begin the comparison again from that read, and take no entry from a boot that an
   earlier read of this pass showed before another boot. Where the first pair of reads shows no advance, read the
-  report once more, two sealing periods on. Where the owner's report still does not advance, or none can be
+  report once more, the same span on. Where the owner's report still does not advance, or none can be
   read, whether
   the owner serves stays pending: such a report passes no check, and it does not show that the owner does not
   serve.
@@ -187,7 +188,8 @@
   report from the recorded owner whose entry for the shard and active volume stands above the tenure read
   before it does not show a missing entry: read the shard record again, the record of the active
   volume it now names even if the volume is unchanged, and the row. Apply the target rule below and take
-  the need again for a shard still in scope. Use the reread owner's report and take the entry at the active volume
+  the need again for a shard still in scope. Where that read names another owner, active volume or tenure than the pair was read for, take
+  a new pair behind it, as above. Take the entry at the active volume
   the shard record now names. Judge it only at the tenure it now names; an entry still above that tenure
   leaves the serving check undecided.
   An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of

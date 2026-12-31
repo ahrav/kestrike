@@ -124,8 +124,8 @@ pub struct WarmReport {
     /// `slot_version` identifies the loaded slot's checkpoint family version.
     pub slot_version: Option<u32>,
     /// Entries the conversion omitted with an absent pair, with a covered `(key, version)`, or at version 0 with a
-    /// key the coverage touches. It also counts each member of a shared tail page for which the load has no usable
-    /// tail unit.
+    /// key the coverage touches. It also counts each member of a shared tail page that reaches the check of its
+    /// place and for which the load has no usable tail unit.
     pub omitted: u64,
     pub omitted_places: u64,
     /// The conversion counts each entry it skips for permanent expiry.

@@ -970,12 +970,13 @@ process and no outage. Look the entry up once where the step says no other count
 go on as the step's Deviation says for such an entry; where the step has none, escalate to
 `{escalation_owner}` with the report and the shard record.
 
-The alarm rows over a held entry, `hold-store`, `hold-device` and `unknown-recovery-write` among them,
-read one accepted report. The series of such a row is the writer host, the shard and the volume. A row
+The alarm rows `hold-store`, `hold-device` and `unknown-recovery-write` read one accepted report. The series
+of such a row is the writer host, the shard and the volume. Such a row
 fires once for each unbroken run of accepted reports that hold a match for its series. A report with no
 match ends the run though the hold stands, and the next match fires the row again; one matching entry in
 the place of another does not. A hold that no accepted report carries fires nothing. So a second page by
-itself shows neither a rerun nor a new refusal, and no page shows no recovery.
+itself shows neither a rerun nor a new refusal, and no page shows no recovery. Another row over a held entry can
+have a rule of its own: `retention-damage` fires once for a tenure, whatever reports leave the entry out.
 
 ### The serving check
 
