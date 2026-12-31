@@ -6,6 +6,8 @@ use std::path::Path;
 
 use super::{Halt, Progress, listed, lock_bytes, open_lock, progress, write_lock};
 use crate::plants::tests::Opens;
+use crate::process_support::polls_refused;
+use crate::tla_check::REFUSED_PAUSE;
 
 /// The listing is split at each of Python's line breaks, a form feed included, so a worktree whose path
 /// holds a form feed matches no line, while the plain path matches its line.
@@ -390,7 +392,7 @@ fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() 
     let interrupt = crate::process::Interrupt::new();
     interrupt.record(libc::SIGTERM);
     let said = pipe.said_behind("p-first: missed", &interrupt, || {
-        crate::process_support::call_answered(crate::process_support::POLL, libc::EINVAL);
+        polls_refused().expect("premise: the kernel refuses each poll of the line's thread");
     });
     assert_eq!(said, Some(Err(Halt::Interrupted(libc::SIGTERM))));
     assert_eq!(pipe.drained(), vec![b'x'; fill]);
@@ -399,7 +401,8 @@ fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() 
 /// A progress line that a full pipe refuses again and again reaches the reader once and whole. The kernel
 /// answers each `poll` of the line's thread with a report of room, and behind each but the first the case
 /// reads a page. A line that goes on past a refused slice loses it, and a slice of more than `PIPE_BUF`
-/// bytes, of which a pipe can take a part, would stand there twice in part.
+/// bytes, of which a pipe can take a part, would stand there twice in part. The refused slice is tried
+/// again behind a pause: the answers alone take far less.
 #[test]
 fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() {
     use std::io::Read;
@@ -411,6 +414,7 @@ fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() 
     expected.push(b'\n');
     let mut reader = pipe.held.try_clone().expect("the read end is duplicated");
     let (sent, received) = std::sync::mpsc::channel();
+    let begun = std::time::Instant::now();
     let said = pipe.said_behind(&line, &crate::process::Interrupt::new(), || {
         crate::process_support::answering(crate::process_support::POLL, move |index| {
             let mut page = vec![0; if index == 0 { 0 } else { libc::PIPE_BUF }];
@@ -419,7 +423,9 @@ fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() 
             crate::process_support::value(1)
         });
     });
+    let spent = begun.elapsed();
     assert_eq!(said, Some(Ok(())));
+    assert!(spent >= REFUSED_PAUSE, "no pause stands in {spent:?}");
     let mut held = received.try_iter().collect::<Vec<_>>().concat();
     held.extend(pipe.drained());
     assert!(held == expected, "{} of {}", held.len(), expected.len());

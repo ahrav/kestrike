@@ -38,8 +38,11 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
-use crate::chaos_receipt_replay::streams::{Asleep, asleep, reopened, status_flags};
+use crate::chaos_receipt_replay::streams::{
+    Asleep, asleep, reopened, sleeps_and_wakes, status_flags,
+};
 use crate::pre_push_checks::push::filled;
+use crate::process_support::polls_refused;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -74,7 +77,8 @@ const LONG: u32 = 600;
 /// chunk, with its traps standing), `ready` (a path it makes behind its first chunk),
 /// `release` (a path it waits for behind its first chunk), `keep` (a path to which it
 /// copies, ahead of its first chunk, the file `run.txt` that stands beside its two streams' file, the
-/// text the tool hands the judge), `ends` (a path it makes behind its last chunk), `sleep` (seconds it
+/// text the tool hands the judge), `appended` (a text that it appends behind its last chunk to its two
+/// streams' file, through an open of its own), `ends` (a path it makes behind that), `sleep` (seconds it
 /// sleeps behind the chunk `sleep_behind`), `spoil` (it makes a directory `held` of mode 000 with one
 /// file beside its two streams' file, which its user cannot remove), `link` with `linked` (it makes,
 /// beside its two streams' file, a symbolic link of the name in `link` to the path in `linked`),
@@ -187,6 +191,7 @@ for chunk in $(ls "$plan/$step/chunks" | grep -v '\.times$' | sort); do
   fi
   number=$((number + 1))
 done
+[ -e "$plan/$step/appended" ] && cat "$plan/$step/appended" >> "$first_stream"
 [ -n "$ends" ] && : > "$ends"
 if [ -e "$plan/$step/late" ]; then
   late=$(cat "$plan/$step/late"); late_done=$(cat "$plan/$step/late_done")
@@ -251,6 +256,8 @@ struct Step {
     after: Option<PathBuf>,
     release: Option<PathBuf>,
     keep: Option<PathBuf>,
+    /// What the step appends to its two streams' file through an open of its own.
+    appended: Option<&'static str>,
     ends: Option<PathBuf>,
     sleep: Option<u32>,
     sleep_behind: usize,
@@ -319,6 +326,9 @@ impl Step {
         }
         if let Some(name) = self.outlast {
             put("outlast", name.to_owned());
+        }
+        if let Some(text) = self.appended {
+            put("appended", text.to_owned());
         }
         if let Some((release, text, done)) = &self.late {
             put("late", release.display().to_string());
@@ -948,11 +958,10 @@ impl Case {
     fn start_after(&self, planned: &Plan, out: Stdio, setup: fn() -> io::Result<()>) -> Tool {
         let mut command = self.command(&tree(), planned, &[]);
         command.stdout(out).stderr(Stdio::piped());
-        // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file, each of
-        // which makes async-signal-safe system calls alone and touches no memory the parent shares, or
-        // `refuse_one_byte_reads_at_a_place`, `refuse_polls` or `refuse_second_opens`, each of which makes
-        // two system calls and allocates nothing where the kernel takes its filter; where the kernel refuses
-        // it, its panic aborts the started process.
+        // SAFETY: `setup` is `ignore_sigchld`, `ignore_sigint` or `limit_file_size` of this file,
+        // `refuse_one_byte_reads_at_a_place`, `refuse_second_opens` or `polls_refused`, each of which makes
+        // async-signal-safe system calls alone, touches no memory the parent shares, and returns a refusal
+        // of the kernel's, which `spawn` then reports here.
         unsafe { command.pre_exec(setup) };
         Tool(command.spawn().expect("the tool starts"))
     }
@@ -2606,6 +2615,50 @@ fn a_call_that_leaves_its_last_line_open_gets_one_line_feed_ahead_of_its_stream_
     assert_eq!(sorted_steps(&ended.records), whole());
 }
 
+/// What a call appends to its stream's file through an open of its own stands ahead of the next call's
+/// text, and a line feed behind it where it leaves its last line open. Such an append moves the file's end
+/// and not the position of the open file that the calls share. The first call of the row `library` appends
+/// `Terminated` so, with no line end, and the first call of the row `others` a whole line. The run passes
+/// otherwise, and the judge refuses it for the marker. A tool whose calls write at their shared position
+/// loses both texts to the next calls' first bytes, and credits the run.
+#[test]
+fn what_a_call_appends_through_an_open_of_its_own_stands_ahead_of_its_stream_s_next_call() {
+    let case = Case::new();
+    let mut planned = passing();
+    let kept = case.dir.join("judged");
+    planned.step("list-tools").keep = Some(kept.clone());
+    let (terminated, line) = ("Terminated", "a line through an open of its own\n");
+    planned.step("library").appended = Some(terminated);
+    planned.step("others").appended = Some(line);
+    let ended = case.judged(&planned, &[]);
+    let streams = [
+        planned.text(&["tools", "library"]).as_str(),
+        terminated,
+        "\n",
+        planned.text(&["library-doc", "others"]).as_str(),
+        line,
+        planned.text(&["others-doc"]).as_str(),
+    ]
+    .concat();
+    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
+    assert!(
+        judged_text == streams,
+        "the judged text holds both appended texts ahead of the next calls' texts"
+    );
+    let reported = ended
+        .out
+        .strip_prefix(&(planned.text(&BUILD) + &streams))
+        .expect("standard output holds the build step's text and the judged text");
+    let judged = parse(reported.trim_end()).expect("the judge's report is JSON");
+    assert_eq!(
+        field(&judged, &["credited"]),
+        &Value::Bool(false),
+        "the judge credited a run whose text holds the marker"
+    );
+    assert_eq!(ended.code, 4, "{}", ended.err);
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
 /// One line feed stands between the two calls of a listing where the first of them leaves its last
 /// line open. The calls of a listing write into one file, and the judge reads a test, a footer and a
 /// header each as a line by itself. In this run, which passes otherwise, the first call of each listing
@@ -4171,8 +4224,9 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
 /// The same end where the pipe is full behind the `poll` whatever the host's timing. The kernel refuses
 /// each `poll` of the tool, behind which the tool writes at once, as it does behind a `poll` that
 /// reported room which another writer took, and the case has filled the pipe ahead of the tool's start.
-/// Once the tool has opened that pipe again, for its first write, SIGTERM ends it 143. A write on the
-/// descriptor that the case gave the tool sleeps there, whatever the tool polls.
+/// Once the tool has opened that pipe again, for its first write, and pauses behind a write that the
+/// pipe refused, SIGTERM ends it 143. A write on the descriptor that the case gave the tool sleeps there,
+/// whatever the tool polls, and a tool that tries again with no pause does not sleep.
 ///
 /// The second run gives the tool a write end in packet mode. An open that takes that mode over and loses
 /// `O_NONBLOCK` sleeps in its write.
@@ -4188,11 +4242,15 @@ fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
         let mut planned = passing();
         planned.held(&case.dir);
         planned.quiet_build();
-        let mut started = case.start_after(&planned, Stdio::from(write), refuse_polls);
+        let mut started = case.start_after(&planned, Stdio::from(write), polls_refused);
         let (streams, _) = case.stream_calls();
         until(
             || reopened(started.id(), 1).then_some(()),
             "the tool did not open its output pipe again",
+        );
+        until(
+            || sleeps_and_wakes(started.id()).then_some(()),
+            "the tool did not pause behind a write that the full pipe refused",
         );
         assert!(signal(started.id(), libc::SIGTERM));
         let code = ends(
@@ -4221,7 +4279,7 @@ fn a_piece_that_the_full_output_pipe_refuses_is_written_again_in_its_place() {
     // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer.
     let size = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, page) };
     assert!(size >= page, "{}", io::Error::last_os_error());
-    let mut started = case.start_after(&planned, Stdio::from(write), refuse_polls);
+    let mut started = case.start_after(&planned, Stdio::from(write), polls_refused);
     let (_, file) = case.stream_calls();
     until(
         || (position(started.id(), &file)? > 0).then_some(()),
@@ -4846,18 +4904,11 @@ fn default_sigpipe() -> io::Result<()> {
 /// starts, with `EIO`: the read by which the tool looks at a file's last byte at its place. A read of
 /// more bytes passes, as the loader's are.
 fn refuse_one_byte_reads_at_a_place() -> io::Result<()> {
-    crate::process_support::argument_answered(libc::SYS_pread64, 2, 1, libc::EIO);
-    Ok(())
+    crate::process_support::argument_answered(libc::SYS_pread64, 2, 1, libc::EIO)
 }
 
-/// Has the kernel refuse each `poll` of the process that calls it, and of what it starts, with `EINVAL`.
-fn refuse_polls() -> io::Result<()> {
-    crate::process_support::call_answered(crate::process_support::POLL, libc::EINVAL);
-    Ok(())
-}
-
-/// The kernel returns `EMFILE` for `openat` calls whose flags match the tool's second pipe open, in the
-/// calling process and in each process it starts.
+/// Has the kernel answer with `EMFILE` each `openat` whose flags are those of the tool's second open of a
+/// pipe, in the process that calls it and in each that it starts.
 fn refuse_second_opens() -> io::Result<()> {
     let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
     crate::process_support::argument_answered(
@@ -4865,8 +4916,7 @@ fn refuse_second_opens() -> io::Result<()> {
         2,
         flags.cast_unsigned(),
         libc::EMFILE,
-    );
-    Ok(())
+    )
 }
 
 /// Sets the soft file size limit of the process that calls it to [`FILE_LIMIT`] bytes and keeps its hard

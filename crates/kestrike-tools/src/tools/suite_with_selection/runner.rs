@@ -411,11 +411,12 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
 }
 
 /// Runs the entry over the words behind [`ENTRY`]: FILE, PROGRAM and the program's arguments. It
-/// returns only where the program did not start, behind one line on the standard error the entry was
-/// started with, which [`entered`] drops in two cases: 2 where the words name no file and program, 1 where FILE is refused, cannot be
+/// returns only where the program did not start: 2 where the words name no file and program, 1 where
+/// FILE is refused, cannot be
 /// opened for appending or holds an open last line that cannot be ended, and 126 where the program
 /// cannot be started, a program that is not found
-/// among them.
+/// among them. Ahead of its return it writes one line on the standard error that the entry was started
+/// with; [`entered`] states the two cases in which it drops that line.
 pub(super) fn run(words: &[OsString]) -> u8 {
     // The entry's own standard error, held apart: where the replacement fails, descriptor 2 may by
     // then be FILE. The copy closes on the replacement, so the program does not inherit it.

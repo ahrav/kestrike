@@ -33,7 +33,6 @@ use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
 use crate::process_support::{POLL, answering, value};
 use crate::selector;
-use crate::tla_check::second_open;
 use crate::verify_receipts::{on_procfs, open_at};
 
 /// The count of the descriptors under which [`apart`] has the leader hold the decoy: more than the
@@ -309,14 +308,9 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
 #[test]
 fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind()
 {
-    const ROLE: &str = "KESTRIKE_SUITE_ENTRY_LINE";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
-            ROLE,
-        );
+    if !alone(
+        "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
+    ) {
         return;
     }
     let scratch = Scratch::new("suite-entry-line");
@@ -366,13 +360,14 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
     );
 }
 
-/// Whether this process is a second start of the test executable for the case `name` alone. In the
-/// first start it makes that second one and waits for its pass. A case of a refused setting runs in
-/// a process of its own: the settings that the kernel takes hold for the whole process, and the
-/// filter that refuses the other stays on the thread.
+/// Whether this process is a second start of the test executable for the case `name` alone, as its
+/// arguments show. In the first start it makes that second one and waits for its pass. A case that changes
+/// signal settings, or the descriptor 2, of its whole process runs in a process of its own; a filter that
+/// refuses a setting stays on the thread.
 fn alone(name: &str) -> bool {
-    const ROLE: &str = "KESTRIKE_SUITE_REFUSED_SETTING";
-    let second = crate::restart::started_again(ROLE).is_some();
+    const ROLE: &str = "KESTRIKE_SUITE_ALONE";
+    let id = crate::restart::case_id(module_path!(), name);
+    let second = crate::restart::started_alone(ROLE, &id).is_some();
     if !second {
         let executable = Command::new(std::env::current_exe().expect("the test executable"));
         crate::restart::rerun(executable, module_path!(), name, ROLE);
@@ -388,7 +383,8 @@ fn refused_setting(signal: libc::c_int) {
         0,
         signal.cast_unsigned(),
         libc::EPERM,
-    );
+    )
+    .expect("premise: the kernel takes the filter");
     let caught = crate::stream::catch_file_size_signal().is_ok();
     // SAFETY: `signal` sets the disposition of SIGPIPE to ignore, which runs no handler.
     let ignored = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } != libc::SIG_ERR;
@@ -402,7 +398,8 @@ fn refused_setting(signal: libc::c_int) {
 /// A run whose catch of SIGXFSZ the kernel refuses returns 1 and writes no line. Under that signal's
 /// default action a write past the file size limit that moves no byte ends the process by the signal,
 /// with no status. The case's standard error is a regular file under no limit, which would take the
-/// line, so a run that writes one leaves its bytes there.
+/// line, so a run that writes one leaves its bytes there. Its `TMPDIR` resolves to nothing, so a run that
+/// goes on behind the refused catch ends at that refusal, behind a line, and starts no command.
 #[test]
 fn a_run_that_cannot_catch_sigxfsz_returns_1_and_writes_no_line() {
     if !alone("a_run_that_cannot_catch_sigxfsz_returns_1_and_writes_no_line") {
@@ -416,7 +413,8 @@ fn a_run_that_cannot_catch_sigxfsz_returns_1_and_writes_no_line() {
     let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
     assert_eq!(turned, 2, "{}", io::Error::last_os_error());
     refused_setting(libc::SIGXFSZ);
-    let status = run_tool(Path::new("."), &[], None);
+    let absent = scratch.0.join("absent");
+    let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
     let said = fs::read_to_string(&said).expect("the case's file is read");
     assert_eq!((status, said.as_str()), (1, ""));
 }
@@ -473,7 +471,11 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
         return;
     }
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
-    let mut filler = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let mut filler = File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .expect("the pipe opens a second time");
     let mut held = 0;
     while let Ok(count) = filler.write(&[b'.'; libc::PIPE_BUF]) {
         held += count;

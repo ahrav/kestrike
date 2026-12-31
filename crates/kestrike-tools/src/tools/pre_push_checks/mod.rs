@@ -134,22 +134,19 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
 use crate::research_artifacts;
 use crate::stream::{SLICE, Unbuffered, block_file_size_signal, catch_file_size_signal, writable};
 use crate::text::Text;
-use crate::tla_check::second_open;
+use crate::tla_check::{REFUSED_PAUSE, second_open};
 use crate::tools::scan_weakened_tests::scan_range;
 
 pub const NAME: &str = "pre-push-checks";
 
 /// A failed write to standard error.
 const STREAM_FAILED: u8 = 120;
-
-const REFUSED_PAUSE: Duration = Duration::from_millis(20);
 
 /// The exit code of a push that ends, with everything it prints already written.
 type Exit = u8;
@@ -209,7 +206,7 @@ fn uncaught(error: &io::Error) -> u8 {
 /// until standard error can take a write, reading the signal record while it waits, so a recorded signal
 /// ends the wait with its exit code and the rest of the line is not written. Where [`said`] holds no
 /// second open of the stream, a write behind the poll can wait until the stream's reader takes data, and
-/// a signal recorded during it is read when it returns.
+/// a signal recorded during it is read at the tool's next look at the record.
 fn say(line: &str) -> Result<(), Exit> {
     said(io::stderr().as_fd(), &format!("{line}\n"))
 }

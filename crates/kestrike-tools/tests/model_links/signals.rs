@@ -9,7 +9,7 @@ use crate::chaos_receipt_replay::streams::{
 };
 use crate::links::support::{Tree, abstraction_row, rows};
 use crate::pre_push_checks::push::{Tool, finished, waited};
-use crate::process_support::{POLL, call_answered};
+use crate::process_support::polls_refused;
 
 /// What the check of an arm's tree gives: a pass, or the refusal of each row in `REFUSED`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,13 +214,13 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
     }
 }
 
-/// The first refusal's pipe fills behind the `poll`, and no write of it sleeps there. The kernel refuses
-/// each `poll` of the tool, behind which the tool writes at once, as behind a `poll` that reported room
-/// which another writer took, and the tool's standard error is a full pipe that nobody reads. Once the
-/// tool has opened that pipe again, a SIGTERM ends it with exit 143. A write on the descriptor that the
-/// tool was given, which blocks, sleeps there whatever the tool polls.
-#[test]
-fn a_sigterm_behind_a_poll_that_another_writer_outran_exits_143_with_the_line_unwritten() {
+/// `outrun` starts the tool over a tree of two refusals, with a full pipe that nobody reads as its standard
+/// error, and has the kernel refuse each `poll` of it. The tool then writes at once, as behind a `poll` that
+/// reported room which another writer took. `outrun` returns once the tool has opened that pipe again and
+/// sleeps in short turns: no `poll` of it waits, so it pauses behind a write that the full pipe refused. A
+/// tool that tries again with no pause does not sleep, and one that writes on the descriptor it was given,
+/// which blocks, sleeps in one turn.
+fn outrun() -> (Tool, io::PipeReader, usize, Tree) {
     use std::os::unix::process::CommandExt;
     let (reader, writer, size) = one_page();
     let tree = tree(Verdict::Refuses);
@@ -235,21 +235,28 @@ fn a_sigterm_behind_a_poll_that_another_writer_outran_exits_143_with_the_line_un
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::from(writer));
-    // SAFETY: `call_answered` makes two system calls and allocates nothing where the kernel takes the
-    // filter; where the kernel refuses it, its panic aborts the started process.
-    unsafe {
-        command.pre_exec(|| {
-            call_answered(POLL, libc::EINVAL);
-            Ok(())
-        })
-    };
+    // SAFETY: `polls_refused` makes three system calls, and it neither formats nor allocates. Where the kernel
+    // refuses its filter, `spawn` returns that error.
+    unsafe { command.pre_exec(polls_refused) };
     let tool = Tool::from(command.spawn().expect("env starts"));
-    drop(command);
-    let (pin, id) = (tool.pinned(), tool.id());
+    let id = tool.id();
     assert!(
         waited(|| reopened(id, 2)),
         "the tool opens its full pipe again"
     );
+    assert!(
+        waited(|| sleeps_and_wakes(id)),
+        "the tool pauses behind each write that the full pipe refuses"
+    );
+    (tool, reader, size, tree)
+}
+
+/// The first refusal's pipe fills behind the `poll`, and no write of it sleeps there: a SIGTERM ends the
+/// tool with exit 143, and the pipe holds the filler alone.
+#[test]
+fn a_sigterm_behind_a_poll_that_another_writer_outran_exits_143_with_the_line_unwritten() {
+    let (tool, reader, size, _tree) = outrun();
+    let pin = tool.pinned();
     assert_eq!(pin.signal(libc::SIGTERM).ok(), Some(true));
     assert!(waited(|| pin.ended()), "the signal ends the tool");
     assert_eq!(finished(tool).code, Some(128 + libc::SIGTERM));
@@ -287,6 +294,21 @@ fn a_refusal_longer_than_the_pipe_is_written_once_and_whole_behind_each_wait_for
         "{} of {}",
         written.len(),
         line.len()
+    );
+}
+
+/// The line that a full pipe refused is written whole and once when the pipe is read: the tool writes both
+/// refusals behind the filler and exits 2. A tool that drops the slice of a refused write, or writes it
+/// twice, leaves other bytes.
+#[test]
+fn a_line_that_a_full_pipe_refused_is_written_whole_once_the_pipe_is_read() {
+    let (tool, mut reader, size, _tree) = outrun();
+    let read = drained(&mut reader);
+    assert_eq!(finished(tool).code, Some(2));
+    let expected = [vec![b'x'; size], REFUSED.concat().into_bytes()].concat();
+    assert_eq!(
+        String::from_utf8_lossy(&read),
+        String::from_utf8_lossy(&expected)
     );
 }
 
