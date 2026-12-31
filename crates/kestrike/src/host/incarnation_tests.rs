@@ -5250,7 +5250,8 @@ fn counting_intake() -> (Intake, Rc<Cell<u32>>) {
 /// caller's intake, which counts its calls and refuses, is never called, and the end holds no unreceived request.
 ///
 /// Behind a bump of unknown reply that committed, the record stands at `E = 1` while the request names the
-/// `(g, owner, E)` the acquisition read at `E = 0`: the settlement sends no bump over a record at `E = 1`. The
+/// `(g, owner, E)` the acquisition read at `E = 0`: no further bump of the settlement commits over a record at
+/// `E = 1`. The
 /// park's first role read returns the restart role and ends
 /// the park ahead of its first period: the park offered its status once, as it began, the agent turned in no
 /// call of `park`, no report sealed the entry and no row fired.

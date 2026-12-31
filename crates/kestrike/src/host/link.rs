@@ -273,7 +273,10 @@ pub struct Status {
     pub incarnation: Incarnation,
     pub phase: Phase,
     pub tenure: Option<(ShardGeneration, ActivatedEpoch)>,
-    /// `target` is the `(g, owner, E)` of the last shard record the process read.
+    /// `target` is the `(g, owner, E)` of the last shard record the process read or, in the status of an end
+    /// ahead of serving, the one that end names. Behind a bump of the process's own, that is the `E` the bump
+    /// committed where its commit is known, and the `E` it was issued on where its reply was lost: the record
+    /// then holds that `E`, or the next one where the bump committed.
     pub target: Option<Target>,
     pub report_age_us: Option<u64>,
     /// `read_age_us` is the tenure's freshness-clock age, which a heartbeat entry carries as its read age.
