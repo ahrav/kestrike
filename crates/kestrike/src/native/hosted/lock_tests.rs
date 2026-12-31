@@ -2129,7 +2129,6 @@ fn a_section_that_leaves_the_table_s_answer_as_it_stood_stores_no_word() {
         &mut || read = Some(done(lock.take(first))),
         "a take of a terminal",
     );
-    let mut read = read;
     let released = &mut || lock.release(read.take().expect("the terminal")).unwrap();
     none(released, "the release of a terminal");
 
