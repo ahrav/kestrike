@@ -9,12 +9,31 @@
 //! `Host::check_unused` refuses a bind when the walk has no answer, so the
 //! walk must answer for such a table and report its other descriptors.
 //!
+//! The walker shows that a pinned file whose `statx` returns `ENOENT` is a
+//! procfs directory by resolving `.` relative to it, which the kernel
+//! allows only for a directory the walker may search, and fails the walk
+//! where that lookup is refused. procfs gives a task's `fd` directory to
+//! the task's user at each lookup of the entry while the task has an
+//! address space, and to root at a lookup between the task's exit and its
+//! release, whichever process of the same procfs mount makes the lookup.
+//! No lookup behind the release finds the task, so the directory keeps the
+//! owner its last lookup gave it. A walker with `CAP_DAC_READ_SEARCH`
+//! searches the directory under either owner, and one without it only
+//! under its own user. Each case therefore reads two holders: one whose
+//! directory [`Holder::of`] left alone between the exit and the release,
+//! and one whose directory it looked up there. A case takes what it
+//! expects of each from a lookup of `.` that the holder made behind the
+//! release: the walker's answer where `.` resolved and its refusal where
+//! it did not, whichever lookups other processes made in between.
+//!
 //! A case that forks runs its body in a fresh child of the test
 //! executable, where it is the one test with open descriptors and locks.
 
 use std::ffi::{CStr, CString};
-use std::fs::File;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::fs::{self, File};
+use std::io;
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
@@ -70,17 +89,47 @@ impl Copy {
     fn id(&self) -> u32 {
         u32::try_from(self.0).unwrap()
     }
+
+    /// Kills the copy and returns once it has exited. The copy then awaits
+    /// this process's wait, which `drop` makes.
+    fn exit(&self) {
+        let mut exited = MaybeUninit::<libc::siginfo_t>::uninit();
+        // SAFETY: `self.0` is this process's child, `exited` is writable
+        // for one record, and `WNOWAIT` leaves the child for the wait of
+        // `drop`.
+        let waited = unsafe {
+            libc::kill(self.0, libc::SIGKILL);
+            libc::waitid(
+                libc::P_PID,
+                self.id(),
+                exited.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(waited, 0, "waitid failed");
+    }
 }
 
 impl Drop for Copy {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is this process's child, and this is its one
-        // wait; `waitpid` accepts a null status pointer.
+        // SAFETY: `self.0` is this process's child, and this wait alone
+        // reaps it; `waitpid` accepts a null status pointer.
         unsafe {
             libc::kill(self.0, libc::SIGKILL);
             libc::waitpid(self.0, std::ptr::null_mut(), 0);
         }
     }
+}
+
+/// What [`Holder::of`] does with the `fd` directory it holds between the
+/// exit of the directory's process and that process's release.
+#[derive(Debug, Clone, Copy)]
+enum Exited {
+    /// Nothing: the directory keeps its process's user as owner, unless
+    /// another process looks the directory up there.
+    Untouched,
+    /// One lookup of the directory by path, which leaves it to root.
+    LookedUp,
 }
 
 /// A process whose table holds the target file and the `fd` directory of a
@@ -89,22 +138,36 @@ struct Holder {
     process: Copy,
     refused: CString,
     held: CString,
+    /// What a lookup of `.` relative to the held directory returned behind
+    /// its process's release. No lookup behind the release changes the
+    /// directory's owner, so the walker's lookup of `.` takes the same
+    /// answer.
+    searched: io::Result<()>,
 }
 
 impl Holder {
     /// The open directory survives its process, so the holder inherits a
     /// descriptor for the exited process's `fd` directory.
-    fn of(target: &Path) -> Self {
+    fn of(target: &Path, exited: Exited) -> Self {
         crate::exact_child::child_only();
-        let exited = Copy::fork();
-        let directory = File::open(format!("/proc/{}/fd", exited.id())).unwrap();
-        drop(exited);
+        let process = Copy::fork();
+        let path = format!("/proc/{}/fd", process.id());
+        let directory = File::open(&path).unwrap();
+        if matches!(exited, Exited::LookedUp) {
+            process.exit();
+            // The lookup of the entry sets the owner, whatever `stat` then
+            // answers.
+            let _ = fs::metadata(&path);
+        }
+        drop(process);
+        let searched = searched(&directory);
         let target = File::open(target).unwrap();
         let number = |file: &File| CString::new(file.as_raw_fd().to_string()).unwrap();
         Self {
             process: Copy::fork(),
             refused: number(&directory),
             held: number(&target),
+            searched,
         }
     }
 
@@ -112,6 +175,25 @@ impl Holder {
         os.open(&CString::new(format!("{}/fd", self.process.id())).unwrap())
             .unwrap()
     }
+}
+
+/// Resolves `.` relative to `directory`, which the kernel allows only for
+/// a directory this process may search.
+fn searched(directory: &File) -> io::Result<()> {
+    // SAFETY: the path is NUL-terminated and `directory` is open.
+    let found = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if found < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a nonnegative result is a descriptor this process now owns.
+    drop(unsafe { OwnedFd::from_raw_fd(found) });
+    Ok(())
 }
 
 /// The process table at `/proc`, as `Host::opened` reads it.
@@ -169,6 +251,9 @@ pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Result<Vec<Node
 /// descriptor vanished. Each later read through that table opens the
 /// number first and returns `Ok(None)` for the directory, `ENOENT` for a
 /// vacant number, and the target's node for a descriptor on the target.
+/// Where this process may not search the held directory, no read can show
+/// that the pinned file is a directory, so every read of that number fails
+/// as `Unsupported`.
 #[test]
 fn a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as_a_present_non_device()
  {
@@ -178,46 +263,67 @@ fn a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as
         || {
             let fixture = Fixture::new(4096);
             let (target, node) = target(&fixture);
-            let holder = Holder::of(&target);
-            let os = procfs();
-            let table = holder.table(&os);
-            if !refuses(&table, &holder.refused) {
-                return;
+            for exited in [Exited::Untouched, Exited::LookedUp] {
+                let holder = Holder::of(&target, exited);
+                let os = procfs();
+                let table = holder.table(&os);
+                if !refuses(&table, &holder.refused) {
+                    return;
+                }
+                eprintln!(
+                    "a holder of a directory {exited:?} between its process's exit and release, \
+                     which answered {:?} to this process's lookup of `.`",
+                    holder.searched
+                );
+                let read =
+                    |name: &CStr| os.node(&table, name).map_err(|error| error.raw_os_error());
+                // A descriptor number fits a C `int`, so this number is empty in
+                // every table.
+                let vacant = c"4294967295";
+                assert_eq!(
+                    read(vacant),
+                    Err(Some(libc::ENOENT)),
+                    "a number that holds no descriptor, read by `statx` first"
+                );
+                assert_eq!(
+                    read(&holder.held),
+                    Ok(Some(node)),
+                    "a descriptor on the target, read by `statx` first"
+                );
+                if holder.searched.is_err() {
+                    for which in ["the first", "a later"] {
+                        assert_eq!(
+                            os.node(&table, &holder.refused)
+                                .map_err(|error| error.kind()),
+                            Err(io::ErrorKind::Unsupported),
+                            "{which} read of a descriptor on a procfs directory that this \
+                             process may not search"
+                        );
+                    }
+                    continue;
+                }
+                assert_eq!(
+                    read(&holder.refused),
+                    Err(Some(libc::ENOENT)),
+                    "the first read of a descriptor on a procfs directory that refuses its \
+                     attributes"
+                );
+                assert_eq!(
+                    read(&holder.refused),
+                    Ok(None),
+                    "a later read of that descriptor through the same table"
+                );
+                assert_eq!(
+                    read(vacant),
+                    Err(Some(libc::ENOENT)),
+                    "a number that holds no descriptor, opened first"
+                );
+                assert_eq!(
+                    read(&holder.held),
+                    Ok(Some(node)),
+                    "a descriptor on the target, opened first"
+                );
             }
-            let read = |name: &CStr| os.node(&table, name).map_err(|error| error.raw_os_error());
-            // A descriptor number fits a C `int`, so this number is empty in
-            // every table.
-            let vacant = c"4294967295";
-            assert_eq!(
-                read(vacant),
-                Err(Some(libc::ENOENT)),
-                "a number that holds no descriptor, read by `statx` first"
-            );
-            assert_eq!(
-                read(&holder.held),
-                Ok(Some(node)),
-                "a descriptor on the target, read by `statx` first"
-            );
-            assert_eq!(
-                read(&holder.refused),
-                Err(Some(libc::ENOENT)),
-                "the first read of a descriptor on a procfs directory that refuses its attributes"
-            );
-            assert_eq!(
-                read(&holder.refused),
-                Ok(None),
-                "a later read of that descriptor through the same table"
-            );
-            assert_eq!(
-                read(vacant),
-                Err(Some(libc::ENOENT)),
-                "a number that holds no descriptor, opened first"
-            );
-            assert_eq!(
-                read(&holder.held),
-                Ok(Some(node)),
-                "a descriptor on the target, opened first"
-            );
         },
     );
 }
@@ -225,7 +331,10 @@ fn a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as
 /// The walker must report the target node even when `statx` returns
 /// `ENOENT` for the held procfs directory. A walk that reads that `ENOENT`
 /// as a vanished descriptor reads the table at every listing up to its
-/// bound and has no answer.
+/// bound and has no answer, as [`Unanswered::Descriptors`]. Where the
+/// walker may not search the held directory, it cannot show that the
+/// pinned file is a directory and no device, and the walk has no answer,
+/// as [`Unanswered::Unread`].
 #[test]
 fn a_table_that_holds_a_descriptor_whose_file_refuses_its_attributes_is_walked() {
     exact_child::run(
@@ -234,12 +343,24 @@ fn a_table_that_holds_a_descriptor_whose_file_refuses_its_attributes_is_walked()
         || {
             let fixture = Fixture::new(4096);
             let (target, node) = target(&fixture);
-            let holder = Holder::of(&target);
-            let os = procfs();
-            if !refuses(&holder.table(&os), &holder.refused) {
-                return;
+            for exited in [Exited::Untouched, Exited::LookedUp] {
+                let holder = Holder::of(&target, exited);
+                let os = procfs();
+                if !refuses(&holder.table(&os), &holder.refused) {
+                    return;
+                }
+                let expected = match holder.searched {
+                    Ok(()) => Ok(vec![node]),
+                    Err(_) => Err(Unanswered::Unread),
+                };
+                assert_eq!(
+                    walked(&os, holder.process.id(), node),
+                    expected,
+                    "the walk of a holder of a directory {exited:?} between its process's exit \
+                     and release, which answered {:?} to this process's lookup of `.`",
+                    holder.searched
+                );
             }
-            assert_eq!(walked(&os, holder.process.id(), node), Ok(vec![node]));
         },
     );
 }
