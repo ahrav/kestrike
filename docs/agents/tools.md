@@ -7835,7 +7835,7 @@ The repository ships seven install records, and each serves the installs of one 
 and sanitizer whose headers digest as the record's: `aarch64-unknown-linux-gnu-neoverse-v1`
 (Graviton3), `aarch64-unknown-linux-gnu-neoverse-v2` (Graviton4, and Graviton5 under
 `-Dplatform=v2`) and its `-asan` record, the portable `x86_64-unknown-linux-gnu-x86-64-v2` and
-its `-asan` record, which every x86-64 host's build with `--target-arch=x86-64-v2` meets, and
+its `-asan` record, which every x86-64 host's build with `--target-arch=x86-64-v2` selects, and
 `x86_64-unknown-linux-gnu-native` with its `-asan` record, which hold the headers of the one
 CPU they were taken on, since `rte_build_config.h` names the CPU's features
 (`RTE_COMPILE_TIME_CPUFLAGS`). Two things turn an install down, at `record` and in the build
