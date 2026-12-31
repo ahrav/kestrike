@@ -13,7 +13,7 @@ use crate::failover::detect::tests::planted;
 use crate::failover::records::{Host, ShardRecord, VolumeId};
 use crate::failover::report::{Ended, Phase, held_tenure};
 use crate::failover::retire::Target;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, on_threads};
 use crate::failover::zone_loop::directory::{Directory, HostProjection};
 
 const SECOND: u64 = 1_000_000;
@@ -348,6 +348,7 @@ impl Zone {
             let inputs = Inputs {
                 statuses,
                 other_version_statuses: 0,
+                unstarted_owners: None,
                 heartbeats: &slices(&beats),
                 probes: &slices(&probes),
                 sync: handed.as_ref().map(|records| Synced {
@@ -357,8 +358,8 @@ impl Zone {
                 clock: Clock::Trusted { sampled_at: now },
                 wall_us: now,
                 host: HostSample::UNAVAILABLE,
-                unread: None,
-                attempts: None,
+                unread: &[],
+                attempts: &[],
             };
             let out = agent.turn(now, inputs);
             let duplicate = |refusal: &&WatchRefusal| **refusal == WatchRefusal::Duplicate;
@@ -682,7 +683,9 @@ fn a_nomination_behind_a_rise_passes_at_the_end_of_its_wait_as_its_owner_serves(
 
 #[test]
 fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhealthy() {
-    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+    let windows = [SECOND, 2 * SECOND, 3 * SECOND];
+    on_threads(windows.len(), |at| {
+        let h = windows[at];
         for count in 1..=3 {
             for seconds in [104, 105, 110, 120, 150, 180, 300] {
                 let outage = seconds * SECOND;
@@ -705,7 +708,7 @@ fn every_shard_that_moves_behind_a_store_outage_leaves_an_owner_that_reads_unhea
             "window {h}: the one restarting owner's shard moved at {moved:?}"
         );
         assert!(zone.moved.iter().all(|m| m.owner_unhealthy), "window {h}");
-    }
+    });
 }
 
 struct Order {
@@ -892,7 +895,9 @@ fn the_bounds_refuse_a_sync_period_of_zero_a_late_below_the_jitter_and_a_gap_pas
 #[test]
 fn a_store_that_no_host_reads_moves_no_shard_of_an_owner_that_restarts_through_it_and_serves_behind_it()
  {
-    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+    let rows = [SECOND, 2 * SECOND, 3 * SECOND];
+    on_threads(rows.len(), |at| {
+        let h = rows[at];
         for count in 1..=2 {
             for seconds in [104, 110, 150, 300, 500] {
                 let outage = seconds * SECOND;
@@ -908,7 +913,7 @@ fn a_store_that_no_host_reads_moves_no_shard_of_an_owner_that_restarts_through_i
                 assert!(seconds < 150 || nominated > 0, "{name}: the twin");
             }
         }
-    }
+    });
 }
 
 #[test]

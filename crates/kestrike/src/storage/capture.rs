@@ -108,6 +108,12 @@ impl Drop for PoisonOnUnwind<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Framed {
+    frame: Frame,
+    place: Option<u64>,
+}
+
 pub(super) struct Unsettled<'a> {
     capture: MutexGuard<'a, Capture>,
     poisoned: bool,
@@ -313,7 +319,9 @@ impl Pool {
         entry.tail = tables.tail(slot);
         Ok(Captured {
             visited: ident & word::VISITED != 0,
-            place: self.tail_places().get(slot),
+            // A record without a row has no place: its slot's line of the table stays untouched.
+            place: super::tail_page::tail_len(entry.tail)
+                .and_then(|_| self.tail_places().get(slot)),
         })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
@@ -334,12 +342,20 @@ impl Pool {
         &self,
         capture: &mut MutexGuard<'_, Capture>,
         removed: Option<(&Identity, Cause)>,
-    ) -> Result<Frame, SuffixRefusal> {
+        captured: Captured,
+    ) -> Result<Framed, SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
         } = &mut **capture;
         let inserted = Some(&*scratch);
-        suffix.frame(Change { removed, inserted })
+        let row = super::tail_page::tail_len(scratch.tail);
+        let place = row.and(captured.place).map(|place| place.unit());
+        let frame = suffix.frame(Change {
+            removed,
+            inserted,
+            place,
+        })?;
+        Ok(Framed { frame, place })
     }
     /// Appends at `now` the record of one membership change to the open suffix under the caller's `capture` guard,
     /// before the change moves any word: `removed` is the identity the change excludes with its cause. `inserted` is
@@ -358,7 +374,7 @@ impl Pool {
         capture: &mut MutexGuard<'_, Capture>,
         now: u64,
         removed: Option<(&Identity, Cause)>,
-        inserted: Option<Frame>,
+        inserted: Option<Framed>,
     ) -> Result<(), SuffixRefusal> {
         let Capture {
             scratch, suffix, ..
@@ -366,11 +382,13 @@ impl Pool {
         let change = Change {
             removed,
             inserted: inserted.map(|_| &*scratch),
+            place: inserted.and_then(|framed| framed.place),
         };
         let frame = match inserted {
-            Some(frame) => frame,
+            Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
+        let before = suffix.published_state();
         let position = suffix.record(now, change, frame)?;
         if removed.is_some() {
             // The caller's capture guard serializes every writer of the word, so a load and a store raise it as
@@ -378,8 +396,39 @@ impl Pool {
             let tail = self.suffix_tail.load(Ordering::Relaxed).max(position + 1);
             self.suffix_tail.store(tail, Ordering::Release);
         }
-        self.suffix_wake(suffix);
+        if suffix.published_state() != before {
+            self.suffix_wake(suffix);
+        } else {
+            debug_assert!(
+                self.suffix_stands(suffix),
+                "a record that changes a published word publishes it"
+            );
+        }
         Ok(())
+    }
+    pub(super) fn record_pending(
+        &self,
+        capture: &mut MutexGuard<'_, Capture>,
+        access: &mut super::tables::PoolAccess<'_>,
+        (id, now): (AllocationId, u64),
+    ) -> Result<bool, SuffixRefusal> {
+        let (slot, places) = (id.slot_index(), self.tail_places());
+        let stands = access.tables().owner(slot) == id && places.pends(slot);
+        if !stands {
+            return Ok(false);
+        }
+        let recording = capture.suffix.required();
+        if recording {
+            let captured = self
+                .capture_entry_into(&mut access.tables(), slot, &mut capture.scratch)
+                .map_err(|_| SuffixRefusal::Body)?;
+            let framed = self.capture_frame(capture, None, captured)?;
+            self.capture_record(capture, now, None, Some(framed))?;
+        }
+        places.unpend(slot);
+        self.capture_insert(capture, slot);
+        capture.joined(recording);
+        Ok(true)
     }
     /// Publishes when the delta writer must next look at `log`, which the caller's `capture` guard holds.
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
@@ -602,7 +651,8 @@ impl<P: Platform> Storage<P> {
         )?;
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
-        Ok(super::recovery::CaptureStarted { counter, t0 })
+        let cut = capture.cut().ok_or(CaptureError::Idle)?;
+        Ok(super::recovery::CaptureStarted { counter, t0, cut })
     }
     #[cfg(test)]
     pub(crate) fn step_read_again(&self) {
@@ -775,7 +825,8 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        capture.take_saved()
+        let places = (self.tail_payload(), pool.tail_units().writes());
+        Ok(capture.take_saved()?.stating_places(places))
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///
@@ -1211,6 +1262,12 @@ impl<P: Platform> Storage<P> {
         self.returns.fills.store(wait, Ordering::Relaxed);
     }
 
+    /// The last value [`fills_wait`](Self::fills_wait) stored.
+    #[cfg(test)]
+    pub(crate) fn told_fills_wait(&self) -> bool {
+        self.returns.fills.load(Ordering::Relaxed)
+    }
+
     /// Whether room came back to the pool since the last call that returned true; that call clears the word.
     pub(crate) fn take_room(&self) -> bool {
         self.live_pool().is_some_and(|pool| {
@@ -1287,13 +1344,22 @@ impl<P: Platform> Storage<P> {
         policy: &mut super::recovery::CapturePolicy,
         counter: u32,
     ) -> Result<(), CaptureError> {
+        self.end_capture(policy, counter).map(|_| ())
+    }
+    /// As [`finish_capture`](Self::finish_capture). Returns the suffix log's head at that end, and its `exit_reach`.
+    pub(crate) fn end_capture(
+        &self,
+        policy: &mut super::recovery::CapturePolicy,
+        counter: u32,
+    ) -> Result<(u64, u64), CaptureError> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
         capture.finish();
         pool.suffix_wake(&capture.suffix);
+        let log = (capture.suffix.head(), capture.suffix.exit_reach());
         drop(capture);
         policy.finished();
-        Ok(())
+        Ok(log)
     }
 }

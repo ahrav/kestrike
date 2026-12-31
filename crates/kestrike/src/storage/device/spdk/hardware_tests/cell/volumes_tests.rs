@@ -18,6 +18,7 @@ use super::measure::{handed_closed, taken};
 use super::owner_tests::Scratch;
 use super::shipped_ebs_tests::{HITS, KEYS, ground, lived_beside, load_drawn};
 use super::shipped_tests::BOOT;
+use crate::storage::CpuSet;
 
 const UNIT_DIR: &str = "KESTRIKE_VOLUMES_UNIT_DIR";
 const UNIT_SEED: &str = "KESTRIKE_VOLUMES_UNIT_SEED";
@@ -26,6 +27,16 @@ const STEP: &str = "KESTRIKE_CELL_STEP";
 const CASES: &str = "storage::device::spdk::hardware_tests::cell::volumes_tests";
 const WORDS: [&str; 3] = ["lay", "hits", "hits"];
 const WAIT: Duration = Duration::from_secs(120);
+
+fn on_processors_of_its_own(unit: usize) {
+    let mut set = CpuSet::current().expect("the unit's processors");
+    let permitted: Vec<usize> = set.cpus().collect();
+    let above = unit % permitted.len().saturating_sub(2).max(1);
+    for processor in permitted.into_iter().rev().take(above) {
+        set.remove(processor);
+    }
+    set.apply_current().expect("the unit takes its processors");
+}
 
 fn ran_as_a_unit() -> bool {
     let Some(dir) = std::env::var_os(UNIT_DIR).map(PathBuf::from) else {
@@ -45,7 +56,9 @@ fn ran_as_a_unit() -> bool {
     });
     let turned = turned.expect("the words read").expect("an owner is named");
     let seed = std::env::var(UNIT_SEED).ok().and_then(|seed| seed.parse().ok());
-    let (mut ground, mut load) = (ground(), load_drawn(seed.expect("the unit's seed")));
+    let seed: u64 = seed.expect("the unit's seed");
+    on_processors_of_its_own(seed as usize - 1);
+    let (mut ground, mut load) = (ground(), load_drawn(seed));
     let limit_ns = clock().unwrap() + 2 * WAIT.as_nanos() as u64;
     let early = std::env::var_os(LEAVES_EARLY).is_some();
     let lives: [&[Ask<'_>]; 2] = [&[Ask::Standing, HITS], &[HITS]];
@@ -136,9 +149,23 @@ impl Unit {
         }
     }
 
+    fn left(&self) -> String {
+        let cut = |life| {
+            let read = std::fs::read(self.dir.join(format!("record-{life}"))).ok()?;
+            let record: Value = serde_json::from_slice(&read).ok()?;
+            Some(format!("life {life} cut: {}", record["cut"]))
+        };
+        let cuts: Vec<String> = (1..=2).filter_map(cut).collect();
+        let out = std::fs::read_to_string(self.dir.join("out"));
+        format!("{}: {cuts:?} {}", self.dir.display(), out.unwrap_or_default())
+    }
+
     fn release(&mut self, word: &str) {
         let go = self.go.as_mut().expect("an open gate");
-        go.write_all(format!("{word}\n").as_bytes()).unwrap();
+        if let Err(error) = go.write_all(format!("{word}\n").as_bytes()) {
+            let status = self.child.wait();
+            panic!("{word}: {error}: the unit ended, {status:?}: {}", self.left());
+        }
     }
 
     fn ended(mut self) -> (ExitStatus, Vec<Value>) {
@@ -162,16 +189,14 @@ fn answers_ended_ns(dir: &Path, life: u64, index: usize, phase: &str) -> Vec<u64
 
 fn volumes_are_served_together(case: &str, count: usize) {
     let scratch = Scratch::new();
-    let mut units = Vec::new();
-    for at in 0..count {
-        let unit = Unit::started(case, scratch.path(), at, false);
-        assert_eq!(unit.word().as_deref(), Some(WORDS[0]), "unit {at}");
-        units.push(unit);
-    }
+    let mut units: Vec<Unit> = (0..count)
+        .map(|at| Unit::started(case, scratch.path(), at, false))
+        .collect();
     let mut released = Vec::new();
-    for (at, word) in WORDS.into_iter().enumerate() {
-        for unit in units.iter().filter(|_| at > 0) {
-            assert_eq!(unit.word().as_deref(), Some(word), "{}", unit.dir.display());
+    for word in WORDS {
+        for unit in &units {
+            let said = unit.word();
+            assert_eq!(said.as_deref(), Some(word), "{}", unit.left());
         }
         released.push(clock().unwrap());
         units.iter_mut().for_each(|unit| unit.release(word));

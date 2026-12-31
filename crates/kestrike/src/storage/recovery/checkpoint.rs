@@ -90,8 +90,10 @@ use super::super::record::{
 use super::super::tail_page::{ReadPlaces, TailPlace};
 use super::capture::{CaptureEntry, Captured};
 use super::delta::{BlockHole, Identity, identity_of};
-use super::delta_replay::{Checked, Fate, Fold, Patch, Seek, SuffixReport, replayed};
-use super::held::{Live, LiveEntry};
+use super::delta_replay::{
+    Fate, Fold, Listed, Patch, Seek, Settle, SuffixReport, Unlisted, replayed,
+};
+use super::held::{Lists, Live, LiveEntry};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, apart_in_bounds, checked, direct, end_fits,
     entry_in_bounds, extent_range, fingerprint, key_high, shared_key,
@@ -173,7 +175,7 @@ impl Checkpoint {
 /// A sealed row: the first 88 bytes of the atomic row, whose last word `put_row` writes as zero.
 const SECTORED_ROW: usize = ROW_LEN - 8;
 
-const fn row_stride(write: BlockWrite) -> usize {
+pub(super) const fn row_stride(write: BlockWrite) -> usize {
     match write {
         BlockWrite::Atomic => ROW_LEN,
         BlockWrite::Sealed => SECTORED_ROW,
@@ -685,11 +687,14 @@ fn touch(words: &mut Vec<u64>) {
     }
 }
 
+const PLACED: u64 = 1 << 63;
+
 /// `SideList` preserves insertion order and maintains a running row count.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SideList {
     words: Vec<u64>,
     counted: Counted,
+    places: Option<u64>,
 }
 
 impl SideList {
@@ -716,12 +721,21 @@ impl SideList {
         let visited = false;
         pack(&mut self.words, entry, Captured { visited, place });
         self.counted.add(entry.allocation, entry.extents.len());
+        self.places = self.places.or(place.map(|_| PLACED));
         Ok(())
     }
 
     pub(super) fn clear(&mut self) {
         self.words.clear();
-        self.counted = Counted::default();
+        (self.counted, self.places) = (Counted::default(), None);
+    }
+
+    pub(crate) fn stating_places(self, (payload_units, writes): (Option<u64>, bool)) -> Self {
+        let placed = self.places.unwrap_or(0) | if writes { PLACED } else { 0 };
+        Self {
+            places: payload_units.map(|units| units | placed),
+            ..self
+        }
     }
 
     pub(crate) fn capacity(&self) -> usize {
@@ -781,7 +795,7 @@ pub struct Cut {
     chunked: usize,
     pair: Option<KeyPair>,
     marks: bool,
-    places: Option<u64>,
+    placed: bool,
 }
 
 impl Cut {
@@ -848,6 +862,7 @@ impl Cut {
         }
         pack(&mut self.chunks[self.used - 1], entry, captured);
         self.members += 1;
+        self.placed |= captured.place.is_some();
         self.counted.add(entry.allocation, entry.extents.len());
         Ok(())
     }
@@ -898,7 +913,7 @@ impl Cut {
             chunk.clear();
         }
         (self.used, self.members, self.counted) = (0, 0, Counted::default());
-        (self.pair, self.marks, self.places) = (None, false, None);
+        (self.pair, self.marks, self.placed) = (None, false, false);
         self.saved.clear();
     }
 
@@ -910,8 +925,9 @@ impl Cut {
         self.marks = true;
     }
 
+    #[cfg(test)]
     pub(crate) fn state_places(&mut self, payload_units: u64) {
-        self.places = Some(payload_units);
+        self.saved.places = Some(payload_units | PLACED);
     }
 
     /// The most bytes one walk turn reserves when each member it copies takes fewer words than a chunk and the turn's
@@ -968,7 +984,8 @@ impl Members for Cut {
     }
 
     fn places(&self) -> Option<u64> {
-        self.places
+        let stated = self.saved.places?;
+        (self.placed || stated & PLACED != 0).then_some(stated & !PLACED)
     }
 }
 
@@ -2498,6 +2515,7 @@ pub struct ReplayJob {
     cut: u64,
     ancestry: Vec<Suffix>,
     fold: Option<Result<Fold, LoadRefusal>>,
+    apart: Option<(Option<Lists>, Settle)>,
     marks: Vec<Mark>,
     sums: Vec<u32>,
     reads: Vec<(u64, u64, Vec<u8>)>,
@@ -2529,14 +2547,35 @@ pub enum Reread {
 }
 
 #[derive(Debug)]
-pub struct Replayed {
-    context: Arc<Context>,
+struct Replayed {
     patch: Arc<Patch>,
+    report: SuffixReport,
+    chunks: Vec<Chunk>,
+    unrouted: Option<Live>,
+}
+
+#[derive(Debug)]
+pub struct Settled {
+    context: Arc<Context>,
+    patch: Unlisted,
+    lists: Option<Listed>,
     report: SuffixReport,
     chunks: Vec<Chunk>,
     unrouted: Option<Live>,
     firsts: Firsts,
     taken: usize,
+}
+
+#[derive(Debug)]
+pub struct ListsJob {
+    context: Arc<Context>,
+    lists: Lists,
+}
+
+#[derive(Debug)]
+pub struct ListsDone {
+    context: Arc<Context>,
+    lists: Listed,
 }
 
 #[derive(Debug)]
@@ -2559,6 +2598,7 @@ pub enum Work {
     Window(Box<Window>),
     Dest(Box<DestJob>),
     Replay(Box<ReplayJob>),
+    Lists(Box<ListsJob>),
     Route(Box<RouteJob>),
 }
 
@@ -2568,7 +2608,8 @@ pub enum Work {
 pub enum Done {
     Window(Box<WindowOut>),
     Dest(Box<DestJob>),
-    Replay(Box<Replayed>),
+    Replay(Box<Settled>),
+    Lists(Box<ListsDone>),
     Folded(Box<ReplayJob>),
     Routed(Box<RoutedLive>),
 }
@@ -2617,6 +2658,11 @@ pub fn run(work: Work) -> Done {
             Done::Dest(job)
         }
         Work::Replay(job) => job.replay(),
+        Work::Lists(job) => {
+            let ListsJob { context, lists } = *job;
+            let lists = lists.listed();
+            Done::Lists(Box::new(ListsDone { context, lists }))
+        }
         Work::Route(job) => {
             let RouteJob { context, live } = *job;
             let router = context.router().unwrap_or(&context.hasher);
@@ -2636,6 +2682,9 @@ impl ReplayJob {
     fn replay(mut self: Box<Self>) -> Done {
         #[cfg(test)]
         assert!(!REPLAY_PANIC.with(std::cell::Cell::get));
+        if let Some((_, settle)) = self.apart.take() {
+            return Done::Replay(Box::new(self.finish(settle, None)));
+        }
         let context = Arc::clone(&self.context);
         let fold = self.fold.get_or_insert_with(|| {
             Fold::new(
@@ -2662,30 +2711,33 @@ impl ReplayJob {
                 fold.take(*first, *count, bytes);
             }
         }
-        match self.last {
-            true => Done::Replay(Box::new(self.finish())),
-            false => Done::Folded(self),
+        if self.last {
+            let (lists, settle) = match self.fold.take() {
+                Some(Ok(fold)) => fold.apart(),
+                _ => {
+                    let first = self.ancestry.first();
+                    let first = first.map_or(self.cut, |suffix| suffix.start.max(self.cut));
+                    let refused = SuffixReport {
+                        unread: vec![first],
+                        ..SuffixReport::default()
+                    };
+                    (Lists::default(), Settle::refused(refused))
+                }
+            };
+            if lists.is_empty() {
+                let lists = lists.listed();
+                return Done::Replay(Box::new(self.finish(settle, Some(lists))));
+            }
+            self.apart = Some((Some(lists), settle));
         }
+        Done::Folded(self)
     }
 
-    fn finish(mut self) -> Replayed {
+    fn finish(self, settle: Settle, lists: Option<Listed>) -> Settled {
         #[cfg(test)]
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let context = Arc::clone(&self.context);
-        let (live, report, patch, checked) = match self.fold.take() {
-            Some(Ok(fold)) => fold.finish(),
-            _ => {
-                let first = self
-                    .ancestry
-                    .first()
-                    .map_or(self.cut, |suffix| suffix.start.max(self.cut));
-                let report = SuffixReport {
-                    unread: vec![first],
-                    ..SuffixReport::default()
-                };
-                (Live::default(), report, Patch::empty(), Checked::new())
-            }
-        };
+        let (live, report, patch, checked) = settle.settled();
         if let Some(places) = &context.places {
             places.replayed(&live);
         }
@@ -2702,9 +2754,10 @@ impl ReplayJob {
             Some(router) => (context.routed(router, &live), None),
             None => (Vec::new(), Some(live)),
         };
-        Replayed {
+        Settled {
             context,
-            patch: Arc::new(patch),
+            patch,
+            lists,
             report,
             chunks,
             unrouted,
@@ -3015,7 +3068,8 @@ pub struct SlotDecode {
     landed_reads: usize,
     left: u64,
     reads: usize,
-    replayed: Option<Box<Replayed>>,
+    halves: (Option<Box<Settled>>, Option<Listed>),
+    replayed: Option<Replayed>,
     /// A helper failed a job, or the allocator refused a guard's bitmaps, a window's chunks, a destination's room or a
     /// seal's scratch.
     helper_failed: bool,
@@ -3068,6 +3122,7 @@ impl SlotDecode {
             cut,
             ancestry,
             fold,
+            apart,
             marks,
             sums,
             reads,
@@ -3083,6 +3138,7 @@ impl SlotDecode {
             cut,
             ancestry,
             fold,
+            apart,
             marks,
             sums,
             reads,
@@ -3155,6 +3211,7 @@ impl SlotDecode {
                 cut,
                 ancestry: ancestry.to_vec(),
                 fold: None,
+                apart: None,
                 marks: Vec::new(),
                 sums: Vec::new(),
                 reads: Vec::new(),
@@ -3186,6 +3243,7 @@ impl SlotDecode {
             disputed: 0,
             found: 0,
             reads: 0,
+            halves: (None, None),
             replayed: None,
             helper_failed: false,
             settled: false,
@@ -3230,7 +3288,9 @@ impl SlotDecode {
             + size_of::<DestGuard>()
             + 4 * size_of::<Vec<u64>>();
         let map_node = 12 * size_of::<(u32, Box<WindowOut>)>() + 4 * size_of::<usize>();
-        let replay = size_of::<(ReplayJob, Replayed, Patch)>() + 2 * size_of::<usize>() + 64;
+        let replay = size_of::<(ReplayJob, Settled, Patch, ListsJob, ListsDone)>()
+            + 2 * size_of::<usize>()
+            + 64;
         let queues = size_of::<Chunk>() + size_of::<Vec<Facts>>() + size_of::<Option<Vec<u64>>>();
         let fixed = size_of::<Arc<Context>>()
             + size_of::<Context>()
@@ -3524,8 +3584,25 @@ impl SlotDecode {
         self.batch = reads.max(1);
     }
 
+    pub(in crate::storage) fn lists_due(&self) -> bool {
+        let apart = self.replay.as_ref().and_then(|job| job.apart.as_ref());
+        apart.is_some_and(|(lists, _)| lists.is_some())
+    }
+
+    /// `lists` returns the job that builds the patch's lists once the last reads folded. The replay job that
+    /// [`work`](Self::work) returns next can run beside it, and the load takes both results before it adopts either.
+    #[must_use]
+    pub(in crate::storage) fn lists(&mut self) -> Option<Work> {
+        let (lists, _) = self.replay.as_mut()?.apart.as_mut()?;
+        let (context, lists) = (Arc::clone(&self.context), lists.take()?);
+        Some(Work::Lists(Box::new(ListsJob { context, lists })))
+    }
+
     fn feed(&mut self) -> Option<Work> {
         let job = self.replay.as_mut()?;
+        if job.apart.is_some() {
+            return self.replay.take().map(Work::Replay);
+        }
         let all = self.left == 0;
         let mut next = self.fed;
         let landed = self.suffix.iter().take_while(|(first, (count, _))| {
@@ -3578,7 +3655,7 @@ impl SlotDecode {
         if self.helper_failed {
             return None;
         }
-        if let Some(work) = self.feed() {
+        if let Some(work) = self.lists().or_else(|| self.feed()) {
             return Some(work);
         }
         if self.settled
@@ -3676,18 +3753,15 @@ impl SlotDecode {
                 }
                 self.replay = Some(job);
             }
-            Done::Replay(mut replayed) if ours(&replayed.context) => {
-                self.reads += replayed.taken;
-                self.firsts = std::mem::take(&mut replayed.firsts);
-                self.left = self.firsts.values().map(|read| read.0).sum();
-                let again = self.firsts.iter();
-                let again = again.map(|(&lsn, &(count, ..))| Reread::Blocks { lsn, count });
-                self.rereads.extend(again);
-                if (replayed.unrouted.as_ref()).is_some_and(Live::is_empty) {
-                    replayed.unrouted = None;
-                    replayed.chunks = self.context.routed(&self.context.hasher, &Live::default());
-                }
-                self.replayed = Some(replayed);
+            Done::Replay(mut settled) if ours(&settled.context) => {
+                self.reads += settled.taken;
+                let lists = settled.lists.take();
+                self.halves = (Some(settled), lists.or(self.halves.1.take()));
+                self.adopt();
+            }
+            Done::Lists(done) if ours(&done.context) => {
+                self.halves.1 = Some(done.lists);
+                self.adopt();
             }
             Done::Routed(routed) if ours(&routed.context) => {
                 if let Some(replayed) = &mut self.replayed {
@@ -3698,6 +3772,38 @@ impl SlotDecode {
             _ => {}
         }
         self.stitch();
+    }
+
+    fn adopt(&mut self) {
+        let halves = std::mem::take(&mut self.halves);
+        let (Some(settled), Some(lists)) = halves else {
+            self.halves = halves;
+            return;
+        };
+        let Settled {
+            context,
+            patch,
+            report,
+            mut chunks,
+            mut unrouted,
+            firsts,
+            ..
+        } = *settled;
+        self.left = firsts.values().map(|read| read.0).sum();
+        let again = firsts.iter();
+        let again = again.map(|(&lsn, &(count, ..))| Reread::Blocks { lsn, count });
+        self.rereads.extend(again);
+        self.firsts = firsts;
+        if unrouted.as_ref().is_some_and(Live::is_empty) {
+            unrouted = None;
+            chunks = context.routed(&context.hasher, &Live::default());
+        }
+        self.replayed = Some(Replayed {
+            patch: Arc::new(patch.listed(lists)),
+            report,
+            chunks,
+            unrouted,
+        });
     }
 
     /// Stitches the landed windows in unit order. The rows past a window's room decode on this thread into a window of
@@ -4164,7 +4270,7 @@ impl SlotDecode {
             chunks,
             patch,
             ..
-        } = *self.replayed?;
+        } = self.replayed?;
         let (held, failed, found) = (self.damage, self.failed, self.found);
         let (mut unread, mut lost) = (self.unread, self.lost);
         let kept = |unit: &u32| *unit > 0 && found > 0;

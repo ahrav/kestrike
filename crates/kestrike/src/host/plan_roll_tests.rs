@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
@@ -13,7 +13,7 @@ use super::{
     opened, planned, planned_on, put, single_reach_served, six_keys, tenure, tenure_by_margin,
     tenure_under,
 };
-use crate::bind::DeviceKind;
+use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::fresh::tests::volume_record;
 use crate::failover::planned::{ExitKind, Kind};
@@ -287,17 +287,17 @@ fn standby_named() -> (Plan, u64, Volume) {
 
 #[test]
 fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
-    let _pace = super::BlockAChange::held();
-    let mut refusals = Vec::new();
     let (ahead, own) = (
         ExitKind::Roll { publish: false },
         ExitKind::Roll { publish: true },
     );
-    for (by_margin, kinds, publications) in [
+    let rows = [
         ((false, false), [ahead, ahead], (2, 2)),
         ((true, true), [own, own], (2, 1)),
         ((true, false), [own, ahead], (2, 1)),
-    ] {
+    ];
+    let refusals = super::on_threads(rows, |(by_margin, kinds, publications)| {
+        let _pace = super::BlockAChange::held();
         let (plan, bytes, volume) = standby_named();
         let cut = (Cut::Never, by_margin.0);
         let offer = Offer {
@@ -328,7 +328,6 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             second.refused_ahead_of_the_exit, 0,
             "{by_margin:?}: PUTs refused ahead of the second tenure's roll"
         );
-        refusals.push(refused);
         if by_margin == (false, false) {
             assert_eq!(
                 second.under_the_bound_at_the_open,
@@ -343,8 +342,9 @@ fn a_tenure_publishes_while_fills_go_on_and_its_roll_starts_no_capture_pass() {
             );
         }
         assert!(second.last_published_version.len() > 900);
-    }
-    let (ahead, by_margin, behind) = (refusals[0], refusals[1], refusals[2]);
+        refused
+    });
+    let [ahead, by_margin, behind] = refusals;
     assert!(
         ahead.0 < by_margin.0 && ahead.1 < by_margin.1 && behind.1 < by_margin.1,
         "the PUT tries refused in each tenure: {ahead:?} and {behind:?} against {by_margin:?}"
@@ -595,9 +595,16 @@ fn planned_file() -> String {
     edited(VALID, "object_bytes", Some("253888"))
 }
 
+/// A reader's judgment of the file at `path`, as a start judges it: the loader's refusal as it prints for
+/// a reader, and behind a file that loads, the plan's judgment of the loaded configuration ([`judged`]).
+fn file_judged(path: &Path, mapped: Option<&NvmeBinding>) -> Result<(), String> {
+    let config = Config::load(path).map_err(|refused| format!("{refused:?}"))?;
+    judged(&config, cpus(), mapped)
+}
+
 /// Makes the fixture's reader judge the file at `path` as a start does.
 fn judging(path: PathBuf) {
-    JUDGE.set(Some(Box::new(move |_| judged(&path, cpus(), None))));
+    JUDGE.set(Some(Box::new(move |_| file_judged(&path, None))));
 }
 
 #[test]
@@ -633,11 +640,11 @@ fn a_file_that_the_next_start_refuses_holds_the_plan_s_roll_in_the_start_s_words
     let unkeyed = edited(VALID, "keys_max", None);
     let unkeyed = scratch.file("unkeyed.conf", unkeyed.as_bytes(), 0o600);
     let loader = Config::load(&unkeyed).expect_err("the loader refuses a file with no keys_max");
-    assert_eq!(judged(&unkeyed, cpus(), None), Err(format!("{loader:?}")));
+    assert_eq!(file_judged(&unkeyed, None), Err(format!("{loader:?}")));
 
     let valid = scratch.file("owner.conf.next", planned_file().as_bytes(), 0o600);
     assert_eq!(
-        judged(&valid, cpus(), None),
+        file_judged(&valid, None),
         Ok(()),
         "premise: the plan takes the file"
     );
@@ -648,7 +655,7 @@ fn a_file_that_the_next_start_refuses_holds_the_plan_s_roll_in_the_start_s_words
             std::fs::rename(&valid, &path).expect("the corrected file takes the name");
             at.set(Some(now));
         }
-        judged(&path, cpus(), None)
+        file_judged(&path, None)
     })));
     let (plan, bytes, volume) = no_standby_named();
     let left = stream(
@@ -683,7 +690,7 @@ fn a_second_fault_in_the_file_of_a_held_roll_is_told_once_under_the_one_stage_wi
             std::fs::rename(&second, &path).expect("the second fault takes the name");
             changed = true;
         }
-        judged(&path, cpus(), None)
+        file_judged(&path, None)
     })));
     let (plan, bytes, volume) = no_standby_named();
     let until = (Cut::At(changes_at + 3_000_000), false);
@@ -713,7 +720,7 @@ fn a_valid_file_other_than_the_running_one_lets_the_plan_s_roll_go_on_behind_one
     let other = edited(VALID, "object_bytes", Some("131072"));
     let path = scratch.file("owner.conf", other.as_bytes(), 0o600);
     assert_eq!(
-        judged(&path, cpus(), None),
+        file_judged(&path, None),
         Ok(()),
         "premise: the plan takes the file"
     );
@@ -752,7 +759,7 @@ fn a_roll_waits_for_the_reader_s_judgment_and_a_reader_that_ended_holds_it() {
     let scratch = Scratch::new("next-start");
     let path = scratch.file("owner.conf", planned_file().as_bytes(), 0o600);
     assert_eq!(
-        judged(&path, cpus(), None),
+        file_judged(&path, None),
         Ok(()),
         "premise: the plan takes the file"
     );
@@ -921,7 +928,7 @@ fn a_file_that_a_start_on_the_mapped_device_refuses_holds_the_roll_of_a_reader_t
         "{refused}"
     );
     let (file, on) = (path.clone(), nvme.clone());
-    JUDGE.set(Some(Box::new(move |_| judged(&file, cpus(), Some(&on)))));
+    JUDGE.set(Some(Box::new(move |_| file_judged(&file, Some(&on)))));
     let (plan, bytes, volume) = no_standby_named();
     let until = (Cut::At(LEAST_US + 5_000_000), false);
     let left = stream(&plan, bytes, (Role::Fresh, &volume), (0, 1), until);
@@ -1554,6 +1561,13 @@ fn six_tenures_in_a_row(put_us: u64) {
     );
 }
 
+/// Each PUT starts on the round behind the end of the one before it, so a roll meets more of them for each millisecond in
+/// which it refuses than at 300 a second.
+#[test]
+fn six_tenures_with_no_pause_between_their_puts_publish_99_puts_in_100() {
+    six_tenures_in_a_row(0);
+}
+
 /// The stream ends each tenure's second use at its first journal write, and each tenure's distance under its bound
 /// is read on the first round behind that write.
 #[test]
@@ -2143,7 +2157,6 @@ fn twelve_planned_restarts_under_a_stream_of_puts_leave_each_acknowledged_put_fo
 fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart_serves_with_that_queue()
  {
     use super::{LIMITS, QUEUE, STATED};
-    let _pace = super::BlockAChange::held();
     let config = Config {
         volume_iops: Some(64_000),
         endpoint: OWNER.endpoint,
@@ -2152,7 +2165,9 @@ fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart
     };
     let plan = planned(&config).expect("the rated lab configuration plans");
     assert_eq!((plan.depth(), plan.spdk().queue_depth), (192, 192));
-    for (kept, stated, slots) in [(None, (192, 192), 32), (Some(128), (128, 192), 31)] {
+    let rows = [(None, (192, 192), 32), (Some(128), (128, 192), 31)];
+    super::on_threads(rows, |(kept, stated, slots)| {
+        let _pace = super::BlockAChange::held();
         roll_tests::reset();
         QUEUE.set(kept);
         STATED.set(None);
@@ -2197,5 +2212,5 @@ fn a_roll_s_next_start_states_the_queue_its_owner_s_driver_keeps_and_the_restart
             (Some(slots), Some(slots)),
             "{kept:?}: the write room of the tenure and of its restart"
         );
-    }
+    });
 }

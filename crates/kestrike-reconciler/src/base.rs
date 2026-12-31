@@ -157,27 +157,25 @@ fn bytes(sha256: Option<&str>) -> String {
     )
 }
 
-impl fmt::Display for Unbased {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Unbased {
+    fn cause(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Absent(document) => write!(
-                f,
-                "{RULE} the status document {} is absent",
-                document.display()
-            ),
+            Self::Absent(document) => {
+                write!(f, "the status document {} is absent", document.display())
+            }
             Self::Unread(document, error) => write!(
                 f,
-                "{RULE} the status document {} could not be read: {error}",
+                "the status document {} could not be read: {error}",
                 document.display()
             ),
             Self::Shape(document, shape) => write!(
                 f,
-                "{RULE} {} does not read as a status document: {shape}",
+                "{} does not read as a status document: {shape}",
                 document.display()
             ),
             Self::Format(document, format) => write!(
                 f,
-                "{RULE} the status document {} is of format {format}, and this build reads format {HELD} to {}: a \
+                "the status document {} is of format {format}, and this build reads format {HELD} to {}: a \
                  document states what its loop holds from format {HELD} on",
                 document.display(),
                 status::FORMAT
@@ -188,7 +186,7 @@ impl fmt::Display for Unbased {
                 config,
             } => write!(
                 f,
-                "{RULE} the status document {} is of zone {read}, the configuration's zone is {config}",
+                "the status document {} is of zone {read}, the configuration's zone is {config}",
                 document.display()
             ),
             Self::Directory {
@@ -196,7 +194,7 @@ impl fmt::Display for Unbased {
                 configured,
             } => write!(
                 f,
-                "{RULE} the run of the status document {} rereads another directory file than {}",
+                "the run of the status document {} rereads another directory file than {}",
                 document.display(),
                 configured.display()
             ),
@@ -207,7 +205,7 @@ impl fmt::Display for Unbased {
                 bound_us,
             } => write!(
                 f,
-                "{RULE} the status document {} is late: its tick started at {observed_at_us} us on the wall clock, \
+                "the status document {} is late: its tick started at {observed_at_us} us on the wall clock, \
                  this reading is at {now_us} us, and a document counts for {PERIODS} tick periods ({bound_us} us) \
                  behind its tick's start",
                 document.display()
@@ -225,7 +223,7 @@ impl fmt::Display for Unbased {
                 };
                 write!(
                     f,
-                    "{RULE} the status document {} reads {} and its loop holds {held}; the bytes of {} have SHA-256 \
+                    "the status document {} reads {} and its loop holds {held}; the bytes of {} have SHA-256 \
                      {sha256}",
                     document.display(),
                     outcome.word(),
@@ -239,7 +237,7 @@ impl fmt::Display for Unbased {
                 stands,
             } => write!(
                 f,
-                "{RULE} the tick of the status document {} refused {}, and {} holds {}; a document of a later tick \
+                "the tick of the status document {} refused {}, and {} holds {}; a document of a later tick \
                  reads the file as it stands",
                 document.display(),
                 bytes(read.as_deref()),
@@ -247,6 +245,24 @@ impl fmt::Display for Unbased {
                 bytes(stands.as_deref())
             ),
         }
+    }
+}
+
+impl fmt::Display for Unbased {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{RULE} ")?;
+        self.cause(f)
+    }
+}
+
+/// `Unkept` holds the cause for which [`read`] refused a `status.json` that stands in the state directory.
+#[derive(Debug)]
+pub(crate) struct Unkept(Unbased);
+
+impl fmt::Display for Unkept {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.cause(f)?;
+        f.write_str("; this run keeps no refusal of the directory file from the run before it")
     }
 }
 
@@ -347,20 +363,27 @@ impl Left {
     }
 }
 
-pub(crate) fn left(target: &Target) -> Option<Left> {
-    let document = read(target).ok()?;
+pub(crate) fn left(target: &Target) -> Result<Option<Left>, Unkept> {
+    let document = match read(target) {
+        Ok(document) => document,
+        Err(Unbased::Absent(_)) => return Ok(None),
+        Err(unread) => return Err(Unkept(unread)),
+    };
     let word = |text: &String| {
         let rule = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'(' | b')');
         (1..=64).contains(&text.len()) && text.bytes().all(rule)
     };
-    let (version, sha256) = document.held?;
-    (document.outcome == Outcome::Refused).then_some(())?;
-    Some(Left {
-        sha256: document.read?,
-        succession: document.succession.filter(word)?,
-        held: status::Held { version, sha256 },
-        counts: document.counts,
-    })
+    let kept = move || {
+        let (version, sha256) = document.held?;
+        (document.outcome == Outcome::Refused).then_some(())?;
+        Some(Left {
+            sha256: document.read?,
+            succession: document.succession.filter(word)?,
+            held: status::Held { version, sha256 },
+            counts: document.counts,
+        })
+    };
+    Ok(kept())
 }
 
 pub(crate) struct Named<'a> {

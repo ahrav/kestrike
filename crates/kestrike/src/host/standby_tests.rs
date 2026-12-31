@@ -182,6 +182,7 @@ struct Standby<'t> {
     denies: Rc<Cell<bool>>,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    unready: Option<crate::storage::SpdkAttachError>,
     time: Source<'static>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
@@ -272,6 +273,7 @@ fn standby<'t>(
         sees: &|_| true,
         denies: Rc::default(),
         refused: None,
+        unready: None,
         time: Source::INITIAL,
         step_us: 0,
         unsettled: false,
@@ -318,9 +320,17 @@ fn stood(
     let (disk, control) = driver_of(run.registry, pair, 2);
     let reserved = crate::storage::Disk::reservation_limits(&disk).unwrap_or_else(limits);
     let (attaches, refused) = (connected(disk, pair), run.refused.clone());
-    let connect = move || match refused {
-        Some(error) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
-        None => attaches(),
+    let unready = run.unready.clone();
+    let connect = move || match (refused, unready) {
+        (Some(error), _) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
+        (None, Some(error)) => attaches().and_then(|(disk, _)| {
+            let install = crate::storage::device::connect::Unready::Install(error);
+            let disk = Box::new(disk);
+            Err(crate::storage::device::connect::ConnectError::Unready(
+                disk, install,
+            ))
+        }),
+        (None, None) => attaches(),
     };
     let clock = run.clock.unwrap_or(&ticking);
     assert!(
@@ -1319,24 +1329,61 @@ fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_t
     takes_over_with_no_handle(alone, &["report", "register", "lineage", "report"]);
 }
 
+/// One run of the arm of `host`, whose own record is `local`, over `store` and the table `registry` on the
+/// clock `now`, with `witness` delivered in each view period and a connect that finds no handle and refuses
+/// with the authority's binding, as the owner program's does at a controller's proven stop. Returns the
+/// run's exit, the target of a tenure it returned, what the fencer released and the keys of the store's
+/// writes in order.
+fn stood_with_no_handle(
+    store: &Shared,
+    (host, local): (Host, LocalRecord),
+    registry: &Control,
+    now: &Cell<u64>,
+    witness: Revalidated,
+) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
+    stood_with_no_handle_within(store, (host, local), registry, now, witness, u32::MAX)
+}
+
+/// [`stood_with_no_handle`] with a bound on the wait as a value: in the view period `bound` the run is
+/// asked to stop. An arm that has started no takeover by then ends `Stopped`, which is the exit this
+/// returns, where the fixture's own limit on view periods would end the caller's case with a panic.
+pub(super) fn stood_with_no_handle_within(
+    store: &Shared,
+    (host, local): (Host, LocalRecord),
+    registry: &Control,
+    now: &Cell<u64>,
+    witness: Revalidated,
+    bound: u32,
+) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
+    use crate::storage::SpdkAttachError;
+    let run = Standby {
+        refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
+        ..standby(host, local, registry, now)
+    };
+    let mut script = |period: u32, stop: &AtomicBool| {
+        if period == bound {
+            stop.store(true, Ordering::Release);
+        }
+        Some(witness)
+    };
+    let stood = stood(store, &run, &mut script, &no_persist);
+    (stood.exit, stood.tenure, stood.device, writes(&stood.calls))
+}
+
 /// One row of the case above over `registry`: the takeover with no handle, and the restart behind it,
 /// which sends `sent`.
 fn takes_over_with_no_handle(registry: Control, sent: &[&str]) {
     use super::recover_tests::{Identity, restarted_as, tenure};
-    use crate::storage::SpdkAttachError;
     let store = store(shard_record(), with_c());
     fence_owner(&store);
     let witness = witness_of(&store);
     let now = Cell::new(0);
-    let run = Standby {
-        refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
-        ..standby(c_host(), c_record(), &registry, &now)
-    };
-    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
-    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
-    assert_eq!((stood.tenure, stood.device), (None, "refused"));
+    let (exit, held, device, wrote) =
+        stood_with_no_handle(&store, (c_host(), c_record()), &registry, &now, witness);
+    assert_eq!(exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!((held, device), (None, "refused"));
     assert!(commands(&registry).is_empty(), "no device command");
-    assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
+    assert_eq!(wrote, [Key::Shard(shard())], "the one CAS");
     assert_eq!(shard_now(&store), taken(&shard_record(), c_host()));
     let holders = |registry: &Control| -> Vec<_> {
         let entries = &registry.borrow().entries;
@@ -1436,6 +1483,41 @@ fn a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_na
         let next = role(&mut client(&store), shard(), &holder_of(c_host()));
         assert_eq!(next, Ok(Role::Restart), "{refused:?}");
     }
+}
+
+#[test]
+fn an_install_s_attach_error_is_the_cause_of_the_takeover_whose_host_id_step_it_fails() {
+    use super::cause::Cause;
+    use crate::storage::{HostIdFailure, OpenReason, SpdkAttachError};
+    let timed_out = SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Timeout);
+    let store = store(shard_record(), with_c());
+    fence_owner(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let run = Standby {
+        unready: Some(timed_out.clone()),
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!(
+        stood.recovery.check,
+        Some(RecoveryCheck::HostId),
+        "the refusal names the host-ID step"
+    );
+    let cause = Cause::Open(OpenReason::Driver(timed_out));
+    assert_eq!(
+        stood.cause.as_ref(),
+        Some(&cause),
+        "the install's attach error is the cause, in place of a host-ID check that carries no value"
+    );
+    assert_eq!(
+        cause.to_string(),
+        "SpdkAttachError::HostIdUnconfirmed failure=Timeout"
+    );
+    assert_eq!(stood.device, "driver", "the attached driver comes back");
+    assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
 }
 
 /// A takeover whose compare-and-swap was acknowledged and whose first Report is accepted and never completes ends

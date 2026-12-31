@@ -51,6 +51,9 @@ pub(crate) mod power_cut_tests;
 #[path = "duties_step_need_sample_tests.rs"]
 mod need_sample_tests;
 
+#[path = "duties_step_lost_try_tests.rs"]
+mod lost_try_tests;
+
 #[path = "duties_slot_return_tests.rs"]
 mod slot_return_tests;
 
@@ -223,6 +226,15 @@ pub(super) fn step_duties_on<'w, S: crate::storage::store::Store, D: crate::stor
     step_us: u64,
 ) -> Duties<'w, S, MemLog, TestPlatform> {
     let client = Client::open(store, MemLog::default()).unwrap();
+    step_duties_over(stage, client, policy, step_us)
+}
+
+pub(super) fn step_duties_over<'w, S: crate::storage::store::Store, D: crate::storage::Disk>(
+    stage: &Stage<'w, D>,
+    client: Client<S, MemLog>,
+    policy: Option<CapturePolicy>,
+    step_us: u64,
+) -> Duties<'w, S, MemLog, TestPlatform> {
     let duties = Duties::new(
         (
             &HostGate::qualified(),

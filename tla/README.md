@@ -501,16 +501,22 @@ configuration match that declaration and the run meets the
 [registry and kill rules](#registry-counts-and-kill-rules), among them each
 completing case's count pin and each kill case's mutated step.
 
-The pinned jar is an exact copy of the tlaplus `v1.8.0` build of 2026-10-06
-(tlaplus commit `94d0c50`). Upstream replaces its `v1.8.0` asset on every
-master build, so the declaration names a copy, an asset of an earlier
-repository of this name. That address answers no longer and stays, since the
-lane reads it as an address; the pin is the jar's `sha256`, so a host takes the
-jar from its cache by that digest, in the entry of `~/.cache/kestrike-tlc/`
-that `lane-read tlc-prefix` prints, and the lane refuses any other bytes. Where
-the entry is absent, the lane asks the address through the GitHub API with
-`GH_TOKEN` and fails there. The workflow passes the job's
-read-only token to the TLC step. Locally, export `STABLE` with the value pinned in
+The pinned jar was built from tlaplus commit `52a6ba2d8259` on 2026-12-27 and
+is the `tla2tools.jar` inside the editor extension's archive
+`tlaplus.vscode-ide-2026.12.270157.vsix` at open-vsx.org. It holds the tlaplus
+commit `bfe0877b3a40`: ahead of that commit TLC can pass a temporal property
+that a cycle of states violates, since the scan of the liveness check's graph
+could meet a table that was resized under it. The declaration names an asset
+of this repository's release `tlc-660e7b331afb`, since upstream replaces its
+own `v1.8.0` asset on every master build. The pin is the jar's `sha256`: a
+host takes the jar from its cache by that digest, in the entry of
+`~/.cache/kestrike-tlc/` that `lane-read tlc-prefix` prints, and the lane
+refuses any other bytes. Where the entry is absent, the lane asks the address
+through the GitHub API with `GH_TOKEN`. The `quint` lane takes the same jar
+from the same entry for its temporal cases. The workflow passes the job's
+read-only token to the TLC step and none to the Quint step, so before the
+workflow is switched on its Quint step takes the same `GH_TOKEN` line.
+Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
 `GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
 pin, publish a new release asset and update the declaration's URL, digest
@@ -906,9 +912,9 @@ its exact bytes at `Live`.
 
 No lane makes the behaviors again. Each fixture under
 `crates/kestrike/src/storage/recovery_replay_fixtures/` holds what a TLC built
-from the pinned jar's source commit, tlaplus `94d0c50`, printed in one run made
-by hand of this module beside `Recovery.tla`, under the constants of
-`Recovery.cfg`:
+from tlaplus commit `94d0c50`, which is older than the pinned jar's, printed in
+one run made by hand of this module beside `Recovery.tla`, under the constants
+of `Recovery.cfg`:
 
 ```tla
 ---------------------------- MODULE RecoveryRuns ----------------------------
@@ -1050,6 +1056,12 @@ with no IOMMU, which its configuration lists as such, a killed run leaves the
 mark of the boot, which refuses each start until a start's proofs lift it or
 the host reboots. The model covers neither, so `Reopens` says nothing of that
 program until such a start or reboot.
+
+A device can hold two whole roots of two format IDs. Under a committed label that
+names the ID of the higher root, the code takes the other root as stale and goes on
+(`under` of `crates/kestrike/src/storage/recovery/root.rs`). `Inspect` forbids that:
+it parks each start that sees an ID other than the record's. No step of the reopen
+mode makes such a pair, so no result of the mode speaks for that start.
 
 `Advance` models the usable child taking its next recovery step: acquisition
 returns, polling and completions advance bootstrap, and the feed completes
@@ -1521,7 +1533,11 @@ behind a stamped return; `Listed` lists the volume fresh and, where an instance
 the witness binds shows, leaves the barrier to `Detach`, which writes it (the
 shard record and then the receipt written back unchanged at the witness's
 reads) and, behind its acknowledged write-backs over bound instances alone,
-leaves the detach requests to `Send`, one bound instance a request, with the
+ends the entries its batch names by one exact-version write of the displaced
+record at the witness's read (`Reconciler::end_named`), which turns every
+other read of that record stale and which a bound entry behind the witness
+refuses, and leaves the detach requests to `Send`, one bound instance a
+request, with the
 reread of the receipt and the shard record (`Reread`,
 `Reconciler::barred_stands`) ahead of each later request of the batch, where
 the code rereads ahead of the first as well; `Foreign` alarms a listing of
@@ -1571,6 +1587,14 @@ and reads the clock at its own survey's time.
 | `FlipOfAttempt` | The receipt's attempt fences the abandoned spare: the committed flip is one of the attempt the receipt stands at. |
 | `FlipOnLive` | The flip names only a spare whose host its loop's survey read live. |
 
+`BatchEndsEntries` is an action property: the step that lets a batch's first
+request out leaves no read of the displaced record current, so a standby's
+entry at a read ahead of the batch's end is refused (`BWrite`). The code
+makes that write so that a takeover's mark and a batch's end cannot both
+commit on one read of the displaced record; the model holds no takeover, and
+its one other reader of that record is the binder. `loss-fence-stalled`
+checks the property beside `Safety`, and `batch-without-its-end` breaks it.
+
 `own` is each loop's memory of a detach it sent for the fence: behind it the
 loop reads the loss evidence that detach keeps (`ZoneLoop::loss_kept`) and
 takes no unconfirmed wait, and a restart ends it.
@@ -1592,7 +1616,8 @@ loss stays confirmed, no bound passes, no peer ends an entry and every step
 ends within its tick, but for its detach requests, which can start in the
 tick behind their barrier's (`Tick`). `loss-fence-stalled` lets a fence step
 of either loop outlast its tick, with no restart, no abandon and no wait
-ahead of the fence (`LOSS_FENCE_STALLED`). `loss-fence-late` lets a step
+ahead of the fence (`LOSS_FENCE_STALLED`), and checks `BatchEndsEntries`
+beside `Safety`. `loss-fence-late` lets a step
 outlast it ahead of its witness's read as well (`Lates`), holds each new origin
 pending (`Pends`) and runs the clock to tick 4, with no binder, no abandon and
 no wait ahead of the fence (`LOSS_FENCE_LATE`); it also checks
@@ -1626,11 +1651,22 @@ liveness, a cycle that the merged states no longer show, so `loss-fence-live`
 and the two temporal controls run without it. So do `LfNoRestartedAlarm`,
 which has one loop, and `loss-fence-late` with its control, whose graph is
 small. A count of a case with the symmetry is a count of classes of states:
-76,377,285 for `loss-fence`, 154,523,491 for `loss-fence-turning` and
-7,107,985 for `loss-fence-stalled`.
+76,823,846 for `loss-fence`, 155,405,811 for `loss-fence-turning` and
+7,299,947 for `loss-fence-stalled`.
 
 The model abstracts these things, and each bounds what a pass shows:
 
+- The batch's end. `Detach` ends the entries its batch names where the
+  witness's bound entries are the record's, and refuses the end where a
+  binder's entry landed behind the witness. The model holds no version of
+  the displaced record for a loop: a peer's end, a flip's mark and the other
+  loop's batch write that record and leave this loop's end to commit, where
+  the code refuses it and sends nothing, and `Reread` asks the receipt and
+  the shard record alone, where `Reconciler::barred_stands` asks the
+  displaced record as well. In each of these the model sends where the code
+  does not, and its run in which the request takes no effect stands for the
+  code's. The four cases that check `Safety` run with the batch's end and
+  with no peer's end (`Ends = 0`).
 - A listing shows exactly the attached instances: a failed or unreadable
   listing, which drops the first listing (`ZoneLoop::none_listed`,
   `ZoneLoop::forget_sighted` and the fence step's `Unlisted` path), has no
@@ -2176,6 +2212,7 @@ asks more of the invariant than the code gives; a mutation case checks
 | `fresh-fence-not-pending` | where a step can outlast its tick ahead of its witness's read, a fence made fresh takes its first listing with nothing pending | `FlipBehindDetaches` | `Land` |
 | `barrier-skips-receipt` | the barrier authorizes the request over a held or moved receipt | `DetachUnheld` | `Detach` |
 | `later-request-without-reread` | a later request of a batch goes out with no reread of the receipt and the shard record ahead of it | `DetachUnheld` | `Reread` |
+| `batch-without-its-end` | where a fence step can outlast its tick, a batch's first request goes out with no write of the displaced record ahead of it, as the loop sent it before each batch ended its entries | `BatchEndsEntries` (action property) | `Detach` |
 | `return-without-post-pass` | the tick's post-pass writes no barrier behind a return of the step that wrote none | `FlipUnreachable` | `Land` |
 | `refusal-without-second-write` | where a fence step can outlast its tick, a barrier refused at a moved version ends its step with no second write | `FlipUnreachable` | `Land` |
 | `hold-refusal-without-write` | a wait or the post-pass whose witness a hold refuses ends its step with no write of the shard record | `FlipUnreachable` | `Land` |
@@ -2234,9 +2271,13 @@ the abandon writes neither record, a commit the earlier attempt parked lands
 on the next attempt; and a flip that goes out while its loop reads the spare's
 host lost lands on that spare.
 
-The thirty-eight cases run in the `pr` tier. One run of the tier with the
-lane's 8 workers on a 32-vCPU aarch64 host, coverage on, took about 7,760
-seconds over all of them but `first-listing-a-tick-later`, on graphs one
-percent smaller than these: `loss-fence` about 1,910 (75,671,503 classes of
-states), `loss-fence-turning` about 4,040 (153,041,813), and each other case
-under 230.
+The thirty-nine cases run in the `pr` tier. One run of them at the lane's 8
+workers a case on a 32-vCPU aarch64 host, coverage on, took 8,946
+case-seconds, with two or three other searches of that host beside each
+case: `loss-fence` 2,086 (76,823,846 classes of states), `loss-fence-turning`
+4,496 (155,405,811), `LfNoBoundFlip` 321 and each other case under 200. A
+run of the tier with nothing beside it on such a host took about 7,760
+seconds over all of them but `first-listing-a-tick-later` and
+`batch-without-its-end`, on graphs one and a half percent smaller than these:
+`loss-fence` about 1,910 (75,671,503 classes of states), `loss-fence-turning`
+about 4,040 (153,041,813), and each other case under 230.

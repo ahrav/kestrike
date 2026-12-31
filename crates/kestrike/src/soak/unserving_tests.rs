@@ -9,6 +9,7 @@ use super::bound::{
     SMOKE_BOUND, arena_with, attach, shape_admitted, storage_config, storage_indexed, tenure,
 };
 use super::{SMOKE, Soak, SoakFailure};
+use crate::bind::DeviceKind;
 use crate::failover::bounds::{Bounds, BoundsError};
 use crate::storage::device::sim::{SimConfig, media, sim_attached};
 use crate::storage::gate_fixture::{self, own};
@@ -17,7 +18,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::{config_for, facts_for};
 use crate::storage::{AttachShape, ReservationLimits, ServingClock, session_at, test_recovery};
 
-const SHAPE: AttachShape = AttachShape::expected(crate::bind::DeviceKind::Ebs, 8192);
+const SHAPE: AttachShape = AttachShape::expected(DeviceKind::Ebs, 8192);
 
 /// The serving clock advances by `STEP` microseconds after each soak step.
 const STEP: u64 = 10;
@@ -49,8 +50,14 @@ fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
         storage_config(&SMOKE, &SMOKE_BOUND, test_recovery(), &SHAPE).expect("smoke config");
     let storage = storage_indexed(&validated, &SMOKE_BOUND, TestPlatform::heap(4096)).unwrap();
     set_clock(&storage, &[Some(1)]);
-    let arena =
-        arena_with(TestPlatform::heap(4096), Some(limits), &SHAPE, None).expect("the soak's arena");
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(limits),
+        SHAPE.maintenance_pool(DeviceKind::Ebs),
+        &SHAPE,
+        None,
+    )
+    .expect("the soak's arena");
     let capacity = SMOKE_BOUND.raw_bytes as u64;
     let (disk, control) = sim_attached(
         SimConfig {

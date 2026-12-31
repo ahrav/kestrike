@@ -9,7 +9,8 @@
 //!
 //! - `nominate --config FILE`: it loads the configuration through the admission the lab's other words
 //!   pass, reads the host's verified assignment from the state directory under no lock
-//!   (`lab_unlocked_assignment`) and builds the standby gate from its qualification, opens the
+//!   (`lab_unlocked_assignment`), asks the host whether this build is its own (BUILT-HERE) and builds
+//!   the standby gate from the assignment's qualification, opens the
 //!   configuration's table, and runs the nomination of its own host for the volume the assignment names,
 //!   with the configuration's lookup of an owner host's instance (`Config::instance`), by which the
 //!   nomination names the pair's other host: the host the shard's record names owner. The nomination
@@ -29,6 +30,11 @@
 //!   the tag's verification. The read is sound with no lock since the tag holds the assignment's bytes to
 //!   the host key read beside them, `init` alone writes the two files, under the owner lock and each only
 //!   where absent, and `reset` keeps both; a read that meets an `init` between its two files is refused.
+//! - BUILT-HERE: the gate's qualification takes the host's answer that this program was built on it
+//!   (`BuiltHere::ask`), as the lab's words `run` and `abandon` give theirs. The word asks behind the
+//!   assignment's read and ahead of the gate. A build that names another instance or none, and a host
+//!   that shows no instance, end it at status 1 with the answer's line, with no table opened and nothing
+//!   written.
 //! - OWN-HOST-ALONE: the standby the word nominates is the configuration's own host under the assignment's
 //!   instance, which must be the instance the configuration lists for its own host. The word is given
 //!   no other host to name.
@@ -43,7 +49,8 @@
 //! - PREMISE-AHEAD: the word writes the premise of a lab takeover, what it is no evidence for and the two
 //!   limits of a lab pair's standby ([`PREMISE`]) to standard error on each run that reaches the
 //!   nomination, ahead of the nomination's first write. A run that ends ahead of it writes none of the
-//!   three lines: at status 2, on an assignment that cannot be read or is not this host's, and on a
+//!   three lines: at status 2, on an assignment that cannot be read or is not this host's, on a build
+//!   that is not this host's, and on a
 //!   table that does not open. Its usage text holds the same
 //!   words.
 //! - LIMIT-AHEAD: the word writes the limit of a lab nomination's fence ([`LIMIT`]) and what starts the
@@ -78,9 +85,7 @@
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::AsFd;
 use std::path::Path;
 use std::time::Duration;
 
@@ -91,12 +96,12 @@ use kestrike::failover::detect::host::Revalidated;
 use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
-use kestrike::host::LabQualification;
 use kestrike::host::config::Config;
 use kestrike::host::lab::{lab_nominate, lab_shard, lab_unlocked_assignment};
+use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::storage::store::Store;
 
-use crate::exercise::{Reports, serving};
+use crate::exercise::{checked, serving};
 use crate::supervise::{FAILED, REFUSED, loaded, said};
 
 /// The nomination ran to a child of the standby that serves.
@@ -286,27 +291,21 @@ pub(crate) fn reported(
 const LOOK: Duration = Duration::from_millis(250);
 
 /// What the word reads and does beside its files: the open of the store a configuration names, the read of
-/// the running host's instance and boot, whether a
+/// the running host's instance and boot, the host's answer that this build is its own, whether a
 /// child of the supervisor's record runs, the wait between two looks, and the two streams it prints to. The
 /// process's own invocation gives the open of the configuration's table (`table::opened`), the reader the
-/// binder stamps its record by (`Host::shown_instance_and_boot`) and the kernel
+/// binder stamps its record by (`Host::shown_instance_and_boot`), the answer of the same host
+/// (`BuiltHere::ask`) and the kernel
 /// crate's reading of a recorded child and its pause.
 pub(crate) struct Nominate<'a, S> {
     pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
+    /// The host's answer to whether this binary was built on it (`BuiltHere::ask`).
+    pub(crate) built: &'a dyn Fn() -> Result<BuiltHere, BuiltElsewhere>,
     pub(crate) running: &'a dyn Fn(&Run) -> bool,
     pub(crate) pause: &'a dyn Fn(Duration) -> io::Result<()>,
     pub(crate) out: &'a mut dyn Write,
     pub(crate) err: &'a mut dyn Write,
-}
-
-/// A standard stream of the process as the word writes to it: a duplicate of `stream`'s descriptor as a
-/// file, whose write returns the refusal of a descriptor that is open for reading alone, and a stream
-/// that refuses each write where no duplicate could be made, as of a descriptor that is closed
-/// (REPORTS-OR-NO-ZERO).
-pub(crate) fn checked(stream: &impl AsFd) -> Reports {
-    let own = stream.as_fd().try_clone_to_owned();
-    own.map_or_else(Reports::Unmade, |own| Reports::Own(File::from(own)))
 }
 
 /// The process's own invocation, whose words behind its name are `words`: the status of `nominate`, or
@@ -317,6 +316,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let mut nominate = Nominate {
         store: &crate::table::opened,
         identity: &|| host.shown_instance_and_boot(),
+        built: &|| BuiltHere::ask(&host),
         running: &running,
         pause: &pause,
         out: &mut out,
@@ -396,7 +396,12 @@ impl<S: Store> Nominate<'_, S> {
             Ok(assignment) => assignment,
             Err(error) => return self.ended(FAILED, format_args!("the assignment: {error:?}")),
         };
-        let qualification = LabQualification::new(&assignment);
+        // BUILT-HERE: the gate's evidence is the host's own answer, ahead of the table and of every write.
+        let here = match (self.built)() {
+            Ok(here) => here,
+            Err(elsewhere) => return self.ended(FAILED, elsewhere),
+        };
+        let qualification = LabQualification::new(&assignment, here);
         let gate = StandbyGate::lab(&qualification);
         let named = (
             VolumeId::new(qualification.volume()),
@@ -458,7 +463,8 @@ impl<S: Store> Nominate<'_, S> {
                 Err(absent) if absent.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error),
             };
-            let child = serving(&runs, running);
+            // A child that keeps its custody serves nothing: the nomination waits on over it.
+            let child = serving(&runs, running).and_then(Result::ok);
             served.set(child.map(|(run, serving_us)| (run.start.incarnation.get(), serving_us)));
             Ok(served.get().is_some())
         };

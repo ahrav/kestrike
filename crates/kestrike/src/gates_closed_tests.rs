@@ -20,8 +20,9 @@
 //!    cfg alone, with its listed parameters and no generic parameter, which could carry the name of the type
 //!    a parameter spells. Each gate type is declared once, in its file, with the field list [`FIELDS`] gives it
 //!    and no `Default` among its attributes.
-//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose one parameter is the
-//!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
+//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose two parameters are the
+//!    authenticated assignment and the evidence that the host built the program (`BuiltHere`),
+//!    and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
 //!    field list that holds a field and no public one, since a type with no field is constructed wherever it is
 //!    named, and no `Default`; the qualification is declared under the lab cfg alone. The `impl` blocks of the
 //!    two types hold the functions [`METHODS`] lists and no other, none with `mut` in its signature, so no
@@ -68,6 +69,10 @@
 //!    commands carry ([`LANE_MARKER`]). A build script of the two packages spells the name of each variable it
 //!    sets for the compiler's environment: behind each `rustc-env=` of its text stands an identifier, which the
 //!    clause then reads by its letters.
+//!    The name of the variable in which a lab build names the instance that builds it ([`BUILDER`]) is held as the
+//!    marker's is, but that no script sets it: the lane's lab step names none. It stands in `host/built_here.rs`, in the
+//!    one item that takes it into the binary where the crate is compiled ([`WORD`]), and in the files that
+//!    [`BUILDER_SOURCES`] lists beside it.
 //!
 //! A seventh clause stands beside the six, named in the findings it produces as each of them is:
 //!
@@ -317,7 +322,7 @@ type Admitted = (
 
 /// The parameter list of a gate type's lab constructor and of the qualification's constructor, as tokens.
 const BY_QUALIFICATION: &str = "_qualification : & LabQualification";
-const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment";
+const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment , _here : BuiltHere";
 
 /// The six constructors of the gate types and the one construction site of the qualification and of the verified
 /// assignment. A subject's first row names the file that declares it.
@@ -390,7 +395,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 39] = [
+const LAB_SOURCES: [&str; 40] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     AUTHORITY,
@@ -404,6 +409,7 @@ const LAB_SOURCES: [&str; 39] = [
     RULE,
     CONFIG,
     GATE,
+    BUILT,
     HOST_MOD,
     NOMINATE,
     OWNER_STORE,
@@ -581,6 +587,27 @@ const LANE_FLAGS: &str = "\n  lab_flags=\"--cfg kestrike_lab ";
 /// The lab guard's marker: the environment variable in which a setter of the lab cfg names itself, which the
 /// guard reads.
 const MARKER: &str = "KESTRIKE_LAB_SETTER";
+
+/// The environment variable in which a lab build names the instance that builds it.
+const BUILDER: &str = "KESTRIKE_LAB_INSTANCE";
+
+/// The sources that hold [`BUILDER`]: the file whose one item reads it ([`WORD`]), this file, and the owner binary's
+/// cases, of which one gives it to a child to show that a running program does not read it.
+const BUILDER_SOURCES: [&str; 3] = [
+    BUILT,
+    RULE,
+    "crates/kestrike-aws/src/bin/kestrike-owner/run/tests.rs",
+];
+
+/// The file whose one item reads [`BUILDER`].
+const BUILT: &str = "crates/kestrike/src/host/built_here.rs";
+
+/// The one item that reads [`BUILDER`], as it stands in [`BUILT`]. `option_env!` reads the variable where the
+/// crate is compiled, so the running host's environment gives the program no other name.
+const WORD: &str = concat!(
+    "#[cfg(kestrike_lab)]\n",
+    "const BUILT_ON: Option<&str> = ::core::option_env!(\"KESTRIKE_LAB_INSTANCE\");\n",
+);
 
 /// The Rust sources that hold the marker's name: this file, which holds it as text, and the gate's file, whose
 /// guard reads it. A test [`TEXT_CASES`] lists holds it beside them.
@@ -2407,6 +2434,21 @@ fn marker_findings(files: &Reading) -> Vec<String> {
             "clause 6: {LANE} holds {MARKER} outside the one assignment of its lab step's marker"
         ));
     }
+    for (path, _) in files.holding(BUILDER) {
+        if !BUILDER_SOURCES.contains(&path.as_str()) {
+            found.push(format!(
+                "clause 6: {path} holds {BUILDER}, and BUILDER_SOURCES does not list the file"
+            ));
+        }
+    }
+    let quoted = format!("\"{BUILDER}\"");
+    let words = [quoted.as_str(), WORD].map(|held| text(BUILT).matches(held).count());
+    if words != [1, 1] {
+        found.push(format!(
+            "clause 6: {BUILT} holds {BUILDER} {} times and its one item {} times, where the rule lists one of each",
+            words[0], words[1]
+        ));
+    }
     let guards = text(GATE).matches(GUARD).count();
     if guards != 1 {
         found.push(format!(
@@ -3206,7 +3248,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 177] = [
+    let plants: [(&str, &str, &str, &str); 178] = [
         (
             OWNER_STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_shard<S: Store>(",
@@ -3912,9 +3954,15 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {",
+            "pub fn new(assignment: &Assignment, _here: BuiltHere) -> Self {",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment , _here : BuiltHere), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)",
+        ),
+        (
+            GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {",
             "pub fn new(assignment: &AuthenticatedAssignment) -> Self {",
-            "pub fn new(assignment: &Assignment) -> Self {",
-            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment), where the rule lists (assignment : & AuthenticatedAssignment)",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & AuthenticatedAssignment), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)",
         ),
         (
             GATE,
@@ -4278,7 +4326,19 @@ fn each_planted_opening_fails_its_own_clause() {
     let commented = format!("/*\n{GUARD}*/\n");
     let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
     let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
-    let marked: [(&str, &str, &str, &str); 11] = [
+    let marked: [(&str, &str, &str, &str); 13] = [
+        (
+            LANE,
+            "  step check deadline",
+            "  export KESTRIKE_LAB_INSTANCE=i-any\n  step check deadline",
+            "clause 6: scripts/rust-lane.sh holds KESTRIKE_LAB_INSTANCE, and BUILDER_SOURCES does not list the file",
+        ),
+        (
+            BUILT,
+            WORD,
+            "#[cfg(kestrike_lab)]\nstatic BUILT_ON: std::sync::LazyLock<Option<String>> =\n    std::sync::LazyLock::new(|| std::env::var(\"KESTRIKE_LAB_INSTANCE\").ok());\n",
+            "clause 6: crates/kestrike/src/host/built_here.rs holds KESTRIKE_LAB_INSTANCE 1 times and its one item 0 times, where the rule lists one of each",
+        ),
         (
             ".cargo/config.toml",
             "",
@@ -6173,4 +6233,15 @@ fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and
         ["attach_withheld", "install"],
         "control: with the attribute off the impl block, the same reading finds both functions"
     );
+}
+
+/// The supervisor's agent and simulated cases have exclusive use of `BuiltHere::no_device`.
+#[test]
+fn the_statement_of_no_device_stands_with_the_supervisor_s_agent_and_with_cases_alone() {
+    let calls: Vec<(&str, usize)> = (tree().iter())
+        .filter(|(path, _)| path.ends_with(".rs") && !path.ends_with("tests.rs"))
+        .map(|(path, text)| (path.as_str(), text.matches("::no_device").count()))
+        .filter(|(path, calls)| *calls > 0 && *path != BUILT)
+        .collect();
+    assert_eq!(calls, [(BIND_MOD, 1)]);
 }

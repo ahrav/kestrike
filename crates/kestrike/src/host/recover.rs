@@ -454,10 +454,18 @@ pub struct Ended<'a, D: Disk> {
     /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
     /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
-    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, except an end whose
-    /// unused clock, lent closure or authority unwound as it dropped: it keeps the exit it had ahead of that drop
-    /// here, as [`Cause::Exit`], where it carried no cause, and a success that such a closure ended carries its
-    /// exit, [`Rerun::Unwound`], here.
+    /// step refused behind any attach error. An end with no refusal reads `None` here, except these. An end that
+    /// the time namespace's check refused, ahead of every step, carries that refusal as
+    /// [`Cause::TimeNamespace`]: its exit is [`Rerun::TimeNamespace`], or [`Rerun::Unwound`] where what it left
+    /// unused unwound as it dropped. An end that `incarnation::begin` builds for a single-reach check ahead of
+    /// its sequence, of the record's reach, of the mapped volume or of the fencer it could not build, carries
+    /// that check as a [`Cause::Open`]. An end that had an exit, and whose unused clock, lent closure or
+    /// authority unwound as it dropped, keeps the cause it carried, and where it carried none it keeps the exit
+    /// it had ahead of that drop here, as [`Cause::Exit`]. A waiting role whose fencer held no device ends
+    /// through no exit, so where its unused clock or its uncalled connector unwound it had no exit ahead of
+    /// that drop and reads `None`; a waiting role that was given a connected fencer had its [`Exit::Fault`]
+    /// ahead of the drop and keeps it here, as [`Cause::Exit`]. A success that such a closure ended
+    /// carries its exit, [`Rerun::Unwound`], here.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
@@ -476,8 +484,11 @@ pub struct Ended<'a, D: Disk> {
 pub enum Recovery<'a, P: Platform, D: Disk> {
     Tenure(Box<Tenure<'a, P, D>>),
     Ended(Box<Ended<'a, D>>),
-    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took,
-    /// whose connect had not run, released [`Release::Unconnected`].
+    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure. The call returns this where the time namespace's
+    /// check passed, the fencer it took held no device and nothing it dropped unwound: it ran no sequence, made
+    /// no store request and read no host-local record. That fencer's release, which the call dropped, was
+    /// [`Release::Unconnected`] where its connect had not run, or had unwound at an earlier start that its
+    /// caller contained, and [`Release::Refused`] where its connect had already returned an attach error.
     Waits,
 }
 
@@ -2224,7 +2235,8 @@ enum Coverage {
 
 /// The class of a coverage refusal. A fence that is no activated session shows no later tenure, and parks with the
 /// damaged pages: a page whose record or entries fail the fencing checks, a page the store holds no record of, and a
-/// `C_page` below the encoded empty page.
+/// `C_page` below the encoded empty page. A page stored in format 1 that the tenure's placement would give another
+/// meaning parks with them: the stored page stands until the shard is made again.
 fn coverage(refused: &FenceRefused) -> Coverage {
     match refused {
         FenceRefused::Fence(Withdraw::NewerFence { fence, .. })
@@ -2235,6 +2247,7 @@ fn coverage(refused: &FenceRefused) -> Coverage {
         FenceRefused::Fence(
             Withdraw::NewerFence { .. }
             | Withdraw::Malformed { .. }
+            | Withdraw::Placement { .. }
             | Withdraw::Store(StoreError::Codec(_) | StoreError::Absent),
         )
         | FenceRefused::Fencing(FencingRefusal::PageCap) => Coverage::Parks,

@@ -371,6 +371,9 @@ pub(crate) struct Net<'a> {
     draw_error: Option<ChoiceError>,
     /// Messages the link carried, the next one's ordinal.
     carried: u64,
+    /// The datagrams the link took from the sends of each end, by the
+    /// sending end.
+    taken: [u64; 2],
     /// Every datagram that reached its receiving end, delivered, truncated
     /// or missed at an empty ring, in order, at most the manifest's
     /// captures; a datagram a kill or a clear drops in flight never reaches
@@ -384,6 +387,8 @@ pub(crate) struct Net<'a> {
     flows: Option<Flows>,
     /// The turns that the flow of the datagram under send adds to its delay.
     lag: u64,
+    /// `landed[side]` stores the receive-buffer address and byte length of the last datagram delivered to `side`.
+    landed: [Option<(std::ptr::NonNull<u8>, usize)>; 2],
 }
 
 /// The eight source ports of a sender. A datagram takes the port that the native transport gives it.
@@ -705,6 +710,21 @@ impl<'a> Net<'a> {
         self.carried
     }
 
+    /// # Safety
+    ///
+    /// The receiver holds the datagram's buffer through the call, and no reference to byte `at` is live.
+    pub(crate) unsafe fn write_late(&mut self, side: usize, at: usize) {
+        let (room, len) = self.landed[side].expect("a datagram reached the end");
+        assert!(at < len, "byte {at} of a datagram of {len} bytes");
+        // SAFETY: The receiver holds the buffer through the call, `at < len` keeps the write in bounds, and the caller excludes references to the target byte.
+        unsafe { *room.as_ptr().add(at) ^= 1 };
+    }
+
+    /// The datagrams the link took from the sends of end `side`: each one a send call counted in the prefix it returned, a datagram the link then lost and a dead end's among them. A datagram that a bound or an unholdable source refused takes a carried ordinal and is not among them, and a send in a dead flow reaches no queue and is not counted.
+    pub(crate) fn taken(&self, side: usize) -> u64 {
+        self.taken[side]
+    }
+
     pub(crate) fn pending(&self, side: usize) -> usize {
         self.directions[side].queue.len()
     }
@@ -1004,6 +1024,7 @@ impl<'a> Net<'a> {
             let room = posted
                 .device_addr()
                 .add(layout.data_offset + FRAME_OVERHEAD);
+            self.landed[side] = Some((room, len));
             let room = room.as_ptr();
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), room, kept);
             std::ptr::write_bytes(room.add(kept), 0, len - kept);
@@ -1148,11 +1169,13 @@ pub(crate) fn network_later<'a>(
         damaged_overflow: false,
         draw_error: None,
         carried: 0,
+        taken: [0; 2],
         deliveries: Vec::new(),
         deliveries_overflow: false,
         unattributed: false,
         flows: None,
         lag: 0,
+        landed: [None; 2],
     }));
     (
         LinkEnd {
@@ -1457,7 +1480,10 @@ impl<'a> LinkEnd<'a> {
                 break;
             }
             match net.push(toward, datagram) {
-                Ok(true) => count += 1,
+                Ok(true) => {
+                    net.taken[self.side] += 1;
+                    count += 1;
+                }
                 Ok(false) => break,
                 Err(()) if count == 0 => {
                     return Err(DatagramError::Failed {

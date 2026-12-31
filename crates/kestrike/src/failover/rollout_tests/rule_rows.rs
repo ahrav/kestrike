@@ -359,13 +359,13 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let reads = (0, 6);
+    let reads = (0, 7);
     let writes = (2, 3);
     let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
     assert_eq!(
         FormatSet::current(),
         this,
-        "this build reads versions 0 to 6 and writes 2 and 3"
+        "this build reads versions 0 to 7 and writes 2 and 3"
     );
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
@@ -544,16 +544,14 @@ fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_
             assert!(installed, "{kind}: {pair}");
         }
     }
-    let moves = |page: FormatSet| {
+    let later = |page: FormatSet| {
         let Versions { reads, writes } = page.versions(RUN);
-        let reads = (reads.0, 6);
+        let reads = (reads.0, 7);
         with_row(page, RUN, Versions { reads, writes })
     };
-    let expected = (moves(reader), moves(writer));
-    assert_eq!(
-        (this, this.sharing(true, true).moving(true, false)),
-        expected
-    );
+    let expected = (later(reader), later(writer));
+    let sharing = this.sharing(true, true);
+    assert_eq!((this, sharing.shortening(true, false)), expected);
 }
 
 #[test]
@@ -662,7 +660,8 @@ fn move_pairs() -> Vec<Pair> {
 fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_place_alone() {
     let [page, reader, mover] = move_builds();
     let this = FormatSet::current();
-    assert_eq!(this.sharing(true, true).moving(true, true), mover);
+    let moving = this.sharing(true, true).moving(true, true);
+    assert_eq!(moving, mover);
     assert_eq!(unrefused(&move_pairs(), UNREAD_MOVE), Vec::<String>::new());
     for (present, target, pair) in [
         (page, this, "this build over the page's writer"),
@@ -683,6 +682,65 @@ fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_pl
     }
     let failures = with_plant(Plant::HostRowOut(RUN), || {
         unrefused(&move_pairs(), UNREAD_MOVE)
+    });
+    assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
+}
+
+fn short_builds() -> [FormatSet; 2] {
+    let run = |reads, writes| {
+        let (reads, writes) = ((0, reads), (2, writes));
+        with_row(FormatSet::current(), RUN, Versions { reads, writes })
+    };
+    [run(6, 3), run(7, 7)]
+}
+
+const UNREAD_SHORT: &str =
+    "a wave was admitted beside a build that would read a short removal as damage";
+
+fn short_pairs() -> Vec<Pair> {
+    let [reader, writer] = short_builds();
+    let named = |role: &str| format!("the writer of a short removal as {role}");
+    let (present, target) = (
+        FormatRefusal::TargetReads(RUN),
+        FormatRefusal::PresentReads(RUN),
+    );
+    vec![
+        (named("present"), writer, reader, present),
+        (named("target"), reader, writer, target),
+    ]
+}
+
+#[test]
+fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move() {
+    let [reader, writer] = short_builds();
+    let this = FormatSet::current();
+    assert_eq!(this.shortening(true, true), writer);
+    assert_eq!(
+        unrefused(&short_pairs(), UNREAD_SHORT),
+        Vec::<String>::new()
+    );
+    for (present, target, pair) in [
+        (reader, this, "this build over a reader up to a MOVE"),
+        (this, reader, "a reader up to a MOVE over this build"),
+        (
+            this,
+            writer,
+            "the writer of a short removal over this build",
+        ),
+        (
+            writer,
+            this,
+            "this build over the writer of a short removal",
+        ),
+    ] {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+    let failures = with_plant(Plant::HostRowOut(RUN), || {
+        unrefused(&short_pairs(), UNREAD_SHORT)
     });
     assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
 }

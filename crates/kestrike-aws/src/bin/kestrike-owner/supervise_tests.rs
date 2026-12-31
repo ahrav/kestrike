@@ -1,4 +1,4 @@
-//! The cases of the words `supervise`, `status` and `launch`: the label and the next start each status of
+//! The cases of the words `supervise`, `status`, `launch` and `page`: the label and the next start each status of
 //! `run` names,
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
 //! refusals ahead of the record, the read of a record, a supervision over stub children that end with
@@ -13,14 +13,16 @@
 //! no wait of them reads a clock. The stand-ins also say which of the record's children run. The kill's
 //! case and the case of the process's own word alone start a process, a `sleep` that their record names,
 //! and the kill's case takes real readings of the boot clock, which its word prints.
+//! The last case is the answer of `page` over a state directory in which the case plays the owner's side by
+//! hand.
 //!
-//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The six
+//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The seven
 //! process cases run a word in a fresh process of this test executable. Two give the word a stub script
 //! as its program. In two the test executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
-//! standard error and a status that is no end of `run`. The last two answer `launch` through the module's
-//! entry with files in the place of the process's two output streams. Beside those six, the exercise's two
-//! process cases run their word in a fresh process of this test executable.
+//! standard error and a status that is no end of `run`. The last three answer `launch` and `page` through
+//! the module's entry with files in the place of the process's two output streams. Beside those seven, the
+//! exercise's two process cases run their word in a fresh process of this test executable.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -34,23 +36,25 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
-use kestrike::bind::LOCK_NAME;
 use kestrike::bind::supervise::{
     Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
-use kestrike::failover::report::{Ended as Label, Reader, ReportKey};
+use kestrike::bind::{DeviceKind, LOCK_NAME, NvmeBinding};
+use kestrike::failover::records::VolumeId;
+use kestrike::failover::report::{Ended as Label, Phase, Reader, ReportKey};
 use kestrike::host::config::Config;
-use kestrike::host::link::Incarnation;
+use kestrike::host::link::{Incarnation, STATUS_LEN, Status, encode_status};
+use kestrike::net::ownership::Shard;
 
 use crate::exercise::{self, Exercise};
-use crate::lab_tests::{BOOT, INSTANCE, lab_host, locking, snapshot};
+use crate::lab_tests::{BOOT, INSTANCE, lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child, removed,
-    swapped, words,
+    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child,
+    removed, swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
-    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, status,
+    CYCLE, FAILED, REFUSED, STOPPED, Supervise, ended_as, invoked, launch, own, page_by, status,
 };
 
 /// The unit file of the supervisor, beside the binary's crate.
@@ -193,7 +197,7 @@ fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!(UNIT.matches(&listed).count(), 1, "{listed:?}");
     assert_eq!(ended_as(&Ok(Stopped::Requested)), (0, None));
     let refused = "the child ended with status 2, a refusal of its command line, its configuration, its key \
-                   file or a value of its start: no next child is started, and the next start follows its \
+                   file, its host or a value of its start: no next child is started, and the next start follows its \
                    operator's correction";
     assert_eq!(
         ended_as(&Ok(Stopped::Last(2))),
@@ -232,7 +236,8 @@ fn a_supervision_s_end_names_the_word_s_status() {
 fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_of_the_record() {
     let (files, state, config) = lab_host("supervise-refused", None);
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
-                 kestrike-owner launch --config FILE\n";
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n";
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
     let config = config.to_str().expect("a path of text");
@@ -1028,7 +1033,8 @@ fn launched() {
     let said = format!("kestrike-owner: launch: standard output: {refused}\n");
     assert_eq!(answered_over(&unwritable, &files, &line), (Some(1), said));
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
-                 kestrike-owner launch --config FILE\n";
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n";
     for form in [
         &["launch"][..],
         &["launch", "--config"],
@@ -2535,7 +2541,9 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
 /// a host whose instance or boot does not read, and a unit that reads `active`, `activating` or
 /// `deactivating` ahead of the request, where the request would do
 /// nothing. In its wait the word ends at 1 by name where the unit reads `inactive`, where a child of
-/// another volume serves, where the record no longer holds the ended child's start, where its last
+/// another volume serves, where a child behind the ended one keeps its custody behind a `Serving`
+/// status while its process runs, which a word that read a parked child as one that serves would
+/// print as the restart, where the record no longer holds the ended child's start, where its last
 /// start line reads as no child, and where the record is gone or fails its rule behind the request,
 /// with the one start request in what ran and no word that the unit was not asked for, each of which a
 /// word that read on would wait across.
@@ -2637,6 +2645,24 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
     let other = [lifted, lifts, serves];
     let strange = run(&ended, &opened(2, "3.4"), "", &rest, &other);
     failed(strange, "the child that serves is of the volume vol-0a");
+    // A child behind the ended one that parks behind its `Serving` status serves nothing, and the
+    // supervisor starts no child behind it: the word ends over it by the line `start` prints.
+    let custody = "line volume=vol-0a incarnation=4 at_us=9200 text=custody kestrike-owner: run: the \
+                   port's stop stayed unproven; the process keeps its custody: the host's IOMMU \
+                   contains its devices, so end the process\n";
+    let parks = bound(&format!("{serves}{custody}"));
+    let parked = run(
+        &ended,
+        &opened(2, "3.4"),
+        &opened(4, "3.6"),
+        &rest,
+        &[&parks],
+    );
+    let line = format!(
+        "incarnation 4 of volume {VOLUME} keeps its custody and serves nothing: the supervisor \
+         starts no child until that process is ended"
+    );
+    failed(parked, &line);
     let cut = format!("{REPLACED}{}", bound(serves));
     let cut = run(&ended, &opened(2, "3.4"), "", &rest, &[&cut]);
     failed(cut, "the record no longer holds the ended child's start");
@@ -2758,8 +2784,14 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
 /// signal 15 with a child behind it that served, where a word that took any signal's end for the kill's
 /// would print a restart; so does one that the record shows with no end and a child started behind it, at
 /// the first look, since no line of the record can end that child any more and a word that waited for its
-/// end would wait for good; and so do a kill file that holds no note and a state directory with no
-/// record.
+/// end would wait for good, and the same where that later `start` line names another volume, since a
+/// child takes no line behind any later start: a word that asked that refusal of the note's volume alone
+/// would wait on there; and so do a kill file that holds no note and a state directory with no
+/// record. A child behind the killed one whose `start` line names another volume, as a supervisor leaves
+/// it that ran over the same state directory under a configuration of another volume, is no successor and
+/// gives no time, whatever it reached: the word waits on over it and prints the next child of the note's
+/// volume with that child's own first status, where a word that took the first later child that served
+/// would print the other volume's child and its times under the note's volume.
 #[test]
 fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one() {
     let (files, state, config) = lab_host("exercise-restart", None);
@@ -2890,12 +2922,40 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
         (unseen.status, unseen.out.as_str(), unseen.err.as_str()),
         (Some(0), printed, "")
     );
+    let foreign = concat!(
+        "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
+        "start volume=vol-0b incarnation=1 at_us=1300 pid=43 started=12 command=owner run\n",
+        "status volume=vol-0b incarnation=1 at_us=1310 phase=Serving\n",
+    );
+    std::fs::write(&record, format!("{killed}{foreign}")).expect("the record");
+    let own = run(&[concat!(
+        "start volume=vol-0a incarnation=8 at_us=2500 pid=44 started=15 command=owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=2510 phase=Starting\n",
+        "status volume=vol-0a incarnation=8 at_us=2600 phase=Serving\n",
+    )]);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=8 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=2500 serving_us=2600 last_status_us=150 first_status_us=2510\n",
+    );
+    assert_eq!(
+        (own.status, own.out.as_str(), own.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((own.ran.len(), own.waits), (0, 1));
     let behind =
         "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n";
     std::fs::write(&record, format!("{killed}{behind}")).expect("the record");
     let unended = run(&[]);
     let line = "kestrike-owner: supervised-restart: the record shows no end of incarnation 7 and a \
                 child started behind it\n";
+    assert_eq!(
+        (unended.status, unended.out.as_str(), unended.err.as_str()),
+        (Some(1), "", line)
+    );
+    assert_eq!(unended.waits, 0);
+    let elsewhere = behind.replace("vol-0a incarnation=8", "vol-0b incarnation=1");
+    std::fs::write(&record, format!("{killed}{elsewhere}")).expect("the record");
+    let unended = run(&[]);
     assert_eq!(
         (unended.status, unended.out.as_str(), unended.err.as_str()),
         (Some(1), "", line)
@@ -2909,6 +2969,249 @@ fn supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_c
     removed([files, state]);
 }
 
+/// SERVES-MEANS-RUNS, by custody: a child whose record holds its custody line is no child that serves,
+/// whatever its last `status` line says. The record's one child reached `Serving` and then printed the
+/// line of an owner that keeps its custody and parks, as the supervisor writes that line into the record;
+/// its process runs and its unit reads `active`. `start`, and `supervised-restart` with no kill file, each
+/// end with status 1 at their first look, behind the line that names the child and its custody, with no
+/// wait and, for `start`, no look at the unit: a word that took a child by its last `status` line, its
+/// missing end and its running process would print that child and end at 0. A second record holds the
+/// custody line ahead of the `Serving` line, as one turn of the supervisor leaves the two, since it takes
+/// a child's output lines ahead of its status frames: the words read it the same way, where a reader that
+/// dropped a child's custody at a later status would print the parked child. A third record holds the
+/// custody line and no status, as an owner leaves it that parked ahead of its first status: the words
+/// end the same way, where a word that asked the custody line only behind a `Serving` status would wait
+/// on over that child. Where that child's process
+/// does not run at the look, as behind a kill whose `end` line the supervisor has not written yet,
+/// `start` waits on: the record then shows the end, the supervisor's next child serves, and the word
+/// prints that child behind two waits, where a word that ended short by the custody line alone, with no
+/// reading of the process, would end with status 1 ahead of a child that serves.
+/// TIMES-OF-THE-RECORD: the restart's line behind a kill is no reading of custody. Over a record whose
+/// killed child's successor reached `Serving` and parked afterwards, `supervised-restart` prints that
+/// successor with the time of its first `Serving` status at its first look, where a word that held the
+/// successor to the reading of a child that serves would find none and wait on. The line is the record's
+/// history: the word prints the same successor where that child served and ended and a later child,
+/// another run, parked with no `Serving` status while its process runs, though the processes of the
+/// killed child and of the successor run no more, where a word that decided from the newest child's own
+/// time of serving would end with status 1 over the parked one.
+/// WAITS-HAVE-NO-BOUND: over the same record with the successor's one status of the phase `Starting`, a
+/// successor that parked before it served, the word ends with status 1 at its first look, behind the line
+/// that names the successor and its custody, with no wait. The supervisor starts no child behind a parked
+/// one while its process runs, so a word that waited there for a child of the note's volume to serve
+/// would name no child and, where no `Serving` status of the parked one reaches the record, wait until
+/// its caller's deadline. In the rows of this end the killed child's process has ended, as
+/// the record's `end` line states, and the parked child's runs: a word that asked the killed child's
+/// process in the parked one's place would read no parked child that runs and wait on.
+/// The end is one look's reading. With that child's first `Serving` line appended behind its custody
+/// line, as a status reaches the record that the child published before it parked, a second run of the
+/// word with the same note prints the child as the successor with its times, where a word that read no
+/// time of serving from a `Serving` status behind the child's custody line would find no successor and
+/// end with status 1 again.
+/// Where the parked successor's process runs no more either and the record does not show its end yet,
+/// the word waits on: the record then shows that end and a later child of the note's volume that serves,
+/// and the word prints that child's line behind two waits, where a word that asked no process and ended
+/// short by the custody line alone would end with status 1 ahead of the restart.
+/// The same end stands where that parked child's `start` line names
+/// another volume than the note's: its supervisor starts no child behind it either, and the line names
+/// the child under its own volume, where a word that read the newest child of the note's volume alone
+/// would find none and wait until its caller's deadline. It stands as well where that child of another
+/// volume served before it parked: a child of another volume is no successor, whatever it reached, where
+/// a word that decided from the newest child's own time of serving would take the other volume's child
+/// for the restart's successor.
+#[test]
+fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supervised_restart_with_no_kill()
+ {
+    let (files, state, config) = lab_host("exercise-custody", None);
+    let (record, note) = (state.join(RECORD_NAME), state.join(KILL_NAME));
+    let config = config.to_str().expect("a path of text");
+    let started =
+        "start volume=vol-0a incarnation=1 at_us=100 pid=41 started=9 command=owner run\n";
+    let serves = "status volume=vol-0a incarnation=1 at_us=110 phase=Serving\n";
+    let custody = |incarnation: u64, at_us: u64| {
+        format!(
+            "line volume=vol-0a incarnation={incarnation} at_us={at_us} text=custody kestrike-owner: run: \
+             the port's stop stayed unproven; the process keeps its custody: the host's IOMMU contains \
+             its devices, so end the process\n"
+        )
+    };
+    let start = ["start", "--config", config, "--", BIND, "--volume", VOLUME];
+    let restart = ["supervised-restart", "--config", config];
+    let bound = format!("bind {BIND} --volume {VOLUME}");
+    let asked = format!("systemctl start {OWNER_UNIT}");
+    let kept = |word: &str, incarnation: u64| {
+        format!(
+            "kestrike-owner: {word}: incarnation {incarnation} of volume vol-0a keeps its custody and serves \
+             nothing: the supervisor starts no child until that process is ended\n"
+        )
+    };
+    let behind = format!("{started}{serves}{}", custody(1, 120));
+    let ahead = format!("{started}{}{serves}", custody(1, 105));
+    let early = format!("{started}{}", custody(1, 105));
+    for parked in [&behind, &ahead, &early] {
+        std::fs::write(&record, parked).expect("the record");
+        let begun = stood(&files, &record, &BOUND, &start);
+        assert_eq!(
+            (begun.status, begun.out.as_str(), begun.err.as_str()),
+            (
+                Some(1),
+                "bind status=0 line=bound\n",
+                kept("start", 1).as_str()
+            ),
+            "{parked}"
+        );
+        assert_eq!(
+            (
+                begun.ran.iter().map(String::as_str).collect::<Vec<_>>(),
+                begun.waits
+            ),
+            (vec![bound.as_str(), asked.as_str()], 0),
+            "{parked}"
+        );
+        let read = stood(&files, &record, &BOUND, &restart);
+        assert_eq!(
+            (read.status, read.out.as_str(), read.err.as_str()),
+            (Some(1), "", kept("supervised-restart", 1).as_str()),
+            "{parked}"
+        );
+        assert_eq!((read.ran.len(), read.waits), (0, 0), "{parked}");
+    }
+    std::fs::write(&record, &behind).expect("the record");
+    let gone = Stand {
+        gone: &[41],
+        appended: &[
+            "end volume=vol-0a incarnation=1 at_us=200 signal=9 label=none\n",
+            concat!(
+                "start volume=vol-0a incarnation=2 at_us=1300 pid=43 started=12 command=owner run\n",
+                "status volume=vol-0a incarnation=2 at_us=1310 phase=Serving\n",
+            ),
+        ],
+        ..BOUND
+    };
+    let followed = stood(&files, &record, &gone, &start);
+    let printed = "bind status=0 line=bound\nstart volume=vol-0a incarnation=2 serving_us=1310\n";
+    assert_eq!(
+        (
+            followed.status,
+            followed.out.as_str(),
+            followed.err.as_str()
+        ),
+        (Some(0), printed, "")
+    );
+    assert_eq!(
+        (
+            followed.ran.iter().map(String::as_str).collect::<Vec<_>>(),
+            followed.waits
+        ),
+        (vec![bound.as_str(), asked.as_str(), SHOW, SHOW], 2)
+    );
+    let killed = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=owner run\n",
+        "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
+        "end volume=vol-0a incarnation=7 at_us=200 signal=9 label=none\n",
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=12 command=owner run\n",
+    );
+    let served = "status volume=vol-0a incarnation=8 at_us=1310 phase=Serving\n";
+    let kill = "kill volume=vol-0a incarnation=7 pid=41 start_us=100 before_us=180 after_us=185\n";
+    std::fs::write(&record, format!("{killed}{served}{}", custody(8, 1400))).expect("the record");
+    std::fs::write(&note, kill).expect("the kill file");
+    let restarted = stood(&files, &record, &BOUND, &restart);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=8 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=1300 serving_us=1310 last_status_us=150 first_status_us=1310\n",
+    );
+    assert_eq!(
+        (
+            restarted.status,
+            restarted.out.as_str(),
+            restarted.err.as_str()
+        ),
+        (Some(0), printed, "")
+    );
+    assert_eq!((restarted.ran.len(), restarted.waits), (0, 0));
+    let rerun = "end volume=vol-0a incarnation=8 at_us=1500 exit=3 label=rerun\n";
+    let later =
+        "start volume=vol-0a incarnation=9 at_us=2500 pid=44 started=15 command=owner run\n";
+    let since = format!("{killed}{served}{rerun}{later}{}", custody(9, 2600));
+    std::fs::write(&record, since).expect("the record");
+    let past = Stand {
+        gone: &[41, 43],
+        ..BOUND
+    };
+    let history = stood(&files, &record, &past, &restart);
+    assert_eq!(
+        (history.status, history.out.as_str(), history.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((history.ran.len(), history.waits), (0, 0));
+    let starting = "status volume=vol-0a incarnation=8 at_us=1310 phase=Starting\n";
+    let short = format!("{killed}{starting}{}", custody(8, 1400));
+    std::fs::write(&record, &short).expect("the record");
+    // The record shows the end of the killed child, so its process, 41, runs no more.
+    let ended = Stand {
+        gone: &[41],
+        ..BOUND
+    };
+    let unserved = stood(&files, &record, &ended, &restart);
+    assert_eq!(
+        (
+            unserved.status,
+            unserved.out.as_str(),
+            unserved.err.as_str()
+        ),
+        (Some(1), "", kept("supervised-restart", 8).as_str())
+    );
+    assert_eq!((unserved.ran.len(), unserved.waits), (0, 0));
+    let late = "status volume=vol-0a incarnation=8 at_us=1410 phase=Serving\n";
+    std::fs::write(&record, format!("{short}{late}")).expect("the record");
+    let again = stood(&files, &record, &ended, &restart);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=8 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=1300 serving_us=1410 last_status_us=150 first_status_us=1310\n",
+    );
+    assert_eq!(
+        (again.status, again.out.as_str(), again.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((again.ran.len(), again.waits), (0, 0));
+    let unrun = Stand {
+        gone: &[41, 43],
+        appended: &[
+            "end volume=vol-0a incarnation=8 at_us=1500 signal=9 label=none\n",
+            concat!(
+                "start volume=vol-0a incarnation=9 at_us=2500 pid=44 started=15 command=owner run\n",
+                "status volume=vol-0a incarnation=9 at_us=2510 phase=Starting\n",
+                "status volume=vol-0a incarnation=9 at_us=2600 phase=Serving\n",
+            ),
+        ],
+        ..BOUND
+    };
+    std::fs::write(&record, format!("{killed}{}", custody(8, 1400))).expect("the record");
+    let waited = stood(&files, &record, &unrun, &restart);
+    let printed = concat!(
+        "supervised-restart volume=vol-0a killed=7 successor=9 signal_sent_us=180..185 ",
+        "end_seen_us=200 started_us=2500 serving_us=2600 last_status_us=150 first_status_us=2510\n",
+    );
+    assert_eq!(
+        (waited.status, waited.out.as_str(), waited.err.as_str()),
+        (Some(0), printed, "")
+    );
+    assert_eq!((waited.ran.len(), waited.waits), (0, 2));
+    for reached in ["", served] {
+        let foreign = format!("{killed}{reached}{}", custody(8, 1400))
+            .replace("vol-0a incarnation=8", "vol-0b incarnation=1");
+        std::fs::write(&record, foreign).expect("the record");
+        let other = stood(&files, &record, &ended, &restart);
+        let line = kept("supervised-restart", 1).replace("vol-0a", "vol-0b");
+        assert_eq!(
+            (other.status, other.out.as_str(), other.err.as_str()),
+            (Some(1), "", line.as_str()),
+            "{reached}"
+        );
+        assert_eq!((other.ran.len(), other.waits), (0, 0), "{reached}");
+    }
+    removed([files, state]);
+}
+
 /// The case whose child runs the word `kill` over processes of its own.
 const KILL_CASE: &str = "supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note";
 
@@ -2916,12 +3219,29 @@ const KILL_CASE: &str = "supervise_tests::kill_ends_the_child_the_record_names_t
 /// child of `incarnation` that is that process, by its process ID, the tick it started in and its command
 /// line as the process table states them. The start tick is the 22nd field of the process's `stat` line,
 /// the 20th behind the command name's closing parenthesis.
+///
+/// The line is appended once the process table shows `/bin/sleep 60` for the process. The spawn returns
+/// while the process is still inside its exec, and until the kernel has laid out the new program's
+/// arguments the process table shows a command line of no bytes for it, which is not the line a `start`
+/// holds: at such a look the word `kill` refuses the record's child by its rule and sends nothing
+/// (HELD-TO-THE-RECORD of the kernel crate's exercise). The wait is the setup of this fixture's own
+/// process, which the case's kills need: a case that recorded the process at the spawn's return would
+/// send a kill at a child that the word cannot hold yet. The wait is on that reading and takes no sleep:
+/// it reads again behind a yield of the processor, and a process that shows no such line in sixty
+/// seconds fails the case.
 fn slept(record: &Path, incarnation: u64) -> std::process::Child {
     let null = std::process::Stdio::null;
     let mut sleep = std::process::Command::new("/bin/sleep");
     sleep.arg("60").stdin(null()).stdout(null()).stderr(null());
     let slept = sleep.spawn().expect("a process the record names");
     let pid = slept.id();
+    // The start returns while the kernel still lays the new image, and until then the command line reads empty.
+    let line = || std::fs::read(format!("/proc/{pid}/cmdline")).expect("the command line");
+    let until = Instant::now() + Duration::from_secs(60);
+    while line() != b"/bin/sleep\x0060\0" {
+        assert!(Instant::now() < until, "the command line of process {pid}");
+        std::thread::yield_now();
+    }
     let stat = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/stat")).expect("the stat");
     let (_, behind) = stat.rsplit_once(')').expect("the command name");
     let tick = behind.split_whitespace().nth(19).expect("the start tick");
@@ -2936,7 +3256,8 @@ fn slept(record: &Path, incarnation: u64) -> std::process::Child {
 
 /// The word `kill` in a process that runs this case alone. Over a state directory with no record, and over
 /// a record whose newest child has ended, it ends with status 1 and one line, and prints nothing. Three
-/// kills then each reach a `sleep` that the record's newest start names, and each `sleep` ends by signal
+/// kills then each reach a `sleep` that the record's newest start names, which [`slept`] records once the
+/// process table shows its command line, and each `sleep` ends by signal
 /// 9. A-SENT-SIGNAL-IS-NO-STATUS-1: where a directory stands under the kill file's staging name, so that
 /// the kill file is not written, the word prints the note and ends with status 5, and where standard
 /// output refuses the note, with the kill file written, it ends with status 5 as well; a word that ended
@@ -3160,4 +3481,342 @@ fn the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
         deadline,
         refused_by_its_standard_output,
     );
+}
+
+/// The case whose child answers `page` over a state directory in which the case plays the owner's side.
+const PAGE_CASE: &str = "supervise_tests::page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes";
+
+/// A reading that returned a page, in the raw volume case's three lines, written out by hand: the counters
+/// with the two stamps and the sequence number, the read histogram's bins and the write histogram's.
+const PAGE_LINES: &str = concat!(
+    r#"{"page":"open","asked_us":7000001,"returned_us":7000902,"sequence":1,"#,
+    r#""read":{"ops":101,"bytes":303,"time_us":505},"write":{"ops":202,"bytes":404,"time_us":606},"#,
+    r#""exceeded":{"volume_iops_us":707,"volume_throughput_us":808,"instance_iops_us":909,"#,
+    r#""instance_throughput_us":1010}}"#,
+    "\n",
+    r#"{"page_read_latency":[[0,128,5],[128,256,7]]}"#,
+    "\n",
+    r#"{"page_write_latency":[[256,512,9]]}"#,
+    "\n",
+);
+
+/// A reading that gave no page, in the raw volume case's one line, written out by hand.
+const STATE_LINE: &str = concat!(
+    r#"{"page":"close","state":"unasked","failed":"the request's run is not the run of the last open reading this owner answered"}"#,
+    "\n",
+);
+
+/// The boot clock in microseconds, read by the C library's call and by no code of the word.
+fn boot_us() -> u64 {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes one `timespec` through the pointer, which names this frame's value.
+    assert_eq!(
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now) },
+        0
+    );
+    u64::try_from(now.tv_sec).expect("a time behind the boot") * 1_000_000
+        + u64::try_from(now.tv_nsec).expect("a part of a second") / 1_000
+}
+
+/// An owner's side played by hand over the state directory `state`, on a thread of its own and by the
+/// standard library's file calls alone, with no code of the exchange: it waits for one request in the
+/// directory `page-requests`, an entry whose name opens with `request-` and does not end in the record
+/// writer's staging suffix, reads it and removes it, and, where `answer` holds lines, installs them as
+/// `answer-ID` at mode 0600 by a rename. The thread returns the request's `ID` and its text. The call
+/// returns only behind the thread's first look at the directory, which it reads from a channel, so the
+/// word that the case starts next places its request beside an owner's side that already looks: no row
+/// rests on how soon the host runs a started thread.
+fn owner_by_hand(
+    state: &Path,
+    answer: Option<&'static str>,
+) -> std::thread::JoinHandle<(String, String)> {
+    let exchange = state.join("page-requests");
+    let (looking, looked) = std::sync::mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut looking = Some(looking);
+        let name = loop {
+            let placed = |name: &String| name.starts_with("request-") && !name.ends_with(".tmp");
+            let names = entries(&exchange).into_iter();
+            let found = names
+                .filter_map(|name| name.into_string().ok())
+                .find(placed);
+            if let Some(looking) = looking.take() {
+                looking.send(()).expect("the case waits for the first look");
+            }
+            if let Some(name) = found {
+                break name;
+            }
+            assert!(Instant::now() < deadline, "no request was placed");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let text = std::fs::read_to_string(exchange.join(&name)).expect("the request's text");
+        std::fs::remove_file(exchange.join(&name)).expect("the request's removal");
+        let id = name["request-".len()..].to_owned();
+        if let Some(lines) = answer {
+            let staged = exchange.join(format!("by-hand-{id}"));
+            std::fs::write(&staged, lines).expect("the answer's bytes");
+            let private = std::fs::Permissions::from_mode(0o600);
+            std::fs::set_permissions(&staged, private).expect("the answer's mode");
+            let installed = exchange.join(format!("answer-{id}"));
+            std::fs::rename(&staged, installed).expect("the answer's name");
+        }
+        (id, text)
+    });
+    looked.recv().expect("the owner's side made its first look");
+    owner
+}
+
+/// `page` through the module's entry, in a child that reads its own two streams, over a state directory in
+/// which the case plays the owner's side by hand ([`owner_by_hand`]):
+///
+/// - no directory `page-requests`, and one that others can read: status 1, nothing printed, and the line
+///   that says which;
+/// - an answer of three lines, a page: status 0, those bytes alone on standard output and nothing on
+///   standard error. The request the owner's side read holds the five lines of its form, the run and the
+///   edge the command line named, under the `ID` of its deadline and this process's ID, and its deadline
+///   stands five seconds ahead of the boot clock as the case read it around the word;
+/// - an answer of one line, a state, at a `close`: status 0 and that line alone;
+/// - an answer over a standard output opened for reading alone: status 1 and the line that names the stream;
+/// - an owner's side that takes the request and answers nothing, and no owner's side at all: status 1,
+///   nothing printed, and one line that says what the word saw of its request when it withdrew it, that it
+///   was gone or that it still stood and no owner's side took it inside the word's wait, each behind the
+///   seven seconds the word looks for;
+/// - the word over a clock of the case ([`page_by`]), with no owner's side: a clock that gives no reading
+///   at the first look ends the word with status 1, nothing printed and the line that says so, which is no
+///   line of a wait that passed; and behind a clock that reads past the wait's end at the first look, where
+///   the case has put a directory under the request's name, the line names the error of the withdrawal;
+/// - a command line of another form, a run name of another form among them: status 2 and the usage; and a
+///   configuration that does not load: status 2 and the word's line.
+///
+/// Behind every answer the directory holds no entry: the word leaves neither its request nor its answer.
+fn paged() {
+    one_case_child();
+    let (files, state, config) = lab_host("page", None);
+    let config = config.to_str().expect("a path of text");
+    let line = |at: &'static str| ["page", "--config", config, "--run", "span-1", "--at", at];
+    let silent = |said: &str| {
+        (
+            Some(1),
+            String::new(),
+            format!("kestrike-owner: page: {said}\n"),
+        )
+    };
+    let absent = "no answer: the state directory holds no directory page-requests, which a serving owner \
+                  makes at its start";
+    assert_eq!(answered_into_files(&files, &line("open")), silent(absent));
+    let exchange = state.join("page-requests");
+    let mode = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::create_dir(&exchange).expect("the exchange's directory");
+    std::fs::set_permissions(&exchange, mode(0o755)).expect("a mode that others read");
+    let shared = "no answer: the directory page-requests is not of mode 0700 and of its state directory's \
+                  user";
+    assert_eq!(answered_into_files(&files, &line("open")), silent(shared));
+    std::fs::set_permissions(&exchange, mode(0o700)).expect("the owner's mode");
+
+    let ahead = boot_us();
+    let owner = owner_by_hand(&state, Some(PAGE_LINES));
+    let answer = (Some(0), PAGE_LINES.to_owned(), String::new());
+    assert_eq!(answered_into_files(&files, &line("open")), answer);
+    let behind = boot_us();
+    let (id, text) = owner.join().expect("the owner's side");
+    let (deadline, pid) = id.split_once('-').expect("an id of two parts");
+    assert_eq!(pid, std::process::id().to_string());
+    let deadline_us: u64 = deadline.parse().expect("a deadline");
+    assert!(
+        (ahead + 5_000_000..=behind + 5_000_000).contains(&deadline_us),
+        "{deadline_us} stands five seconds ahead of a reading between {ahead} and {behind}"
+    );
+    let form = format!("form 1\nid {id}\nrun span-1\nat open\ndeadline_us {deadline}\n");
+    assert_eq!(text, form);
+
+    let owner = owner_by_hand(&state, Some(STATE_LINE));
+    let answer = (Some(0), STATE_LINE.to_owned(), String::new());
+    assert_eq!(answered_into_files(&files, &line("close")), answer);
+    let (_, text) = owner.join().expect("the owner's side");
+    assert!(text.contains("\nrun span-1\nat close\n"), "{text}");
+
+    let owner = owner_by_hand(&state, Some(PAGE_LINES));
+    let unwritable = std::fs::File::open(config).expect("a descriptor opened for reading alone");
+    let refused = io::Error::from_raw_os_error(libc::EBADF);
+    let said = format!("kestrike-owner: page: standard output: {refused}\n");
+    let answer = answered_over(&unwritable, &files, &line("open"));
+    assert_eq!(answer, (Some(1), said));
+    owner.join().expect("the owner's side");
+
+    let late = "no answer came by two seconds behind the request's deadline: ";
+    let stood = "the request still stood and the word withdrew it";
+    let owner = owner_by_hand(&state, None);
+    let gone = silent(&format!(
+        "{late}the request was gone from the directory when the word withdrew it: an owner's side read \
+         it, refused it or removed it at its start"
+    ));
+    assert_eq!(answered_into_files(&files, &line("open")), gone);
+    owner.join().expect("the owner's side");
+    let unserved = silent(&format!(
+        "{late}{stood}: no owner's side took it inside the word's wait"
+    ));
+    assert_eq!(answered_into_files(&files, &line("open")), unserved);
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+
+    // The word over a clock of the case, with a file in the place of its standard output.
+    let by_clock = |clock: &mut dyn FnMut() -> Option<u64>| {
+        let printed = files.join("printed");
+        let out = std::fs::File::create(&printed);
+        let mut said = Vec::new();
+        let status = page_by(&words(&line("open"))[1..], out, &mut said, clock);
+        let printed = std::fs::read_to_string(&printed).expect("lines of text");
+        let said = String::from_utf8(said).expect("a line of text");
+        (Some(status), printed, said)
+    };
+    let reads = std::cell::Cell::new(0);
+    let unread = by_clock(&mut || (reads.replace(reads.get() + 1) == 0).then(boot_us));
+    let blind =
+        format!("no answer: the boot clock gave no reading at a look for the answer: {stood}");
+    assert_eq!((unread, reads.get()), (silent(&blind), 2));
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+    // At the first look the case, in an owner's place, removes the request and makes a directory under
+    // its name, and the clock reads more than two seconds behind the deadline.
+    let kept = std::cell::RefCell::new(None);
+    let unwithdrawn = by_clock(&mut || {
+        let now_us = boot_us();
+        let placed = entries(&exchange);
+        let Some(name) = placed.first() else {
+            return Some(now_us);
+        };
+        std::fs::remove_file(exchange.join(name)).expect("the request's removal");
+        std::fs::create_dir(exchange.join(name)).expect("a directory under the request's name");
+        kept.replace(Some(exchange.join(name)));
+        Some(now_us + 7_000_001)
+    });
+    let refused = io::Error::from_raw_os_error(libc::EISDIR);
+    let failed = silent(&format!("{late}the request's withdrawal failed: {refused}"));
+    assert_eq!(unwithdrawn, failed);
+    std::fs::remove_dir(kept.take().expect("the directory's path")).expect("its removal");
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+
+    let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n";
+    for form in [
+        &["page"][..],
+        &["page", "--config", config],
+        &["page", "--config", config, "--run", "span-1"],
+        &[
+            "page", "--config", config, "--run", "span-1", "--at", "between",
+        ],
+        &[
+            "page", "--config", config, "--run", "Span-1", "--at", "open",
+        ],
+        &["page", "--config", config, "--run", "", "--at", "open"],
+        &[
+            "page", "--config", config, "--at", "open", "--run", "span-1",
+        ],
+        &["page", "--state", config, "--run", "span-1", "--at", "open"],
+        &[
+            "page", "--config", config, "--run", "span-1", "--at", "open", "more",
+        ],
+    ] {
+        let refused = (Some(2), String::new(), usage.to_owned());
+        assert_eq!(answered_into_files(&files, form), refused, "{form:?}");
+    }
+    let unloaded = "kestrike-owner: page: the configuration is refused: File(Relative)\n";
+    let relative = [
+        "page",
+        "--config",
+        "relative.conf",
+        "--run",
+        "span-1",
+        "--at",
+        "open",
+    ];
+    let refused = (Some(2), String::new(), unloaded.to_owned());
+    assert_eq!(answered_into_files(&files, &relative), refused);
+    assert_eq!(entries(&exchange), Vec::<std::ffi::OsString>::new());
+    removed([files, state]);
+}
+
+/// `page` prints the answer of the owner's side, a page's three lines or a state's one, alone on standard
+/// output and ends with status 0; with status 1 and an empty standard output where no answer comes, the
+/// directory is absent or refused, or standard output refuses the lines; and with status 2 on a refused
+/// command line or configuration ([`paged`]). At a head whose entry knows no such word the entry answers
+/// nothing and the case fails at its first answer. A word that printed a line of its own beside the
+/// answer, ended with status 0 behind an owner that took its request and gave no answer, or left its
+/// request behind fails at that row. The child's deadline runs from its start.
+#[test]
+fn page_prints_its_answer_s_lines_alone_and_ends_with_status_1_where_no_answer_comes() {
+    let deadline = Duration::from_secs(120);
+    child::run_through(alone, PAGE_CASE, deadline, paged);
+}
+
+const RANGES_CASE: &str = "supervise_tests::the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name";
+
+fn ranged() {
+    let (files, state, one) = lab_host("supervise-ranges", None);
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    record(&state, Some(&drive));
+    let script = files.join("two-owners");
+    let mut lines = "#!/bin/sh\nfor fd; do :; done\n".to_owned();
+    for (shard, range) in [(1, "vol-0123456789abcd20"), (2, "vol-0123456789abcd21")] {
+        let volume = VolumeId::new(range).expect("a range's name");
+        let run = (1, Incarnation::new(u64::MAX).expect("an incarnation"));
+        let shard = Shard::new(shard).expect("a shard");
+        let status = Status::idle(shard, volume, run, Phase::Starting);
+        let mut frame = [0; STATUS_LEN];
+        encode_status(&status, &mut frame).expect("a frame");
+        let frame_at = files.join(range);
+        std::fs::write(&frame_at, frame).expect("the frame's file");
+        lines.push_str(&format!("cat '{}' >&\"$fd\"\n", frame_at.display()));
+    }
+    std::fs::write(&script, format!("{lines}exit 2\n")).expect("the stub");
+    let mode = std::fs::Permissions::from_mode(0o700);
+    std::fs::set_permissions(&script, mode).expect("the stub's mode");
+    let supervised = |config: &Path| {
+        let loaded = Config::load(config).expect("the configuration");
+        let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+        let word = Supervise {
+            program: &script,
+            stop: &stop,
+            err: &mut err,
+        };
+        let ended = word.run(config, &loaded);
+        (ended, String::from_utf8(err).expect("lines of text"))
+    };
+    let owners = |count: u8| {
+        let (name, keys) = (
+            format!("owners-{count}.conf"),
+            format!("port=4000\nowners={count}\n"),
+        );
+        changed(&one, &name, "port=4000\n", &keys)
+    };
+    let (ended, said) = supervised(&owners(9));
+    assert_eq!(ended, REFUSED, "{said}");
+    let refused = "kestrike-owner: supervise: the configuration is refused: ";
+    assert!(
+        said.starts_with(refused) && said.contains("9 owners pass the 8"),
+        "{said}"
+    );
+    assert!(!state.join(RECORD_NAME).exists(), "no supervision began");
+    let (ended, said) = supervised(&owners(2));
+    assert_eq!(ended, REFUSED, "the stub's status: {said}");
+    assert!(!said.contains("is dropped"), "{said}");
+    let record = std::fs::read_to_string(state.join(RECORD_NAME)).expect("the record");
+    let told: Vec<&str> = (record.lines())
+        .filter(|line| line.starts_with("status volume=vol-0123456789abcd "))
+        .filter_map(|line| line.split_once("phase="))
+        .map(|(_, own)| own)
+        .collect();
+    assert_eq!(told, ["Starting shard=1", "Starting shard=2"], "{record}");
+    removed([files, state]);
+}
+
+#[test]
+fn the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name() {
+    child::run_through(alone, RANGES_CASE, Duration::from_secs(60), ranged);
 }

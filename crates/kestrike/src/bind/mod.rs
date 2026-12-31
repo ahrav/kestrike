@@ -730,7 +730,11 @@ fn supervised_agent(
     ),
 ) -> Result<crate::host::agent::Agent, crate::host::agent::Unbuilt> {
     #[cfg(kestrike_lab)]
-    let gate = crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment));
+    let gate = {
+        // The supervisor opens no device: its child asks the host for itself ahead of its own.
+        let here = crate::host::BuiltHere::no_device();
+        crate::host::HostGate::lab(&crate::host::LabQualification::new(assignment, here))
+    };
     #[cfg(not(kestrike_lab))]
     let gate = {
         let _ = assignment;

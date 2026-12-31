@@ -103,6 +103,15 @@ fn a_case_without_a_recipe_binds_no_bound_and_one_with_a_recipe_binds_its_length
 }
 
 #[test]
+fn the_search_of_every_reuse_alone_declares_a_deadline_of_its_own() {
+    let own: Vec<(String, Option<Integer>)> = (listed().iter())
+        .map(|case| (case.fields().name.clone(), case.fields().deadline.clone()))
+        .filter(|(_, deadline)| deadline.is_some())
+        .collect();
+    assert_eq!(own, [("payload-safety".into(), Some(5400_u64.into()))]);
+}
+
+#[test]
 fn each_conjunct_of_safety_is_the_property_some_control_breaks_and_each_control_breaks_one() {
     let model = model();
     let from = model.find("  val safety = ").unwrap() + "  val safety = ".len();

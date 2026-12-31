@@ -313,6 +313,41 @@ fn refusing() -> [(&'static str, fs::File, String); 3] {
     ]
 }
 
+/// Sets the standard output of `command` to a stream that takes no byte more, a socket whose buffer the helper
+/// filled, and returns the socket's other end. The fill ends where a write would block and fails the case at
+/// any other error, so a stream that some other error ended is never taken for a full one. A program that
+/// writes to its standard output waits in that write, so it stays alive until [`released`] reads the stream.
+/// The caller drops `command` behind its spawn, since the command holds the stream's writing end.
+fn at_a_full_stream(command: &mut Command) -> std::os::unix::net::UnixStream {
+    use std::io::{ErrorKind, Write};
+    use std::os::fd::OwnedFd;
+    let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    for piece in [&[b'.'; 4096][..], b"."] {
+        loop {
+            match writer.write(piece) {
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the fill of the stream: {error}"),
+            }
+        }
+    }
+    writer.set_nonblocking(false).unwrap();
+    command.stdout(Stdio::from(OwnedFd::from(writer)));
+    reader
+}
+
+/// Lets a `child` that waits at the stream of [`at_a_full_stream`] end: reads the stream's other end, `reader`,
+/// to its end on a thread while the child's output is collected, and returns that output with the bytes the
+/// stream held, the helper's filler first.
+fn released(child: Child, mut reader: std::os::unix::net::UnixStream) -> (Output, Vec<u8>) {
+    use std::io::Read;
+    let mut held = Vec::new();
+    let drained = std::thread::spawn(move || reader.read_to_end(&mut held).map(|_| held));
+    let output = child.wait_with_output().unwrap();
+    (output, drained.join().unwrap().unwrap())
+}
+
 /// Every call the child's fakes received, in order: `GetItem <key>` and `PutItem <key>` for the table, and the
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
@@ -596,6 +631,8 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "long_ticks::child",
         "unread_shards::child",
         "listed_disks::child",
+        "undecoded_lookups::child",
+        "running_file::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1293,7 +1330,7 @@ mod init {
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
     }
 
-    const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
+    pub(super) const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
         kestrike-reconciler run --config <file>\n       \
         kestrike-reconciler verdict --config <file>\n       \
         kestrike-reconciler marks <file>\n       \
@@ -1304,7 +1341,8 @@ mod init {
         [--uncompared]\n       \
         kestrike-reconciler format-set\n       \
         kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-        kestrike-reconciler report --config <file> <report file>\n";
+        kestrike-reconciler report --config <file> <report file>\n       \
+        kestrike-reconciler running-file [--kept <file>]...\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1350,13 +1388,10 @@ mod init {
         }
     }
 
-    /// The full stdout socket blocks the child's `--help` output, keeping the child alive while the test reads
+    /// The full stream holds the child's `--help` output back, keeping the child alive while the test reads
     /// its limits.
     #[test]
     fn the_program_bounds_its_core_at_one_byte_at_its_entry_under_a_soft_limit_of_zero() {
-        use std::io::{Read, Write};
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
         let hard = hard_core_limit();
         if hard == 0 {
             println!(
@@ -1365,17 +1400,9 @@ mod init {
             return;
         }
         let bound = "1".to_owned();
-        let (mut reader, mut writer) = UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
-        for piece in [&[b'.'; 4096][..], b"."] {
-            while writer.write(piece).is_ok() {}
-        }
-        writer.set_nonblocking(false).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        command
-            .arg("--help")
-            .stdout(Stdio::from(OwnedFd::from(writer)))
-            .stderr(Stdio::piped());
+        command.arg("--help").stderr(Stdio::piped());
+        let reader = at_a_full_stream(&mut command);
         core_limit_child(&mut command, 0, hard);
         let mut child = command.spawn().unwrap();
         drop(command);
@@ -1386,10 +1413,7 @@ mod init {
             read = core_limit(child.id());
         }
         let waits = child.try_wait().unwrap().is_none();
-        let mut filler = Vec::new();
-        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
-        let output = child.wait_with_output().unwrap();
-        let printed = drained.join().unwrap().unwrap();
+        let (output, printed) = released(child, reader);
         assert_eq!(
             (read, waits, output.status.code()),
             (Some((bound.clone(), bound)), true, Some(0)),
@@ -1443,7 +1467,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the nine operational commands, each on a line of its own.
+    /// usage names the ten operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1469,7 +1493,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            "family=Report reads=9-15".to_owned(),
+            "family=Report reads=9-16".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -1705,7 +1729,8 @@ mod format_set {
              [--lost <host>]... [--uncompared]\n       \
              kestrike-reconciler format-set\n       \
              kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-             kestrike-reconciler report --config <file> <report file>\n"
+             kestrike-reconciler report --config <file> <report file>\n       \
+             kestrike-reconciler running-file [--kept <file>]...\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2171,7 +2196,8 @@ mod check {
                      [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler format-set\n       \
                      kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-                     kestrike-reconciler report --config <file> <report file>\n";
+                     kestrike-reconciler report --config <file> <report file>\n       \
+                     kestrike-reconciler running-file [--kept <file>]...\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -5144,6 +5170,62 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0));
     }
 
+    #[test]
+    fn a_run_names_a_document_of_another_format_and_admits_the_file_that_the_document_reads_refused()
+     {
+        let scratch = Scratch::new("refused-unread");
+        let file = scratch.path().join("directory.json");
+        let refused = |document: &Value| document["directory_read"]["outcome"] == json!("refused");
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mut child = spawn(&scratch, "directory");
+        assert_eq!(next(0)["directory_version"], json!(1));
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        assert!((1..).map(next).any(|document| refused(&document)));
+        let last_path = scratch.path().join("state").join("status.json");
+        let unread = ": a document states what its loop holds from format 14 on; this run keeps no refusal of the \
+                      directory file from the run before it\n";
+        let named = format!(
+            "kestrike-reconciler: the status document {} is of format 15, and this build reads format 14 to \
+             14{unread}",
+            last_path.display()
+        );
+        let kept = format!(
+            "kestrike-reconciler: tick 1: directory file {}: refused by succession (Version) in the run before \
+             this one, which held version 1, ",
+            file.display()
+        );
+        let first = format!(
+            "kestrike-reconciler: directory file {}: admitted version 1 as this run's first directory, compared \
+             with no earlier directory\n",
+            file.display()
+        );
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        for format in [14, 15] {
+            let mut last = read_json(&last_path);
+            assert!(refused(&last), "{format}: {last}");
+            last["format"] = json!(format);
+            fs::write(&last_path, last.to_string()).unwrap();
+            let mut child = start(&scratch, "directory");
+            await_line(&scratch, 1, |_| true);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let lines = [named.as_str(), unread, kept.as_str(), first.as_str()]
+                .map(|line| log.matches(line).count());
+            let document = read_json(&last_path);
+            if format == 14 {
+                assert_eq!(lines, [0, 0, 1, 0], "{log}");
+                assert!(refused(&document), "{document}");
+            } else {
+                assert_eq!(lines, [1, 1, 0, 1], "{log}");
+                assert!(log.find(&named) < log.find(&first), "{log}");
+                let admitted = json!({ "outcome": "admitted", "version": 1 });
+                assert_eq!(document["directory_read"], admitted, "{document}");
+            }
+        }
+    }
+
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
     /// copies of every tick but the last, then the state directory's own file.
     pub(super) fn sealed_parts(
@@ -7113,3 +7195,9 @@ mod listed_disks;
 
 #[path = "service/viewers.rs"]
 mod viewers;
+
+#[path = "service/undecoded_lookups.rs"]
+mod undecoded_lookups;
+
+#[path = "service/running_file.rs"]
+mod running_file;

@@ -189,6 +189,11 @@ impl FailedWrites {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn taken_count(&self) -> usize {
+        self.taken().count()
+    }
+
     pub(crate) fn leaving(&self, from: usize) -> Option<(usize, u64, usize, u32)> {
         let mut taken = self.taken().enumerate().skip(from);
         let (at, bits) = taken.find(|(_, bits)| bits & OBJECT != 0)?;
