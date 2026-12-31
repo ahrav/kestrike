@@ -657,7 +657,7 @@ impl OpsState {
     }
 
     /// Objects a dequeue can take now; the header pool serves none.
-    fn available(&self) -> u32 {
+    pub(crate) fn available(&self) -> u32 {
         match self.role {
             Role::Receive => self.pool().free_count(),
             Role::Header => 0,

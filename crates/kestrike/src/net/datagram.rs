@@ -139,6 +139,40 @@ impl Outgoing<'_, '_> {
     }
 }
 
+/// What a transport holds for the datagrams of sends made now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SendRoom {
+    pub datagrams: usize,
+    /// The retained payload pieces over all of those datagrams.
+    pub pieces: usize,
+}
+
+impl SendRoom {
+    pub const UNBOUNDED: Self = Self {
+        datagrams: usize::MAX,
+        pieces: usize::MAX,
+    };
+
+    /// Whether a datagram of any payload fits.
+    #[inline]
+    pub(super) fn fits_any(&self) -> bool {
+        self.datagrams > 0 && self.pieces >= MAX_PAYLOAD_SLICES
+    }
+
+    /// Takes the room of one datagram of `payload`, or returns false and takes nothing where it does not fit.
+    #[inline]
+    pub(super) fn take(&mut self, payload: &[Payload<'_, '_>; MAX_PAYLOAD_SLICES]) -> bool {
+        let retained = |piece: &&Payload<'_, '_>| matches!(piece, Payload::Retained(_));
+        let pieces = payload.iter().filter(retained).count();
+        if self.datagrams == 0 || self.pieces < pieces {
+            return false;
+        }
+        self.datagrams -= 1;
+        self.pieces -= pieces;
+        true
+    }
+}
+
 /// A call that failed with nothing taken or received.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatagramError {
@@ -216,6 +250,11 @@ pub trait Datagrams<'a> {
     /// The count of outbound datagrams the host's bandwidth allowance has queued or dropped so far, where the transport's device reports it; the endpoint asks for it at a bounded interval to shape its egress below the allowance. `Pending` where the call asked for a read that another thread makes, or where such a read has not ended: a later call returns its answer, and the call never waits for it. `Ready(None)` where the device reports no count or the read gave none. An answer of the device ahead of a recovery is never given behind it.
     fn egress_exceeded(&mut self) -> Poll<Option<u64>> {
         Poll::Ready(None)
+    }
+
+    /// The room for sends made now, an upper bound: a send within it can still take a shorter prefix. The owner's data round stages no frame past it, so the default is wrong only under an owner whose transport runs out of room.
+    fn send_room(&self) -> SendRoom {
+        SendRoom::UNBOUNDED
     }
 
     /// Sends `batch` in order without blocking and returns the length of the prefix the transport took whole from its caller. It posts no datagram behind that prefix to its device. The count states custody and leaves transmission unconfirmed: the last datagram of the prefix may be one the transport's device did not send.

@@ -226,11 +226,12 @@ pub(super) fn composed_among<'s>(
     port: impl FnOnce(&mut MockPort),
     peers: &'static [Station],
 ) -> Composed<'s> {
-    composed_at(LOCAL, storage, objects, port, peers)
+    composed_at((LOCAL, COUNT), storage, objects, port, peers)
 }
 
+/// [`composed_among`] over an owner at `local` whose port has `descriptors` payload descriptors.
 fn composed_at<'s>(
-    local: Station,
+    (local, descriptors): (Station, u32),
     storage: &'s Storage<TestPlatform>,
     objects: &[([u8; 32], usize, &[u8])],
     port: impl FnOnce(&mut MockPort),
@@ -244,7 +245,7 @@ fn composed_at<'s>(
     }
     let Device { volume, control } = device;
     let header = mock::arena_pool(arena, PoolKind::PacketHeader, Role::Header);
-    let payload_pool = mock::payload_pool(arena, COUNT);
+    let payload_pool = mock::payload_pool(arena, descriptors);
     let receive_ops = mock::arena_pool(arena, PoolKind::PacketReceive, Role::Receive);
     let receive: &'static PacketPool<'static> = Box::leak(Box::new(
         PacketPool::new(arena, PoolKind::PacketReceive, 16).unwrap(),
@@ -865,7 +866,7 @@ fn storage_of_31_fragments() -> Storage<TestPlatform> {
 fn on_eight_ports<'s>(storage: &'s Storage<TestPlatform>, object: &[u8]) -> Composed<'s> {
     let objects = [(key(1), 0, object)];
     composed_at(
-        EIGHT,
+        (EIGHT, COUNT),
         storage,
         &objects,
         |_| {},
@@ -919,6 +920,37 @@ fn left_by_index(frames: &[(u64, u32, u16)], wire: u64) -> ([u32; 8], Vec<(u32, 
         }
     }
     (left, resent)
+}
+
+/// A port of three payload descriptors whose device returns none for twenty turns runs out of them ahead of its header buffers, with more of the body due. The owner stages the frames it has room for alone: no send finds a pool empty, and the client reads the owner's sequences with no gap.
+#[test]
+fn a_round_stages_no_frame_that_the_port_has_no_descriptor_for() {
+    let storage = storage_of_31_fragments();
+    let object = payload(OBJECT, 43);
+    let objects = [(key(1), 0, &object[..])];
+    let mut c = composed_at((EIGHT, 3), &storage, &objects, |_| {}, &[PEER]);
+    c.withhold_returns();
+    c.tap();
+    let now_us = c.turn * 100;
+    let id = c
+        .client
+        .get(key(1), 0, 1 << 20, now_us, 30_000_000)
+        .unwrap();
+    c.turns(20);
+    c.return_within_turn();
+    let mut bytes = Vec::new();
+    for _ in 0..4_000 {
+        c.turn();
+        collect(&mut c.client, id, &mut bytes);
+    }
+    assert!(bytes == object, "the GET returned every byte");
+    let sequence = |chain: &Vec<u8>| {
+        let frame = parse(Crc32c::detect(), &chain[FRAME_OVERHEAD..], false);
+        frame.expect("a frame the codec reads").header().sequence
+    };
+    let sequences: Vec<u64> = c.tapped_chains().iter().map(sequence).collect();
+    assert!(sequences.is_sorted_by(|a, b| a + 1 == *b), "{sequences:?}");
+    assert_eq!(c.owner.transport().report().exhausted, 0);
 }
 
 #[test]

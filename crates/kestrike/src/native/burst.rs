@@ -146,7 +146,7 @@ use super::wire::{ETH_LEN, IPV4_LEN, Refused, RxMeta, UDP_LEN, Wire};
 use crate::net::MAX_PAYLOAD_SLICES;
 use crate::net::{
     DatagramError, Datagrams, FLAGS_AT, FRAME_OVERHEAD, HEADER_LEN, INDEX_AT, KIND_AT, Kind,
-    Outgoing, PUT_AHEAD, PacketLease, PacketPool, Payload, PeerId, REQUEST_AT, Received,
+    Outgoing, PUT_AHEAD, PacketLease, PacketPool, Payload, PeerId, REQUEST_AT, Received, SendRoom,
 };
 use crate::storage::prefetch;
 use crate::storage::{Buffer, EngineBudget, EngineBudgetExceeded, PacketLayout, SourceRange};
@@ -1496,6 +1496,17 @@ impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
 
     fn rx_ring(&self) -> u32 {
         self.port.rx_ring()
+    }
+
+    /// Each datagram takes a header buffer, and each retained piece a payload descriptor. A link that is not up answers unbounded, so its sends reach the error that says so.
+    fn send_room(&self) -> SendRoom {
+        if self.link != Link::Up {
+            return SendRoom::UNBOUNDED;
+        }
+        SendRoom {
+            datagrams: self.header.pool().free_count() as usize,
+            pieces: self.payload.available() as usize,
+        }
     }
 
     /// The report's count of the frames the port returned, which a receive raises ahead of its checks of the frames. A receive that the link, the view or the registration refuses asks the port for none and leaves the count.

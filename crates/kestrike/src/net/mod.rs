@@ -621,7 +621,7 @@ pub use client_namespace::{
 };
 pub use datagram::{
     DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
-    MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
+    MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received, SendRoom,
 };
 #[cfg(test)]
 pub(crate) use fetch::GAP_WAIT_US;
