@@ -1391,6 +1391,7 @@ impl<'p> FetchCore<'p> {
                 status,
                 operation: Operation::Get,
             });
+            let untaken = matches!(fetch.first_get, FirstGet::Waiting(_));
             fetch.get_due = false;
             fetch.ack_due = false;
             if fetch.filled > fetch.handed {
@@ -1400,9 +1401,13 @@ impl<'p> FetchCore<'p> {
             // A decided request waits on no timer.
             self.timers.set(usize::from(id.slot()), None);
             if let Some(left) = left {
-                // A CANCEL is owed, so the request counts as having taken its wire slot at the owner: the receipt
-                // the slot kept of the request ahead of it goes, as at the first GET the transport takes.
-                requests.succeed(left.peer, left.wire);
+                // A CANCEL is owed, so the request counts as having taken its wire slot at the owner, and the
+                // receipt the slot kept of the request ahead of it goes. Where the transport took the request's
+                // first GET, `taken` dropped that receipt then; the drop here is for a first GET whose send
+                // call failed, which counts as sent and lost with no GET reported taken.
+                if untaken {
+                    requests.succeed(left.peer, left.wire);
+                }
                 requests.leave(left);
             }
         }
