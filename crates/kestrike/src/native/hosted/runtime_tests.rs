@@ -6705,13 +6705,33 @@ fn a_thread_allowed_a_cpu_at_or_above_the_limit_is_bound_to_one_below_it() {
     }
 }
 
-/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case holds its thread to a CPU below the environment's limit as a start does, names that CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once. It reads the thread's allowed CPUs ahead of the initialization, holds the core it names to them, and fails where it cannot read them.
+/// The polling thread's CPU. A hosted start's environment stage names one core to the native environment, as its core list and as its main core: the CPU the polling thread was on when the bring-up read it. The environment's initialization binds its calling thread to that one core, so behind it the thread's allowed CPUs are that core alone, whatever they were ahead of it, and the polling thread turns on the core the start read for the runtime's life. The case holds its thread to a CPU below the environment's limit as a start does, names that CPU the same two ways and initializes the environment with no PCI device, no hugepage and 64 MiB, so it needs no device and no root; it runs in a child of the test executable, since a process initializes the environment once. It reads the thread's allowed CPUs ahead of the initialization, holds the core it names to them, and fails where it cannot read them. A thread that is allowed no CPU below the environment's limit is one a start refuses at the thread's stage, which is right: there the case holds that refusal on its own thread, with an unreadable core's cause, nothing to release and the thread's CPUs as they stood, starts no child, and says that the initialization's binding was not read.
 #[cfg_attr(miri, ignore = "the case initializes the native environment")]
 #[test]
 fn the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names() {
     const ID: &str = "native::hosted::runtime_tests::the_environment_s_initialization_binds_its_thread_to_the_one_core_a_start_names";
+    let limit = sys::RTE_MAX_LCORE;
+    let allowed = CpuSet::current().expect("this thread's allowed CPUs read");
+    let below = |cpu: usize| u32::try_from(cpu).is_ok_and(|cpu| cpu < limit);
+    if !allowed.cpus().any(below) {
+        // The start's own check refuses a thread that is allowed no CPU below the environment's limit, and it changes nothing of the thread where it refuses, so the refusal is held on this thread and no child initializes an environment.
+        let Err(StartError::Stage(refusal)) = placed(limit) else {
+            panic!("a thread with no allowed CPU below the limit is refused at a stage");
+        };
+        let core = Failure::Dataplane(bringup::StartError::Core);
+        assert_eq!((refusal.stage, refusal.cause), (Stage::Thread, core));
+        assert_eq!(refusal.release, Ok(ReleaseReport::default()));
+        let kept = CpuSet::current().expect("this thread's allowed CPUs read");
+        assert!(
+            kept.cpus().eq(allowed.cpus()),
+            "a refused thread keeps its CPUs"
+        );
+        return crate::bind::fixture::not_run(
+            "the initialization's binding is read on a thread that is allowed a CPU below the environment's limit",
+        );
+    }
     crate::exact_child::run(ID, Duration::from_secs(120), || {
-        placed(sys::RTE_MAX_LCORE).expect("a CPU the environment can name");
+        placed(limit).expect("a CPU the environment can name");
         let core = crate::soak::current_cpu().expect("this thread's CPU reads");
         let before = CpuSet::current().expect("this thread's allowed CPUs read");
         assert!(
