@@ -501,7 +501,11 @@ rule prints in `ip -4 rule show` or, for an IPv6 rule, in
 the owner of its network configuration removes the rule and, where
 the host needs it, adds it again by a name its device holds, or gives
 the name back to the device the rule was made for
-(`ip link property add dev <device> altname <name>`); under
+(`ip link property add dev <device> altname <name>`). Where that
+device is the ENI to be bound, the removal alone lets its bind pass:
+a rule by a name that the ENI holds names the ENI and refuses with
+`rules` as well, so the rule added again by such a name, and the name
+given back, each leave that bind refused. Under
 RB-bind-volume the line goes to step 3's item on
 `Eni(Unverifiable("rules"))`, which removes no rule and escalates. A rule
 whose name another device carries by now is admitted, also where the

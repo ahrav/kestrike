@@ -57,7 +57,10 @@ until the rule is removed or a device carries the name again; the
 capture cannot tell whose device the name was. The operator reads
 `rules` and finds the rule in the class of rules. The owner of the
 host's network configuration removes the rule by its words or gives a
-device the name; under the runbook of a bind the operator on call
+device the name. Where the rule was made for the ENI to be bound, the
+removal alone lets its bind pass: a rule by a name that the ENI holds
+names the ENI and refuses its bind as well. Under the runbook of a
+bind the operator on call
 removes no rule and escalates. Of two IPv4 rules at one priority
 that print the same source, destination, `iif` and `oif`, the class
 can show one alone, and the next bind then shows the other. A capture
