@@ -1,4 +1,5 @@
-//! Starts of an owner whose power cut came `LEFT` blocks before the end of its delta region.
+//! Starts of an owner behind a power cut: one that came `LEFT` blocks before the end of the delta region, and several in
+//! a row over the smallest region, each ahead of the tenure's first checkpoint.
 
 use super::*;
 use crate::storage::test_platform::{LOADS, plant_checkpoint, plant_journal, replayed_live};
@@ -310,4 +311,119 @@ fn a_start_behind_a_log_cut_at_the_end_of_its_region_takes_each_record_ahead_of_
              {words}"
         );
     });
+}
+
+/// Four tenures in a row over a plan of `keys_max` keys, whose log starts at the reserved end of the one before it, so a
+/// cut gives up the blocks between that one's head and its reserved end. Each writes its `blocks` one at a time, PUTs and
+/// then an INVALIDATE, and is cut once a step certified them. The first publishes four PUTs more ahead of its first
+/// checkpoint, behind which its log opens empty. The others are cut ahead of any checkpoint of their own, so a PUT that
+/// waits for one fails here.
+///
+/// Returns the plan's region and each tenure's start, certified end and reserved end.
+fn cuts_in_a_row(keys_max: u64, blocks: [u32; 4]) -> (u64, Vec<(u64, u64, u64)>) {
+    let _block = super::BlockAChange::held();
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max,
+        volume_bytes: 1 << 27,
+        ..configured()
+    };
+    let plan = planned(&config).expect("the sizing plans");
+    assert_eq!((plan.suffix.step, plan.suffix.margin), (64, 32), "premise");
+    let mut volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = vec![0x5A_u8; 1_024];
+    let mut sent = 0_u32;
+    let mut ends = Vec::new();
+    for (life, blocks) in blocks.into_iter().enumerate() {
+        let named = volume.shard().checkpoint;
+        let ahead = if life == 0 { 4 } else { 0 };
+        let puts = ahead + blocks.saturating_sub(1);
+        let (mut upload, mut published) = (None, 0_u32);
+        let (mut asked, mut answered) = (blocks == 0, blocks == 0);
+        let mut cut = None::<(Volume, Suffix, bool)>;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            if cut.is_some() {
+                return;
+            }
+            let checkpoint = volume.shard().checkpoint;
+            let log = round.storage.with_suffix(|log| {
+                let settled = log.idle() && log.recorded().certified == log.head();
+                (log.is_open(), settled, log.recorded())
+            });
+            let (open, settled, own) = log.expect("the log");
+            if published == ahead && life == 0 && !(open && checkpoint.is_some()) {
+                return;
+            }
+            if published < puts {
+                let key = (turning_key(sent % 8), u64::from(1 + sent / 8));
+                if let Some(end) =
+                    put(&mut round.clients[0], &mut upload, key, &object, round.now).0
+                {
+                    assert_eq!(end, UploadOutcome::Published, "tenure {life}, PUT {sent}");
+                    (published, sent) = (published + 1, sent + 1);
+                }
+                return;
+            }
+            let client = &mut round.clients[0];
+            let (key, version) = (turning_key((sent - 1) % 8), u64::from(1 + (sent - 1) / 8));
+            asked = asked || client.invalidate(key, 0, version).is_ok();
+            answered |= client.take_invalidated().is_some();
+            if open && settled && checkpoint.is_some() && answered {
+                round.control.cut(7);
+                cut = Some((volume.copied(), own, checkpoint == named));
+                round.stop.store(true, Ordering::Relaxed);
+            }
+        };
+        let role = match life {
+            0 => Role::Fresh,
+            _ => Role::Restart,
+        };
+        let stepping = Stepping {
+            store_us: 20_000,
+            ..LAB
+        };
+        let held = (role, &volume);
+        let (_, warm) = tenure_under(
+            &plan,
+            config.volume_bytes,
+            held,
+            (1, Some(stepping)),
+            script,
+        );
+        let (behind, own, unpublished) = cut.expect("the tenure answers its requests");
+        assert_eq!((warm, unpublished), (life > 0, life > 0), "tenure {life}");
+        ends.push((own.start, own.certified, own.end));
+        volume = behind;
+    }
+    (delta_blocks(&plan.layout()), ends)
+}
+
+/// Over the smallest region that a plan makes the certifications of two tenures of 31 blocks leave the reserved end where
+/// the open set it, 33 blocks past the head. A step that raised it there would end them at 159 and 254. The next would
+/// start five blocks below the capacity, where its log cannot open, and its PUT would wait for a checkpoint.
+#[test]
+fn a_put_is_published_ahead_of_a_checkpoint_behind_two_cuts_over_the_smallest_region() {
+    let (region, ends) = cuts_in_a_row(64, [0, 31, 31, 2]);
+    assert_eq!(region, 259, "premise");
+    assert_eq!(ends[..3], [(0, 0, 64), (64, 95, 128), (128, 159, 192)]);
+}
+
+/// Two tenures of 32 blocks reach the margin of their reserved end, so each takes a step and a margin, 96 blocks. The
+/// fourth still publishes its first PUT ahead of a checkpoint.
+///
+/// Over 267 blocks a first tenure that certified 10 leaves its reserved end at 64. A form that asks for four steps of room
+/// alone raises it to 74, the next two end at 170 and 266, and the fourth has one block. Over 395 blocks a first tenure
+/// of 11 stands at the bound: four steps and four margins, 384 blocks, lie above its head, and its certification raises
+/// the end to 75. The fourth then has 128 blocks.
+#[test]
+fn a_put_is_published_ahead_of_a_checkpoint_behind_three_cuts_of_which_two_reached_the_margin() {
+    let rows = [
+        (66, 10, 267, [(0, 10, 64), (64, 96, 160), (160, 192, 256)]),
+        (98, 11, 395, [(0, 11, 75), (75, 107, 171), (171, 203, 267)]),
+    ];
+    for (keys, first, blocks, left) in rows {
+        let (region, ends) = cuts_in_a_row(keys, [first, 32, 32, 2]);
+        assert_eq!(region, blocks, "premise: {keys} keys");
+        assert_eq!(ends[..3], left, "{keys} keys: {ends:?}");
+    }
 }
