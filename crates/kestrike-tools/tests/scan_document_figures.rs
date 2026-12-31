@@ -1,0 +1,210 @@
+//! Use invented figures in these test cases.
+
+use std::process::Command;
+
+use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input};
+use crate::scan_research_artifacts::Repo;
+
+const TOOL: &str = "scan-document-figures";
+
+const PAGE: &str = "docs/page.md";
+
+fn tool(repo: &Repo, args: &[&str]) -> Command {
+    let mut command = repo.command(BINARY);
+    command.arg(&repo.repo).arg(TOOL).args(args);
+    command
+}
+
+fn scan(repo: &Repo, base: &str) -> Run {
+    finished(spawn_with_input(&mut tool(repo, &["--base", base]), ""))
+}
+
+fn passes(repo: &Repo, base: &str, lines: &str) {
+    let run = scan(repo, base);
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(0), lines, "")
+    );
+}
+
+fn refuses(repo: &Repo, base: &str, lines: &str) -> String {
+    let run = scan(repo, base);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(1), lines),
+        "{}",
+        run.stderr
+    );
+    run.stderr
+}
+
+#[test]
+fn an_added_reading_is_refused_at_the_line_where_it_begins_with_both_cures() {
+    let repo = Repo::new("figures-added");
+    let base = repo.commit(&[(PAGE, "The owner is alone.\n")]);
+    repo.commit(&[
+        (
+            PAGE,
+            "The owner is alone. The owner wrote 1,111,\n2,222 and 3,333 MB/s.\n",
+        ),
+        ("notes.md", "The owner wrote 1,111 MB/s.\n"),
+    ]);
+    let cure = refuses(
+        &repo,
+        &base,
+        "refused figure docs/page.md:1: The owner wrote 1,111, 2,222 and 3,333 MB/s.\n",
+    );
+    for word in [
+        "say what holds without it",
+        "<!-- figures: bound -->",
+        "<!-- figures: input -->",
+        "<!-- figures: tool-time -->",
+        "<!-- figures: fault-outcome -->",
+        "<!-- figures: simulated -->",
+        "simulated holds only for a figure that a committed case or command gives again, digit for \
+         digit, at each start",
+    ] {
+        assert!(cure.contains(word), "{word}: {cure}");
+    }
+}
+
+#[test]
+fn a_reading_of_the_base_passes_where_it_moves_or_is_wrapped_anew_and_fails_with_a_figure_changed()
+{
+    let repo = Repo::new("figures-moved");
+    let table =
+        "The lookups took these times:\n\n| Objects | Time |\n| --- | --- |\n| 11 | 2.2 us |\n";
+    let base = repo.commit(&[
+        (PAGE, "One.\n\nThe pass took\n11 ms on the drive. Two.\n"),
+        ("docs/table.md", table),
+        ("AGENTS.md", "- The drive stood still 22 times.\n"),
+    ]);
+    let moved =
+        "Two.\n\n- The pass took 11 ms\n  on the drive.\n\nThe drive stood\nstill 22 times.\n\n";
+    repo.git(&["rm", "-q", "--", "docs/table.md"]);
+    repo.commit(&[("docs/other.md", format!("{moved}{table}"))]);
+    passes(&repo, &base, "");
+    repo.commit(&[("docs/other.md", moved.replace("11 ms", "12 ms"))]);
+    refuses(
+        &repo,
+        &base,
+        "refused figure docs/other.md:3: The pass took 12 ms on the drive.\n",
+    );
+}
+
+#[test]
+fn each_sentence_and_row_a_mark_frees_is_listed_with_its_kind() {
+    let repo = Repo::new("figures-marked");
+    repo.commit(&[(
+        PAGE,
+        "<!-- figures: simulated -->\nOn a simulated drive the longest upload waited 2.2 s. No \
+         drive ran.\n\n<!-- figures: tool-time -->\n| Suite | Time read |\n| --- | --- |\n| all | \
+         11 min |\n",
+    )]);
+    passes(
+        &repo,
+        &repo.base,
+        "marked simulated docs/page.md:2: On a simulated drive the longest upload waited 2.2 s.\n\
+         marked tool-time docs/page.md:7: | all | 11 min |\n",
+    );
+}
+
+#[test]
+fn a_figure_added_to_a_paragraph_marked_at_the_base_passes_by_that_mark_and_is_listed() {
+    let repo = Repo::new("figures-paragraph");
+    let held = "<!-- figures: fault-outcome -->\nThe crash lost 11 ms of writes.\n";
+    let base = repo.commit(&[(PAGE, held)]);
+    repo.commit(&[(PAGE, format!("{held}The drive took 22 ms.\n"))]);
+    passes(
+        &repo,
+        &base,
+        "marked fault-outcome docs/page.md:3: The drive took 22 ms.\n",
+    );
+}
+
+#[test]
+fn a_mark_of_an_unknown_word_is_refused_and_so_is_the_figure_behind_it() {
+    let repo = Repo::new("figures-word");
+    repo.commit(&[(PAGE, "<!-- figures: measured -->\nThe pass took 11 ms.\n")]);
+    let cure = refuses(
+        &repo,
+        &repo.base,
+        "refused mark docs/page.md:1: <!-- figures: measured -->\n\
+         refused figure docs/page.md:2: The pass took 11 ms.\n",
+    );
+    assert!(cure.contains("write a mark as one of"), "{cure}");
+}
+
+#[test]
+fn a_placeholder_in_the_place_of_a_number_is_refused_under_a_mark_and_free_as_plain_words() {
+    let repo = Repo::new("figures-held");
+    let free =
+        "The pass is short (measured, record held by the campaign). No page writes `[held]`.\n";
+    let base = repo.commit(&[(PAGE, free)]);
+    repo.commit(&[("docs/free.md", free.replace("short", "brief"))]);
+    passes(&repo, &base, "");
+    repo.commit(&[(
+        "docs/held.md",
+        "<!-- figures: bound -->\nPlan at most [held] PUTs a second.\n\n| Owners | Time |\n\
+         | --- | --- |\n| 4 | [measured, record held by the campaign] ms |\n",
+    )]);
+    let cure = refuses(
+        &repo,
+        &base,
+        "refused placeholder docs/held.md:2: Plan at most [held] PUTs a second.\n\
+         refused placeholder docs/held.md:6: | 4 | [measured, record held by the campaign] ms |\n",
+    );
+    assert!(cure.contains("no mark frees them"), "{cure}");
+}
+
+#[test]
+fn text_that_only_the_base_adds_behind_the_fork_is_not_judged() {
+    let repo = Repo::new("figures-fork");
+    let fork = repo.commit(&[(PAGE, "One.\n")]);
+    let ahead = repo.commit(&[("docs/ahead.md", "The pass took 11 ms.\n")]);
+    repo.git(&["checkout", "-q", "--detach", &fork]);
+    repo.commit(&[(PAGE, "Two.\n")]);
+    passes(&repo, &ahead, "");
+    repo.git(&["checkout", "-q", "--detach", &ahead]);
+    refuses(
+        &repo,
+        &fork,
+        "refused figure docs/ahead.md:1: The pass took 11 ms.\n",
+    );
+}
+
+#[test]
+fn a_file_with_a_nul_byte_is_listed_as_unread() {
+    let repo = Repo::new("figures-nul");
+    repo.commit(&[("docs/chart.png", b"\x89PNG\0It took 11 ms.\n")]);
+    passes(
+        &repo,
+        &repo.base,
+        "unread docs/chart.png: it holds a NUL byte\n",
+    );
+}
+
+#[test]
+fn a_range_with_no_verdict_exits_2_with_one_line() {
+    let repo = Repo::new("figures-none");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let run = scan(&repo, "absent");
+    assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""));
+    assert!(
+        run.stderr.starts_with("scan-document-figures: git ") && run.stderr.lines().count() == 1,
+        "{}",
+        run.stderr
+    );
+    repo.git(&["checkout", "-q", "--orphan", "other"]);
+    repo.commit(&[(PAGE, "The pass took 11 ms.\n")]);
+    let run = scan(&repo, &head);
+    assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""));
+    assert!(
+        run.stderr.ends_with(" share no history\n"),
+        "{}",
+        run.stderr
+    );
+    let run = finished(spawn_with_input(&mut tool(&repo, &[]), ""));
+    assert_eq!((run.code, run.stdout.as_str()), (Some(2), ""));
+    assert!(run.stderr.starts_with("usage: "), "{}", run.stderr);
+}

@@ -445,7 +445,7 @@ fn a_push_ends_where_git_cannot_read_a_tip_s_tree_and_plans_an_absent_file() {
     fx.clear();
     let run = fx.push(&[(&head, ZERO)]);
     let note = format!(
-        "pre-push: {}: no comparison base; weakened-test scan skipped\n",
+        "pre-push: {}: no comparison base; weakened-test scan skipped, document-figure scan skipped\n",
         &head[..12]
     );
     assert_eq!(

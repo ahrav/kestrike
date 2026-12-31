@@ -7944,7 +7944,24 @@ or one of those trees, the push ends with exit 2 and
 `pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
 before Git's error, ahead of every scan and check.
 
-Behind the weakened-test scans and before the guard, the tool scans each
+Behind the weakened-test scans, a ref line whose range FROM..TIP changes a path
+under `docs/` runs the document-figure scan of `scan-document-figures` inside
+the tool, with the push's environment and the tool's standard error as its
+report stream. The scan compares the tip with its merge base with
+`refs/remotes/origin/main`, the base that a landing compares with, so it also
+judges pages of earlier pushes of the branch and no page that a merge of `main`
+brought. In a clone without that ref, and for a tip that shares no history with
+it, the base is FROM. The tool prints
+`pre-push: TIP: tool.sh scan-document-figures --base BASE` before the scan, each
+id cut to 12 characters, and scans each pair of base and tip once. The scan
+prints each part it refuses and each part that passed by a mark, so a push that
+passes shows what its writer declared. Every nonzero exit is a failed check,
+named `scripts/tool.sh scan-document-figures --base BASE --head TIP` with both
+ids in full. A ref line with no comparison base prints that this scan was
+skipped as well. [Figures of a run](writing.md#figures-of-a-run) gives the rule
+and the marks.
+
+Behind those scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment
 and the tool's standard error for its refusal lines and its summary. A ref

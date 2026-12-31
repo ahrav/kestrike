@@ -1,0 +1,297 @@
+use super::{Kind, Page, page};
+
+fn readings(text: &str) -> Vec<usize> {
+    let parts = page(text).parts.into_iter();
+    parts
+        .filter(|part| part.reading)
+        .map(|part| part.line)
+        .collect()
+}
+
+fn marks(read: &Page) -> Vec<(usize, Option<Kind>)> {
+    read.parts
+        .iter()
+        .map(|part| (part.line, part.mark))
+        .collect()
+}
+
+#[test]
+fn a_sentence_broken_over_lines_is_judged_whole_at_the_line_where_it_begins() {
+    let text = "# Head\n\nThe owner is alone. Sent all that it takes, the owner wrote 1,111,\n\
+                2,222 and 3,333 MB/s. A pass\nholds 22 blocks.\n";
+    let read = page(text);
+    let told: Vec<(usize, &str, bool)> = read
+        .parts
+        .iter()
+        .map(|part| (part.line, part.text.as_str(), part.reading))
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (1, "# Head", false),
+            (3, "The owner is alone.", false),
+            (
+                3,
+                "Sent all that it takes, the owner wrote 1,111, 2,222 and 3,333 MB/s.",
+                true
+            ),
+            (4, "A pass holds 22 blocks.", false),
+        ]
+    );
+}
+
+#[test]
+fn a_sentence_ends_behind_its_closing_signs_and_at_no_abbreviation() {
+    let ends = |text: &str| -> Vec<String> {
+        let parts = page(text).parts.into_iter();
+        parts.map(|part| part.text).collect()
+    };
+    assert_eq!(
+        ends("**Plan at most 1,111.** Then stop. `keys` holds 2.5. 3 more follow."),
+        [
+            "**Plan at most 1,111.**",
+            "Then stop.",
+            "`keys` holds 2.5.",
+            "3 more follow."
+        ]
+    );
+    let whole = "The pass took, e.g. 11 ms, on `a. B` and no. more.";
+    assert_eq!(ends(whole), [whole]);
+}
+
+#[test]
+fn list_items_and_headings_are_apart_from_the_text_around_them() {
+    let text = "The owner took\n- 11 slots\n- and wrote\n  22 blocks\n## At 33\nit was so\n";
+    assert_eq!(readings(text), [3]);
+}
+
+#[test]
+fn a_table_whose_head_names_a_reading_with_its_unit_refuses_each_row_with_a_number_below() {
+    let text = "Owners and times:\n\n| Owners | 99th percentile, us |\n| ---: | --- |\n\
+                | 4 | 22.2 |\n| 8 | not read |\n\n| Owners | As read |\n|---|---|\n| 4 | 1,111 |\n";
+    assert_eq!(readings(text), [5, 10]);
+}
+
+#[test]
+fn a_table_with_its_unit_in_the_cells_is_refused_by_the_sentence_that_introduces_it() {
+    let rows = "| Objects | Small pages |\n| --- | --- |\n| 1,111 | 2.2 us |\n| many | none |\n";
+    assert_eq!(
+        readings(&format!("A lookup took these times:\n\n{rows}")),
+        [5]
+    );
+    let bound = format!("A lookup ends within these times:\n\n{rows}");
+    assert_eq!(readings(&bound), Vec::<usize>::new());
+    let past = format!("A lookup took these times:\n\nThe plan bounds them.\n\n{rows}");
+    assert_eq!(readings(&past), Vec::<usize>::new());
+}
+
+#[test]
+fn a_cell_that_tells_of_a_run_is_a_reading_under_any_head() {
+    let text = "| Kind | Limit |\n| --- | --- |\n| `nvme` | its thread, which took 11 us |\n\
+                | `ebs` | 22 commands |\n";
+    assert_eq!(readings(text), [3]);
+}
+
+#[test]
+fn a_fenced_line_is_judged_alone_and_a_longer_fence_holds_a_shorter_one() {
+    let text = "````text\n```\nthe pass took\n11 ms\nit took 22 ms\n````\nIt took 33 ms.\n";
+    assert_eq!(readings(text), [5, 7]);
+    let marked = "```\n<!-- figures: bound -->\nit took 22 ms\n```\n";
+    let read = page(marked);
+    assert_eq!(marks(&read), [(2, None), (3, None)]);
+    assert!(read.untaken.is_empty());
+}
+
+#[test]
+fn a_mark_holds_to_the_next_blank_line() {
+    let bound = Some(Kind::Bound);
+    let text = "First.\n\n<!-- figures: bound -->\nIt was 11. It was\n22.\n\nIt was 33.\n\n\
+                <!-- figures: input -->\n| A |\n| --- |\n| 1 |\n";
+    let with_pipes = text.replace("| --- |", "| --- | --- |");
+    for text in [text, with_pipes.as_str()] {
+        let read = page(text);
+        assert_eq!(
+            marks(&read),
+            [
+                (1, None),
+                (4, bound),
+                (4, bound),
+                (7, None),
+                (10, Some(Kind::Input)),
+                (12, Some(Kind::Input)),
+            ]
+        );
+        assert!(read.untaken.is_empty());
+    }
+}
+
+#[test]
+fn a_mark_stands_directly_ahead_of_a_block_in_a_list_a_quotation_or_under_a_heading() {
+    for text in [
+        "- One.\n\n  <!-- figures: simulated -->\n  It was 11.\n",
+        "> <!-- figures: simulated -->\n> It was 11.\n",
+        "## Head\n<!-- figures: simulated -->\nIt was 11.\n",
+    ] {
+        let read = page(text);
+        let last = read.parts.last().expect("the page holds a sentence");
+        assert_eq!(last.mark, Some(Kind::Simulated), "{text}");
+        assert!(read.untaken.is_empty(), "{text}");
+    }
+}
+
+#[test]
+fn a_mark_of_another_form_or_place_is_untaken_and_frees_nothing() {
+    for (text, line) in [
+        ("<!-- figures: measured -->\nIt was 11.\n", 1),
+        ("<!-- figures: Bound -->\nIt was 11.\n", 1),
+        ("<!--figures: bound-->\nIt was 11.\n", 1),
+        ("<!-- figures: bound, input -->\nIt was 11.\n", 1),
+        ("<!-- figures: bound --> It was 11.\n", 1),
+        ("<!-- figures: bound -->\n\nIt was 11.\n", 1),
+        ("So it is.\n<!-- figures: bound -->\nIt was 11.\n", 2),
+    ] {
+        let read = page(text);
+        let untaken: Vec<usize> = read.untaken.iter().map(|(line, _)| *line).collect();
+        assert_eq!(untaken, [line], "{text}");
+        assert!(read.parts.iter().all(|part| part.mark.is_none()), "{text}");
+    }
+    let twice = page("<!-- figures: bound -->\n<!-- figures: input -->\nIt was 11.\n");
+    assert_eq!(twice.untaken.len(), 1);
+    let named = page("A page sets `<!-- figures: bound -->` ahead of it.\n");
+    assert!(named.untaken.is_empty());
+}
+
+const FREE: [(Kind, bool, &str); 25] = [
+    (
+        Kind::Bound,
+        false,
+        "The call ends within 4,000 microseconds.",
+    ),
+    (Kind::Bound, false, "A put waits for a run, 66 ms at most."),
+    (
+        Kind::Bound,
+        false,
+        "The journal keeps 8 sealed blocks where the volume states no rate.",
+    ),
+    (
+        Kind::Bound,
+        true,
+        "The plan was given a limit of 4,096 keys by the code.",
+    ),
+    (
+        Kind::Bound,
+        true,
+        "The bound of 1,111 bytes stood in the file from the start.",
+    ),
+    (
+        Kind::Input,
+        false,
+        "One run each, with 11 clients of 22 slots.",
+    ),
+    (
+        Kind::Input,
+        false,
+        "Uploads of 1,000 bytes flat out, each evicting one object.",
+    ),
+    (
+        Kind::Input,
+        true,
+        "On one drive, two lives of each build and 2,222 uploads flat out.",
+    ),
+    (
+        Kind::Input,
+        true,
+        "The client was asked for 1,111 gets a second for 22 s.",
+    ),
+    (
+        Kind::Input,
+        true,
+        "Objects of 111 and 2,222 bytes were read in ten pairs.",
+    ),
+    (
+        Kind::ToolTime,
+        false,
+        "The suite ends in about 11 minutes on a quiet host.",
+    ),
+    (
+        Kind::ToolTime,
+        false,
+        "A clean build takes 222 s with a warm registry.",
+    ),
+    (Kind::ToolTime, true, "The proof took 33 minutes."),
+    (
+        Kind::ToolTime,
+        true,
+        "The case ran 2.2 s and its build 11 s.",
+    ),
+    (
+        Kind::ToolTime,
+        true,
+        "One scan of the tree took 1.1 s, so 222 scans end in four minutes.",
+    ),
+    (
+        Kind::FaultOutcome,
+        false,
+        "A crash can take the writes of the last 22 ms.",
+    ),
+    (
+        Kind::FaultOutcome,
+        false,
+        "Behind a power cut 11 of 22 acknowledged writes are gone.",
+    ),
+    (
+        Kind::FaultOutcome,
+        true,
+        "The crash lost up to 33 ms of acknowledged writes.",
+    ),
+    (
+        Kind::FaultOutcome,
+        true,
+        "The kill left 11 blocks of the journal torn.",
+    ),
+    (
+        Kind::FaultOutcome,
+        true,
+        "Behind the cut the start was refused 2 times.",
+    ),
+    (
+        Kind::Simulated,
+        false,
+        "On the simulated clock the wait ends behind 1.1 s.",
+    ),
+    (
+        Kind::Simulated,
+        false,
+        "A simulated owner leaves a wait of 2.2 s in each pass.",
+    ),
+    (
+        Kind::Simulated,
+        true,
+        "On a simulated drive the longest upload waited 2.2 s.",
+    ),
+    (
+        Kind::Simulated,
+        true,
+        "In simulation the 99th percentile was back 11 ms behind the stop.",
+    ),
+    (
+        Kind::Simulated,
+        true,
+        "A simulated owner took 1,111 fills a second for 6 s.",
+    ),
+];
+
+#[test]
+fn five_figures_of_each_free_kind_pass_and_those_that_tell_of_a_run_need_the_kind_s_mark() {
+    for kind in Kind::ALL {
+        assert_eq!(FREE.iter().filter(|(free, ..)| *free == kind).count(), 5);
+    }
+    for (kind, marked, text) in FREE {
+        let bare = page(text);
+        assert_eq!(bare.parts.len(), 1, "{text}");
+        assert_eq!(bare.parts[0].reading, marked, "{text}");
+        let read = page(&format!("{}\n{text}\n", kind.mark()));
+        assert_eq!(marks(&read), [(2, Some(kind))], "{text}");
+        assert!(read.untaken.is_empty(), "{text}");
+    }
+}

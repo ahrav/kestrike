@@ -1,0 +1,64 @@
+use super::{bare, figure, tells};
+
+fn refused(text: &str) -> bool {
+    let read = bare(text);
+    figure(&read) && tells(&read)
+}
+
+#[test]
+fn a_sentence_that_tells_of_a_run_beside_a_number_is_a_reading() {
+    for text in [
+        "A pass took 11 ms.",
+        "The owner wrote 1,111, 2,222 and 3,333 MB/s.",
+        "The least room left in a region of 4,096 blocks was 111 in one life and 222 in another.",
+        "With puts alone it was 111 in four and 222 in eight.",
+        "The owner published 111,111 uploads a second there.",
+        "On that volume 90 of 100 reads ended within 2.2 ms in 8 pieces and within 3.3 in 4.",
+        "Raw writes in three places read a 99th percentile of 22.2 ms.",
+        "Over 2.2 million slots nothing moved: 111,111 uploads a second.",
+        "An owner then carried 11.1 MB/s.",
+        "Published 1,111 a second.",
+        "With both the 99th percentile stays at 22.2 us.",
+        "On a volume of that rate, plan at most 1,111 PUTs a second.",
+        "The 1,111 are 0.2 of the stated operations: an inference from these readings.",
+        "On one local drive, 22 of 100 uploads wait.",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+}
+
+#[test]
+fn a_sentence_with_no_word_of_a_run_is_no_reading() {
+    for text in [
+        "A call ends within 4,000 microseconds.",
+        "A pass is charged 330 microseconds a block.",
+        "The stated 1,111 operations bound the plan.",
+        "An owner has held 22 slots since its open.",
+        "Where a volume has stood full for 2 turns, a put leaves in one command.",
+        "The plan's reads need 22 slots, and no pass may exceed 33.",
+        "It leaves to read 1,111 bytes to the next turn.",
+    ] {
+        assert!(!refused(text), "{text}");
+    }
+}
+
+#[test]
+fn a_run_told_in_words_or_in_names_holds_no_figure() {
+    for text in [
+        "The owner took every upload.",
+        "The run of 30 December 2026 was the last, and that of 2026-12-31 was none.",
+        "The pass took `1,111` and [this](page.md#22-ms) long.",
+        "The 99th percentile was not read.",
+        "The build of version 1.2.3 was read on an i9g.48xlarge.",
+        "The page at https://example.com/11 was read.",
+    ] {
+        assert!(!refused(text), "{text}");
+    }
+}
+
+#[test]
+fn a_name_is_written_over_byte_for_byte() {
+    let text = "é `a b` on 1 May 2026.";
+    assert_eq!(bare(text), "é XXXXX on XXXXXXXXXX.");
+    assert_eq!(bare(text).len(), text.len());
+}

@@ -124,6 +124,12 @@ fn scan_weakened_tests_refuses_a_top_with_no_git_entry_below_another_repository_
 }
 
 #[test]
+fn scan_document_figures_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
+    let starts: [(&str, &[&str]); 1] = [("scan-document-figures", &["--base", "HEAD~2"])];
+    refused_in_a_copy("top-level-figures", "scan-document-figures: ", &starts);
+}
+
+#[test]
 fn mutants_diff_refuses_a_top_with_no_git_entry_below_another_repository_s_top() {
     let starts: [(&str, &[&str]); 1] = [("mutants-diff", &["--base", "HEAD", "--head", "HEAD"])];
     refused_in_a_copy("top-level-mutants", "mutants rejected: ", &starts);
