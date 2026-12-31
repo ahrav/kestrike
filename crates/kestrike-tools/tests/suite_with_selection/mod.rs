@@ -1234,14 +1234,21 @@ fn refused_at(output: &File, write: File) -> usize {
 }
 
 /// The bytes at which the empty pipe between `output` and `write` refuses more data where it is filled
-/// as the tool fills it, in pieces of `PIPE_BUF` bytes, each once the pipe reports room. The pipe is
+/// as the tool fills it, in pieces of `PIPE_BUF` bytes, until one is refused. A pipe's last page can take a
+/// piece although no slot is free, where a page is longer than a piece. The pipe is
 /// empty again at the return.
-fn holds(mut output: &File, mut write: &File) -> usize {
-    while takes(write) {
-        write
-            .write_all(&[0; libc::PIPE_BUF])
-            .expect("the pipe takes a piece");
-    }
+fn holds(mut output: &File, write: &File) -> usize {
+    let mut filler = File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", write.as_raw_fd()))
+        .expect("the pipe opens a second time");
+    let refused = loop {
+        if let Err(error) = filler.write_all(&[0; libc::PIPE_BUF]) {
+            break error.kind();
+        }
+    };
+    assert_eq!(refused, io::ErrorKind::WouldBlock);
     let held = unread(output);
     output
         .read_exact(&mut vec![0; held])

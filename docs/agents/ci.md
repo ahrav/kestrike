@@ -1855,8 +1855,9 @@ question fails; the write
 can wait until the stream's reader takes data, and while it waits the tool
 looks at no command and reads no stop
 signal. Where a write moves no
-byte or fails, the line or its rest is dropped as well; a write that `EINTR`
-interrupts is no such failure and is tried again. A run's output can so lack the line of a send
+byte, takes a part of the line, is interrupted by `EINTR` or fails, the line or its rest is dropped as
+well. A piece of the run's output goes on behind a part and behind an interruption, once the tool has
+looked for a stop signal. A run's output can so lack the line of a send
 that the kernel refused. One command gets a further signal: a command that
 stops under a trace, whose stop the kernel reports to the tool's wait as a
 status that is no end. The tool sends that command SIGKILL, waits for nothing
@@ -1867,11 +1868,14 @@ others', without blocking. It takes the end of each thread that it traces as
 well, in that wait and ahead of a fault: in an exit of the whole command the
 kernel keeps such a thread until then, and reports the command's end behind
 that of its last thread. The kernel names the threads to the tool, which reads
-no `/proc` for them. It sends the command nothing
+no `/proc` for them. Where the kernel refuses that look, as a system call filter does, the tool says so
+once in one line and goes on. It sends the command nothing
 further. Where the kernel refuses that SIGKILL, the tool tries the one line of
 a refused send for it as well, and waits until the command has ended by another
 hand. It sets no bound on that wait, and none on its wait for a command whose
-first thread runs on while another thread stops under a trace, so a job that
+first thread runs on while another thread stops under a trace, nor on its wait for a command that another
+hand has stopped, by SIGSTOP or a job control stop, which keeps the forwarded signal pending until the
+caller resumes or kills it. So a job that
 runs the tool keeps a time
 limit of its own. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
 goes, in the wait

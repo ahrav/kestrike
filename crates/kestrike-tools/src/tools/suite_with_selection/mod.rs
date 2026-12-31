@@ -303,8 +303,12 @@
 //! the SIGTERM of each other command, and
 //! waits all the same until the command has ended by another hand. It sets no bound on that wait, and none
 //! on its wait for a command whose first thread runs on while another thread stops under a trace: it drops
-//! the report of that stop, and the thread stands. A job
+//! the report of that stop, and the thread stands. Nor has its wait a bound for a command that another
+//! hand has stopped, by SIGSTOP or by a job control stop: such a command leaves the signal that the tool
+//! forwards pending, so the caller has to resume it or to kill it. A job
 //! that runs the tool keeps a time limit of its own.
+//! Where the kernel refuses the look for a traced command's threads, as a system call filter does, the tool
+//! says so once in one line and goes on with its looks at its own commands.
 //! Where the kernel refuses a stop signal, the fault's SIGTERM or that SIGKILL, the tool
 //! writes one line on standard error that names the signal, the command and the error, behind every send
 //! of that pass, does not
@@ -427,7 +431,7 @@ mod linux {
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::slice::IterMut;
-    use std::sync::OnceLock;
+    use std::sync::{Once, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -698,8 +702,13 @@ mod linux {
     /// taken the call's by then. An end and a stop are both dropped: a thread that stops while its
     /// command's first thread does not is let stand, and its command is waited for with no bound.
     ///
+    /// Where the kernel refuses this look, as a system call filter does, `drained` keeps one line on it for
+    /// the tool's life among those of the first chain, and the looks at the calls go on: they read a call's
+    /// end by its id, but for a call whose thread is not read.
+    ///
     /// The calling thread has started the calls of `running` and no other child that a wait still needs.
-    fn drained(running: &[Running<'_>]) {
+    fn drained(running: &mut [Running<'_>]) {
+        static SAID: Once = Once::new();
         loop {
             // SAFETY: the zeroed bytes are a valid `siginfo_t`.
             let mut report: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -713,6 +722,15 @@ mod linux {
             let id = if asked == 0 {
                 unsafe { report.si_pid() }
             } else {
+                let error = io::Error::last_os_error();
+                if !matches!(error.raw_os_error(), Some(libc::EINTR | libc::ECHILD))
+                    && let Some(chain) = running.first_mut()
+                {
+                    let line = format!(
+                        "{NAME}: cannot look for the threads of a traced command: {error}\n"
+                    );
+                    SAID.call_once(|| chain.refused.push(line));
+                }
                 0
             };
             let is_call = |chain: &Running<'_>| {
@@ -814,7 +832,7 @@ mod linux {
                 let stopped = INTERRUPT
                     .recorded()
                     .filter(|&signal| signal != libc::SIGTERM);
-                drained(&running);
+                drained(&mut running);
                 for chain in &mut running {
                     if let Err(error) = chain.look(stopped)
                         && chain.child.is_none()
@@ -1642,7 +1660,8 @@ mod linux {
     }
 
     /// Writes `line` to standard error through [`put_all`] and the [`outlet`] that [`put`] writes through,
-    /// and drops what is left of it where the stream has no room or a write fails: no write to a pipe waits
+    /// and drops what is left of it where the stream has no room, where a write fails, takes a part alone or
+    /// is interrupted: no write to a pipe waits
     /// for a reader. Where there is no outlet, `say` asks once whether the stream has room and drops the line
     /// where it has none or the question fails; behind a report of room that another writer took, a write on
     /// the caller's own descriptor can wait until the stream's reader takes data.

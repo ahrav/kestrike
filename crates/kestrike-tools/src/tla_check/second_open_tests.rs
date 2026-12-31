@@ -116,6 +116,41 @@ fn a_stop_that_is_recorded_in_the_pause_ends_the_text_ahead_of_the_next_try() {
     assert!(held == vec![b'x'; fill - libc::PIPE_BUF], "{}", held.len());
 }
 
+/// A stop that stands behind a write which took a part of its piece, or which a signal ended, ends the text
+/// ahead of the next write. The case answers each `write` of the text's thread, the first with one byte or with
+/// `EINTR` and a later one with the rest of the line: a loop that asks no check there writes the line whole.
+#[test]
+fn a_stop_behind_a_write_that_took_a_part_or_was_interrupted_ends_the_text_ahead_of_the_next_write()
+{
+    for (first, rest) in [
+        (value(1), 6),
+        (
+            libc::seccomp_notif_resp {
+                error: -libc::EINTR,
+                ..value(0)
+            },
+            7,
+        ),
+    ] {
+        let (_reader, writer) = io::pipe().expect("the pipe is made");
+        let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+        let error = first.error;
+        let put = std::thread::spawn(move || {
+            let writes = answering(libc::SYS_write, move |index| match index {
+                0 => first,
+                _ => value(rest),
+            });
+            let put = put_all(writer.as_fd(), Some(&second), b"a line\n", || Err(()));
+            let stopped = matches!(put, Err(Unwritten::Stopped(())));
+            let within = std::time::Duration::from_secs(20);
+            let one = writes.recv_timeout(within).is_ok();
+            (stopped, one, writes.try_recv().is_err())
+        });
+        let ended = put.join().expect("the text's thread returns");
+        assert_eq!(ended, (true, true, true), "behind the error {error}");
+    }
+}
+
 /// One write takes `PIPE_BUF` bytes, one to three fewer where the cut would part a character, and
 /// `PIPE_BUF` of bytes that hold no character's edge there.
 #[test]

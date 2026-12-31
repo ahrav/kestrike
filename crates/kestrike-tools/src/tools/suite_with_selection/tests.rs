@@ -32,8 +32,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::linux::{
-    End, Markers, carried, end_of, ended_by, parent_by, parent_refusal, pieces, read_of, run_tool,
-    section, send,
+    End, Markers, carried, end_of, ended, ended_by, parent_by, parent_refusal, pieces, read_of,
+    run_tool, section, send,
 };
 use super::runner::{
     appended, appended_within, caller_refusal_by, ends_line, entered, home_refusal, leaf_refusal,
@@ -41,7 +41,8 @@ use super::runner::{
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
 use crate::process_support::{
-    Pinned, answering, argument_answered, call_answered, polls_refused, raw, room_reported, value,
+    Pinned, answering, argument_answered, call_answered, no_room_reports, polls_refused, raw,
+    room_reported, value,
 };
 use crate::restart::not_run;
 use crate::selector;
@@ -705,7 +706,9 @@ fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
 /// that makes no second open in either state sleeps in its write.
 #[test]
 fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() {
-    if !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll") {
+    if no_room_reports()
+        || !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll")
+    {
         return;
     }
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
@@ -723,7 +726,9 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
 /// or for the slot, leaves the pipe as it was.
 #[test]
 fn a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room() {
-    if !alone("a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room") {
+    if no_room_reports()
+        || !alone("a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room")
+    {
         return;
     }
     let (mut reader, mut writer) = io::pipe().expect("a pipe is made");
@@ -1634,6 +1639,35 @@ fn sleeps_beside() -> Command {
     beside.arg("60").stdout(Stdio::null()).stderr(Stdio::null());
     acts_on_sigterm(&mut beside);
     beside
+}
+
+/// A host whose kernel refuses the look for a traced command's threads has it said once, and each command
+/// is waited for as before. The kernel refuses each `waitid` of the case's thread: behind two runs of a command
+/// that the tool looks at more than once, standard error holds one line, and each run returns its command's status.
+#[test]
+fn a_refused_look_for_a_traced_command_s_threads_is_said_once() {
+    if !alone("a_refused_look_for_a_traced_command_s_threads_is_said_once") {
+        return;
+    }
+    sole_waiter();
+    let scratch = Scratch::new("suite-refused-look");
+    let said = scratch.0.join("said.txt");
+    let sink = File::create(&said).expect("the case's file is made");
+    turned(sink.as_fd(), 2);
+    let run = aside(|| {
+        call_answered(libc::SYS_waitid, libc::EPERM);
+        [3, 0].map(|status| {
+            let mut call = Command::new("sh");
+            call.args(["-c", &format!("sleep 0.1; exit {status}")]);
+            ended(&mut [(vec![call], None)], |_| Ok(())).ok()
+        })
+    });
+    let statuses = returned(&run, "the tool's wait");
+    assert_eq!(statuses, [Some(vec![3]), Some(vec![0])]);
+    let line = "suite-with-selection: cannot look for the threads of a traced command: \
+                Operation not permitted (os error 1)\n";
+    let said = fs::read_to_string(&said).expect("the case's file is read");
+    assert_eq!(said, line);
 }
 
 /// A command that stopped under a trace stays the tool's where the kernel refuses to kill it, and the

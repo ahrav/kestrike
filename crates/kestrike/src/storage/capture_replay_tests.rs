@@ -765,7 +765,8 @@ fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused(
 }
 
 /// The committed declaration gives its nine names. One that puts a condition ahead of its choices, that goes on
-/// behind them or behind one of them, or that names one twice gives no names, so a change of both the model and
+/// behind them or behind one of them, also where the brackets of a text hide that, or that names one twice
+/// gives no names, so a change of both the model and
 /// [`STEP`] to such a form fails the replay.
 #[test]
 fn negative_control_a_capture_step_of_another_shape_names_no_choices() {
@@ -782,6 +783,10 @@ fn negative_control_a_capture_step_of_another_shape_names_no_choices() {
         edited("    any {", "    if (st.loaded) crash else any {"),
         edited("    any {", "    all {st.loaded, any {").replacen("load}", "load}}", 1),
         edited("UNITS.oneOf()", "UNITS.oneOf() if (st.loaded) crash else"),
+        edited(
+            "remove(slot)",
+            r#"remove(if ("(" == "") slot else slot).then(crash(if (")" == "") slot else slot))"#,
+        ),
         edited("load}", "load}.then(crash)"),
         edited("load}", "load,crash}"),
     ] {
