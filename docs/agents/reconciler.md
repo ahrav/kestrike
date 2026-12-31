@@ -4083,8 +4083,9 @@ name gives the exit-4 hard-link line; a failed load, or a staging entry that
 the open keeps, gives exit 4 with its own line instead
 ([Exit codes](#exit-codes)). At count 1 a valid older watermark
 of a different length can load without warning. Before removing a name or
-restarting, with every other job that can write the file held until the new run
-has read it, establish that `watermark` still holds the bytes the service last
+restarting, with every other job that can write or replace the file held until
+the new run has printed `opened, TableId` or a status line, establish that
+`watermark` still holds the bytes the service last
 wrote. Where the check does not show the file unchanged, as where a backup was
 copied over any of its names in place, keep the service stopped and follow
 [step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file).
