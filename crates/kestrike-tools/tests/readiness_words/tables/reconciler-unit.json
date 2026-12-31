@@ -36,7 +36,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": [
     "(the unit restarts by itself after 75 s)",
-    "The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped, start it once, by the start rule above.",
+    "The unit restarts by itself after 75 s, unless the service manager stopped it; when it is stopped, start it once, by the start rule above.",
     "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },

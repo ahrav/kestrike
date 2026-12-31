@@ -452,10 +452,11 @@ configuration, and no command ends by that signal.
   shard of single reach leaves that shard with no owner that can act: its
   row of the status document takes the blocker `OwnerRetired`, unless an
   earlier rule names another. No alarm fires for it while that host goes on
-  reporting that its owner serves, and `shard-unserved` pages once its default
-  bound of 1,083 s has passed behind the end of those reports, which is the
-  109th status at a `tick_us` of 10 s. So read the shard
-  records that name the host owner ahead of the retirement, as
+  reporting that its owner serves. `shard-unserved` pages once its clock has
+  passed the default bound of 1,083 s. The clock starts with the first status
+  that reads the shard down, three ticks behind the last of those reports, so at
+  a `tick_us` of 10 s the page is the 113th status behind that report. So read
+  the shard records that name the host owner ahead of the retirement, as
   [RB-host-replacement](../runbooks/failover/RB-host-replacement.md) step 4
   does.
 
