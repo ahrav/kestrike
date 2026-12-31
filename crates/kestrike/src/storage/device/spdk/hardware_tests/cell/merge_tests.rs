@@ -6379,9 +6379,42 @@ fn a_merge_removes_its_own_record_and_samples_file_behind_two_failed_writes_of_t
     assert_eq!(read_file(&pair, CELL_SAMPLES), None);
 }
 
+/// A record or a samples file that stands at its name behind a write that handed no file back, as behind a failed
+/// unlock that follows the rename, is an entry whose writer the merge cannot tell. The merge leaves it and names it
+/// as a failed removal. Beside such a record, which can read exit 0, the samples file stays as well.
+#[test]
+fn a_merge_leaves_and_names_an_entry_that_stands_behind_a_write_that_handed_no_file_back() {
+    for unreturned in [RECORD, CELL_SAMPLES] {
+        let pair = Pair::golden();
+        let mut records = 0;
+        let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+            records += usize::from(name == RECORD);
+            if name == unreturned && (name != RECORD || records == 1) {
+                let (_, published) = state::published(dir, name, bytes);
+                published.unwrap();
+                return Some((None, Err(std::io::ErrorKind::Other.into())));
+            }
+            let lost = unreturned == RECORD && name == RECORD;
+            lost.then(|| (None, Err(std::io::ErrorKind::StorageFull.into())))
+        };
+        let (exit, printed, notes) = retiring(&pair, &mut scripted);
+        assert_eq!(exit, 1, "{unreturned}: {printed}");
+        let named = format!("{unreturned}: its removal failed: AlreadyExists");
+        assert_eq!(notes, [named.as_str()]);
+        let refusal = format!("{unreturned}: Other; {named}");
+        assert_eq!(printed["refusal"], refusal.as_str());
+        assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
+        let stands = i32::from(unreturned == CELL_SAMPLES);
+        let record = stored(&pair).unwrap();
+        assert_eq!(record["exit"], json!(stands), "{unreturned}: {record}");
+    }
+}
+
 /// A retirement removes the file it holds and no other entry. Where the name is vacant or holds another writer's
 /// file it unlinks nothing and makes one further sync of the directory, with that sync's error handed on, and it
-/// reads the other file as a replacement, ahead of that sync's error. Where it holds no file it takes no step.
+/// reads the other file as a replacement, ahead of that sync's error. So it does where the other file takes the name
+/// between its look and its rename aside, and the sync behind that file's return fails. Where it holds no file it
+/// takes no step, and it returns an error for an entry that stands at the name.
 #[test]
 fn a_retirement_of_the_merge_removes_the_file_it_holds_alone_and_syncs_where_it_removes_none() {
     use super::binding::{RecordStep, eio_on};
@@ -6394,22 +6427,28 @@ fn a_retirement_of_the_merge_removes_the_file_it_holds_alone_and_syncs_where_it_
         ("vacant unsynced", vec![eio]),
         ("another", vec![other]),
         ("another unsynced", vec![other, eio]),
-        ("none", vec![]),
+        ("taken unsynced", vec![other, eio]),
+        ("none", vec![(false, std::io::ErrorKind::AlreadyExists)]),
+        ("none vacant", vec![]),
     ];
     for (row, expected) in rows {
         let scratch = Scratch::new();
         let (dir, named) = (scratch.path(), scratch.path().join(RECORD));
         let (wrote, _) = state::published(dir, RECORD, b"wrote\n");
         let mut held = Vec::from([wrote.expect("the file handed back")]);
+        let side = dir.join("side");
+        std::fs::write(&side, b"wrote\n").unwrap();
         match row {
             "held" => {}
-            "vacant" | "vacant unsynced" => std::fs::remove_file(&named).unwrap(),
-            _ => {
-                std::fs::write(dir.join("side"), b"wrote\n").unwrap();
-                std::fs::rename(dir.join("side"), &named).unwrap();
+            "vacant" | "vacant unsynced" | "none vacant" => std::fs::remove_file(&named).unwrap(),
+            "taken unsynced" => {
+                let to = named.clone();
+                let take = Box::new(move || std::fs::rename(side, to).unwrap());
+                state::TAKING.set(Some(take));
             }
+            _ => std::fs::rename(side, &named).unwrap(),
         }
-        if row == "none" {
+        if row.starts_with("none") {
             held.clear();
         }
         let outcomes = match row.ends_with("unsynced") {
@@ -6422,11 +6461,11 @@ fn a_retirement_of_the_merge_removes_the_file_it_holds_alone_and_syncs_where_it_
         assert_eq!(errors_of(retired), expected, "{row}");
         match row {
             "held" => assert!(reached.contains(&RecordStep::Unlink), "{row}: {reached:?}"),
-            "none" => assert_eq!(reached, [], "{row}"),
+            "none" | "none vacant" => assert_eq!(reached, [], "{row}"),
             _ => assert_eq!(reached, once, "{row}"),
         }
         let stands = named.symlink_metadata().is_ok();
-        let stays = ["another", "another unsynced", "none"].contains(&row);
+        let stays = ["another", "another unsynced", "taken unsynced", "none"].contains(&row);
         assert_eq!(stands, stays, "{row}");
     }
 }

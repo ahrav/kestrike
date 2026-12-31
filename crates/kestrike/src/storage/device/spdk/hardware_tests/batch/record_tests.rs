@@ -209,7 +209,7 @@ fn another_writer_s_file_at_the_name_stays_where_a_directory_stands_at_the_stagi
     }
 }
 
-/// A regular file that stands at the name stays where the publication fails ahead of its rename, at the staging file's creation, write or sync or at the rename itself: the publication installed nothing, and its rollback reaches no unlink. The file stays as the inode it was with its bytes, whether those are another text or the very line the publication would write, so the rollback knows the entry that stood ahead of the publication by its identity and not by its bytes. The staging name is left vacant.
+/// A regular file that stands at the name stays where the publication fails ahead of its rename, at the staging file's creation, write or sync or at the rename itself: the publication installed nothing and hands no file back, so nothing is rolled back and no unlink is reached. The file stays as the inode it was with its bytes, whether those are another text or the very line the publication would write. The staging name is left vacant.
 #[test]
 fn a_file_at_the_name_stays_where_the_publication_fails_ahead_of_its_rename() {
     let ahead = [

@@ -267,7 +267,12 @@ fails is named on standard error and, where RECORD is printed and states its cau
 and its file may stand. The merge removes a record and a samples file only as the files it wrote, by device and
 inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
-Ahead of each write of the record behind the first the merge looks at the name in the same way. Where a write
+An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
+rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
+AlreadyExists.
+Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
+earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
+writes over a regular file at the name. Where a write
 of the record, that look or the record's removal finds such an entry, the merge writes no record again and
 removes its samples file, and the entry stands in the place of the merge's record; where that look fails, the
 merge writes no record again either. Where its write of
@@ -289,9 +294,9 @@ the failed print left it, a record of exit 0 among the cases, or is absent, wher
 its removal failed behind the unlink; the samples file stays, and the
 command ends with exit 1 and names the record's failed removal on standard error; where the record that then
 stands is the exit 1 line the merge prepared last, whose write failed behind its rename, the merge tries the
-samples file's removal as well. The merge holds no file of a write whose unlock failed behind the rename: where
-the rewrite behind it fails as well, the merge removes no record, the record stands as that write left it, one
-of exit 0 among the cases, and the samples file is removed. Exit 2: this text, for a
+samples file's removal as well. A record whose write failed at the unlock behind its rename is one of these:
+where the rewrite fails as well, it stands as that write left it, one of exit 0 among the cases, with its
+samples file beside it. Exit 2: this text, for a
 standard output that is not open for writing, which the merge checks ahead of its variables and every directory, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
 missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
@@ -2806,21 +2811,33 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 
 /// `retired` removes from `name` in `dir` each file of `held` that it finds there, the newest first, and no other
 /// entry. `held` are the files that this merge's publications under `name` handed back. Each removal goes
-/// through [`state::unlinked`], by device and inode and under the limit that its doc states. Where `held` is
-/// empty no publication handed a file back, and `retired` touches nothing: a record whose publication failed at
-/// the unlock behind its rename stays at the name. Where `retired` removed no file of `held`, it makes one
-/// further sync of `dir`, since the publication's rename may have no sync behind it.
+/// through [`state::unlinked`], by device and inode and under the limit that its doc states. Where `retired`
+/// removed no file of `held`, it makes one further sync of `dir`, since the publication's rename may have no sync
+/// behind it. Where `held` is empty no publication handed a file back, and `retired` removes nothing: an entry
+/// that then stands at the name can be a record whose publication failed at the unlock behind its rename or a
+/// file of another writer, and `retired` returns an error of kind `AlreadyExists` for it.
 ///
 /// Returns the errors it met. Where another writer's entry stands at the name, which stays there, the first is
-/// the error that [`state::replaced`] reads true for, and the error of the further sync follows it. A removal
-/// that fails ends the retirement, with its error alone.
+/// the error that [`state::replaced`] reads true for, and the error of the further sync follows it, or that of the
+/// sync behind the return of an entry that a removal took aside. A removal that fails otherwise ends the
+/// retirement, with its error alone.
 pub(crate) fn retired(dir: &Path, name: &str, held: &[File]) -> Vec<io::Error> {
-    let (mut another, mut removed) = (None, held.is_empty());
+    if held.is_empty() {
+        return match std::fs::symlink_metadata(dir.join(name)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => vec![error],
+            Ok(_) => vec![io::Error::from(io::ErrorKind::AlreadyExists)],
+        };
+    }
+    let (mut another, mut removed) = (None, false);
     for file in held.iter().rev() {
         match state::unlinked(dir, name, file) {
             Ok(true) => (another, removed) = (None, true),
             Ok(false) => {}
             Err(error) if state::replaced(&error) => another = Some(error),
+            Err(error) if state::restored_unsynced(&error) => {
+                return vec![state::another(dir, name), error];
+            }
             Err(error) => return vec![error],
         }
     }
@@ -2845,7 +2862,7 @@ pub(crate) struct Effects<'e> {
 }
 
 /// What a retirement leaves at the name it was asked for: no file of the merge, another writer's entry, or an
-/// unknown entry behind a removal that failed.
+/// unknown entry, behind a removal that failed or where the merge holds no file to compare the entry with.
 #[derive(PartialEq, Eq)]
 enum Left {
     Gone,
