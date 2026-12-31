@@ -752,6 +752,23 @@ impl Drop for Case {
 /// itself.
 struct Tool(Child);
 
+impl Tool {
+    /// Starts `command`, and refuses to where this process cannot wait for a child: under an ignored
+    /// SIGCHLD, or one set with `SA_NOCLDWAIT`, the kernel reaps the child by itself, and the kill of a
+    /// drop could then reach another process that has the child's number.
+    fn start(command: &mut Command) -> Self {
+        let program = command.get_program().to_owned();
+        let program = program.display();
+        crate::restart::waitable()
+            .unwrap_or_else(|reason| panic!("{program} is not started: {reason}"));
+        Self(
+            command
+                .spawn()
+                .unwrap_or_else(|error| panic!("{program} does not start: {error}")),
+        )
+    }
+}
+
 impl std::ops::Deref for Tool {
     type Target = Child;
 
@@ -947,12 +964,10 @@ impl Case {
     /// Starts the tool over the top `top` and the stand-in Cargo's plan `planned`, its two streams two
     /// pipes.
     fn start_in(&self, top: &Path, planned: &Plan, arguments: &[&str]) -> Tool {
-        Tool(
+        Tool::start(
             self.command(top, planned, arguments)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("the tool starts"),
+                .stderr(Stdio::piped()),
         )
     }
 
@@ -969,18 +984,12 @@ impl Case {
         // allocates nothing where the kernel takes its filter; where the kernel refuses it, its panic
         // aborts the started process.
         unsafe { command.pre_exec(setup) };
-        Tool(command.spawn().expect("the tool starts"))
+        Tool::start(&mut command)
     }
 
     /// Starts the tool with the write ends `out` and `err` as its two streams.
     fn start_on(&self, planned: &Plan, out: File, err: File) -> Tool {
-        Tool(
-            self.command(&tree(), planned, &[])
-                .stdout(out)
-                .stderr(err)
-                .spawn()
-                .expect("the tool starts"),
-        )
+        Tool::start(self.command(&tree(), planned, &[]).stdout(out).stderr(err))
     }
 
     /// The process ids of the first call of each stream, in the table's order, and the file that the
@@ -1578,7 +1587,7 @@ fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_r
         .env("TMPDIR", "/proc/self/cwd/../tmp")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!(ended.code, 0, "{}", ended.err);
     let judged = report(&planned, &ended.out);
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
@@ -1789,7 +1798,7 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
         .env("TMPDIR", relative)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!(ended.code, 0, "{}", ended.err);
     assert!(
         ended.out.starts_with(&planned.printed()),
@@ -1879,13 +1888,11 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
 /// case fails with `what` where the command has not ended at a deadline, and `Tool` then kills and
 /// reaps it.
 fn ran(mut command: Command, what: &str) -> (ExitStatus, String, String) {
-    let mut child = Tool(
+    let mut child = Tool::start(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the tools binary starts"),
+            .stderr(Stdio::piped()),
     );
     let (printed, errors) = drained(
         child.stdout.take().expect("standard output is a pipe"),
@@ -3598,7 +3605,7 @@ fn uname_that_prints_more_than_256_bytes_and_runs_on_gets_sigterm_and_ends_the_t
         .env("UNAME_SIGNALS", &signals)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!(ended.code, 1, "{}", ended.err);
     assert_eq!(
         ended.err,
@@ -4563,7 +4570,7 @@ fn a_stand_in_call_ends_96_where_no_regular_file_stands_for_a_test_program_s_sta
             .stdin(Stdio::null())
             .stdout(sink)
             .stderr(second);
-        let mut started = Tool(command.spawn().expect("the stand-in starts"));
+        let mut started = Tool::start(&mut command);
         let status = finished(&mut started, "the stand-in did not end");
         let held = fs::read_to_string(&stream).expect("the call's file is read");
         (status.code(), held)
@@ -5088,7 +5095,7 @@ fn a_tmpdir_whose_path_does_not_resolve_ends_the_tool_1_ahead_of_its_work_direct
             .env("TMPDIR", named)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+        let ended = case.ended(Tool::start(&mut command));
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
         assert_eq!(
             ended.err,
@@ -5193,6 +5200,40 @@ fn a_start_with_sigchld_ignored_is_refused_before_any_command() {
     assert_eq!(case.checked(), []);
 }
 
+/// A process that ignores SIGCHLD starts no child of a case. The case starts the test executable again
+/// with the signal ignored, and there [`Tool::start`] refuses a program that would start. A fixture that
+/// starts it holds a child that the kernel reaps by itself, whose number its kill can find with another
+/// process.
+#[test]
+fn a_case_starts_no_child_where_the_kernel_would_reap_it() {
+    const ROLE: &str = "KESTRIKE_TOOLS_SUITE_UNWAITABLE";
+    if crate::restart::started_again(ROLE).is_some() {
+        let started = std::panic::catch_unwind(|| Tool::start(&mut Command::new("true")));
+        let refused = started.err().expect("the fixture started a child");
+        let refused = refused.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(
+            refused,
+            Some("true is not started: SIGCHLD is ignored, so the kernel reaps the child")
+        );
+        return;
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command.arg("--exact").arg(crate::case_id(
+        module_path!(),
+        "a_case_starts_no_child_where_the_kernel_would_reap_it",
+    ));
+    // SAFETY: `ignore_sigchld` makes one async-signal-safe system call and touches no memory the parent
+    // shares.
+    unsafe { command.pre_exec(ignore_sigchld) };
+    let start = crate::restart::Start::of(&mut command, ROLE);
+    let output = crate::restart::bounded(command, LIMIT);
+    assert!(
+        output.status.success() && start.taken(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 /// A command that cannot be started is a fault: the tool ends 1 behind one line that names the
 /// program and the system's error, with its directory removed. The tool here runs with a `PATH` of
 /// one directory that holds no entry, so its first command, the build step's first call, finds no
@@ -5208,7 +5249,7 @@ fn a_command_that_cannot_be_started_ends_the_tool_1_behind_a_line_that_names_it(
         .env("PATH", &empty)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
     assert_eq!(
         ended.err,
@@ -5430,7 +5471,7 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
         .env("UNAME_SIGNALS", &signals)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut started = Tool(command.spawn().expect("the tool starts"));
+    let mut started = Tool::start(&mut command);
     let out = started.stdout.take().expect("standard output is a pipe");
     let err = started.stderr.take().expect("standard error is a pipe");
     let read = std::thread::spawn(move || drained(out, err));
@@ -5478,7 +5519,7 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         // SAFETY: `setup` is `default_sigpipe` or `limit_file_size` of this file, each of which
         // makes async-signal-safe system calls alone and touches no memory the parent shares.
         unsafe { command.pre_exec(setup) };
-        let mut entry = Tool(command.spawn().expect("the entry starts"));
+        let mut entry = Tool::start(&mut command);
         finished(&mut entry, "the entry did not end")
     };
     let (read_end, write_end) = pipe();
