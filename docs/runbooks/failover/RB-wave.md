@@ -1207,7 +1207,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   (step 1). A write has ended once the store shows its commit or its
   refusal, or a fence shows that it can no longer commit; no timeout, unknown outcome, exited process or read that misses the write shows it. The proof that each such write had ended:
   `TBD - BLOCKS EXECUTION`; without it, do not send. The hold names the target's digest, the build of each
-  reader of the zone, `{store_table}` and each device the zone retains, and it stops only a run, an attach, a
+  reader of the zone, `{store_table}` and each device the zone retains, and for each kind of run, attach and write "before the hold" means before it stopped that kind. It stops only a run, an attach, a
   write of a format-4 shard record or a write of a shard record in format 5, 6 or 7 that begins while it
   stands: a run against `{store_table}` or an attach of a device of the zone that was admitted before the hold
   can complete behind the read. That read counts for a send only where each such run and each such attach had
@@ -1314,7 +1314,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   counts for the move only with the controller's evidence that both stay in force, and that each record it
   read stays in a format inside the target's shard record read range, and inside its shard record write range or under a shard of the accepted park list, until the move has ended:
   `TBD - BLOCKS EXECUTION`. The read of the two lists and of the shard records counts for the move only
-  under the rule step 2's Action states for a send on each run and each attach admitted before the hold,
+  under the rule step 2's Action states for a send on each run, attach and write admitted before the hold,
   with that rule's proof. Where that evidence or that proof cannot be shown or the hold is not shown to stand, the host
   is not moved, and the read counts as one that could not read a list. Where the read of the two lists and of the shard records met a stop, could not read a list or a
   record or did not reach a shard row, the installed wave takes the end below for a move as well, also where it
@@ -1935,7 +1935,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   read, and a change of the directory's shard list behind that read takes it again before the `Resume`. Record
   the `directory_version` and the shard list of the shard record read. That read counts for the `Resume` only
   with the controller's evidence that both stay in force, and that each record it read stays in a format
-  inside that target's shard record read range, and inside its shard record write range or under a shard of the accepted park list, until that hold ends: `TBD - BLOCKS EXECUTION`. While the hold stands, it counts only under step 2's rule for a send on what was admitted before the hold stopped its kind,
+  inside that target's shard record read range, and inside its shard record write range or under a shard of the accepted park list, until that hold ends: `TBD - BLOCKS EXECUTION`. While the hold stands, it counts only under step 2's rule for a send on what was admitted before the hold,
   with that rule's proof. Where that evidence or proof cannot be shown or the hold is not shown to stand, the read counts as one that could not read a
   list. Where a list cannot be read or a stop
   holds, send no `Resume`, leave the halt latched and escalate to `{escalation_owner}`: a `Resume` reads neither
