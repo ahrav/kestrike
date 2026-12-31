@@ -44,7 +44,7 @@ What replaced the fixed pauses:
   SIGTERM it waits for the stand-in's answer to the one before, which is a line in a copy that
   the stand-in's loop makes of its trap's file. The case that reads the stand-in's
   own stamp of the deadline's SIGTERM holds the stopper's `kill` of the command's group, by the
-  same listener, until the stamp is written.
+  same listener, until the stamp is whole: the line with its line feed that the case reads.
 - **The answer is read outside the trap.** The trap writes one line for each SIGTERM, and the
   stand-in's loop copies the trap's file to a second file. The listener waits on the copy. A
   wait on the trap's own file let the next SIGTERM go behind the last command of the trap and
@@ -69,15 +69,19 @@ What replaced the fixed pauses:
   first. Their runs now have a deadline an hour off. Once the run has returned, the case sets
   the deadline to an instant that has passed and requires that reading it fires nothing.
 - **A deadline that two commands share is moved by the case.** The first command starts a
-  clock of an hour. The case reads the clock's start against an instant ahead of that command
-  and against the instant at which it saw a file that the command writes ahead of its pause,
-  so a clock that started at the command's end fails. The case then sets the shared deadline
-  close ahead: four times as far off as the first command took, no nearer than one second and
-  no farther than five, which the second command's pause of a minute outlasts. It requires
-  that the second command neither moves that deadline nor outlives it: the stopper ends the
-  command by one SIGTERM, no sooner than the deadline and less than five seconds behind it,
-  or starts none where the deadline passed first. A second command that ends by itself fails
-  the case.
+  clock of an hour. It writes a file and then waits, ahead of its pause, until the case has
+  answered with a second file. A thread of the case takes an instant only where it saw the
+  first file, writes the second behind it, and gives up where the run returns with no such
+  file. So the instant lies between the first command's start and its end on any host, and
+  the case requires it before it compares. It reads the clock's start against an instant
+  ahead of that command and against that one, so a clock that started at the command's end
+  fails. The case then sets the shared deadline close ahead: four times as far off as the
+  first command took, no nearer than one second and no farther than five, which the second
+  command's pause of a minute outlasts. It requires that the second command neither moves
+  that deadline nor outlives it: the stopper ends the command by one SIGTERM, no sooner than
+  the deadline and less than five seconds behind it, or starts none where the deadline
+  passed first, and then the second command's `ready` does not stand. A second command that
+  ends by itself fails the case.
 - **A run with a deadline of one second is held to its stop wherever it starts a command,
   and to nothing else.** The stopper arms the deadline, creates the capture files and reads
   the deadline again ahead of the start. A host that takes that second in between gets no
@@ -89,6 +93,18 @@ What replaced the fixed pauses:
   itself, arms a stopper of the same deadline and stop wait behind that start, and holds its
   assertions on that stop. A run that starts no command passes none of them, and no run is
   tried again.
+- **An instant is taken where its event was seen, and a file is read where it is whole.**
+  One sweep of the nine cases for both kinds found three places, and each is closed. The
+  instant of the two commands' case was taken at the bound of a wait that could have seen
+  nothing; it is taken as the entry above says. The stamp was awaited as a file that is not
+  empty; the listener now waits for the whole line. The case of the SIGTERM to the command
+  alone read the stand-in's `ready` at its end; it now requires `ready` where the deadline's
+  SIGTERM goes on, since a group's member that does not run yet takes no SIGTERM from a
+  stopper that signals the group and records none.
+- **A delivery is awaited to the handler's end.** The handler records the delivery first and
+  stores the signal as the last one second. The wait for a delivery now requires both, so no
+  thread stands between the two when the next signal goes or the run returns: a thread held
+  there left the earlier signal as the run's under a correct stopper.
 
 The stand-ins stay shells. A pause or a copy of a stand-in's own loop that fails now ends the
 script with exit 3, so a stand-in that cannot pause fails its case where it spun before.
@@ -122,13 +138,18 @@ host that is slow enough:
   the command's end, and a command that the case starts itself is followed by no such read,
   so the way of the four cannot stand in for it.
 - Bounds on a hang. Each wait of the listener's thread, and each wait for a delivery to be
-  counted, ends after 20 seconds; the send then goes on, and the case reads what the record
-  and the stand-in's files then hold. The listener answers for 30 seconds from its
-  installation; the kernel refuses a send behind that and the case fails at its exit. A
-  stand-in's `ready` is awaited for 30 seconds, and so is the end of the group's member. A
-  case's own process ends inside 300 seconds. The stand-in of the case of the stamp pauses a
-  counted two minutes and then ends by itself. The file's cases outside the nine, which this
-  change leaves as they are, hold bounds of this kind as well: commands that pause 30
+  counted and stored, ends after 20 seconds; the send then goes on, and the case reads what
+  the record and the stand-in's files then hold. The case of the SIGTERM to the command alone
+  then fails, since it requires both traps where that SIGTERM goes on. The listener answers
+  for 30 seconds from its installation, and the kernel refuses a send behind that: the
+  stopper returns that error for a SIGTERM and the case fails at its exit; it drops that
+  error for the command's own SIGKILL, and the case fails at its read of the record, which
+  then holds no SIGKILL. A stand-in's `ready` is awaited for 30 seconds, and so is the end
+  of the group's member. In the two commands' case neither the first command's wait for the
+  case's answer nor the thread's wait for the first command's file has a bound of its own.
+  A case's own process ends inside 300 seconds. The stand-in of the case of the stamp pauses
+  a counted two minutes and then ends by itself. The file's cases outside the nine, which
+  this change leaves as they are, hold bounds of this kind as well: commands that pause 30
   seconds, waits of 30 seconds and a deadline of 60 seconds.
 - A host that refuses the filter fails the case where the listener is installed.
 
@@ -144,3 +165,28 @@ Where a verdict still rests on the shell:
 
 What still passes: a SIGKILL, and a first SIGTERM, late by less than one stop wait, and a
 SIGTERM to the second of two commands late by less than five seconds.
+
+What the judges who read this change named as open, and where each stands:
+
+- **A deadline that passes inside a signal's stop wait is held by no case.** A stopper whose
+  look marks the deadline as fired by itself, once the deadline passes behind a signal's
+  SIGTERM, and sends nothing passes every case: two cases read the deadline behind a run that
+  a signal stopped, through the stopper's own read of it and not through a look. A case that
+  held it would start a command itself, record a signal, set the deadline a short way ahead,
+  hold the first SIGTERM by the listener until that instant has passed, and require one
+  SIGTERM and no fired deadline.
+- **Two deliveries ahead of the stopper's first look are held by no case.** The stopper sends
+  one SIGTERM for all that stand there, as the text above says.
+- **A stand-in that is never ready ends at a bound and at no assertion of the case.** In the
+  two cases whose command sends the first signal itself, the run then lasts to the bound of
+  the case's own process. In the case whose thread sends the first signal behind `ready`,
+  that thread fails at its wait of 30 seconds and the run lasts to the same bound.
+- **The first SIGTERM is bounded from both sides in three cases alone.** Those are the two
+  cases of the bound above and the two commands' case. Four cases bound it from below alone:
+  no sooner than the run's start in the two whose command sends the first signal, whose
+  instant the case does not know, and no sooner than the deadline in the case of the stamp
+  and in the case of the SIGTERM to the command alone, whose stop wait is 0.4 seconds. Two
+  cases hold counts and the run's reason and bound no instant of it.
+- **The fifth case with a run of one second** stays as the list above says.
+- **The handler's window, the branch that starts no second command, and the words on the
+  listener's end** are closed in this change, as the entries above say.

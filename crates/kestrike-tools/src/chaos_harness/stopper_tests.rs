@@ -2,6 +2,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -142,8 +143,11 @@ type Sent = (i32, Instant, Instant);
 /// line alone.
 ///
 /// Each wait ends after 20 seconds, and the send then goes on: the case reads what the record
-/// and the stand-in's files then hold. The listener answers for 30 seconds from here; the kernel
-/// refuses a send behind that, the stopper returns that error, and the case fails at its exit.
+/// and the stand-in's files then hold. The listener answers for 30 seconds from here, and the
+/// kernel refuses a send behind that. The stopper returns that error for a SIGTERM, and the
+/// case fails at its exit. It drops that error for the command's own SIGKILL, which it sends
+/// behind the SIGKILL of the command's group, a call the listener does not see: the record
+/// then holds no SIGKILL, and the case fails at its read of the record.
 fn watched(bench: &Bench, first: impl FnOnce(Instant) + Send + 'static) -> Arc<Mutex<Vec<Sent>>> {
     let (ready, answered) = (bench.path("ready"), bench.path("answered"));
     let sent: Arc<Mutex<Vec<Sent>>> = Arc::default();
@@ -281,6 +285,12 @@ const STAMPED: &str = r#"trap 'read -r at rest < /proc/uptime; echo "$at" >> "$P
 read -r up idle < /proc/uptime; echo "$up" > "$PWD/ready"
 i=0; while [ "$i" -lt 2400 ]; do /usr/bin/sleep 0.05 || exit 3; i=$((i+1)); done"#;
 
+/// The uptime that `file` holds as its one line, the line feed included: a stamp of the
+/// stand-in of [`STAMPED`] once it is whole.
+fn stamp(file: &str) -> Option<Duration> {
+    file.strip_suffix('\n').and_then(uptime)
+}
+
 /// The nested path makes `read_link` on `/proc/<pid>/cwd` return `ENAMETOOLONG`.
 const DEEP: &str = r#"name=$(printf '%0250d' 0)
 i=0
@@ -318,9 +328,10 @@ fn a_stop_leaves_no_process_in_the_benchs_directory() {
 }
 
 /// The stopper's SIGKILL of the command's group is held until the stand-in's trap has written
-/// its stamp, so the stamp is read whatever the host's pace: a shell runs its trap only behind
-/// its foreground command. The case runs in a process of its own, where the listener's filter
-/// stays with the case.
+/// its stamp whole, the line with its line feed that the case then reads, so the case reads no
+/// half of a stamp whatever the host's pace and however the shell writes the line: a shell runs
+/// its trap only behind its foreground command. The case runs in a process of its own, where
+/// the listener's filter stays with the case.
 #[test]
 fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_to_a_stand_in_whose_trap_stands() {
     let name =
@@ -340,7 +351,7 @@ fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_to_a_stand_in_whose_t
     let stamped = bench.path("term-ups");
     let blocked = Blocked::new().expect("the stop signals are blocked");
     let held = reporting(libc::SYS_kill, move |_, _| {
-        met(|| fs::metadata(&stamped).is_ok_and(|stamp| stamp.len() > 0));
+        met(|| fs::read_to_string(&stamped).is_ok_and(|file| stamp(&file).is_some()));
         continued()
     });
     drop((blocked, held));
@@ -355,12 +366,11 @@ fn the_deadlines_sigterm_comes_no_sooner_than_the_deadline_to_a_stand_in_whose_t
     assert_eq!(exit.map_err(|error| error.to_string()), Ok(-9));
     assert!(childless(), "the stopper left the command unreaped");
     assert!(stopper.deadline_fired() && stopper.signal().is_none());
-    let stamp = |name: &str| {
+    let read = |name: &str| {
         let file = bench.file(name);
-        let stamp = file.strip_suffix('\n').and_then(uptime);
-        stamp.unwrap_or_else(|| panic!("{name} holds {file:?}, which is no one uptime"))
+        stamp(&file).unwrap_or_else(|| panic!("{name} holds {file:?}, which is no one uptime"))
     };
-    let (ready, term) = (stamp("ready"), stamp("term-ups"));
+    let (ready, term) = (read("ready"), read("term-ups"));
     assert!(
         ready < term,
         "the trap stood {ready:?} into the kernel's uptime, and SIGTERM came at {term:?}"
@@ -720,13 +730,16 @@ fn under_an_ignored_sigchld_the_stop_kills_the_group_reads_exit_0_and_keeps_the_
 }
 
 /// The stopper is held at the deadline's SIGTERM until both traps stand, so the stand-in's
-/// start counts against no limit of the case. The command's fork counts against the run's
-/// deadline: where the host uses that second up ahead of the start, the run starts no command,
-/// and [`Bench::live_deadline`] holds the case's assertions on a command started ahead of the
-/// arming. The case does not bound the deadline's SIGTERM from above: on a loaded host a correct
-/// stopper's report of it came later than the stop wait of 0.4 s behind the deadline, while
-/// SIGKILL kept its bound. [`prompt`] holds that bound in two cases with a longer stop wait. The
-/// case runs in a process of its own, where a fork copies that process's page tables alone.
+/// start counts against no limit of the case. That wait ends at its bound, and the case
+/// requires that both traps stood when the SIGTERM went on: a group's member that does not run
+/// yet takes no SIGTERM from a stopper that signals the group, and would record none. The
+/// command's fork counts against the run's deadline: where the host uses that second up ahead
+/// of the start, the run starts no command, and [`Bench::live_deadline`] holds the case's
+/// assertions on a command started ahead of the arming. The case does not bound the deadline's
+/// SIGTERM from above: on a loaded host a correct stopper's report of it came later than the
+/// stop wait of 0.4 s behind the deadline, while SIGKILL kept its bound. [`prompt`] holds that
+/// bound in two cases with a longer stop wait. The case runs in a process of its own, where a
+/// fork copies that process's page tables alone.
 #[test]
 fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_group() {
     let name = "the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_group";
@@ -737,12 +750,19 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
     let interrupt = Interrupt::new();
     let wait = Duration::from_millis(400);
     let mut stopper = Stopper::within(&interrupt, &seconds(1), wait);
-    let sent = watched(&bench, |_| ());
+    let stood = Arc::new(AtomicBool::new(false));
+    let (ready, seen) = (bench.path("ready"), Arc::clone(&stood));
+    let sent = watched(&bench, move |_| {
+        seen.store(ready.exists(), Ordering::SeqCst)
+    });
     assert_eq!(bench.live_deadline(&mut stopper, &sent), Ok(Some(-9)));
     let sends = sequence(&sent.lock().expect("the record"));
     let deadline = stopper.deadline.expect("the run sets its deadline");
     kept(&stopper, wait, deadline, &sends);
-    assert!(bench.path("ready").exists(), "both traps stood at the stop");
+    assert!(
+        stood.load(Ordering::SeqCst),
+        "both traps stood when the deadline's SIGTERM went on"
+    );
     assert_eq!(sends.0.len(), 1, "the deadline sends SIGTERM once");
     assert!(
         written(&bench, 1),
@@ -769,39 +789,54 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
 }
 
 /// The first command starts the deadline's clock, an hour long, so that it ends ahead of the
-/// deadline on any host. It writes `listed` ahead of its pause, and the case reads the clock's
-/// start against the instant at which it saw that file: a clock that started at the command's
-/// end would stand behind it. The case then moves the deadline both commands share close
-/// ahead: four times as far off as the first command took, no nearer than 1 s and no farther
-/// than 5 s, which the second command's pause of 60 s outlasts. It requires that the second
-/// command neither moves that deadline nor outlives it: the stopper ends the command by one
-/// SIGTERM, no sooner than the shared deadline and less than 5 s behind it, or starts none
-/// where the host let the deadline pass first. A second command that ends by itself fails the
-/// case. The case runs in a process of its own, where a fork copies that process's page tables
-/// alone.
+/// deadline on any host. It writes `listed` and then waits until the case has written
+/// `listed-seen`, ahead of its pause. A thread of the case takes an instant only where it saw
+/// `listed`, writes `listed-seen` behind it, and gives up where the run returns with no such
+/// file: so the instant lies between the first command's start and its end on any host, and
+/// the case requires it before it compares. It reads the clock's start against that instant: a
+/// clock that started at the command's end would stand behind it. The case then moves the
+/// deadline both commands share close ahead: four times as far off as the first command took,
+/// no nearer than 1 s and no farther than 5 s, which the second command's pause of 60 s
+/// outlasts. It requires that the second command neither moves that deadline nor outlives it:
+/// the stopper ends the command by one SIGTERM, no sooner than the shared deadline and less
+/// than 5 s behind it, or starts none where the host let the deadline pass first, and then no
+/// `ready` of that command stands. A second command that ends by itself fails the case. The
+/// case runs in a process of its own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
     let name = "the_deadline_bounds_the_commands_together_from_the_first_ones_start";
     if !crate::chaos_harness::tests::alone(module_path!(), name) {
         return;
     }
-    let body = r#"case "$1" in listing) : > "$PWD/listed"; /usr/bin/sleep 0.3;;
+    let body = r#"case "$1" in listing) : > "$PWD/listed"
+ while [ ! -f "$PWD/listed-seen" ]; do /usr/bin/sleep 0.02 || exit 3; done
+ /usr/bin/sleep 0.3;;
 *) : > "$PWD/ready"; exec /usr/bin/sleep 60;; esac"#;
     let bench = Bench::new(body);
     let interrupt = Interrupt::new();
     let hour = Duration::from_secs(3600);
     let mut stopper = Stopper::new(&interrupt, &seconds(3600));
+    let returned = AtomicBool::new(false);
     let before = Instant::now();
     let (exit, listed) = std::thread::scope(|scope| {
         let listed = scope.spawn(|| {
-            met(|| bench.path("listed").exists());
-            Instant::now()
+            while !bench.path("listed").exists() {
+                if returned.load(Ordering::SeqCst) {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let seen = Instant::now();
+            fs::write(bench.path("listed-seen"), "").expect("the answer to the first command");
+            Some(seen)
         });
         let exit = bench.run(&mut stopper, "listing");
-        (exit, listed.join().expect("the first command's file"))
+        returned.store(true, Ordering::SeqCst);
+        (exit, listed.join().expect("the thread that answers"))
     });
     let took = before.elapsed();
     assert_eq!(exit, Ok(Some(0)));
+    let listed = listed.expect("the first command wrote its file ahead of its end");
     let armed = stopper.deadline;
     let armed = armed.expect("the first command starts the deadline's clock");
     assert!(
@@ -823,7 +858,7 @@ fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
     assert!(stopper.deadline_fired());
     if exit == Ok(None) {
         assert!(
-            Instant::now() >= shared && sent.is_empty(),
+            Instant::now() >= shared && sent.is_empty() && !bench.path("ready").exists(),
             "no command starts past the deadline both share"
         );
         return;
@@ -1044,12 +1079,15 @@ fn stopped_by(
 }
 
 /// `delivered` sends this process `signal` and waits until the handlers have recorded `count`
-/// deliveries in all, so the kernel holds no pending signal of that number for a later one to
-/// be merged with.
+/// deliveries in all and stored `signal` as the last one. The kernel then holds no pending
+/// signal of that number for a later one to be merged with, and no handler stands between its
+/// record of the delivery and its store of the signal when the next signal goes or the run
+/// returns.
 fn delivered(signal: i32, count: usize) -> bool {
     // SAFETY: `kill` and `getpid` take integers alone and read no memory of the caller.
     let sent = unsafe { libc::kill(libc::getpid(), signal) };
-    sent == 0 && met(|| process::INTERRUPT.deliveries() >= count)
+    let stored = || LAST.load(Ordering::SeqCst) == signal;
+    sent == 0 && met(|| process::INTERRUPT.deliveries() >= count && stored())
 }
 
 /// The command sends INT by itself. While the stopper is held at the SIGTERM of that signal,
