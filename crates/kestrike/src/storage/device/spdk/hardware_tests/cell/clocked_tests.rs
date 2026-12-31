@@ -239,6 +239,9 @@ fn with_no_shape_record_a_measure_attaches_the_product_s_shape_for_its_kind() {
         best_fit: false,
         hold_full: false,
         write_buffers: Some(96),
+        kept_tails: false,
+        shared_tails: false,
+        kept_bytes: crate::storage::KeptBytes::NONE,
         ..ebs
     });
     assert_eq!(
@@ -292,7 +295,7 @@ fn a_measure_with_no_shape_record_holds_the_shape_of_the_plan_for_each_kind() {
 #[test]
 fn a_measure_with_no_shape_record_keeps_the_tails_the_plan_keeps_for_its_kind() {
     use super::shape::Record;
-    for (word, keeps) in [("nvme", true), ("ebs", false), ("hdd", false)] {
+    for (word, keeps) in [("nvme", true), ("ebs", true), ("hdd", false)] {
         let mut shape = plan().shape;
         shape.record = Record::selected(word, None).unwrap();
         let (_, storage, _) = shape.plan(false).unwrap();
@@ -423,8 +426,8 @@ fn rates_of_256_000_operations_and_4_194_304_000_bytes_run_a_table_of_192_with_1
     let table = (values.table_depth, values.read_commands, values.read_ops);
     assert_eq!(table, (192, 128, 128));
     let read = (values.read_ahead, values.read_buffers, values.read_buffer_bytes);
-    assert_eq!(read, (3, Some(1_024), Some(65_536)));
-    assert_eq!(values.write_buffers, Some(96));
+    assert_eq!(read, (7, Some(1_024), Some(65_536)));
+    assert_eq!(values.write_buffers, Some(109));
     let unrated = Record::selected("ebs", None).unwrap().unwrap().values();
     assert_eq!(unrated.table_depth, 16, "premise: the table of no rate");
 
@@ -825,7 +828,7 @@ fn the_two_words_reach_an_attach_of_192_commands_and_128_reads_through_the_input
     let mut volume = attached.map_err(|(error, _)| error).expect("the attach over the reserving driver");
     binding::bounded(&mut volume, None);
     binding::rebounded(&mut volume, &rated);
-    let (ran, product) = binding::compared(&mut volume, &arena, Some(&rated)).expect("both objects");
+    let (ran, product) = binding::compared(&mut volume, Some(&rated)).expect("both objects");
     assert_eq!(ran, product);
     let members = ["table_depth", "read_commands", "metadata_commands", "write_commands"];
     let stated: Vec<_> = members.iter().map(|member| &ran[*member]).collect();

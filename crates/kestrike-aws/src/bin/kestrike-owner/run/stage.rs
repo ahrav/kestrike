@@ -79,6 +79,14 @@ impl<'l> Stage<'l> {
         self.pending.take()
     }
 
+    /// Runs `body` over the handle of the withheld attach, which stays with the stage. `None` once a connect or a stop took it.
+    pub(crate) fn lent<T>(&self, body: impl FnOnce(&LabPending<'l>) -> T) -> Option<T> {
+        let pending = self.pending.take()?;
+        let value = body(&pending);
+        self.pending.set(Some(pending));
+        Some(value)
+    }
+
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
     ///
     /// # Errors

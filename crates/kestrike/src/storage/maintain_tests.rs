@@ -21,7 +21,7 @@ use super::placement::PlacementConfig;
 use super::publish_tests::{PAGE, RETRIES, index_config, storage_config};
 use super::reserve::ReserveError;
 use super::test_platform::TestPlatform;
-use super::volume::VolumeWatermarks;
+use super::volume::{VolumeConfig, VolumeWatermarks};
 use super::{ConfigError, Finalization, MaintainDue, Maintained};
 use crate::index::{IndexConfig, ShardIndex};
 
@@ -83,18 +83,27 @@ pub(super) fn storage_arena(
     block_roots: usize,
     slots: usize,
 ) -> Storage<TestPlatform> {
-    let limits = vec![crate::index::shard_room(slots, shards); shards];
-    let fills = vec![2usize; shards];
-    let index = IndexConfig {
-        fills: &fills,
-        ..index_config(&limits, (1, 1), 1)
-    };
     let mut volume = crate::storage::test_volume(units * crate::storage::IO_UNIT, slots);
     volume.maintenance = marks;
     volume.block_roots = block_roots;
     if block_roots > 0 {
         volume.alloc_search_words = crate::storage::work_bound(units as u64, slots, 64);
     }
+    storage_over(volume, body_cap, shards, slots)
+}
+
+fn storage_over(
+    volume: VolumeConfig,
+    body_cap: usize,
+    shards: usize,
+    slots: usize,
+) -> Storage<TestPlatform> {
+    let limits = vec![crate::index::shard_room(slots, shards); shards];
+    let fills = vec![2usize; shards];
+    let index = IndexConfig {
+        fills: &fills,
+        ..index_config(&limits, (1, 1), 1)
+    };
     let config = StorageConfig {
         lease_limit: 64,
         body_cap,
@@ -196,6 +205,49 @@ fn funded_maintenance_recovers_a_full_volume() {
     assert!(blocked);
     assert_eq!(control.maintain_totals().evicted, 0);
     drop(leases);
+}
+
+#[test]
+fn a_least_call_over_shared_pages_does_the_work_of_a_call_over_none_when_no_slot_has_a_page() {
+    let calls = |shares: bool, multiple: usize, keys: u64| {
+        let mut volume = crate::storage::test_volume(UNITS * crate::storage::IO_UNIT, SLOTS);
+        volume.maintenance = Some(watermarks(8, 1));
+        volume.shared_tails = shares;
+        let mut storage = storage_over(volume, storage_config(SLOTS).body_cap, 1, SLOTS);
+        storage.install_hasher(crate::index::KeyHasher::with_key_pair(keys, !keys));
+        let mut next = fill_big(&storage).len() as u8;
+        let funded = storage.maintain_steps(multiple);
+        let calls: Vec<_> = (0..120)
+            .map(|call| {
+                let mut budget = WorkBudget::new(funded);
+                let report = open(storage.maintain(&mut budget));
+                let free = storage.pool_report().unwrap().ledger.unwrap().raw.free;
+                if call % 4 == 0 && free > RESERVE {
+                    next += 1;
+                    publish_big(&storage, next);
+                }
+                let steps = funded - budget.remaining();
+                ((report.evicted, report.reclaimed_bytes), steps)
+            })
+            .collect();
+        let (work, steps): (Vec<_>, Vec<_>) = calls.into_iter().unzip();
+        (funded, work, steps.into_iter().max())
+    };
+    for (multiple, keys) in [1, 4]
+        .into_iter()
+        .flat_map(|of| (0..8).map(move |keys| (of, keys)))
+    {
+        let (least, off, _) = calls(false, multiple, keys);
+        let (over, on, most) = calls(true, multiple, keys);
+        assert!(least < over, "premise: the least holds a page's return");
+        let evicted: usize = off.iter().map(|call| call.0).sum();
+        assert!(evicted > 16, "premise: the calls evict: {evicted}");
+        assert_eq!(on, off, "keys {keys}");
+        assert!(
+            most <= Some(least),
+            "{most:?} steps in one call over {least}"
+        );
+    }
 }
 
 /// Retired extents held by leases do not come back, so maintenance keeps
@@ -396,6 +448,12 @@ thread_local! {
 
 /// Bounds outside the storage module use this count because `MaintainStage::ALL` is private.
 pub(crate) const MAINTAIN_STAGES: usize = MaintainStage::ALL.len();
+
+/// The next maintenance call starts at `MaintainStage::Headroom`.
+pub(crate) fn start_at_headroom(storage: &Storage<TestPlatform>) {
+    let stage = MaintainStage::Headroom as usize;
+    (storage.maintain.stage).store(stage, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// While `f` runs, maintenance calls on this thread reset `storage`'s saved stage cursor to `MaintainStage::Expiry` before `MaintainStage::Reclaim`.
 /// The hook and the storage reference clear when `f` returns or unwinds.
@@ -744,6 +802,35 @@ fn a_refused_run_stays_noted_behind_a_shorter_and_an_empty_note_until_a_maintena
         let kept = storage.domain_report().unwrap().kept_run;
         assert_eq!(kept, 2, "a note of {later} units behind one of 2");
     }
+}
+
+/// The Headroom stage of a call takes the word of an upload that found no run of two units, and the free units of this
+/// volume above its marks lie apart. The sweep ahead of that stage reports itself done, and the call still lets no turn
+/// pass. The call before it, with no such word, lets turns pass.
+#[test]
+fn a_call_that_takes_a_refused_run_s_word_lets_no_turn_pass_though_its_sweep_is_done() {
+    let storage = storage_capped(UNITS, Some(watermarks(3, 1)), crate::storage::IO_UNIT + 1);
+    for n in 1..UNITS as u8 {
+        publish_big(&storage, n);
+    }
+    for n in [2, 4, 6, 8] {
+        let removed = storage.invalidate(&key(n), 4, &mut generous()).unwrap();
+        assert!(removed.removed.is_some(), "premise");
+    }
+    let quiet = (0..8)
+        .map(|_| maintain(&storage))
+        .find(MaintainReport::lets_turns_pass)
+        .expect("a call with nothing to work for");
+    let domain = quiet.domain.unwrap();
+    assert_eq!(
+        (domain.kept_run, domain.longest_run, quiet.evicted),
+        (0, 1, 0)
+    );
+    storage.await_runs(0, 2, 1);
+    let told = maintain(&storage);
+    assert!(told.expiry.ran && told.expiry.done && told.expired == 0);
+    assert_eq!(told.domain.unwrap().kept_run, 2);
+    assert!(!told.lets_turns_pass(), "{told:?}");
 }
 
 /// With members present and zero in-flight units, the headroom step evicts one member at `low_units - 1` free
@@ -4312,6 +4399,44 @@ fn one_large_object_the_allowance_refuses_among_read_small_ones_keeps_the_object
 }
 
 #[test]
+fn an_oldest_member_that_exceeds_the_retired_allowance_leaves_the_hand_on_its_member() {
+    let cap = resident(8).len();
+    let storage = storage_arena(32, Some(spread_marks(11, 9)), cap, 1, 0, SLOTS);
+    let mut reader = storage.register().unwrap();
+    let mut slots = [usize::MAX; 7];
+    for n in 1..=6_u8 {
+        let units = if n == 1 { 8 } else { 1 };
+        let id = super::lookup_tests::publish(&storage, key(n), u64::MAX, &resident(units));
+        slots[usize::from(n)] = id.slot_index();
+        if n != 3 {
+            drop(lookup(&mut reader, &key(n), RETRIES).unwrap());
+        }
+    }
+    let lease = lookup(&mut reader, &key(6), RETRIES).unwrap();
+    super::attempt_tests::invalidate(&storage, &key(6)).unwrap();
+    let step = || {
+        let report = storage.evict_step(&mut generous(), |_, _| true).unwrap();
+        let victim = match report.commit {
+            Some(Commit::Evicted { victim, .. }) => victim.slot_index(),
+            other => panic!("premise: a victim: {other:?}"),
+        };
+        let live = storage.live_pool().unwrap();
+        let mut access = live.lock().unwrap();
+        (victim, access.tables().domain.hand as usize)
+    };
+    assert_eq!(step(), (slots[3], slots[4]), "premise: the hand");
+    storage.maintain.horizon.stand(5, 6);
+    assert_eq!(
+        step(),
+        (slots[2], slots[4]),
+        "key 1, of eight units, is older than the hits, and one retired unit under a lease leaves less than that of \
+         an allowance of nine. Of the members that fit, the one unread is key 2. The hand stays on key 4: the form \
+         that returns it to the refused member puts it on key 1, which it never left for"
+    );
+    drop(lease);
+}
+
+#[test]
 fn a_met_reading_ends_the_keeping_of_the_members_bound_ahead_of_it() {
     let storage = storage_with(Some(watermarks(12, 4)));
     assert_eq!(
@@ -5052,6 +5177,9 @@ fn a_pass_over_600_unpublished_residents_reads_blocked_at_the_call_that_ends_it(
 }
 
 const SCENE_RESIDENTS: u32 = 2_000;
+
+/// A pool whose round holds more hits than the horizon needs to follow a list, 2^18: 19 for each of its residents.
+const HORIZON_RESIDENTS: u32 = 20_000;
 const SCENE_GETS: u32 = 19;
 
 #[derive(Clone, Copy)]
@@ -5061,6 +5189,8 @@ enum SceneReads {
     Set { hot: u32, marked: bool },
     /// The last `newest` keys written, drawn evenly.
     Newest { newest: u32 },
+    /// The last `newest` keys written but one, and the first key of the fill as often as each of them.
+    NewestAndFirst { newest: u32 },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -5077,9 +5207,13 @@ struct SceneTally {
 /// until a call's report clears `more_work`, then `SCENE_GETS` reads follow,
 /// and a read that finds its key gone publishes the key again.
 fn read_scene(reads: SceneReads) -> SceneTally {
-    let burst = Burst::at_rest(SCENE_RESIDENTS, 4, true);
+    read_scene_of(SCENE_RESIDENTS, reads)
+}
+
+fn read_scene_of(residents: u32, reads: SceneReads) -> SceneTally {
+    let burst = Burst::at_rest(residents, 4, true);
     let mut tally = SceneTally::default();
-    let mut written: Vec<u32> = (0..SCENE_RESIDENTS).collect();
+    let mut written: Vec<u32> = (0..residents).collect();
     let put = |n: u32, tally: &mut SceneTally| {
         let mut claim = burst
             .storage
@@ -5102,9 +5236,9 @@ fn read_scene(reads: SceneReads) -> SceneTally {
         read_each(&burst, 0..hot);
     }
     let mut draw = 14_u64;
-    for fill in 0..4 * SCENE_RESIDENTS {
-        put(SCENE_RESIDENTS + fill, &mut tally);
-        written.push(SCENE_RESIDENTS + fill);
+    for fill in 0..4 * residents {
+        put(residents + fill, &mut tally);
+        written.push(residents + fill);
         let mut reader = burst.storage.register().unwrap();
         for _ in 0..SCENE_GETS {
             draw = draw
@@ -5116,19 +5250,24 @@ fn read_scene(reads: SceneReads) -> SceneTally {
                 SceneReads::Newest { newest } => {
                     written[written.len() - 1 - drawn % newest as usize]
                 }
+                SceneReads::NewestAndFirst { newest } => match drawn % newest as usize {
+                    0 => 0,
+                    back => written[written.len() - back],
+                },
             };
             tally.gets += 1;
             if lookup(&mut reader, &burst_key(n), RETRIES).is_err() {
                 tally.missed += 1;
-                tally.missed_first_round += u64::from(fill < SCENE_RESIDENTS);
+                tally.missed_first_round += u64::from(fill < residents);
                 put(n, &mut tally);
                 written.push(n);
             }
         }
     }
     assert_eq!(
-        tally.gets, 152_000,
-        "premise: 19 reads behind each of 8,000 fills"
+        tally.gets,
+        u64::from(4 * residents * SCENE_GETS),
+        "premise: 19 reads behind each fill, four for each resident"
     );
     assert!(
         tally.most_visits <= super::evict::HAND_PASS,
@@ -5198,6 +5337,87 @@ fn readers_of_the_newest_quarter_half_and_eight_tenths_keep_their_keys_and_no_ca
 }
 
 #[test]
+fn a_reader_of_the_newest_97_in_100_of_a_full_pool_loses_none_of_its_keys() {
+    for newest in [18_000, 19_400] {
+        let tally = read_scene_of(HORIZON_RESIDENTS, SceneReads::Newest { newest });
+        assert_eq!(
+            tally.missed, 0,
+            "every read asks a key drawn from the last {newest} keys written, 19 reads a fill, over a pool of 20,000. \
+             The keys that left the list are older than the hits, so each victim is one of them, though a read left \
+             its mark. The hand alone clears those marks and, behind them, the marks of keys that the reader still \
+             asks, and takes some of these: {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn a_read_set_whose_hits_suffice_for_a_horizon_loses_no_read_object() {
+    for hot in [12_000, 17_800] {
+        let tally = read_scene_of(HORIZON_RESIDENTS, SceneReads::Set { hot, marked: true });
+        assert_eq!(
+            tally.missed, 0,
+            "{hot} of 20,000 residents, the oldest, are read, 19 reads a fill, and each fill is a key nobody reads. No \
+             member is older than the hits, so the hand selects and each victim is an unread object, as in a pool \
+             whose hits do not suffice. A horizon that rises as fast as it falls, or that names a member with no \
+             margin of age, gives up the oldest of the set: {tally:?}"
+        );
+    }
+}
+
+#[test]
+fn one_old_key_beside_a_list_of_the_newest_goes_once_a_round_and_no_key_of_the_list_goes() {
+    let reads = SceneReads::NewestAndFirst { newest: 18_000 };
+    let tally = read_scene_of(HORIZON_RESIDENTS, reads);
+    assert!(
+        tally.missed <= 5,
+        "the readers ask the last 17,999 keys written and the first key of the fill, each as often as any other. A \
+         round of the pool is 20,000 fills, and the oldest key goes once in each, so 80,000 fills lose it four times \
+         and at the most once more. A horizon at the oldest hit stands at the old key, so the hand clears marks as if \
+         no member were older than the hits: {tally:?}"
+    );
+}
+
+#[test]
+fn a_volume_that_owes_takes_the_members_older_than_the_hits_ahead_of_each_64th_read_resident() {
+    let burst = at_a_mark_of_eighty(false);
+    read_each(&burst, 0..1_000);
+    burst.storage.maintain.horizon.stand(27, 1_000);
+    burst.publish(25);
+    let (removed, _) = removed_until_met(&burst, 1 << 16);
+    let expected: Vec<u32> = (0..11)
+        .chain((1..=4).map(|row| 10 + 64 * row))
+        .chain(11..21)
+        .collect();
+    assert_eq!(
+        removed, expected,
+        "each of 1,000 residents was read, and the hits are rare below key 26. Key 26 has the step 27 and, \
+         behind 25 fills, an age of 998, of which one part in 64 is 15, so keys 0 to 10, of the steps 1 to 11, are \
+         older than the hits. They go first. The volume then owes 14 slots, four over one part in eight of its mark, \
+         and the hand takes the 64th read resident of four rows from key 11 on. It owes 10 behind them, passes the \
+         marks that are left and takes the ten oldest"
+    );
+}
+
+#[test]
+fn objects_just_published_and_read_stay_though_they_are_older_than_the_hits() {
+    let burst = Burst::at_rest(2, 4, true);
+    let mut reader = burst.storage.register().unwrap();
+    let leases = [0, 1].map(|n| lookup(&mut reader, &burst_key(n), RETRIES).unwrap());
+    burst.publish(4);
+    read_each(&burst, 2..6);
+    burst.storage.maintain.horizon.stand(6, 6);
+    let (report, removed) = burst.call(&mut generous());
+    assert_eq!(
+        (removed, report.blocked_by_readers_or_io),
+        (vec![], true),
+        "both older members are leased, and the hits are rare below the newest object. The four objects published \
+         since the volume last met its marks stay, each read once. A hand that takes every read member older than the \
+         hits takes three of them: {report:?}"
+    );
+    drop(leases);
+}
+
+#[test]
 fn the_first_round_behind_a_start_with_no_mark_loses_304_reads_of_a_set_of_1_200_and_none_behind_it()
  {
     let tally = read_scene(SceneReads::Set {
@@ -5238,5 +5458,107 @@ fn free_units_over_the_low_mark_beside_both_wanted_runs_leave_a_pool_of_small_me
     assert!(
         !read.short(),
         "806 units stand free over a mark of 758 and both runs stand, so no one-unit member leaves: {read:?}"
+    );
+}
+
+const SECOND_NS: u64 = 1_000_000_000;
+const WIDE: usize = 2_048;
+const FLOOR: usize = 8;
+
+fn wide_key(n: usize) -> crate::index::Key {
+    let mut key = [0xa5; 32];
+    key[..8].copy_from_slice(&(n as u64).to_le_bytes());
+    key
+}
+
+fn wide_and_full(ends: impl Fn(usize) -> bool) -> Storage<TestPlatform> {
+    let cap = storage_config(WIDE).body_cap;
+    let storage = storage_arena(2 * WIDE, Some(watermarks(2, FLOOR)), cap, 1, 0, WIDE);
+    for n in 0..WIDE - FLOOR {
+        let deadline = match ends(n) {
+            true => 10 * SECOND_NS,
+            false => u64::MAX,
+        };
+        super::lookup_tests::publish(&storage, wide_key(n), deadline, &[1; 100]);
+    }
+    storage.platform.ticks(&[Some(10 * SECOND_NS)]);
+    storage
+}
+
+fn lean(storage: &Storage<TestPlatform>) -> MaintainReport {
+    let funded = storage.maintain_minimum() + 32 * super::evict::SELECT_PER_VISIT;
+    open(storage.maintain(&mut WorkBudget::new(funded)))
+}
+
+fn ended_in_the_highest_slots(call: impl Fn(&Storage<TestPlatform>) -> MaintainReport) {
+    const ENDED: usize = 64;
+    let storage = wide_and_full(|n| n >= WIDE - FLOOR - ENDED);
+    assert_eq!(storage.expired_in_place(), Some(ENDED), "premise");
+    for new in 0..2 * ENDED {
+        super::lookup_tests::publish(&storage, wide_key(WIDE + new), u64::MAX, &[2; 100]);
+        for calls in 0.. {
+            call(&storage);
+            if !storage.domain_report().unwrap().short() {
+                break;
+            }
+            assert!(calls < 64, "key {new}: the storage stays short");
+        }
+    }
+    let totals = storage.maintain_totals();
+    assert_eq!(
+        totals.expired + totals.evicted,
+        2 * ENDED as u64,
+        "{totals:?}"
+    );
+    assert_eq!(
+        (totals.expired, storage.expired_in_place()),
+        (ENDED as u64, Some(0)),
+        "each ended resident left before the last of the living that made room: {totals:?}"
+    );
+}
+
+#[test]
+fn behind_a_sweep_that_found_none_each_eviction_follows_a_further_look_for_an_ended_resident() {
+    ended_in_the_highest_slots(lean);
+}
+
+#[test]
+#[should_panic(expected = "each ended resident left before the last of the living")]
+fn negative_control_a_cursor_that_stays_in_front_of_headroom_evicts_the_living_beside_the_ended() {
+    ended_in_the_highest_slots(|storage| {
+        let headroom = MaintainStage::Headroom as usize;
+        (storage.maintain.stage).store(headroom, std::sync::atomic::Ordering::Relaxed);
+        lean(storage)
+    });
+}
+
+#[test]
+fn a_full_storage_refuses_none_of_256_puts_at_one_a_call_while_an_ended_resident_stands_in_each_64_slots()
+ {
+    const PUTS: usize = 256;
+    let storage = wide_and_full(|n| n % 64 == 32);
+    assert_eq!(storage.expired_in_place(), Some(WIDE / 64), "premise");
+    let mut refused = 0;
+    for new in 0..PUTS {
+        match storage.reserve(Some(0), Some(100), &mut generous()) {
+            Ok(mut claim) => {
+                claim.mark_written();
+                let Ok(completed) = claim.complete(wide_key(WIDE + new), u64::MAX, &mut generous())
+                else {
+                    panic!("key {new} completes");
+                };
+                completed
+                    .publish(super::publish_tests::TRIES, &mut generous())
+                    .unwrap();
+            }
+            Err(_) => refused += 1,
+        }
+        lean(&storage);
+    }
+    let totals = storage.maintain_totals();
+    assert_eq!(
+        refused, 0,
+        "PUTs refused of {PUTS}, one a maintenance call. The wrong form evicts no living resident until the \
+         sweep has covered every slot, so a PUT finds no slot while the sweep walks: {totals:?}"
     );
 }

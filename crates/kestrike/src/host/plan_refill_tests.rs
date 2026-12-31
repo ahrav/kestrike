@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -24,16 +25,24 @@ use crate::storage::{CacheVersion, CpuSet, WorkBudget};
 const SIZES: [usize; 4] = [8_076, 8_192, 15_743, 241_059];
 const KEYS: u64 = 150_000;
 const EACH: usize = 11;
+const LOOKS: u32 = 50_000;
 
 /// `Clock` holds a store or listing call on the lane's threads until the owner's simulated time passes the call's end.
+/// The owner advances simulated time only when the kernel reports that the lane's threads are asleep.
 #[derive(Default)]
-struct Clock {
+pub(super) struct Clock {
     state: Mutex<(u64, Vec<u64>)>,
     turned: Condvar,
+    tasks: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Clock {
-    fn pass(&self, length_us: u64) -> (u64, u64) {
+    pub(super) fn pass(&self, length_us: u64) -> (u64, u64) {
+        let task = std::fs::read_link("/proc/thread-self").expect("the calling thread's entry");
+        self.tasks
+            .lock()
+            .unwrap()
+            .insert(Path::new("/proc").join(task));
         let mut state = self.state.lock().unwrap();
         let from = state.0;
         if from == 0 || from == u64::MAX {
@@ -57,7 +66,28 @@ impl Clock {
         (from, state.0)
     }
 
-    fn set(&self, now: u64) {
+    pub(super) fn settle(&self) {
+        let tasks = self.tasks.lock().unwrap().clone();
+        let runs = |task: &PathBuf| {
+            let stat = std::fs::read_to_string(task.join("stat"));
+            stat.is_ok_and(|stat| !stat.rsplit_once(')').unwrap().1.starts_with(" S"))
+        };
+        let mut asleep = 0;
+        for _ in 0..LOOKS {
+            if tasks.iter().any(runs) {
+                asleep = 0;
+                std::thread::sleep(Duration::from_micros(20));
+                continue;
+            }
+            asleep += 1;
+            if asleep == 2 {
+                return;
+            }
+        }
+        panic!("a thread of the lane never slept in {LOOKS} looks at its state: {tasks:?}");
+    }
+
+    pub(super) fn set(&self, now: u64) {
         let mut state = self.state.lock().unwrap();
         state.0 = now;
         if state.1.iter().all(|end| *end > now) {
@@ -68,7 +98,7 @@ impl Clock {
             state = self.turned.wait(state).unwrap();
         }
         drop(state);
-        std::thread::sleep(Duration::from_micros(50));
+        self.settle();
     }
 }
 
@@ -76,6 +106,7 @@ struct Paced {
     store: SimStore,
     clock: Arc<Clock>,
     call_us: u64,
+    throttles: u32,
 }
 
 impl Store for Paced {
@@ -90,8 +121,16 @@ impl Store for Paced {
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        self.clock.pass(self.call_us);
+        let (at, _) = self.clock.pass(self.call_us);
+        if at > 0 && self.throttles > 0 && matches!(key, Key::Shard(_)) {
+            self.throttles -= 1;
+            return Outcome::Throttled;
+        }
         self.store.write(key, write)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        Some(self.clock.pass(us).1)
     }
 
     fn write_all(&mut self, writes: &[(Key, Write)]) -> Vec<Outcome> {
@@ -168,10 +207,6 @@ fn fill<'m>(
 
 const POLLS: u32 = 8;
 
-const LISTING_US: u64 = 181_000;
-
-const SPAN_US: u64 = 320_000;
-
 fn polled(round: &mut Round<'_, '_>) {
     for client in round.clients.iter_mut() {
         for _ in 0..POLLS {
@@ -192,10 +227,26 @@ impl Drop for Set {
     }
 }
 
-/// The simulated listing period is 300 ms; the product period is 60 s.
-#[test]
-fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_181_ms() {
-    let _memory = super::holding_mib(1_260);
+struct Beside {
+    listing_us: u64,
+    listed_each_us: u64,
+    view_us: u64,
+    throttles: u32,
+    span_us: u64,
+    least_mb_s: u64,
+}
+
+fn refills_none_refused(beside: &Beside) {
+    const RUNS: u32 = 12;
+    let in_time = (0..RUNS).any(|_| refilled(beside));
+    assert!(
+        in_time,
+        "premise: a listing begins and ends in the load of one of {RUNS} runs"
+    );
+}
+
+fn refilled(beside: &Beside) -> bool {
+    let _memory = super::holding_mib(730);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: KEYS,
@@ -225,7 +276,7 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
     PLANE.set(Some(super::Plane(Box::new(Listing {
         plane: Box::new(fresh_tests::plane()),
         clock: Arc::clone(&clock),
-        call_us: LISTING_US,
+        call_us: beside.listing_us,
         spans: Arc::clone(&spans),
     }))));
     let object = vec![0x5A_u8; SIZES[3]];
@@ -234,6 +285,7 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
     let (mut bytes, mut least_free) = (0, u64::MAX);
     let mut refused = BTreeSet::new();
     let script = &mut |round: &mut Round<'_, '_>| {
+        clock.settle();
         round.control.clear_capture();
         if !std::mem::replace(&mut placed, true) {
             let work = || WorkBudget::new(1 << 16);
@@ -253,11 +305,12 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
             return;
         }
         let now = round.now;
+        volume.blank_behind(&plan.layout(), now);
         let from = *began.get_or_insert(now);
         clock.set(now);
         let domain = round.storage.domain_report().expect("the domain reads");
         least_free = least_free.min(domain.free_units);
-        let over = now - from >= SPAN_US;
+        let over = now - from >= beside.span_us;
         polled(round);
         for (at, place) in places.iter_mut().enumerate() {
             let client = &mut round.clients[at / EACH];
@@ -286,7 +339,8 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
     };
     let stepping = Stepping {
         threaded: true,
-        listing_us: 300_000,
+        listing_us: beside.listed_each_us,
+        view_us: beside.view_us,
         walk_slots: Some(410),
         ..LAB
     };
@@ -301,6 +355,7 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
                 store: volume.store.0.borrow().clone(),
                 clock: Arc::clone(&clock),
                 call_us: 20_000,
+                throttles: beside.throttles,
             };
             let client = StoreClient::open(store, SharedLog::default()).unwrap();
             let cpus = CpuSet::current().expect("the case's processors");
@@ -309,22 +364,53 @@ fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_
         },
     );
     assert_eq!(exit, Exit::Stopped);
-    let end = began.expect("the load began") + SPAN_US;
+    let end = began.expect("the load began") + beside.span_us;
     let spans = spans.lock().unwrap();
-    assert!(
-        spans.iter().any(|(at, to)| *at > 0 && *to <= end),
-        "premise: a listing of {LISTING_US} us begins and ends in the load: {spans:?}"
-    );
+    let listed = spans.iter().any(|(at, to)| *at > 0 && *to <= end);
+    if !listed && beside.listing_us > 0 {
+        println!("the load began too late for a listing: {spans:?}");
+        return false;
+    }
     let puts = PUTS.get().expect("the owner's report");
     assert_eq!(
         (refused.len(), puts.reserve_refused_payload),
         (0, 0),
         "places of {} that had a fill refused, and the fills that found no free run beside a listing of \
-         {LISTING_US} us: {least_free} units free at the least, {puts:?}",
-        2 * EACH
+         {} us and {} throttled writes: {least_free} units free at the least, {puts:?}",
+        2 * EACH,
+        beside.listing_us,
+        beside.throttles
     );
     assert!(
-        bytes >= SPAN_US * 2_500,
-        "premise: the load fills 2,500 MB a second: {bytes} bytes in {SPAN_US} us"
+        bytes >= beside.span_us * beside.least_mb_s,
+        "premise: the load fills {} MB a second: {bytes} bytes in {} us",
+        beside.least_mb_s,
+        beside.span_us
     );
+    true
+}
+
+/// The simulated listing period is 300 ms; the product period is 60 s.
+#[test]
+fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_listing_of_181_ms() {
+    refills_none_refused(&Beside {
+        listing_us: 181_000,
+        listed_each_us: 300_000,
+        view_us: LAB.view_us,
+        throttles: 0,
+        span_us: 320_000,
+        least_mb_s: 2_500,
+    });
+}
+
+#[test]
+fn a_full_nvme_owner_refuses_none_of_its_22_refilled_places_beside_a_step_throttled_three_times() {
+    refills_none_refused(&Beside {
+        listing_us: 0,
+        listed_each_us: 2_500_000,
+        view_us: 2_500_000,
+        throttles: 3,
+        span_us: 420_000,
+        least_mb_s: 2_400,
+    });
 }

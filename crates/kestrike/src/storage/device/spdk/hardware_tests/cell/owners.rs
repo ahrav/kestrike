@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use super::device::no_iommu_allowed;
 use super::counted::{Dialed, Ending};
 use super::loads::{self, Answer, Ask, Beside, End, Load, Pace, Planned, Running, Stated, Tenure};
 use super::loads::{Times, Waits};
@@ -16,14 +17,14 @@ use super::loads_tape::{Marked, Played, Round};
 use super::memory::Far;
 use super::ops::Op;
 use super::peer::Wire;
-use super::shipped::{Behind, Card, Control, Device, Marks, Parts, Plan, Report, life};
+use super::shipped::{Behind, Card, Control, Device, Marks, Parts, Plan, Report, Seats, life};
 use crate::bind::supervise::POLICY;
 use crate::bind::{FreshRecords, OwnerLock};
 use crate::failover::report::Ended;
 use crate::host::link::StatusCell;
 use crate::host::owner_body::{self, End as Frame, Held, Kept, Step};
 use crate::host::owners::{Holding, Owned as Range, Owners, Ran};
-use crate::host::several::{self, Serial, Serialized, guarded};
+use crate::host::several::{self, Ground, Serial, Serialized, guarded};
 use crate::host::time_namespace::Source;
 use crate::native::{ArenaRegistration, DeviceStopped, Watchdog};
 use crate::storage::device::assume_label;
@@ -32,7 +33,8 @@ use crate::storage::{
     ServingClock, Storage, Turn,
 };
 
-const PARK: Duration = Duration::from_micros(200);
+/// Between two turns of the loop that keeps the drive, as long as the pause of the product's own lane (`host/lane.rs`).
+const PARK: Duration = Duration::from_millis(1);
 /// The new keys that each owner fills and every sibling is then asked for.
 const THEIRS: u64 = 256;
 /// The phases of fills that are offered until each stands. No figure is made of them.
@@ -138,6 +140,14 @@ pub(super) trait Ranges: Sync {
 
 type Clocks<'c> = &'c mut dyn FnMut() -> Result<Box<dyn PhysicalClock>, String>;
 
+/// The wire as the peers of one of several owners on `seats` ask it. One thread that serves both clients gives their receipts by turns, so when it asks anew more ended gets than the common places that a peer leaves free can still hold their places. Each of its clients then asks its own places alone, and the common ones stay for what still waits for a receipt.
+pub(super) fn asked_from(mut wire: Wire, seats: &Seats) -> Wire {
+    if seats.watch.clients(seats.form, &seats.peers) > 1 {
+        wire.config.common_gets = 0;
+    }
+    wire
+}
+
 /// One life of the shipped owner over `device`, which comes back with what it holds of the stop.
 pub(super) fn lived<P, V>(
     owner: &Member,
@@ -155,7 +165,8 @@ where
     let device = RefCell::new(device);
     let lived = (|| {
         let view = plan.view(arena)?;
-        let transport = owner.card.open(plan.wire(storage)?)?;
+        let wire = asked_from(plan.wire(storage)?, plan.seats());
+        let transport = owner.card.open(wire)?;
         let moved = || owner.card.moved();
         let lived = life(Parts {
             plan,
@@ -362,10 +373,13 @@ impl<R: Ranges> owner_body::Owner for Process<'_, R> {
         owner_body::Tenure {
             label: Some(if clean { Ended::Stopped } else { Ended::Fault }),
             planned: asked && clean,
+            done: false,
             unpublished: None,
             client: None,
             returned: None,
             proof,
+            stuck: Vec::new(),
+            cause: None,
         }
     }
 
@@ -439,6 +453,10 @@ impl<H: Holding> Holding for Closing<'_, H> {
             Turn::Stopped | Turn::Lending | Turn::Closing => {}
         }
         turned
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.holder.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {
@@ -690,7 +708,7 @@ where
         now_us: &mut now_us,
         park: &mut || std::thread::sleep(PARK),
     };
-    let ran = several::bodies(looped, process, &say);
+    let ran = several::bodies(looped, process, Ground::of(no_iommu_allowed()), &say);
     let ran = ran.map_err(|refused| format!("the process's loop: {refused:?}"))?;
     Ok(Ran {
         over: ran.over,
@@ -978,7 +996,10 @@ pub(super) fn phase(name: &str, paced: bool, owners: &[Offered<'_>]) -> Result<V
 pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
     let limit = spdk_sys::RTE_MAX_LCORE;
     let mut named = BTreeMap::<usize, String>::new();
+    let watches = |thread: &str| thread.starts_with("the watcher of");
     let mut name = |processor: usize, thread: String| match named.get(&processor) {
+        // Two owners may share the thread that hands their datagrams over.
+        Some(first) if watches(first) && watches(&thread) => Ok(()),
         Some(first) => Err(format!(
             "processor {processor} is named for {first} and for {thread}"
         )),
@@ -1029,6 +1050,8 @@ pub(super) fn seated(owners: &[&Plan], custody: u32) -> Result<Value, String> {
             "watcher": watcher,
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
+            "large_prepares": seats.prepares.word(),
+            "ttl_s": seats.ttl_ms / 1000,
             "node": seats.node,
         }));
     }

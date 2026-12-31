@@ -891,6 +891,13 @@ fn recorded(op: Op, replied: &Replied) -> Outcome {
         ) => Outcome::Hit,
         (Op::Fill, Replied::Hit { .. } | Replied::Mismatched) => Outcome::Mismatched,
         (Op::Fill, Replied::Miss) => Outcome::Miss,
+        (
+            Op::Get,
+            Replied::Hit {
+                judged_error: false,
+                ..
+            },
+        ) => Outcome::Hit,
         _ => outcome(op, replied),
     }
 }

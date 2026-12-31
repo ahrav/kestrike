@@ -17,7 +17,9 @@
 //!   ended one incarnation, or passed [`WAITED_US`] behind its own turn to start. The loop reports an owner
 //!   that passes the bound to [`Holding::unmapped`] once.
 //! - HEAD-WAIT: while [`Holding::waits`] returns `true` for an owner's range and the first owner's core is
-//!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends.
+//!   active, the loop withholds that owner's ticks, preventing its incarnation starts and ends. When owner 0 has
+//!   exited and both `asked` and `lost` are false, the loop marks a waiting owner done and calls
+//!   [`Holding::unformatted`] once for its range if `running` is `None` and `exited`, `held`, and `done` are false.
 
 use std::panic::resume_unwind;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -52,11 +54,29 @@ pub trait Holding {
 
     fn turn(&mut self, now_us: u64) -> Turn;
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn;
+
     fn close(&mut self, now_us: u64);
 
     /// No start of `range` mapped its arena in the `waited_us` behind its turn to start, and the loop holds
     /// the owners above it back for that arena no longer.
     fn unmapped(&mut self, _range: usize, _waited_us: u64) {}
+
+    fn unstarted(&mut self, _range: usize) {}
+
+    fn unformatted(&mut self, _range: usize) {}
+
+    fn awaits(&mut self, _range: usize) {}
+
+    fn undrained(&self) -> Option<usize> {
+        None
+    }
+
+    fn failed(&self) -> Option<usize> {
+        None
+    }
+
+    fn silent(&mut self, _range: usize) {}
 
     /// If the driver drops before proving the device stopped, the holder returns `Some(DeviceStopped)` after
     /// draining `range`.
@@ -113,6 +133,9 @@ pub struct Ending<E> {
     /// When `held` is `true`, the loop suppresses further restarts for the owner.
     pub held: bool,
     pub lost: bool,
+    /// When `done` is `true`, the loop suppresses further restarts for the owner, and the other owners stay
+    /// eligible to run under their own restart conditions.
+    pub done: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -145,6 +168,9 @@ pub enum Over {
     /// After an incarnation returns an `Ending` with [`Ending::last`] set to `true`, [`run`] returns `Full`
     /// when the holder reports [`Turn::Stopped`].
     Full,
+    /// When every owner has exited with [`Ending::done`] recorded, [`run`] selects `Done` if the outcome is
+    /// still unset. It returns the selected outcome when the holder reports [`Turn::Stopped`].
+    Done,
     /// [`run`] returns `Kept` when the holder reports [`Turn::Kept`] and every thread is joined.
     Kept,
 }
@@ -188,6 +214,8 @@ struct Owner<'s, E> {
     ends: u64,
     exited: bool,
     held: bool,
+    done: bool,
+    awaits: bool,
 }
 
 struct StopsAll<'o>(&'o [Owned<'o>]);
@@ -233,6 +261,8 @@ pub fn run<H: Holding, E: Send>(
             ends: 0,
             exited: false,
             held: false,
+            done: false,
+            awaits: false,
         });
     }
     #[expect(
@@ -302,6 +332,11 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
         for at in 0..self.owners.len() {
             self.attend(at, now);
         }
+        let lost = self.lost;
+        let ended = |owner: &Owner<'s, E>| owner.exited && (owner.done || owner.held || lost);
+        if self.owners.iter().all(ended) {
+            self.over.get_or_insert(Over::Done);
+        }
         if self.asked && self.owners.iter().all(|owner| owner.exited) {
             self.holder.close(now);
         }
@@ -310,7 +345,18 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
 
     fn attend(&mut self, at: usize, now: u64) {
         let first = self.owners[..at].iter().all(|below| below.passed);
-        let waits = !self.owners[0].exited && self.holder.waits(at);
+        let waits = self.holder.waits(at);
+        let (ends, exited) = (self.owners[0].ends, self.owners[0].exited);
+        let runs = !self.asked && !self.lost;
+        let owner = &mut self.owners[at];
+        let idle = owner.running.is_none() && !owner.exited && !owner.held && !owner.done;
+        if waits && idle && runs && exited {
+            owner.done = true;
+            self.holder.unformatted(at);
+        } else if waits && idle && runs && ends > 0 && !owner.awaits {
+            owner.awaits = true;
+            self.holder.awaits(at);
+        }
         let (owner, pulse) = (&mut self.owners[at], &self.pulses[at]);
         let count = pulse.statuses.load(Ordering::Acquire);
         if let Some(running) = owner.running.as_ref().filter(|_| count != owner.seen.0) {
@@ -331,6 +377,7 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 owner.ends += 1;
                 owner.held |= ending.held;
                 self.lost |= ending.lost;
+                owner.done |= ending.done;
                 if ending.last {
                     self.over.get_or_insert(Over::Full);
                 }
@@ -351,6 +398,10 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 if pulse.served.load(Ordering::Acquire) && quiet_us >= RESTART_GRACE_US {
                     self.ranges[at].stop.store(true, Ordering::Release);
                     if now.saturating_sub(*owner.asked_us.get_or_insert(now)) >= DRAIN_BOUND_US {
+                        if self.over.is_none() {
+                            self.over = Some(Over::Closed);
+                            self.holder.silent(at);
+                        }
                         self.holder.close(now);
                     }
                 }
@@ -362,17 +413,21 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                     State::Idle => first,
                     _ => owner.wake.is_some_and(|at_us| now >= at_us),
                 };
-                (due && !waits && !owner.held && !self.lost)
+                (due && !waits && !owner.held && !owner.done && !self.lost)
                     .then(|| owner.wake.take())
                     .and_then(|_| owner.core.step(Event::Tick { now_us: now }))
             }
         };
         self.carry(at, now, output);
         let owner = &mut self.owners[at];
-        let withheld = owner.held || self.lost;
+        let withheld = owner.held || owner.done || self.lost;
         if withheld && owner.running.is_none() && !owner.exited {
+            let lost = !owner.held && !owner.done;
             let output = owner.core.step(Event::Stop);
             self.carry(at, now, output);
+            if lost {
+                self.holder.unstarted(at);
+            }
         }
         let owner = &mut self.owners[at];
         if first && !owner.passed && !self.asked && !self.lost {
@@ -418,7 +473,10 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                             clippy::disallowed_methods,
                             reason = "the loop runs each incarnation on its own thread; a simulation steps its owners on one thread and calls no `run`"
                         )]
-                        let spawned = named.spawn_scoped(self.scope, move || body(start));
+                        let spawned = named.spawn_scoped(self.scope, move || {
+                            super::panic_note::adopt(Some(at));
+                            body(start)
+                        });
                         spawned.ok()
                     });
                     match spawned {
@@ -509,8 +567,20 @@ impl<N: Native> Holding for Drive<'_, N> {
         Drive::turn(self, now_us)
     }
 
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        Drive::turn_beside(self, now_us)
+    }
+
     fn close(&mut self, now_us: u64) {
         Drive::close(self, now_us);
+    }
+
+    fn undrained(&self) -> Option<usize> {
+        Drive::undrained(self)
+    }
+
+    fn failed(&self) -> Option<usize> {
+        Drive::failed(self)
     }
 
     fn ended_proof(&mut self, range: usize) -> Option<DeviceStopped> {

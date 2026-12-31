@@ -1,6 +1,7 @@
 //! Coverage requires a successful run of the cases as well as a trace that names the recorded rows.
 
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::process::Command;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -17,8 +18,23 @@ static TRACING: LazyLock<bool> =
 
 pub(crate) fn used(file: &str, name: &str) {
     if *TRACING {
-        eprintln!("{PREFIX}{}", row_id(file, name));
+        let line = traced(&row_id(file, name));
+        let mut err = std::io::stderr().lock();
+        err.write_all(line.as_bytes())
+            .expect("the replay trace is written");
     }
+}
+
+fn traced(row: &str) -> String {
+    format!("\n{PREFIX}{row}\n")
+}
+
+fn rows(trace: &str) -> Rows {
+    trace
+        .lines()
+        .filter_map(|line| line.strip_prefix(PREFIX))
+        .map(str::to_owned)
+        .collect()
 }
 
 type Rows = BTreeSet<String>;
@@ -63,6 +79,16 @@ fn coverage(expected: &Rows, executed: &Rows) -> Result<(), Coverage> {
         });
     }
     Ok(())
+}
+
+#[test]
+fn a_row_traced_inside_another_thread_s_line_is_read_whole() {
+    let row = row_id("read", "fifo");
+    let trace = format!(
+        "thread 'other' panicked at {}src/lib.rs:1:1:\n",
+        traced(&row)
+    );
+    assert_eq!(rows(&trace), Rows::from([row]));
 }
 
 #[test]
@@ -156,11 +182,7 @@ fn every_recorded_seam_row_is_used() {
         "{}\n{err}",
         String::from_utf8_lossy(&output.stdout)
     );
-    let executed = err
-        .lines()
-        .filter_map(|line| line.strip_prefix(PREFIX))
-        .map(str::to_owned)
-        .collect();
+    let executed = rows(&err);
     assert_eq!(coverage(&expected, &executed), Ok(()));
     for refusal in [
         row_id("command", "equal revisions"),

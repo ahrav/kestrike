@@ -1313,15 +1313,29 @@ impl VolumeMemory {
         self.judge_each(&[(volume, own)], named, tick)[0]
     }
 
+    fn healths(&self, named: &BTreeSet<VolumeId>, tick: u64) -> BTreeMap<VolumeId, Option<Health>> {
+        (named.iter())
+            .map(|&volume| (volume, self.health(volume, tick)))
+            .collect()
+    }
+
+    pub fn unjudged(
+        &self,
+        named: &BTreeSet<VolumeId>,
+        tick: u64,
+    ) -> impl Iterator<Item = VolumeId> {
+        let missing =
+            |(volume, health): (VolumeId, Option<Health>)| health.is_none().then_some(volume);
+        self.healths(named, tick).into_iter().filter_map(missing)
+    }
+
     pub fn judge_each(
         &self,
         subjects: &[(VolumeId, BTreeSet<VolumeId>)],
         named: &BTreeSet<VolumeId>,
         tick: u64,
     ) -> Vec<VolumeJudgement> {
-        let health: BTreeMap<VolumeId, Option<Health>> = (named.iter())
-            .map(|&other| (other, self.health(other, tick)))
-            .collect();
+        let health = self.healths(named, tick);
         let count = |volumes: &mut dyn Iterator<Item = Option<Health>>| {
             volumes.fold((0, 0), |(impaired_n, missing_n), seen| {
                 let missing = usize::from(seen.is_none());

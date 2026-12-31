@@ -64,22 +64,24 @@ use super::extent::{
 use super::free::{self, FreeSlots};
 use super::gate::{Gate, GateError, GateGuard};
 use super::held::Held;
-use super::kept::{Kept, PLACE_WORDS};
 use super::layout::IO_UNIT;
 use super::ledger::SlotPartition;
 use super::mapping::Mapping;
+use super::pending::root_bit;
 use super::policy::{Domain, POLICY_APART, POLICY_NONE, PendingMark, PolicySlot, Queue};
 use super::portable::PortableExpiry;
 use super::prefetch::{LINE, hint, hint_read};
 use super::recovery::{JournalHold, JournalWords, NO_RECORD};
 use super::slot::Record;
-use super::tail_page::{TailPlaces, TailUnits, unit_words};
+use super::tail_page::{TailPlaces, TailUnits, tail_len, unit_words};
 use super::volume::VolumeWatermarks;
 use super::word;
 
 mod lanes;
+mod readings;
 pub use super::word::SlotState;
-pub(crate) use lanes::{Folded, Lane, Ordered, Walk, lane_len};
+pub(crate) use lanes::{Folded, Lane, Links, Ordered, Part, Walk, lane_len};
+pub(crate) use readings::{ByReading, PARTS};
 
 /// Panic message for a sequence block that refuses its slot's own
 /// incarnation, which only a corrupt record produces: the block's owner is
@@ -150,7 +152,7 @@ pub(crate) struct PoolState {
     /// Where a claim without a placement window starts its search for a
     /// free slot; a claim moves it past the slot it took, wrapping at `O`,
     /// so such claims visit the slots in index order.
-    pub cursor_claim: usize,
+    pub cursor_claim: u32,
     /// Resumable position of service's retired pass over the retired set.
     pub cursor_slot: usize,
     /// Resumable position of service's park pass over the parked set.
@@ -165,7 +167,9 @@ pub(crate) struct PoolState {
     /// wrapped; the wrap publishes it as `earliest_deadline`.
     pub pass_earliest: u32,
     /// The number of slots the waiting set marks.
-    pub waiting: usize,
+    pub waiting: u32,
+    /// The root over the retired set's summary ([`Retired::root`](super::pending::Retired::root)).
+    pub retired_root: u64,
     /// The first and the last slot of the order, or [`POLICY_NONE`] for an empty order.
     pub order: (u32, u32),
 }
@@ -334,11 +338,13 @@ pub(crate) struct TableImage {
     /// retired slot outside the waiting set, so a search skips 4096 slots
     /// per zero summary word.
     retired_summary: Field<u64>,
-    /// The waiting set: one bit per slot, set under the gate by service's
-    /// retired pass, while admission is open, for a retired slot that no
-    /// right or anchor holds and whose position lies at or above
-    /// `Walk::under`. The retired pass skips a marked slot, and the call that
-    /// takes the slot from the order's head clears its mark.
+    /// The waiting set: one bit per slot, set under the gate for a retired
+    /// slot in the order. An eviction sets it as it retires a slot that the
+    /// anchor alone holds. Service's retired pass sets it, while admission
+    /// is open, for a slot that no right or anchor holds and whose position
+    /// lies at or above `Walk::under`. The retired pass skips a marked slot,
+    /// and the call that takes the slot from the order's head clears its
+    /// mark.
     waiting: Field<u64>,
     /// One bit per slot, set by a park once its exchange flagged the slot
     /// and cleared by the gate holder that absorbs or returns the park, or
@@ -441,7 +447,7 @@ pub struct TableInventory {
     pub tail_places: (usize, usize),
     /// Offset and count of the `O` 8-byte insert steps.
     pub steps: (usize, usize),
-    /// Offset and word count of the kept-bytes table, with [`PLACE_WORDS`] words per place.
+    /// Offset and word count of the kept-bytes table, with [`KeptBytes::words`](super::kept::KeptBytes::words) words per place.
     pub kept: (usize, usize),
     /// Offset and count of the headroom watermark record.
     pub watermarks: (usize, usize),
@@ -537,6 +543,25 @@ impl Tables<'_> {
         self.keys[slot] = [0; 32];
         self.deadlines[slot] = 0;
         self.lifetimes[slot] = 0;
+    }
+
+    /// Hints the lines of these tables that the return of retired `slot` touches: its record, position, step, tail
+    /// and naming, and its words of the retired, waiting and free-slot sets. Only addresses are formed.
+    #[inline(always)]
+    pub(crate) fn hint_return(&self, slot: usize) {
+        let word = slot / 64;
+        hint(self.records.as_ptr().wrapping_add(slot).cast());
+        hint(self.positions.as_ptr().wrapping_add(slot).cast());
+        hint(self.waiting.as_ptr().wrapping_add(word).cast());
+        hint(self.retired.as_ptr().wrapping_add(word).cast());
+        hint_read(self.steps.as_ptr().wrapping_add(slot).cast());
+        hint_read(self.tails.as_ptr().wrapping_add(slot).cast());
+        hint(self.keys.as_ptr().wrapping_add(slot).cast());
+        hint(self.deadlines.as_ptr().wrapping_add(slot).cast());
+        hint(self.lifetimes.as_ptr().wrapping_add(slot).cast());
+        hint(self.generations.as_ptr().wrapping_add(slot).cast());
+        hint(self.versions.as_ptr().wrapping_add(slot).cast());
+        hint(self.free_slots.as_ptr().wrapping_add(word).cast());
     }
 
     /// `slot`'s portable pair, [`PortableExpiry::ABSENT`] for a slot bound without one.
@@ -701,8 +726,16 @@ impl Tables<'_> {
     }
 
     #[inline(always)]
+    pub(crate) fn may_end_apart(&self, slot: usize) -> bool {
+        tail_len(IO_UNIT as u16 + (self.tails[slot] & TAIL_BITS)).is_some()
+    }
+
+    #[inline(always)]
     pub(crate) fn tail(&self, slot: usize) -> u16 {
         let len = self.tails[slot] & TAIL_BITS;
+        if !self.may_end_apart(slot) {
+            return len;
+        }
         // SAFETY: as for `Self::blocks`; the place table holds only atomics.
         let places = unsafe { self.image.tail_places(self.control) };
         match places.ends_apart(slot) {
@@ -805,7 +838,14 @@ impl Tables<'_> {
     pub(crate) fn mark_retired(&mut self, slot: usize) {
         let word = slot / 64;
         self.retired[word] |= 1 << (slot % 64);
+        self.summarize_retired(word);
+    }
+
+    /// Sets the summary bit of the retired set's `word` and the root bit over it.
+    #[inline(always)]
+    fn summarize_retired(&mut self, word: usize) {
         self.retired_summary[word / 64] |= 1 << (word % 64);
+        self.state.retired_root |= root_bit(word / 64, self.retired_summary.len());
     }
 
     /// Unmarks `slot`, whose state the caller just moved out of `Retired`.
@@ -870,11 +910,13 @@ impl Tables<'_> {
         }
     }
 
-    /// Marks retired `slot` in the waiting set: admission is open, no right
-    /// or anchor holds the slot and its position lies at or above
-    /// `Walk::under`, so service's retired pass skips it until
-    /// [`unorder`](Self::unorder) takes it from the order's head. The slot
-    /// stands in the order: its position names a block. When the waiting
+    /// Marks retired `slot` in the waiting set, so service's retired pass
+    /// skips it until [`unorder`](Self::unorder) takes it from the order's
+    /// head. The slot stands in the order: its position names a block. The
+    /// caller found the slot held by its anchor alone as an eviction retired
+    /// it, or by nothing on a visit that left it for its block. A reader
+    /// that pinned ahead of the eviction can still take a right on a marked
+    /// slot, and the visit behind `unorder` counts it. When the waiting
     /// set marks every retired slot of the word, the mark clears the word's
     /// summary bit.
     #[inline(always)]
@@ -954,7 +996,7 @@ impl Tables<'_> {
         if marked {
             self.waiting[word] &= !bit;
             self.state.waiting -= 1;
-            self.retired_summary[word / 64] |= 1 << (word % 64);
+            self.summarize_retired(word);
         }
         marked
     }
@@ -1085,7 +1127,8 @@ impl TableImage {
             "the tail tables fill the bytes behind the generations and behind the versions"
         );
         let kept = layout.field::<AtomicU64>(
-            (volume.kept_tails.checked_mul(PLACE_WORDS)).ok_or(ControlLayoutOverflow)?,
+            (volume.kept_tails.checked_mul(volume.kept_bytes.words()))
+                .ok_or(ControlLayoutOverflow)?,
         )?;
         let watermarks = layout.field::<Option<VolumeWatermarks>>(1)?;
         debug_assert_eq!(
@@ -1218,6 +1261,7 @@ impl TableImage {
                 earliest_deadline: u32::MAX,
                 pass_earliest: u32::MAX,
                 waiting: 0,
+                retired_root: 0,
                 order: (POLICY_NONE, POLICY_NONE),
             });
             self.extent_root.init(control, |_| ExtentRoot::default());
@@ -1457,9 +1501,9 @@ impl TableImage {
     ///
     /// As for [`try_lock`](Self::try_lock).
     #[inline(always)]
-    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> Kept<'a> {
+    pub(crate) unsafe fn kept<'a>(&self, control: &'a Mapping) -> &'a [AtomicU64] {
         // SAFETY: as for `try_lock`; the table holds only atomics.
-        Kept(unsafe { self.kept_field().as_slice(control) })
+        unsafe { self.kept_field().as_slice(control) }
     }
 
     /// The parked-slot bitmap, readable and writable without the gate.
@@ -1698,7 +1742,7 @@ mod tests {
     use super::super::config::StorageConfig;
     use super::super::layout::IO_UNIT;
     use super::super::owner::Storage;
-    use super::super::pending::{Counted, Retired, Seek, seek};
+    use super::super::pending::{Counted, Levels as _, Retired, Seek, seek};
     use super::super::placement::PlacementConfig;
     use super::super::seeded::SplitMix64;
     use super::super::test_platform::TestPlatform;
@@ -1808,12 +1852,24 @@ mod tests {
                     filled += usize::from(retired != 0 && retired == waiting);
                     shared += usize::from(waiting != 0 && retired != waiting);
                 }
+                let first = tables.retired_summary.iter().position(|&word| word != 0);
+                let scanned = Retired {
+                    bits: tables.retired,
+                    summary: tables.retired_summary,
+                    root: &mut tables.state.retired_root,
+                }
+                .first_marked(0..2);
+                assert_eq!(
+                    scanned.map(|(group, _)| group),
+                    first,
+                    "seed {seed} step {step}"
+                );
             }
             let marks = known
                 .iter()
                 .filter(|&&slot| slot == Drawn::Ordered { marked: true })
                 .count();
-            assert_eq!(tables.state.waiting, marks, "seed {seed}");
+            assert_eq!(tables.state.waiting as usize, marks, "seed {seed}");
             assert!(
                 filled > 100 && shared > 100,
                 "seed {seed}: {filled} sightings of a word the waiting set fills, {shared} of one it shares"
@@ -1830,10 +1886,11 @@ mod tests {
         let live = storage.live_pool().unwrap();
         let mut access = live.lock().unwrap();
         let mut tables = access.tables();
-        let search = |tables: &Tables<'_>, start: usize, end: usize| {
+        let search = |tables: &mut Tables<'_>, start: usize, end: usize| {
             let mut levels = Retired {
                 bits: tables.retired,
                 summary: tables.retired_summary,
+                root: &mut tables.state.retired_root,
             };
             match seek(&mut levels, start, end, &mut Counted::unbounded()) {
                 Seek::Member(slot) => Some(slot),
@@ -1853,7 +1910,7 @@ mod tests {
             for &start in bounds.iter().filter(|&&slot| slot < slots) {
                 for &end in bounds.iter().filter(|&&slot| slot > start) {
                     assert_eq!(
-                        search(&tables, start, end),
+                        search(&mut tables, start, end),
                         naive(&tables, start, end),
                         "{round} {start}..{end}"
                     );
@@ -1866,6 +1923,6 @@ mod tests {
         }
         assert!(tables.retired.iter().all(|&word| word == 0));
         assert!(tables.retired_summary.iter().all(|&word| word == 0));
-        assert_eq!(search(&tables, 0, slots), None);
+        assert_eq!(search(&mut tables, 0, slots), None);
     }
 }

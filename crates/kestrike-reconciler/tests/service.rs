@@ -596,6 +596,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "long_ticks::child",
         "unread_shards::child",
         "listed_disks::child",
+        "undecoded_lookups::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1469,7 +1470,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            "family=Report reads=9-14".to_owned(),
+            "family=Report reads=9-16".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -5144,6 +5145,62 @@ mod runs {
         assert_eq!(exit_code(&mut child), Some(0));
     }
 
+    #[test]
+    fn a_run_names_a_document_of_another_format_and_admits_the_file_that_the_document_reads_refused()
+     {
+        let scratch = Scratch::new("refused-unread");
+        let file = scratch.path().join("directory.json");
+        let refused = |document: &Value| document["directory_read"]["outcome"] == json!("refused");
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mut child = spawn(&scratch, "directory");
+        assert_eq!(next(0)["directory_version"], json!(1));
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        assert!((1..).map(next).any(|document| refused(&document)));
+        let last_path = scratch.path().join("state").join("status.json");
+        let unread = ": a document states what its loop holds from format 14 on; this run keeps no refusal of the \
+                      directory file from the run before it\n";
+        let named = format!(
+            "kestrike-reconciler: the status document {} is of format 15, and this build reads format 14 to \
+             14{unread}",
+            last_path.display()
+        );
+        let kept = format!(
+            "kestrike-reconciler: tick 1: directory file {}: refused by succession (Version) in the run before \
+             this one, which held version 1, ",
+            file.display()
+        );
+        let first = format!(
+            "kestrike-reconciler: directory file {}: admitted version 1 as this run's first directory, compared \
+             with no earlier directory\n",
+            file.display()
+        );
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        for format in [14, 15] {
+            let mut last = read_json(&last_path);
+            assert!(refused(&last), "{format}: {last}");
+            last["format"] = json!(format);
+            fs::write(&last_path, last.to_string()).unwrap();
+            let mut child = start(&scratch, "directory");
+            await_line(&scratch, 1, |_| true);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let lines = [named.as_str(), unread, kept.as_str(), first.as_str()]
+                .map(|line| log.matches(line).count());
+            let document = read_json(&last_path);
+            if format == 14 {
+                assert_eq!(lines, [0, 0, 1, 0], "{log}");
+                assert!(refused(&document), "{document}");
+            } else {
+                assert_eq!(lines, [1, 1, 0, 1], "{log}");
+                assert!(log.find(&named) < log.find(&first), "{log}");
+                let admitted = json!({ "outcome": "admitted", "version": 1 });
+                assert_eq!(document["directory_read"], admitted, "{document}");
+            }
+        }
+    }
+
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
     /// copies of every tick but the last, then the state directory's own file.
     pub(super) fn sealed_parts(
@@ -6590,10 +6647,6 @@ mod unread_shards {
         "zones.flags.store",
     ];
 
-    /// `History` configures one child run. Each `shown` entry specifies a shard, first tick, optional inclusive last
-    /// tick, and `Shown` value. The first matching entry applies. `unlisted` specifies the inclusive tick ranges when
-    /// volume listing fails. `unread` specifies a shard and the inclusive tick range when reads of that shard's
-    /// record fail.
     #[derive(Clone, serde::Serialize, serde::Deserialize)]
     pub(super) struct History {
         pub(super) ticks: usize,
@@ -6603,16 +6656,11 @@ mod unread_shards {
         pub(super) bound: Option<u64>,
     }
 
-    /// `Shown` selects the row that the volume listing returns for a shard's volume.
     #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
     pub(super) enum Shown {
-        /// The row reads state `error` and status `impaired`.
         Error,
-        /// The row reads state `error` and status `insufficient-data`.
         ErrorUnvalued,
-        /// The row reads state `in-use` and status `insufficient-data`.
         Unvalued,
-        /// The listing returns no row for the volume.
         Omitted,
     }
 
@@ -7122,3 +7170,6 @@ mod listed_disks;
 
 #[path = "service/viewers.rs"]
 mod viewers;
+
+#[path = "service/undecoded_lookups.rs"]
+mod undecoded_lookups;

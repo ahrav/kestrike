@@ -41,11 +41,11 @@ use kestrike::failover::records::{
     VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::single_reach::SingleReachCheck;
-use kestrike::host::config::{Client, Config, RESERVATION_COMMANDS};
+use kestrike::host::config::{Client, ClockSource, Config, RESERVATION_COMMANDS};
 use kestrike::host::duties::Periods;
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabListing, LabStop, lab_client, lab_clock};
-use kestrike::host::{HostGate, LabQualification};
+use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::store::{Key, StoreError, Version};
@@ -76,11 +76,16 @@ pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 
+/// What a simulated case states in the place of the host's answer: it opens no device.
+pub(crate) fn simulated(_: &Host) -> Result<BuiltHere, BuiltElsewhere> {
+    Ok(BuiltHere::no_device())
+}
+
 /// The stored assignment names another instance as its owner, so a qualification that took the owner's name
 /// fails here.
 #[test]
 fn a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment() {
-    let qualification = LabQualification::new(&verified());
+    let qualification = LabQualification::new(&verified(), BuiltHere::no_device());
     assert_eq!(
         (qualification.instance(), qualification.volume()),
         ("i-0123456789abcdef0", "vol-0123456789abcdef0")
@@ -89,13 +94,14 @@ fn a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment(
 
 #[test]
 fn the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification() {
-    let gate: HostGate = HostGate::lab(&LabQualification::new(&verified()));
+    let gate: HostGate = HostGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
     assert_eq!(size_of_val(&gate), 0);
 }
 
 #[test]
 fn the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification() {
-    let gate: StandbyGate = StandbyGate::lab(&LabQualification::new(&verified()));
+    let gate: StandbyGate =
+        StandbyGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
     assert_eq!(size_of_val(&gate), 0);
 }
 
@@ -158,6 +164,8 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        clock: ClockSource::Fixture,
+        store_call_us: 0,
         volume_iops: None,
         volume_bytes_per_sec: None,
         owners: 1,
@@ -201,7 +209,7 @@ fn scratch_base(home: Option<std::ffi::OsString>) -> PathBuf {
 /// under this package's directory where the environment names no absolute home. The directory is made with
 /// one exclusive `mkdir` under a name with a random part, so it belongs to this call alone, whichever process
 /// shares the root: a name another entry holds is passed over, and that entry stays as it is.
-fn state_dir(row: &str) -> PathBuf {
+pub(crate) fn state_dir(row: &str) -> PathBuf {
     let base = scratch_base(std::env::var_os("HOME"));
     let root = base.join(".tmp/kestrike-owner-lab-tests");
     let owner = std::fs::metadata("/proc/self").expect("this process").uid();
@@ -549,9 +557,9 @@ fn fixture_rules() {
 
 /// The lab client test uses this string as the expected refusal for a single-reach mapping.
 fn single(kind: &str, reach: Reach) -> String {
-    let code = OpenReason::SingleReach(SingleReachCheck::Reach(reach));
+    let code = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
     format!(
-        "the mappings record kind {kind} on reach {reach:?}, which a lab owner does not open since it fences through reservations: {code}"
+        "the mappings record kind {kind} on reach {reach:?}, which this build's device acceptance does not serve: {code}"
     )
 }
 
@@ -686,7 +694,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         // The view the call returns reads the directory's record while the client lives: a lane thread of a
         // scope the lock outlives owns the client until the caller's read is done, which the closed channel
         // tells it.
-        let first = lab_client(&mut lock, &nvme).map(|(view, client, _)| {
+        let first = lab_client(&mut lock, &nvme, 0).map(|(view, client, _)| {
             std::thread::scope(|lanes| {
                 let (done, read_done) = std::sync::mpsc::channel::<()>();
                 let lane = lanes.spawn(move || {
@@ -710,7 +718,7 @@ fn the_lab_client_serves_a_shared_mapping_and_refuses_every_other_ahead_of_the_s
         // an open that left another entry there is not read or truncated through, and the row fails below.
         let admitted = refusal.is_none() && first.is_ok() && made == Ok(true);
         let reopened = behind_an_open(admitted, &store, &watermark, || {
-            lab_client(&mut lock, &nvme).map(drop)
+            lab_client(&mut lock, &nvme, 0).map(drop)
         });
         drop(lock);
         std::fs::remove_dir_all(&state).expect("the state directory's removal");
@@ -931,7 +939,7 @@ fn the_lab_stop_s_flag_reads_set_behind_a_sigterm_and_one_guard_holds_the_signal
 }
 
 /// The instance the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
-const INSTANCE: &str = "i-0123456789abcdef0";
+pub(crate) const INSTANCE: &str = "i-0123456789abcdef0";
 
 /// A lab host's two directories for one case: one that holds the configuration `owner.conf` and, by its
 /// `keys` line, the key file `principals.1`, and a state directory that holds the mappings of an EBS volume
@@ -1007,7 +1015,7 @@ pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
 }
 
 /// The boot the lab host of the `init` and `reset` cases reads as its own, which its mappings name.
-const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
+pub(crate) const BOOT: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
 /// The zone the lab host of the `init` and `reset` cases reads from its metadata.
 const ZONE: &str = "lab-1a";
@@ -1099,6 +1107,7 @@ fn invoked_with(
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host,
+        built: &simulated,
         identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
         metadata,
         out: &mut out,
@@ -1108,6 +1117,35 @@ fn invoked_with(
     let status = lab.invoked(&words);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("text");
     (status, text(out), text(err))
+}
+
+/// A lab build loads the key `store_call_us` up to the file's own deadline of a store call, here 5,000 us, and a
+/// file without the key asks no pace. A value above that deadline is refused by the key's name, since no call of a
+/// table lasts longer, and so is a text that is no number.
+#[test]
+fn a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline() {
+    let (files, state, config) = lab_host("store-paced", None);
+    let text = std::fs::read_to_string(&config).expect("the configuration's text");
+    let loaded = |line: &str| {
+        let path = config.with_file_name("paced.conf");
+        crate::run::tests::private(&path, &format!("{text}{line}"));
+        let loaded = Config::load(&path).map(|config| config.store_call_us);
+        std::fs::remove_file(path).expect("the file's removal");
+        loaded.map_err(|refused| format!("{refused:?}"))
+    };
+    assert_eq!(loaded(""), Ok(0));
+    assert_eq!(loaded("store_call_us=0\n"), Ok(0));
+    assert_eq!(loaded("store_call_us=5000\n"), Ok(5_000));
+    for value in ["5001", "", "x"] {
+        let refused = loaded(&format!("store_call_us={value}\n")).expect_err(value);
+        assert!(
+            refused.contains("Value") && refused.contains("store_call_us"),
+            "{refused}"
+        );
+    }
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
 }
 
 /// `init` in a temporary state directory writes the principal key file, the host key and the assignment, each
@@ -1136,7 +1174,7 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     let verified = lock.verified_assignment().expect("the assignment verifies");
     drop(lock);
-    let qualification = LabQualification::new(&verified);
+    let qualification = LabQualification::new(&verified, BuiltHere::no_device());
     assert_eq!(
         (qualification.instance(), qualification.volume()),
         (INSTANCE, "vol-0123456789abcdef0")
@@ -1166,6 +1204,87 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
         .expect("the assignment verifies under the kept host key");
     drop(lock);
     assert_eq!(snapshot([&files, &state]), before);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// `init` over the root of a drive that two owners share writes the host key and an assignment in each `owner.<k>`,
+/// and its one line names each owner, its range and its directory. A staging file that it sweeps out of an owner's
+/// directory is named there. A second `init` keeps every file, and a `reset` keeps them too and removes each owner's
+/// local records.
+#[test]
+fn init_over_a_root_of_two_owners_names_each_owner_s_files_in_its_one_line() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("init-owners", None);
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    record(&state, Some(&drive));
+    let owners = [0, 1].map(|owner| state.join(format!("owner.{owner}")));
+    for owner in &owners {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(owner)
+            .expect("an owner's directory");
+        record(owner, None);
+    }
+    let left = owners[1].join("host.key.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&left)
+        .expect("a staging file");
+    file.write_all(&[7; 32]).expect("a whole host key");
+    let text = std::fs::read_to_string(&config).expect("the configuration");
+    std::fs::write(&config, text + "owners=2\n").expect("the count of owners");
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let line = |word: &str| {
+        let [first, second] = [0, 1].map(|owner: usize| {
+            let dir = owners[owner].display();
+            format!(
+                "owner {owner} of vol-0123456789abcd2{owner} in {dir}: the host key {word}, the assignment {word}"
+            )
+        });
+        format!(
+            "init: the principal key file {word}, the host key {word}, the assignment {word}; {first}; {second}; \
+             no shipped build starts several owners\n"
+        )
+    };
+    let (status, out, err) = invoked(&words, Some(INSTANCE));
+    assert_eq!((status, out), (Some(DONE), line("written")), "{err}");
+    let user = std::fs::metadata(&state)
+        .expect("the state directory")
+        .uid();
+    assert_eq!(
+        err,
+        format!(
+            "kestrike-owner: init: removed the staging entry \"host.key.tmp\" in {}: a file of user {user} with \
+             one name, 32 bytes that its record's proof accepts\n",
+            owners[1].display()
+        )
+    );
+    let before = [
+        snapshot([&files, &state]),
+        snapshot([&owners[0], &owners[1]]),
+    ];
+    let second = invoked(&words, Some(INSTANCE));
+    assert_eq!(second, (Some(DONE), line("kept"), String::new()));
+    let behind = [
+        snapshot([&files, &state]),
+        snapshot([&owners[0], &owners[1]]),
+    ];
+    assert_eq!(behind, before);
+    for owner in &owners {
+        std::fs::write(owner.join("authority"), b"a local record").expect("a local record");
+    }
+    let config = config.to_str().expect("a path of text");
+    let reset = invoked(&["reset", "--config", config], Some(INSTANCE));
+    let removed = "reset: 2 entries removed\n".to_owned();
+    assert_eq!(reset, (Some(DONE), removed, String::new()));
+    assert_eq!(snapshot([&owners[0], &owners[1]]), before[1]);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -1647,7 +1766,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     };
     let kept = bytes();
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
-    lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061))
+    lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061), 0)
         .map(drop)
         .expect("the store's client");
     std::fs::write(state.join("authority"), b"a local record").expect("the local record");
@@ -1696,9 +1815,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         .expect("the configuration's places");
     let mut other = OwnerLock::acquire(&other_state).expect("the other host's lock");
     let before = snapshot([&state, &other_state]);
-    let refused = provision
-        .reset(&mut other)
-        .expect_err("another directory's lock");
+    let (refused, _) = provision.reset(&mut other);
+    let refused = refused.expect_err("another directory's lock");
     assert!(
         refused.starts_with("the owner lock is of another directory"),
         "{refused}"
@@ -1731,7 +1849,7 @@ fn shard(number: u32) -> Shard {
 
 fn seed_records(state: &Path) {
     let mut lock = OwnerLock::acquire(state).expect("the owner lock");
-    let opened = lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061));
+    let opened = lab_client(&mut lock, &mapping(DeviceKind::Ebs, 0x8061), 0);
     let (_, mut client, (own, host, namespace)) = opened.expect("the store's client");
     let generation = |number| ShardGeneration::new(number).expect("a generation");
     let layout = Layout {
@@ -2015,6 +2133,7 @@ fn an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_ow
         let mut err = Vec::new();
         let mut lab = Lab {
             host: &host,
+            built: &simulated,
             identity: &|| None,
             metadata: &Reader(None),
             out,

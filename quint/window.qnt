@@ -3,7 +3,10 @@
 /// out and released, the request's one outcome, the final ACK in the record the client keeps of the
 /// ended request, the GET of the slot's next request and the owner's record with its retries. Each
 /// step is one call on the fetch core, one frame of the owner or one of the owner's timers, with the
-/// result the call shows.
+/// result the call shows. A caller that lends its memory takes the steps of `stepInto`: the client
+/// writes a fragment's body into the caller's range of that fragment while it computes the frame's
+/// tag, ahead of the verdict, and the caller reads a range only behind a lease that says copied.
+/// `stepEmpty` adds the owner's answer to the GET of an object of no byte: one DATA frame of no fragment.
 module window {
   const BOUND: int
   type Event = {act: str, res: str, idx: int, tag: str}
@@ -11,8 +14,12 @@ module window {
     manifest: str, base: int, handed: int, granted: int, advertised: int, ackedBase: int, seenTo: int,
     burst: int, held: int -> str, leases: Set[int], released: int, outcome: str, getDue: bool,
     ackDue: bool, cancelDue: str, closed: bool, foreign: bool,
+    dest: int -> str, copied: Set[int], aimed: Set[Aim],
     ev: Event
   }
+  /// A DATA frame of fragment `idx` naming manifest `tag` whose body stands in the caller's range ahead of
+  /// its verdict; `ok` says whether it passes its tag and its session's check.
+  type Aim = {idx: int, tag: str, ok: bool}
   /// The wire slot behind `Complete`. `kept` is the record the client keeps of the ended request: its
   /// final ACK `waiting` out the gap wait, `due`, or `sent` with the record standing. `next` is the
   /// slot's next request: `none`, admitted with its GET `due`, its GET `handed` to the transport and lost,
@@ -40,11 +47,16 @@ module window {
   pure val RETRY = 2
   /// The polls within which the final ACK leaves by itself: the gap wait and the poll that sends it.
   pure val QUIET = 2
+  /// What a range holds of a frame that fails its check; an empty text stands for zeros.
+  pure val UNCHECKED = "?"
+  /// The manifest of an object of no byte, and the fragments a manifest counts.
+  pure val EMPTY = "Empty"
+  pure def count(m: str): int = if (m == EMPTY) 0 else N
   pure def event(act: str, res: str, idx: int, tag: str): Event = {act: act, res: res, idx: idx, tag: tag}
   pure def undecided(s: Request): bool = s.outcome == "none"
   pure def live(s: Request): bool = not(s.closed)
   pure def bound(s: Request): bool = s.manifest != ""
-  pure def owed(s: Request): bool = bound(s) and s.base < N
+  pure def owed(s: Request): bool = bound(s) and s.base < count(s.manifest)
   /// Every granted fragment arrived and awaits the application's release.
   pure def heldBack(s: Request): bool = owed(s) and s.base == s.granted
   /// The advertised grant admits at most one burst beyond the highest fragment received.
@@ -133,12 +145,25 @@ module window {
   action init = all {
     r' = {manifest: "", base: 0, handed: 0, granted: W, advertised: W, ackedBase: 0, seenTo: 0, burst: 0,
       held: Map(), leases: Set(), released: 0, outcome: "none", getDue: true, ackDue: false, cancelDue: "",
-      closed: false, foreign: false, ev: event("init", "", 0, "")},
+      closed: false, foreign: false, dest: FRAGS.mapBy(_ => ""), copied: Set(), aimed: Set(),
+      ev: event("init", "", 0, "")},
     w' = {kept: "", next: "none", record: "serving", rung: 0, retryAt: 0, age: 0, lost: 0, late: false,
       ack: {names: "", reached: ""}},
     turn' = 0
   }
-  action tick = all {turn < BOUND, turn' = turn + 1}
+  /// While a frame's body stands in the caller's memory ahead of its verdict, only frames take steps: the
+  /// client writes a body and reads its verdict inside one poll.
+  action tick = all {turn < BOUND, turn' = turn + 1, r.aimed == Set()}
+  action tock = all {turn < BOUND, turn' = turn + 1}
+  /// The request behind the verdict on a frame of fragment `i`. Where its body stood in the caller's range,
+  /// a fragment that the window took keeps the range and is held as copied, and each other frame leaves
+  /// zeros there; the event names the step `verdict`.
+  pure def behind(s: Request, i: int, lent: bool, kept: bool): Request = {
+    val read = {...s, aimed: s.aimed.filter(a => a.idx != i), ev: {...s.ev, act: "verdict"}}
+    if (not(lent)) s
+    else if (kept) {...read, copied: s.copied.union(Set(i))}
+    else {...read, dest: s.dest.set(i, "")}
+  }
   /// A poll with room for one frame: it folds the released grant in and sends the due frame, which the
   /// transport takes or refuses and the link delivers or holds back.
   action sends(taken: bool, lands: bool): bool = {
@@ -163,7 +188,8 @@ module window {
   /// fragment that brings the base to the fragment count decides `Complete`: the final ACK enters the
   /// kept record, to wait out one gap wait, and the owner awaits it. A fragment below the base is a
   /// resend, which makes the ACK due again. Behind `Complete` every fragment names the kept record.
-  action data(i: int, m: str): bool = {
+  /// With `lent` the frame's body stands in the caller's range of fragment `i`.
+  action arrives(i: int, m: str, lent: bool): bool = {
     val fits = undecided(r) and i >= r.base and i < r.granted and (not(bound(r)) or r.manifest == m)
     val seen = if (i + 1 > r.seenTo) i + 1 else r.seenTo
     val reach = if (seen - r.ackedBase > r.burst) seen - r.ackedBase else r.burst
@@ -172,18 +198,57 @@ module window {
     val s = settled(advanced(credited))
     val named = r.outcome == "Complete"
     val passed = event("data", if (named) drew(w) else "dropped", i, m)
-    all {tick,
-      r' = if (not(live(r))) {...r, ev: passed}
+    val kept = live(r) and fits and not(has(r, i)) and not(not(bound(r)) and m == "Big")
+    all {tock,
+      r' = behind(if (not(live(r))) {...r, ev: passed}
         else if (fits and not(has(r, i)) and not(bound(r)) and m == "Big")
           {...finished(r, "Failed", "Cancelled"), ev: event("data", "TooLarge", i, m)}
         else if (fits and not(has(r, i)))
           {...s, ev: event("data", if (not(undecided(s))) "Complete" else if (bound(r)) "held" else "bound", i, m)}
-        else {...r, ackDue: r.ackDue or (i < r.base and undecided(r)), ev: passed},
+        else {...r, ackDue: r.ackDue or (i < r.base and undecided(r)), ev: passed}, i, lent, kept),
       w' = if (named) drawn(w)
         else if (fits and not(has(r, i)) and s.outcome == "Complete")
           {...w, kept: "waiting", record: "awaits", retryAt: RETRY}
         else w
     }
+  }
+  /// A DATA frame whose body stays in its datagram.
+  action data(i: int, m: str): bool = arrives(i, m, false)
+  /// A DATA frame of no fragment, the owner's answer to the GET of an object of no byte. Where no manifest
+  /// is bound it binds its own and decides `Complete` at once, with nothing held: the final ACK enters the
+  /// kept record, and the owner awaits it. Behind another manifest it is dropped, as a resend where the
+  /// base has moved. Behind `Complete` it names the kept record.
+  action empty = {
+    val fits = live(r) and undecided(r) and not(bound(r))
+    val named = r.outcome == "Complete"
+    all {tock,
+      r' = if (fits)
+          {...r, manifest: EMPTY, getDue: false, outcome: "Complete", ackDue: false,
+            ev: event("data", "Complete", 0, EMPTY)}
+        else {...r, ackDue: r.ackDue or (0 < r.base and undecided(r)),
+          ev: event("data", if (named) drew(w) else "dropped", 0, EMPTY)},
+      w' = if (named) drawn(w)
+        else if (fits) {...w, kept: "waiting", record: "awaits", retryAt: RETRY}
+        else w
+    }
+  }
+  /// The client writes the body of a DATA frame of fragment `i` naming manifest `m` into the caller's range
+  /// of that fragment while it computes the frame's tag, ahead of the verdict. It lends the range only
+  /// where the frame fits the window and the fragment's place is empty, to one frame a range, and it
+  /// checks at most two frames together.
+  action copy(i: int, m: str, ok: bool): bool = {
+    val aims = live(r) and undecided(r) and r.base <= i and i < r.granted and (bound(r) implies r.manifest == m)
+    all {tock, aims, not(has(r, i)), r.aimed.size() < 2, r.aimed.forall(a => a.idx != i), w' = w,
+      r' = {...r, dest: r.dest.set(i, if (ok) m else UNCHECKED), aimed: r.aimed.union(Set({idx: i, tag: m, ok: ok})),
+        ev: event("copy", if (ok) "good" else "bad", i, m)}
+    }
+  }
+  /// The verdict on a frame whose body stands in the caller's range. A frame that passes is taken as
+  /// `arrives` takes it. A frame that fails leaves zeros in the range.
+  action verdict(i: int, m: str, ok: bool): bool = all {
+    r.aimed.contains({idx: i, tag: m, ok: ok}),
+    if (ok) arrives(i, m, true)
+    else all {tock, w' = w, r' = behind({...r, ev: event("verdict", "refused", i, m)}, i, true, false)}
   }
   /// An ERROR whose status is a miss, a pressure refusal or a failure.
   action error(kind: str): bool = {
@@ -260,8 +325,8 @@ module window {
     (bound(r) implies r.held.keys().forall(i => r.held.get(i) == r.manifest)) and not(r.foreign)
   /// Fragments are handed out below the receipt base, in order.
   val InOrder = r.handed <= r.base and r.leases.forall(i => i < r.handed)
-  /// Success is every fragment of one manifest: a bound manifest and a base at the fragment count.
-  val CompleteNeedsAll = r.outcome == "Complete" implies (bound(r) and r.base == N)
+  /// Success is every fragment of one manifest: a bound manifest and a base at its fragment count.
+  val CompleteNeedsAll = r.outcome == "Complete" implies (bound(r) and r.base == count(r.manifest))
   /// A request that ended otherwise after a fragment was handed out ended `Incomplete`.
   val ExposedIsIncomplete = (Set("Missing", "Pressure", "Failed").contains(r.outcome) implies r.handed == 0) and
     (r.outcome == "Incomplete" implies r.handed > 0)
@@ -282,8 +347,18 @@ module window {
   val RecordEndsInLadder = w.rung <= w.lost and w.rung <= RUNGS and (w.record == "ladder" implies w.lost > RUNGS)
   /// An ACK that reached a record reached the record of the request it names.
   val AckNamesItsGet = w.ack.reached != "" implies w.ack.reached == w.ack.names
+  /// A fragment that the window took as copied has its bound manifest's body in the caller's range, and
+  /// keeps it once handed out: the range that a lease says copied of holds the fragment.
+  val CopiedHoldsItsManifest = r.copied.forall(i => r.dest.get(i) == r.manifest)
+  /// No frame whose verdict is out stands in the range of a fragment taken as copied.
+  val GoodRangeStays = r.aimed.forall(a => not(r.copied.contains(a.idx)))
+  /// A range holds bytes only of a fragment taken as copied or of a frame whose verdict is out: a frame
+  /// that fails its check or that the window drops leaves zeros.
+  val DroppedLeavesZeros = FRAGS.forall(i =>
+    r.dest.get(i) == "" or r.copied.contains(i) or r.aimed.exists(a => a.idx == i))
   val safety = InWindow and BoundManifest and InOrder and CompleteNeedsAll and ExposedIsIncomplete and
-    SlotFreeAtOutcome and ClosedOwesOneAck and RecordEndsInBound and RecordEndsInLadder and AckNamesItsGet
+    SlotFreeAtOutcome and ClosedOwesOneAck and RecordEndsInBound and RecordEndsInLadder and AckNamesItsGet and
+    CopiedHoldsItsManifest and GoodRangeStays and DroppedLeavesZeros
 
   val witnessGet = r.ev.act == "poll" and r.ev.res == "get"
   val witnessAck = r.ev.act == "poll" and r.ev.res == "ack"
@@ -356,6 +431,24 @@ module window {
   val witnessSessionEndKeeps = r.ev.act == "endSession" and r.ev.res == "kept" and r.outcome == "Complete" and
     w.record == "session"
 
+  /// A fragment is held as copied.
+  val witnessCopied = r.ev.act == "verdict" and r.copied.contains(r.ev.idx) and has(r, r.ev.idx)
+  /// A frame that fails its check leaves zeros where its body stood.
+  val witnessCleared = r.ev.act == "verdict" and r.ev.res == "refused" and r.dest.get(r.ev.idx) == ""
+  /// A frame that passes its check and that the window drops leaves zeros where its body stood.
+  val witnessDroppedCleared = r.ev.act == "verdict" and r.ev.res == "dropped" and r.dest.get(r.ev.idx) == ""
+  /// Two frames checked together stand in two ranges.
+  val witnessPairAimed = r.aimed.size() == 2
+  /// The application takes a fragment whose lease says copied.
+  val witnessCopiedTaken = r.ev.res == "taken" and r.copied.contains(r.ev.idx)
+  /// A frame of no fragment completes the request with nothing held, and the kept record owes its ACK.
+  val witnessEmpty = r.ev.res == "Complete" and r.ev.tag == EMPTY and r.base == 0 and w.kept == "waiting"
+  /// A frame of no fragment is dropped behind another manifest.
+  val witnessEmptyDropped = r.ev.tag == EMPTY and r.ev.res == "dropped" and bound(r) and undecided(r)
+  /// A second frame of no fragment names the kept record, and the final ACK is due at once.
+  val witnessEmptyAgain = r.ev.tag == EMPTY and r.ev.res == "drawn" and r.manifest == EMPTY and
+    w.kept == "due"
+
   pure def manifestOf(b: int): str = if (b == 0) "A" else "B"
   pure def errorOf(a: int): str = if (a == 0) "Missing" else if (a == 1) "Pressure" else "Failed"
   /// Two picks parameterize every action, so a step has six picks for each of its fifteen choices.
@@ -365,4 +458,21 @@ module window {
     any {poll(b == 0), pollHeld, data(a, manifestOf(b)), data(a, "Big"), error(errorOf(a)), cancel,
       take, release(a), close, open, arrive, resend(b == 0), retry, deadline, endSession}
   }
+  /// The steps of a caller that lends its memory: those of `step`, and the frames whose body the client
+  /// writes into that memory ahead of their verdict.
+  action stepInto = any {
+    step,
+    {
+      nondet a = FRAGS.oneOf()
+      nondet b = Set(0, 1).oneOf()
+      nondet ok = Set(true, false).oneOf()
+      any {copy(a, manifestOf(b), ok), verdict(a, manifestOf(b), ok)}
+    },
+    {
+      nondet a = FRAGS.oneOf()
+      any {copy(a, "Big", true), verdict(a, "Big", true)}
+    },
+  }
+  /// The steps of `step` and the answer to the GET of an object of no byte.
+  action stepEmpty = any {step, empty}
 }

@@ -822,10 +822,12 @@ fn the_recorded_document_names_its_three_scripts_by_digest_and_its_judge_is_the_
 /// `stdout` of the row `judge over the committed manifest in place`, which runs over the committed
 /// file. The change that adds a profile here also writes that file's SHA-256 there, and so does the
 /// change that adds [`INPUT_ADDED_SINCE_THE_RECORDING`] to a case.
-const ADDED_SINCE_THE_RECORDING: [&str; 5] = [
+const ADDED_SINCE_THE_RECORDING: [&str; 7] = [
     "ena-failed-start",
     "spdk-grant-shape",
     "page-pin",
+    "owner-supervised",
+    "owner-supervised-sigkill",
     "hosted-client-containment",
     "end-to-end",
 ];
@@ -975,6 +977,104 @@ fn without_profile(manifest: &str, id: &str) -> String {
     kept.copied().collect()
 }
 
+/// The cases a profile of the recording gained since the rows were recorded, each by its id. The
+/// recorded rows run none of them: their evidence is the hardware lane's comparison of the
+/// registry's rows with the profiles' cases. A case enters this list with the change that adds
+/// it to a profile the recording holds, and leaves it when the rows are recorded again over a
+/// manifest that holds it. Such a change also writes the committed manifest's SHA-256 into the
+/// row that the list of profiles above names.
+const CASES_ADDED_SINCE_THE_RECORDING: [&str; 2] = [
+    "storage::device::arena_tests::native_hugepage_arena_is_absent_from_a_forked_copy_and_keeps_its_frames",
+    "storage::device::arena_tests::native_hugepage_refused_fork_advice_returns_every_page_to_the_pool",
+];
+
+/// `manifest` with the one line of the case `id` taken out: the line that opens at the cases'
+/// indent with the case's `id` member and holds that one case whole, with at most the comma that
+/// parts it from the next case behind it. A line with no such comma ends its role's list, and the
+/// comma that ends the line above leaves with it, so what remains is the list as it stood without
+/// the case.
+///
+/// # Panics
+///
+/// Where `manifest` holds no such line, or holds it twice, or the line holds anything beside that
+/// one case and its comma: a second case on the line would leave with it and reach no comparison
+/// with the recorded manifest. Where the case ends a list and the line above ends with no comma,
+/// as the line that opens a role does: a role's one case leaves no list that stood without it.
+fn without_case(manifest: &str, id: &str) -> String {
+    let opening = format!("        {{\"id\": \"{id}\", ");
+    let lines: Vec<&str> = manifest.split_inclusive('\n').collect();
+    let declared: Vec<usize> = (0..lines.len())
+        .filter(|&place| lines[place].starts_with(&opening))
+        .collect();
+    assert_eq!(
+        declared.len(),
+        1,
+        "the manifest holds the case {id} on one line"
+    );
+    let place = declared[0];
+    let line = lines[place].trim_end_matches('\n');
+    let (case, ends_its_list) = match line.strip_suffix(',') {
+        Some(case) => (case, false),
+        None => (line, true),
+    };
+    assert!(
+        matches!(json::parse_unique(case), Ok(Value::Object(_))),
+        "the line of the case {id} holds that one case and no more: {line}"
+    );
+    let ahead = lines[..place].concat();
+    let behind = lines[place + 1..].concat();
+    if !ends_its_list {
+        return ahead + &behind;
+    }
+    let ahead = ahead.strip_suffix(",\n").unwrap_or_else(|| {
+        panic!("the case {id} ends a list behind another case, whose line ends with a comma")
+    });
+    format!("{ahead}\n{behind}")
+}
+
+/// [`without_case`] gives back a role's list byte for byte as it stood without the case: the
+/// case's line alone where another case follows it, and with it the comma of the line above where
+/// the case ends the list. Two cases added one behind the other leave in either order.
+#[test]
+fn a_case_taken_out_leaves_its_roles_list_as_it_stood() {
+    let role = |ids: &[&str]| {
+        let cases: Vec<String> = ids
+            .iter()
+            .map(|id| format!("        {{\"id\": \"{id}\", \"expected\": 1}}"))
+            .collect();
+        format!(
+            "      \"host\": {{\"cases\": [\n{}\n      ]}}\n",
+            cases.join(",\n")
+        )
+    };
+    let stood = role(&["first", "second"]);
+    let between = role(&["first", "added", "second"]);
+    assert_eq!(without_case(&between, "added"), stood);
+    let behind = role(&["first", "second", "added"]);
+    assert_eq!(without_case(&behind, "added"), stood);
+    let two = role(&["first", "second", "added", "last"]);
+    assert_eq!(without_case(&without_case(&two, "added"), "last"), stood);
+    assert_eq!(without_case(&without_case(&two, "last"), "added"), stood);
+}
+
+/// A line that holds a listed case and a second case behind it fails [`without_case`]. Taken out
+/// whole, the line would carry the second case past the comparison with the recorded manifest,
+/// also where another role names that case on a line of its own.
+#[test]
+#[should_panic(expected = "holds that one case and no more")]
+fn a_second_case_on_the_line_of_a_listed_case_is_refused() {
+    let manifest = concat!(
+        "      \"host\": {\"cases\": [\n",
+        "        {\"id\": \"listed\", \"expected\": 1}, {\"id\": \"other\", \"expected\": 1},\n",
+        "        {\"id\": \"kept\", \"expected\": 1}\n",
+        "      ]},\n",
+        "      \"owner\": {\"cases\": [\n",
+        "        {\"id\": \"other\", \"expected\": 1}\n",
+        "      ]}\n",
+    );
+    without_case(manifest, "listed");
+}
+
 #[test]
 fn the_committed_manifest_checks_and_judges_no_pass() {
     let committed = fs::read_to_string(top().join(MANIFEST)).expect("the committed manifest reads");
@@ -996,16 +1096,20 @@ fn the_committed_manifest_checks_and_judges_no_pass() {
         PENDING_SINCE_THE_RECORDING,
         ROW_DECLARED_SINCE_THE_RECORDING,
     );
+    let recorded = CASES_ADDED_SINCE_THE_RECORDING
+        .iter()
+        .fold(recorded, |text, id| without_case(&text, id));
     assert!(
         recorded == input("manifest"),
-        "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING and the input \
-         KESTRIKE_FIS_EXPECTED_VOLUME of the cases of CASES_OF_THE_ADDED_INPUT taken out, with every \
-         envelope field of the row of ROW_DECLARED_SINCE_THE_RECORDING written as null and with the \
-         profile of PENDING_SINCE_THE_RECORDING read runs on that row, is the recorded one; where \
-         it changes otherwise, the rows are recorded again in a checkout of \
+        "the committed manifest, with exactly the profiles of ADDED_SINCE_THE_RECORDING, the input \
+         KESTRIKE_FIS_EXPECTED_VOLUME of the cases of CASES_OF_THE_ADDED_INPUT and the cases of \
+         CASES_ADDED_SINCE_THE_RECORDING taken out, with every envelope field of the row of \
+         ROW_DECLARED_SINCE_THE_RECORDING written as null and with the profile of \
+         PENDING_SINCE_THE_RECORDING read runs on that row, is the recorded one; where it changes \
+         otherwise, the rows are recorded again in a checkout of \
          commit 03158855b88a152aed10f333d5d8ad9be557997f, the last to hold the whole \
          scripts/hit-gate.py, with the changed manifest committed on top. The recorded rows replay \
-         none of the listed profiles and none of the listed cases, and read no value of that \
+         none of the listed profiles and run none of the listed cases, and read no value of that \
          envelope and not that disposition"
     );
     let manifest = json::parse_unique(&committed).expect("the committed manifest is JSON");

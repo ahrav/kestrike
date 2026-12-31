@@ -154,10 +154,10 @@ impl Done for Completion {
 /// their read stand as the handle gives them, a count the port did not give absent. Every
 /// other count stands under its field path, with an array's places numbered from zero, and a
 /// member that is absent gives no name: a counter the handle does not have is never a zero.
-/// `last_failure` is an error number and `link` a state, and neither is a count, so neither has
-/// a name. The count of the polling thread's turns stands as the snapshot's turns, under no
-/// name. Each pattern names every field of its type, so a member that the handle's snapshot
-/// gains is a member this function names.
+/// `last_failure` is an error number, `link` a state and `key_epoch` a key's epoch, and none of
+/// them is a count, so none has a name. The count of the polling thread's turns stands as the
+/// snapshot's turns, under no name. Each pattern names every field of its type, so a member
+/// that the handle's snapshot gains is a member this function names.
 pub(crate) fn mapped(counters: &Counters) -> Snapshot {
     let Counters {
         fetch,
@@ -179,12 +179,15 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         port_recoveries,
         link: _,
         poll_turns,
+        key_epoch: _,
+        rekeys_decided,
     } = *counters;
     let mut names = BTreeMap::from([
         ("entries_in_use".to_owned(), entries_in_use),
         ("busy".to_owned(), busy),
         ("late_results".to_owned(), late_results),
         ("strangers".to_owned(), strangers),
+        ("rekeys_decided".to_owned(), rekeys_decided),
     ]);
     for (name, count) in [
         ("failed_polls", failed_polls),

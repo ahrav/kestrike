@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-ends-between-a-request-and-the-next-tick",
+  "kind": "contract-change",
+  "changed": "The invariant of deploy-gate-admission-grading-and-halts in verification/obligations.json changes one clause of the passage on the ends beside restarted hosts, and the record gains three tests. The gate took its first reading of a shard beside a restarted host on the first tick behind the restart's request and counted nothing on it, so an owner that ended by a fault and started again between the request and that tick was never counted, and two such owners on two hosts left the wave running. The gate now keeps, on each tick while every restart of the release on a host is unsent, the tenure of each shard whose record names that host standby, and counts a later attempt above the tenure of the last such tick. An end that a tick read ahead of the request counts none, as before, and a gate that holds no tenure of the shard still counts nothing on its first reading. Two of the three cases fail on the earlier code at a halt that never comes. The third, an_unsent_restart_on_a_host_that_restarted_already_leaves_the_count_beside_that_host_running, passes on both and refuses a gate that sets the kept tenure anew beside a host that has restarted.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record states which ends of owners halt the gate. The changed clause names the tenure that the count beside a restarted host starts from."
+  }
+}

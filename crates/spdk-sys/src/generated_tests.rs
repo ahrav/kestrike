@@ -36,6 +36,7 @@ fn outputs() -> Vec<PathBuf> {
 fn script(name: &str, arg: Option<&Path>) -> String {
     let output = Command::new(crate_dir().join("native").join(name))
         .args(arg)
+        .env_remove("BASH_ENV")
         .output()
         .unwrap();
     assert!(
@@ -657,6 +658,7 @@ fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
                 .args(args)
                 .current_dir(crate_dir())
                 .env("CDPATH", cdpath)
+                .env_remove("BASH_ENV")
                 .output()
                 .unwrap();
             let printed = String::from_utf8(output.stdout).unwrap();

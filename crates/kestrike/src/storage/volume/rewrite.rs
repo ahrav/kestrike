@@ -162,6 +162,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     fn rewrite_room(&self) -> bool {
         !(self.fill_waits && self.write_held > 0)
             && self.open_runs.is_empty()
+            && self.holding().is_none()
             && self.write_room() > 1
             && self.turn_write_room() > 0
     }
@@ -182,9 +183,8 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             }
             if let Some(token) = entry.token {
                 let (slot, generation) = (entry.read.slot, entry.read.generation);
-                let timed_out = (self.reads.get(slot, generation)).is_some_and(|record| {
-                    matches!(record.stage, Stage::Rewrite(None)) && record.deadline <= now
-                });
+                let timed_out =
+                    (self.reads.get(slot, generation)).is_some_and(|record| record.deadline <= now);
                 if timed_out && !entry.quarantined && self.table.cancel(token).is_ok() {
                     self.report.quarantines += 1;
                     self.rewrite_unwritten(&entry, true);
@@ -267,7 +267,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 map_token(&mut self.tokens, token, Owner::Rewrite(index as u32));
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
-                self.count_turn_write();
+                self.count_turn_write(entry.range.byte_len());
                 self.observe_recorded_loss();
                 true
             }

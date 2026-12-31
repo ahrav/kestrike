@@ -4,7 +4,7 @@ use crate::failover::records::{
     CreationSource, Layout, Lineage, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::serving::{Cause, Event, State, Token};
-use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS};
+use crate::net::owner_tests::{ONE_REPLY_RING, PRINCIPALS, Whole};
 use crate::net::owner_view::tenure_of;
 use crate::net::ownership::{
     ActivatedEpoch, OwnershipBody, Shard, ShardGeneration, Tenure, Validity,
@@ -15,7 +15,15 @@ use crate::storage::store::{Key as StoreKey, Read, sim::Shared};
 
 impl<'a, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'_, 'a, '_, P, D, T> {
     pub(crate) fn put_peer_commands(&self, peer: PeerId) -> u32 {
-        self.put.peer_commands(peer)
+        self.volume.writes_of(peer.0)
+    }
+
+    pub(crate) fn uploads_writing(&self) -> u32 {
+        self.volume.uploads_writing()
+    }
+
+    pub(crate) fn assert_writes_counted(&self) {
+        self.volume.assert_writes_counted();
     }
 
     pub(crate) fn write_ends(&self) -> u64 {
@@ -501,7 +509,7 @@ fn send_error(scene: &mut Scene<'_, '_>, token: Token, epoch: u64, request: u64)
         report: &mut owner.report,
         denied: None,
     };
-    sender.send(&mut std::iter::once(frame));
+    sender.send(&mut Whole(std::iter::once(frame)));
     owner.report.sent - sent
 }
 

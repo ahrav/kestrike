@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use super::super::super::disk::SpdkDisk;
 use super::super::super::native::{Native, Spdk};
-use super::super::super::statistics::{EbsStatistics, StatisticsHandle, StatisticsReceipt};
+use super::super::super::statistics::{EbsStatistics, StatisticsHandle};
 #[cfg(any(test, kestrike_lab))]
 use super::super::super::{BoundClaim, withheld};
 use super::super::{PATIENCE, Unreachable};
@@ -26,7 +26,7 @@ use super::device::{no_iommu_allowed, noted};
 use super::loads::Flags;
 use super::memory::{Far, Memory, Rings, TX_RING};
 use super::owner::Cut;
-use super::peer::{Form, LaidLines, Watch, Wire};
+use super::peer::{Prepares, Form, LaidLines, Watch, Wire};
 use super::seconds::SECOND_US;
 use crate::bind::{DeviceKind, FreshRecords, Mappings, Metadata, NvmeBinding, identity_reach};
 use crate::failover::admission::AdmissionError;
@@ -43,7 +43,7 @@ use crate::failover::records::{
 use crate::failover::report::RecoveryStatus;
 use crate::failover::restart::LocalSource;
 pub(super) use crate::host::config::ENGINE_BYTES;
-use crate::host::config::{Client as Peer, Config};
+use crate::host::config::{Client as Peer, ClockSource, Config};
 use crate::host::duties::{
     LISTING_DEADLINE_US, LISTING_US, Open, PassAt, Passes, Periods, STATUS_US,
 };
@@ -73,7 +73,7 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CpuSet, Disk, EngineBudget,
+    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CaptureError, CpuSet, Disk, EngineBudget,
     FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
     ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
@@ -82,7 +82,7 @@ pub(super) use super::loads::OWNER_CODE;
 pub(super) const LEFT_OUT: &str = "left out";
 const START_ORDER: &str = "the cell's, not the owner program's";
 pub(super) const STORE_MS: u64 = 20;
-const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, a statistics page was asked for or owed, or the journal's pass or its store step moved on";
+const WORK_SIGN: &str = "a turn is work where a datagram was taken or sent, a drive command was given or ended, a verdict of a check was taken, an upkeep call ran, a Report was given or ended, a statistics page was taken, or the journal's pass or its store step moved on";
 /// The `retry_max` and the `report_period_us` that `docs/sizing.md` states for an owner of a shared volume.
 const REPORTED: (u32, u64) = (2, 1_000_000);
 const SHARD: u32 = 1;
@@ -227,6 +227,8 @@ pub(super) struct Seats {
     pub watch: Watch,
     pub lines: LaidLines,
     pub changes: bool,
+    pub prepares: Prepares,
+    pub ttl_ms: u32,
 }
 
 impl Seats {
@@ -241,6 +243,8 @@ impl Seats {
             watch: Watch::None,
             lines: LaidLines::Cache,
             changes: false,
+            prepares: Prepares::Authority,
+            ttl_ms: super::peer::TTL_MS,
         }
     }
 }
@@ -260,6 +264,23 @@ pub(super) struct Plan {
     shard: u32,
     /// What each listing waits, in milliseconds, and the listing period in microseconds.
     pub(super) listing: (u64, u64),
+}
+
+/// The processors of the checks: `picked`, the product's own choice, or, where the seat's set spans two memory nodes and
+/// that choice lies on the other one, as many of the set's highest processors on the owner's `node`, or all it has there.
+/// The checks read the owner's buffers, which lie on its node; the lane and its helpers may stand apart.
+pub(super) fn near(
+    picked: &[usize],
+    recovery: CpuSet,
+    node: Option<u32>,
+    node_of: impl Fn(usize) -> Option<u32>,
+) -> Vec<usize> {
+    let on = |cpu: &usize| node_of(*cpu) == node;
+    let own: Vec<usize> = recovery.cpus().filter(on).collect();
+    if node.is_none() || own.is_empty() || picked.iter().all(on) {
+        return picked.to_vec();
+    }
+    own[own.len().saturating_sub(picked.len())..].to_vec()
 }
 
 impl Plan {
@@ -328,13 +349,35 @@ impl Plan {
             volume_iops: sizes.rates.map(|(operations, _)| operations),
             volume_bytes_per_sec: sizes.rates.map(|(_, bytes)| bytes),
             owners,
+            clock: ClockSource::Fixture,
+            store_call_us: 0,
             attachment: instance,
         };
+        let facts = AttachShape::facts(drive.kind);
+        let refused = match seats.prepares {
+            Prepares::Authority => None,
+            Prepares::Begin => (facts.put_ahead == 0).then_some("PREPARE"),
+            Prepares::Window | Prepares::Whole => {
+                (facts.put_ahead_large < 2).then_some("PREPARE and first fragments")
+            }
+        };
+        if let Some(sent) = refused {
+            return Err(format!(
+                "the peers send a larger fill's {sent} with its BEGIN, and the plan of {} takes no {} ahead of its READY",
+                drive.kind.name(),
+                if sent == "PREPARE" { "fragment" } else { "window" }
+            ));
+        }
         let product = Product::of_owner(&config, seats.recovery, Some(drive), index)
             .map_err(|refused| format!("the product's plan: {refused}"))?;
         let product = match seats.owner {
             Some(_) => {
-                let checks = product.body_check_cpus().to_vec();
+                let node_of = |cpu: usize| {
+                    let cpu = u32::try_from(cpu).ok();
+                    cpu.and_then(super::binding::node_of)
+                };
+                let picked = product.body_check_cpus();
+                let checks = near(picked, seats.recovery, seats.node, node_of);
                 product.seated(seats.recovery, (&checks, None), seats.node)?
             }
             None => product,
@@ -446,8 +489,22 @@ impl Plan {
             endpoint: self.config.endpoint,
             peers: PRINCIPALS.map(|principal| (principal, peer_key(principal))),
             epoch: 1,
-            config: self.product.owner(storage)?,
+            config: self.owner(storage)?,
         })
+    }
+
+    /// The owner's configuration by the product's plan. Under `Prepares::Begin` it states the word for larger bodies beside the plan's word for a single fragment.
+    pub(super) fn owner<P: Platform>(
+        &self,
+        storage: &Storage<P>,
+    ) -> Result<crate::net::OwnerConfig, String> {
+        let mut caps = self.product.owner(storage)?;
+        caps.put.ahead_large = match self.seats.prepares {
+            Prepares::Authority | Prepares::Window => caps.put.ahead_large,
+            Prepares::Begin => caps.put.ahead.min(1),
+            Prepares::Whole => caps.put.window,
+        };
+        Ok(caps)
     }
 }
 
@@ -464,9 +521,22 @@ pub(super) struct Control {
     pub looks: AtomicBool,
     pub evicts: AtomicBool,
     pub written: std::sync::atomic::AtomicU64,
+    pub command: std::sync::atomic::AtomicU64,
+    pub unjournaled: AtomicBool,
+}
+
+impl Control {
+    fn commanded(&self) {
+        let (set, kept) = (Ordering::AcqRel, Ordering::Acquire);
+        let _ = (self.command).compare_exchange(0, monotonic_ns(), set, kept);
+    }
 }
 
 impl Flags for Control {
+    fn command(&self) -> Option<u64> {
+        Some(self.command.load(Ordering::Acquire)).filter(|&at| at != 0)
+    }
+
     fn live(&self) -> bool {
         self.live.load(Ordering::Acquire)
     }
@@ -569,6 +639,7 @@ pub(super) struct Report {
     pub start_order: &'static str,
     pub start: &'static str,
     pub live_us: Option<u64>,
+    pub loaded: Option<[u64; 2]>,
     pub closed_cleanly: bool,
     pub ended_by: String,
     pub stopped: Result<(), String>,
@@ -676,7 +747,7 @@ fn stated(
     })
 }
 
-const REFUSALS: [&str; 32] = [
+const REFUSALS: [&str; 33] = [
     "dropped",
     "maintenance_refused",
     "serve_refused_busy",
@@ -702,6 +773,7 @@ const REFUSALS: [&str; 32] = [
     "put_reserve_refused",
     "put_failed_receive",
     "put_failed_publish",
+    "put_record_refused",
     "put_failed_timed_out",
     "put_cancelled",
     "put_failed_other",
@@ -756,6 +828,7 @@ fn refusals<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         put.reserve_refused,
         put.failed_receive,
         put.failed_publish,
+        put.record_refused,
         put.failed_timed_out,
         put.cancelled,
         put.failed_other,
@@ -773,6 +846,9 @@ fn since(before: &[u64; REFUSALS.len()], after: &[u64; REFUSALS.len()]) -> serde
         .collect::<serde_json::Map<String, serde_json::Value>>()
         .into()
 }
+
+/// [`journal`] states `BUSY` as `unread` while another thread holds the capture mutex.
+const BUSY: &str = "Unavailable";
 
 fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -794,6 +870,7 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             });
             (open && duties == Open::Opened, stated)
         }
+        Err(CaptureError::Unavailable) => (false, serde_json::json!({"unread": BUSY})),
         Err(error) => (false, serde_json::json!({"unread": format!("{error:?}")})),
     }
 }
@@ -959,28 +1036,24 @@ fn limited(page: &EbsStatistics) -> Limited {
     ]
 }
 
-/// An EBS volume holds a page that is asked for too soon behind the last one's end: an `io2` volume within 990 ms and an
-/// `st1` volume within 1,000 ms, each read on one volume. So the next page is asked for this long behind the last one's
-/// end at the earliest.
-const REST_US: u64 = 1_005_000;
-
-/// The time that a turn gives the driver behind a page for its own read of the changed namespaces.
-const LIST_US: u64 = 2_000;
+/// The time between two looks at the driver's latest page. Each look takes the lock that the driver publishes under.
+const PAGE_LOOK_US: u64 = 1_000;
 
 /// The time for which its limits held a volume's commands back and the commands that it ended, second by second of each
 /// phase. A second with no command is one in which the volume stood idle or held every command back.
 ///
-/// Two readings of one phase that stand next to each other bound a second. A reading that failed, or that was owed for
-/// a whole second, bounds none with the one before it. One ask is out at a time, so an ask that the volume holds back
-/// delays the next one. The rest of a phase behind its last reading is not stated.
+/// The pages are those of the owner's own asks, one 1.005 s behind the end of the last. An `io2` volume ends one page in
+/// 990 ms and an `st1` volume one in 1,000 ms, each read on one volume, so a second asker would take every second page.
+///
+/// Two readings of one phase that stand next to each other bound a second. A reading that failed bounds none, and two
+/// readings that stand two seconds apart or more bound none. The rest of a phase ahead of its first reading and behind
+/// its last one is not stated.
 pub(super) struct HeldBack {
     page: StatisticsHandle,
     phase: u32,
-    due_us: u64,
-    /// The page that the driver owes, and the instant from which it counts as late.
-    open: Option<(StatisticsReceipt, u64)>,
-    /// Until this instant the driver may still wait for the list that it reads behind a page.
-    lists_us: u64,
+    look_us: u64,
+    /// The number of the last page seen.
+    seen: u64,
     last: Option<(u64, Limited)>,
     asked: u64,
     failed: u64,
@@ -993,9 +1066,8 @@ impl HeldBack {
         Self {
             page,
             phase: 0,
-            due_us: 0,
-            open: None,
-            lists_us: 0,
+            look_us: 0,
+            seen: 0,
             last: None,
             asked: 0,
             failed: 0,
@@ -1004,48 +1076,39 @@ impl HeldBack {
         }
     }
 
-    /// Begins `phase`, whose first reading falls due at once. Phase 0 asks for none. A page that is still owed from the
-    /// phase before becomes the first reading of this one.
-    pub(super) fn begins(&mut self, phase: u32, now: u64) {
-        (self.phase, self.due_us, self.last) = (phase, now, None);
-        self.open = self.open.map(|(asked, _)| (asked, now + SECOND_US));
+    /// Begins `phase`. The first page that ends in it is its first reading. Phase 0 keeps none.
+    pub(super) fn begins(&mut self, phase: u32) {
+        (self.phase, self.last) = (phase, None);
     }
 
-    /// Whether the driver owes a page, or the list behind one. The driver sends both commands and takes their ends
-    /// inside its housekeeping alone, which the product's turn does not run, so the turn that asks runs it.
-    pub(super) fn owed(&self, now: u64) -> bool {
-        self.open.is_some() || now < self.lists_us
-    }
-
-    /// Takes a reading that has ended, and asks for the next one when it is due. True for a turn that asked and for
-    /// each turn under which the driver owed a reading.
+    /// Takes the driver's latest page if it ended behind the last look. True for a turn that took a page of a phase.
     pub(super) fn look(&mut self, now: u64) -> bool {
-        let mut works = self.owed(now);
-        let page = &self.page;
-        if let Some((_, late_us)) = self.open.take_if(|(asked, _)| page.ended(*asked)) {
-            let read = page.latest().and_then(|read| read.outcome.ok());
-            let read = read.map(|page| (now, limited(&page)));
-            self.failed += u64::from(read.is_none());
-            if let Some(((from, before), (at, counts))) = self.last.zip(read) {
+        if now < self.look_us {
+            return false;
+        }
+        self.look_us = now + PAGE_LOOK_US;
+        let seen = self.seen;
+        let Some(read) = self.page.latest().filter(|read| read.sequence != seen) else {
+            return false;
+        };
+        self.seen = read.sequence;
+        if self.phase == 0 {
+            return false;
+        }
+        self.asked += 1;
+        self.turns += 1;
+        let read = read.outcome.ok().map(|page| (now, limited(&page)));
+        self.failed += u64::from(read.is_none());
+        if let Some(((from, before), (at, counts))) = self.last.zip(read) {
+            if at - from < 2 * SECOND_US {
                 let held = std::array::from_fn(|of| counts[of].saturating_sub(before[of]));
                 self.seconds.push((self.phase, at, at - from, held));
+            } else {
+                self.failed += 1;
             }
-            self.last = read;
-            self.lists_us = now + LIST_US;
-            self.due_us = late_us.max(now + REST_US);
-        } else if let Some((_, late_us)) = self.open.as_mut().filter(|(_, late_us)| now >= *late_us)
-        {
-            *late_us += SECOND_US;
-            self.failed += 1;
-            self.last = None;
         }
-        if self.phase != 0 && self.open.is_none() && now >= self.due_us {
-            self.open = Some((self.page.request(), now + SECOND_US));
-            self.asked += 1;
-            works = true;
-        }
-        self.turns += u64::from(works);
-        works
+        self.last = read;
+        true
     }
 
     /// Each second names its phase by the index alone.
@@ -1220,6 +1283,18 @@ fn gates(_: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     Ok((HostGate::serving(), StandbyGate::qualified()))
 }
 
+/// The host's answer to whether this lab build was built on it, ahead of the run's first device.
+#[cfg(all(kestrike_lab, not(test)))]
+pub(super) fn built_here() -> Result<(), String> {
+    let asked = crate::host::BuiltHere::ask(&crate::bind::Host::system());
+    asked.map(drop).map_err(|refused| refused.to_string())
+}
+
+#[cfg(not(all(kestrike_lab, not(test))))]
+pub(super) fn built_here() -> Result<(), String> {
+    Ok(())
+}
+
 #[cfg(all(kestrike_lab, not(test)))]
 fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     let admitted = local.lock.admitted_binding(local.host, local.metadata);
@@ -1227,7 +1302,8 @@ fn gates(local: &FreshRecords<'_>) -> Result<(HostGate, StandbyGate), String> {
     if assignment.fields().content != crate::failover::assignment::Content::Format {
         return Err("the assignment gives no permission to format".to_owned());
     }
-    let qualification = crate::host::LabQualification::new(&assignment);
+    let here = crate::host::BuiltHere::ask(local.host).map_err(|refused| refused.to_string())?;
+    let qualification = crate::host::LabQualification::new(&assignment, here);
     Ok((
         HostGate::lab(&qualification),
         StandbyGate::lab(&qualification),
@@ -1281,6 +1357,25 @@ fn seeded(plan: &Plan, (store, marks): (&Behind, &Marks), holder: &Holder) -> Re
     }
 }
 
+/// The store retains the committed bump even if `Session::activate` or `Client::drop_checkpoint` returns `Err`.
+pub(super) fn uncheckpointed(plan: &Plan, (store, marks): (&Behind, &Marks)) -> Result<(), String> {
+    let shard = Shard::new(plan.shard).ok_or("the shard")?;
+    let unopened = |error: std::io::Error| format!("the store's client: {error}");
+    let log = marks.log().map_err(unopened)?;
+    let mut client = Client::open(store.clone(), log).map_err(unopened)?;
+    let refused = |step: &str, error: &dyn std::fmt::Debug| format!("{step}: {error:?}");
+    let read = client.read::<ShardRecord>(Key::Shard(shard));
+    let read = read.map_err(|error| refused("the shard record", &error))?;
+    let named = read.value().checkpoint;
+    let named = named.ok_or("the shard record names no checkpoint")?;
+    let bumped = client.bump(&read).map_err(|error| refused("the bump", &error))?;
+    let read = bumped.committed().clone();
+    let session = crate::storage::Session::activate(bumped);
+    let session = session.map_err(|error| refused("the session", &error))?;
+    let dropped = client.drop_checkpoint(&read, &session, named);
+    dropped.map(drop).map_err(|error| refused("the checkpoint's drop", &error))
+}
+
 /// One life of the product's owner. An owner of shared reach fences by reservations through a connector that takes no
 /// admission; an owner of single reach is admitted ahead of its bump.
 pub(super) fn life<'s, 'a, 'm, 'l, P, V, T>(
@@ -1291,6 +1386,7 @@ where
     V: Device<'a, P> + 'a,
     T: Datagrams<'a>,
 {
+    parts.control.commanded();
     let (plan, storage, arena, device) = (parts.plan, parts.storage, parts.arena, parts.device);
     let (depth, grant) = (plan.product().depth(), plan.product().grant());
     let joined = Joined::default();
@@ -1351,6 +1447,8 @@ where
     } = parts;
     let (gate, standby) = gates(&local)?;
     let (product, mapped) = (plan.product(), plan.mapped());
+    let payload = product.layout().units * crate::storage::IO_UNIT as u64;
+    super::seconds::payload_from(Some(payload));
     let volume = VolumeId::new(&mapped.volume).ok_or("the volume's ID names no record")?;
     let holder = Holder {
         volume,
@@ -1371,7 +1469,7 @@ where
         None => product.inputs(shard, holder, (storage, Some(mapped))),
     };
     let inputs = inputs.ok_or("the reservation limits and the bounds disagree")?;
-    let caps = product.owner(storage)?;
+    let caps = plan.owner(storage)?;
     let keyed = PRINCIPALS.map(peer_key);
     let entries: Vec<KeyEntry<'_>> = (PRINCIPALS.iter().zip(&keyed))
         .map(|(&principal, key)| KeyEntry { principal, key })
@@ -1412,7 +1510,7 @@ where
                volume: &VolumeRecord,
                shard: &ShardRecord| {
         joined.role.set(Some(named));
-        crate::host::ranges::vet(product, client, named, volume, shard)
+        crate::host::ranges::vet(product, client, (named, local.lock.state_dir()), volume, shard)
     };
     let asked = (product.spdk().queue_pairs, product.body_check_cpus().len());
     let mut witness_us = || last.get();
@@ -1520,6 +1618,7 @@ where
     let drops = RefCell::new(Vec::new());
     let mut drops_before = [0_u64; DropReason::COUNT];
     let live_us = Cell::new(None::<u64>);
+    let loaded = Cell::new(None::<[u64; 2]>);
     let opening = Cell::new("refused");
     let checkers = Cell::new(0_usize);
     let totals = RefCell::new(serde_json::Value::Null);
@@ -1568,6 +1667,10 @@ where
                 if counted.turns == 0 {
                     live_us.set(Some(done.saturating_sub(began) / 1_000));
                     checkers.set(owner.body_check_threads());
+                    let pool = owner.storage().pool_report().and_then(|pool| pool.ledger);
+                    let held = pool.map(|pool| pool.slots.resident as u64);
+                    let put = owner.recovery_report().warm.installed;
+                    loaded.set(held.map(|held| [held, put]));
                     held_back.replace(joined.page.take().map(HeldBack::over));
                     control.live.store(true, Ordering::Release);
                 }
@@ -1585,9 +1688,6 @@ where
                     works |= before != (reports.counts.submitted, reports.ended());
                 }
                 if let Some(held_back) = held_back.borrow_mut().as_mut() {
-                    if held_back.owed(now) {
-                        owner.service_disk();
-                    }
                     works |= held_back.look(now);
                 }
                 let turn_ns = done.saturating_sub(mark).saturating_sub(made);
@@ -1602,7 +1702,8 @@ where
                 let pass = duties.passes();
                 passed.turned(pass, done / 1_000);
                 let asked = control.phase.load(Ordering::Acquire);
-                if asked != phase {
+                let read = (asked != phase).then(|| journal(owner, duties.open()));
+                if let Some((open, logged)) = read.filter(|(_, logged)| logged["unread"] != BUSY) {
                     records = true;
                     let spent = [
                         counted.busy_ns,
@@ -1612,7 +1713,6 @@ where
                         counted.turns,
                     ];
                     let after = refusals(owner);
-                    let (open, logged) = journal(owner, duties.open());
                     control.journal.store(open, Ordering::Release);
                     if phase != 0 {
                         let at = phase as usize - 1;
@@ -1672,7 +1772,7 @@ where
                         super::seconds::begin();
                     }
                     if let Some(held_back) = held_back.borrow_mut().as_mut() {
-                        held_back.begins(asked, now);
+                        held_back.begins(asked);
                     }
                     (phase, before, journal_began) = (asked, after, logged);
                     control.taken.store(asked, Ordering::Release);
@@ -1847,6 +1947,7 @@ where
         start_order: START_ORDER,
         start: opening.get(),
         live_us: live_us.get(),
+        loaded: loaded.get(),
         closed_cleanly: matches!(exit, Exit::Stopped) && stopped.is_ok(),
         ended_by: format!("{exit:?}"),
         stopped,
@@ -1863,6 +1964,8 @@ where
             "watcher": seats.watch.seat(seats.form, &seats.peers),
             "laid_lines": seats.lines.word(),
             "changed_byte": seats.changes,
+            "large_prepares": seats.prepares.word(),
+            "ttl_s": seats.ttl_ms / 1000,
             "node": seats.node,
         }),
         work,
@@ -2292,6 +2395,7 @@ fn driven(
     let policy = DmaPolicy {
         allow_no_iommu: no_iommu_allowed(),
     };
+    control.commanded();
     let registered = ArenaRegistration::register(custody.env, &arena, policy);
     let registration = match registered {
         Ok(registration) => registration,

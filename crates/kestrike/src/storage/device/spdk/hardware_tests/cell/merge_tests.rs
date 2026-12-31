@@ -3048,12 +3048,12 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         |record| record["payload_writes"]["open"] = json!({"commands": 0, "members": 0}),
         |record| record["payload_writes"]["load"]["late"] = 0.into(),
         |record| record["drive_seconds"]["open"] = json!([]),
-        |record| record["drive_seconds"]["load"] = json!([[0, 0, 0, 0, 0]]),
+        |record| record["drive_seconds"]["load"] = json!([[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
     ];
     for change in unwritten {
         unit_refused(&recorded(1, change), 1, other);
     }
-    let typed: [(&str, Value); 39] = [
+    let typed: [(&str, Value); 40] = [
         ("rustc", 1.into()),
         ("install_patches", 1.into()),
         ("commit_patches", Value::Null),
@@ -3082,9 +3082,10 @@ fn a_record_and_an_identity_hold_each_key_the_measure_command_writes_of_its_json
         ("payload_writes", Value::Null),
         ("drive_seconds", json!([])),
         ("drive_seconds", json!({"load": [[0, 0, 0]]})),
+        ("drive_seconds", json!({"load": [[0, 0, 0, 0]]})),
         (
             "drive_seconds",
-            json!({"load": [[0, 0, 0, null]], "steady": [], "saturation": []}),
+            json!({"load": [[0, 0, 0, null, 0, 0, 0, 0, 0]], "steady": [], "saturation": []}),
         ),
         ("drive_seconds", Value::Null),
         ("cut", 1.into()),
@@ -5572,7 +5573,9 @@ fn arena_merged(file: &[u8], share: u64) -> (Value, u64) {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(2 * share));
+    let pages = hugepaged(Some(share), (measured.cell_pools(), (0, 0)), |_| {
+        Some(2 * share)
+    });
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -6914,7 +6917,9 @@ fn the_merge_reads_a_shape_and_hugepages_as_the_measure_command_s_writers_write_
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(share), measured.cell_pools(), |_| Some(4 * share));
+    let pages = hugepaged(Some(share), (measured.cell_pools(), (0, 0)), |_| {
+        Some(4 * share)
+    });
     let pages = pages.unwrap().unwrap();
     let mut pair = Pair::golden();
     reshaped(&mut pair, &shaped);
@@ -6943,7 +6948,7 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
         record: Some(read),
         ..plan().shape
     };
-    let pages = hugepaged(Some(64), measured.cell_pools(), |_| Some(128));
+    let pages = hugepaged(Some(64), (measured.cell_pools(), (0, 0)), |_| Some(128));
     let pages = pages.unwrap().unwrap();
     let arena = pages["arena"].as_u64().unwrap();
     assert_eq!(
@@ -6978,7 +6983,7 @@ fn hugepages_beside_a_stated_shape_merge_at_the_shape_s_arena_alone() {
     drop(unshaped);
 
     use super::shape::Arena;
-    let stand = hugepaged(Some(64), measured.pools(), |_| Some(128));
+    let stand = hugepaged(Some(64), (measured.pools(), (0, 0)), |_| Some(128));
     let stand = stand.unwrap().unwrap()["arena"].as_u64().unwrap();
     assert!(
         stand < arena,

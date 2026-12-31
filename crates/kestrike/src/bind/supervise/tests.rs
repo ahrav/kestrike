@@ -46,7 +46,7 @@ use super::super::tool_tests::{forbid, refuse};
 use super::super::walk::leader_start_tick;
 use super::child::{Child, HELD, Launch, file_sha256, launch};
 use super::reader::Exposed;
-use super::record::{Record, label_form};
+use super::record::{Record, emptied_in_place, label_form, reset_files};
 use super::report::REPORT_NAME;
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
@@ -59,15 +59,19 @@ use crate::failover::assignment_tests::{HOST_KEY, sample, verified};
 use crate::failover::attachments::InstanceId;
 use crate::failover::poll::Holder;
 use crate::failover::records::{Host, VolumeId};
+use crate::failover::report::alarm_tests::{Deltas, Fired, Input, catalog, evaluate, row};
 use crate::failover::report::tests::bare;
+use crate::failover::report::tests::view;
 use crate::failover::report::{
     BuildIdentity, Ended, Health, HostReport, Members, Phase, Reader, RecordedRole, ReportKey,
     VolumeEntry, Withdrawal, shown_instance,
 };
+use crate::failover::report::{Metadata, RecoveryKind, RecoveryNext, RecoveryOutcome};
 use crate::failover::serving;
 use crate::host::Exit;
 use crate::host::agent::RESTART_GRACE_US;
 use crate::host::duties::STATUS_US;
+use crate::host::incarnation::tests::early_end::{fresh_refusal_final, short_rise_final};
 use crate::host::link::{Incarnation, STATUS_LEN, Status, StatusCell, VERSION, encode_status};
 use crate::host::recover::setup_fault_status;
 use crate::host::supervise::{Policy, Terms};
@@ -77,6 +81,7 @@ use crate::oracle::guard_tests::tokens;
 use crate::sim::chaos_guard_tests::{enclosing, functions};
 use crate::soak::store::HOST;
 use crate::storage::{BootClock, ServingClock};
+use crate::storage::{MetadataOutcome, Slot};
 
 /// Bounds each case's fresh process from its spawn.
 pub(super) const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -390,6 +395,27 @@ impl io::Write for Writes {
     }
 }
 
+/// An error stream that takes nothing and answers each offer as interrupted, and keeps what it was
+/// offered. The third offer of one line it answers with another error, so a writer that offers a line again
+/// behind each interruption ends there and does not hold its case.
+#[derive(Default)]
+struct Interrupts(Vec<Vec<u8>>);
+
+impl io::Write for Interrupts {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.push(bytes.to_vec());
+        let offers = (self.0.iter()).filter(|offered| offered.as_slice() == bytes);
+        Err(match offers.count() {
+            1 | 2 => io::ErrorKind::Interrupted.into(),
+            _ => io::ErrorKind::BrokenPipe.into(),
+        })
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A status of the run of `incarnation` in `phase` that carries the label `ended`, with nothing observed.
 fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Status {
     let volume = VolumeId::new("vol-0a").unwrap();
@@ -401,6 +427,27 @@ fn status(incarnation: Incarnation, phase: Phase, ended: Option<Ended>) -> Statu
 
 /// The frames a case lays out for one start, each under the name the stub's step writes it by.
 type Laid<'l> = &'l dyn Fn(Incarnation, Option<Ended>) -> Vec<(&'static str, Status)>;
+
+/// A `Withdrawn` status of the run of `incarnation` ([`status`]) whose entry names `volume` and `shard` and
+/// holds the withdrawal label `label` beside the flip bit `flip`. An entry of `vol-0a` and shard 1, the
+/// status's own volume and shard, is the status's own; one of another volume or shard is not.
+fn withdrawn(
+    incarnation: Incarnation,
+    (volume, shard): (&str, u32),
+    (label, flip): (Withdrawal, bool),
+) -> Status {
+    let entry = VolumeEntry {
+        shard: Shard::new(shard).unwrap(),
+        serving: Some(serving::State::Withdrawn),
+        flip,
+        withdrawal: Some(label),
+        ..bare(volume, RecordedRole::Owner)
+    };
+    Status {
+        entry: Some(entry),
+        ..status(incarnation, Phase::Withdrawn, None)
+    }
+}
 
 /// What one supervision of a case runs over beside its stage and its acts.
 struct Staging<'s> {
@@ -724,8 +771,8 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
                 ("none", "fault")
             );
             let record = stage.record();
-            let [start, end, restart, stopped] = &record[..] else {
-                panic!("four lines: {record:#?}");
+            let [start, counts, end, restart, last_counts, stopped] = &record[..] else {
+                panic!("six lines: {record:#?}");
             };
             let head = |kind: &str, began: &Began| {
                 format!(
@@ -749,10 +796,16 @@ fn a_killed_child_s_end_is_read_as_signal_9_and_one_child_starts_with_the_next_i
                 number.is_some_and(|number| number.parse::<RawFd>().is_ok()),
                 "{start}"
             );
+            assert!(counts.starts_with(&head("counts", first)), "{counts}");
+            assert!(counts.ends_with(" reports_late=none"), "{counts}");
             assert!(end.starts_with(&head("end", first)), "{end}");
             assert!(end.ends_with(" signal=9 label=none"), "{end}");
             assert!(restart.starts_with(&head("start", second)), "{restart}");
             assert_eq!(field(restart, "pid="), second.pid.to_string());
+            assert!(
+                last_counts.starts_with(&head("counts", second)),
+                "{last_counts}"
+            );
             assert!(stopped.starts_with(&head("end", second)), "{stopped}");
             assert!(stopped.ends_with(" exit=0 label=stopped"), "{stopped}");
             // The restart stands a backoff behind the end: the second incarnation is the reading of the tick
@@ -884,8 +937,8 @@ fn a_stop_is_forwarded_the_child_is_reaped_and_the_shell_leaves_no_process() {
             assert_eq!(no_child_stands(&stage), Ok(()));
             let (starts, record) = (stage.starts(), stage.record());
             assert_eq!(starts.len(), 1, "{starts:?}");
-            let [_, stopped] = &record[..] else {
-                panic!("two lines: {record:#?}");
+            let [_, _, stopped] = &record[..] else {
+                panic!("three lines: {record:#?}");
             };
             assert!(stopped.ends_with(" exit=0 label=stopped"), "{stopped}");
         },
@@ -1099,18 +1152,25 @@ fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
 }
 
 /// A supervision over a stage with no key file whose program is a link to `sh` that is gone from the second
-/// start on, each child taking the act `first`, stopped once `starts` starts were asked for. Returns the
-/// stage, each start's incarnation and label, and the shell's writes behind its first, which is held to the
-/// refused read's line, whole in one write.
-fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, Writes) {
+/// start on, each child taking the act `first`, stopped once `starts` starts were asked for, with `err` as
+/// the shell's error stream. Returns the stage and each start's incarnation and label.
+fn unstarted_over(
+    name: &str,
+    first: &str,
+    starts: usize,
+    err: &mut dyn io::Write,
+) -> (Stage, Vec<(u64, Option<Ended>)>) {
     let stage = Stage::new(name);
     let program = stage.dir.join("sh");
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let stop = AtomicBool::new(false);
     let asked = RefCell::new(Vec::new());
+    let cell = StatusCell::default();
+    let read = RefCell::new(Vec::new());
     let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool, status: RawFd| {
         let mut asked = asked.borrow_mut();
         asked.push((incarnation.get(), ended));
+        read.borrow_mut().push(cell.unstarted());
         if asked.len() == 2 {
             fs::remove_file(&program).unwrap();
         }
@@ -1123,7 +1183,6 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         let own = [incarnation.as_str(), word(ended), first, status.as_str()];
         words.chain([dir]).chain(own.map(OsString::from)).collect()
     };
-    let mut err = Writes::default();
     let ended = supervise(Supervision {
         state: &stage.state,
         volume: stage.volume(),
@@ -1135,11 +1194,26 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
         },
         policy: policy(),
         time: &Source::INITIAL,
-        cell: &StatusCell::default(),
+        cell: &cell,
         stop: &stop,
-        err: &mut err,
+        err,
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    let unsent: Vec<bool> = (0..starts).map(|ended| ended >= 3).collect();
+    assert_eq!(
+        read.into_inner(),
+        unsent,
+        "the starts that ended with no status"
+    );
+    (stage, asked.into_inner())
+}
+
+/// [`unstarted_over`] an error stream that keeps each write apart. Returns the stage, each start's
+/// incarnation and label, and the shell's writes behind its first, which is held to the refused read's line,
+/// whole in one write.
+fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option<Ended>)>, Writes) {
+    let mut err = Writes::default();
+    let (stage, asked) = unstarted_over(name, first, starts, &mut err);
     let first = err.0.first().map(|write| String::from_utf8_lossy(write));
     assert_eq!(
         first.as_deref(),
@@ -1149,7 +1223,7 @@ fn unstarted(name: &str, first: &str, starts: usize) -> (Stage, Vec<(u64, Option
     let said = String::from_utf8(err.0.concat()).unwrap();
     behind_the_refusal(&said).unwrap_or_else(|refused| panic!("{refused}"));
     err.0.remove(0);
-    (stage, asked.into_inner(), err)
+    (stage, asked, err)
 }
 
 /// A start that makes no child is answered with that start's end under the label the start carried: the
@@ -1184,8 +1258,52 @@ fn a_start_that_makes_no_child_is_answered_under_the_label_it_carried() {
                 assert_eq!(line.find('\n'), Some(line.len() - 1), "{line:?}");
             }
             let record = stage.record();
-            let [start, end] = &record[..] else {
-                panic!("two lines: {record:#?}");
+            let [start, _, end] = &record[..] else {
+                panic!("three lines: {record:#?}");
+            };
+            assert!(
+                start.starts_with("start volume=vol-0a incarnation="),
+                "{start}"
+            );
+            assert!(end.ends_with(" exit=4 label=held"), "{end}");
+        },
+    );
+}
+
+/// A line that the error stream answers as interrupted is offered once, and the shell goes on. Over a
+/// stream that takes nothing and answers `Interrupted`, a supervision of one start that made a child and
+/// three that made none runs to its stop: each later start carries the label of the first child's end, the
+/// record holds that child's three lines, and the stream was offered four lines, each once and whole, the
+/// refused read's and one for each start that made no child, in that order. A shell that handed a line to
+/// `write_all` would offer it again behind each interruption: the stream ends such a writer at a line's
+/// third offer, and the case would count twelve offers.
+#[test]
+fn a_line_the_error_stream_answers_as_interrupted_is_offered_once_and_the_shell_goes_on() {
+    exact_child::run(
+        "bind::supervise::tests::a_line_the_error_stream_answers_as_interrupted_is_offered_once_and_the_shell_goes_on",
+        CHILD_DEADLINE,
+        || {
+            let mut err = Interrupts::default();
+            let (stage, asked) =
+                unstarted_over("supervise-interrupted-line", "exit-4", 4, &mut err);
+            let labels: Vec<Option<Ended>> = asked.iter().map(|(_, ended)| *ended).collect();
+            let held = Some(Ended::Held);
+            assert_eq!(labels, [None, held, held, held]);
+            let offered: Vec<&str> = (err.0.iter())
+                .map(|offer| std::str::from_utf8(offer).unwrap())
+                .collect();
+            assert_eq!(offered.len(), 4, "one offer a line: {offered:#?}");
+            assert_eq!(offered[0], NO_AGENT);
+            for (line, (incarnation, _)) in offered[1..].iter().zip(&asked[1..]) {
+                let opening = format!(
+                    "kestrike-owner: supervise: incarnation {incarnation} did not start, and no child stands: "
+                );
+                assert!(line.starts_with(&opening), "{line}");
+                assert_eq!(line.find('\n'), Some(line.len() - 1), "{line:?}");
+            }
+            let record = stage.record();
+            let [start, _, end] = &record[..] else {
+                panic!("three lines: {record:#?}");
             };
             assert!(
                 start.starts_with("start volume=vol-0a incarnation="),
@@ -1455,8 +1573,8 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
                 format!("open volume=vol-0a incarnation={incarnation} opened-cold tenure=2.1\n");
             assert_eq!(opened, newest);
             let record = stage.record();
-            let [start, line, end] = &record[..] else {
-                panic!("three lines: {record:#?}");
+            let [start, line, _, end] = &record[..] else {
+                panic!("four lines: {record:#?}");
             };
             assert!(start.starts_with("start "), "{start}");
             let head = format!("line volume=vol-0a incarnation={incarnation} at_us=");
@@ -2065,15 +2183,7 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
             let stage = Stage::new("supervise-normal-end");
             let cell = StatusCell::default();
             let withdrawn = |incarnation: Incarnation| {
-                let entry = VolumeEntry {
-                    serving: Some(serving::State::Withdrawn),
-                    withdrawal: Some(Withdrawal::Conflict),
-                    ..bare("vol-0a", RecordedRole::Owner)
-                };
-                Status {
-                    entry: Some(entry),
-                    ..status(incarnation, Phase::Withdrawn, None)
-                }
+                withdrawn(incarnation, ("vol-0a", 1), (Withdrawal::Conflict, false))
             };
             let closing = |incarnation: Incarnation| status(incarnation, Phase::Closing, None);
             let laid = |incarnation: Incarnation, ended: Option<Ended>| {
@@ -2110,15 +2220,17 @@ fn an_exit_hands_over_the_closing_status_the_cell_refused_and_the_next_child_sta
                 "status 1 phase=Serving",
                 "status 1 phase=Withdrawn withdrawal=Conflict",
                 "status 1 phase=Closing",
+                "counts 1 reports_late=none",
                 "end 1 exit=5 label=deposed",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
             let record = stage.record();
             let at_us = |line: &str| field(line, "at_us=").parse::<u64>().unwrap();
             assert!(
-                second.incarnation >= at_us(&record[5]) + BACKOFF_US,
+                second.incarnation >= at_us(&record[6]) + BACKOFF_US,
                 "{record:#?}"
             );
             let reading = newest(&stage.state).unwrap();
@@ -2144,16 +2256,7 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
             let stage = Stage::new("supervise-relabelled");
             let cell = StatusCell::default();
             let withdrawn = |incarnation: Incarnation, label: Withdrawal, flip: bool| {
-                let entry = VolumeEntry {
-                    serving: Some(serving::State::Withdrawn),
-                    flip,
-                    withdrawal: Some(label),
-                    ..bare("vol-0a", RecordedRole::Owner)
-                };
-                Status {
-                    entry: Some(entry),
-                    ..status(incarnation, Phase::Withdrawn, None)
-                }
+                withdrawn(incarnation, ("vol-0a", 1), (label, flip))
             };
             let laid = |incarnation: Incarnation, ended: Option<Ended>| {
                 let mut frames = tenure(incarnation, ended);
@@ -2174,13 +2277,213 @@ fn a_withdrawn_tenure_s_later_label_is_recorded_once_and_the_reader_returns_it()
                 "status 1 phase=Serving",
                 "status 1 phase=Withdrawn withdrawal=Unverified",
                 "status 1 phase=Withdrawn withdrawal=Report",
+                "counts 1 reports_late=none",
                 "end 1 exit=5 label=deposed",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
             let reading = newest(&stage.state).unwrap();
             assert_eq!(reading.withdrawal, Some(Withdrawal::Report));
+        },
+    );
+}
+
+/// The record takes the cause of a withdrawal from an entry that is the status's own alone. The first child
+/// writes two `Withdrawn` statuses of the supervised volume and shard and of its own incarnation whose
+/// entries are not their own, one of another shard and one of another volume, each with the cause
+/// `Conflict`, and exits. The record then holds one `status` line of the phase `Withdrawn` with no cause,
+/// the reader returns no label beside that end, and the cell holds the second of the two statuses as the
+/// child sent it, so an agent that takes it judges its entry itself. The second child writes the status
+/// of the other shard and then one whose entry is its own, under the same cause: the record holds the
+/// phase's line with no cause and a second line with the cause, and the reader returns that cause beside
+/// the end. A shell that read the cause of whatever entry a status carries would write `Conflict` into the
+/// first child's line and return it beside that child's end; one that dropped or changed such a status
+/// would leave the cell another status; one that wrote no line for it would leave the phase out; and one
+/// that took the foreign label for its child's would write no second line for the second child.
+#[test]
+fn a_withdrawn_status_whose_entry_is_not_its_own_writes_its_phase_line_with_no_cause() {
+    exact_child::run(
+        "bind::supervise::tests::a_withdrawn_status_whose_entry_is_not_its_own_writes_its_phase_line_with_no_cause",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-foreign-cause");
+            let cell = StatusCell::default();
+            let cause = (Withdrawal::Conflict, false);
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                let mut frames = tenure(incarnation, ended);
+                frames.push(("shard", withdrawn(incarnation, ("vol-0a", 7), cause)));
+                frames.push(("volume", withdrawn(incarnation, ("vol-0b", 1), cause)));
+                frames.push(("own", withdrawn(incarnation, ("vol-0a", 1), cause)));
+                frames
+            };
+            let first = "f=starting,f=serving,f=shard,f=volume,b,x=5";
+            let second = "w=go,f=starting,f=serving,f=shard,f=own,b,x=5";
+            let acts = [first, second, "serve"];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                stage.recorded("end ", " exit=5 label=deposed");
+                let first = Incarnation::new(stage.starts()[0].incarnation).unwrap();
+                let sent = withdrawn(first, ("vol-0b", 1), cause);
+                assert_eq!(cell.take(), Some(sent), "the cell holds the status as sent");
+                let reading = newest(&stage.state).unwrap();
+                assert_eq!(reading.withdrawal, None, "no label beside the first end");
+                stage.make("go");
+                until("the third start", || stage.starts().get(2).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "status 1 phase=Starting",
+                "status 1 phase=Serving",
+                "status 1 phase=Withdrawn",
+                "counts 1 reports_late=none",
+                "end 1 exit=5 label=deposed",
+                "start 2",
+                "status 2 phase=Starting",
+                "status 2 phase=Serving",
+                "status 2 phase=Withdrawn",
+                "status 2 phase=Withdrawn withdrawal=Conflict",
+                "counts 2 reports_late=none",
+                "end 2 exit=5 label=deposed",
+                "start 3",
+                "counts 3 reports_late=none",
+                "end 3 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+            let reading = newest(&stage.state).unwrap();
+            assert_eq!(reading.withdrawal, Some(Withdrawal::Conflict));
+        },
+    );
+}
+
+#[test]
+fn the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_end() {
+    exact_child::run(
+        "bind::supervise::tests::the_record_states_the_late_reports_of_each_child_s_last_status_ahead_of_its_end",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-late-reports");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let counted = |late: Option<u32>| Status {
+                    entry: Some(VolumeEntry {
+                        shard: Shard::new(1).unwrap(),
+                        reports_late: late,
+                        ..bare("vol-0a", RecordedRole::Owner)
+                    }),
+                    ..status(incarnation, Phase::Serving, None)
+                };
+                vec![
+                    ("zero", counted(Some(0))),
+                    ("one", counted(Some(1))),
+                    ("two", counted(Some(2))),
+                    ("three", counted(Some(3))),
+                    ("unknown", counted(None)),
+                ]
+            };
+            let acts = [
+                "f=one,f=three,b,x=3",
+                "b,x=3",
+                "f=two,f=unknown,b,x=3",
+                "f=zero,b,s",
+                "serve",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the fifth start", || stage.starts().get(4).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "status 1 phase=Serving",
+                "counts 1 reports_late=3",
+                "end 1 exit=3 label=rerun",
+                "start 2",
+                "counts 2 reports_late=none",
+                "end 2 exit=3 label=rerun",
+                "start 3",
+                "status 3 phase=Serving",
+                "counts 3 reports_late=none",
+                "end 3 exit=3 label=rerun",
+                "start 4",
+                "status 4 phase=Serving",
+                "counts 4 reports_late=0",
+                "end 4 signal=9 label=none",
+                "start 5",
+                "counts 5 reports_late=none",
+                "end 5 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn the_record_counts_the_late_reports_of_an_entry_that_is_the_status_s_own_alone() {
+    exact_child::run(
+        "bind::supervise::tests::the_record_counts_the_late_reports_of_an_entry_that_is_the_status_s_own_alone",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-foreign-late-reports");
+            let cell = StatusCell::default();
+            let tenure = |epoch: u32| {
+                let epoch = ActivatedEpoch::new(epoch).unwrap();
+                Some((ShardGeneration::new(1).unwrap(), epoch))
+            };
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let serving = |entry: Option<VolumeEntry>| Status {
+                    tenure: tenure(2),
+                    entry,
+                    ..status(incarnation, Phase::Serving, None)
+                };
+                let counted = |volume: &str, shard: u32, epoch: u32, late: u32| {
+                    serving(Some(VolumeEntry {
+                        shard: Shard::new(shard).unwrap(),
+                        tenure: tenure(epoch),
+                        reports_late: Some(late),
+                        ..bare(volume, RecordedRole::Owner)
+                    }))
+                };
+                vec![
+                    ("own", counted("vol-0a", 1, 2, 3)),
+                    ("volume", counted("vol-0b", 1, 2, 41)),
+                    ("shard", counted("vol-0a", 7, 2, 42)),
+                    ("tenure", counted("vol-0a", 1, 4, 43)),
+                    ("bare", serving(None)),
+                ]
+            };
+            let acts = [
+                "f=volume,b,x=3",
+                "f=shard,b,x=3",
+                "f=tenure,b,x=3",
+                "f=volume,f=shard,f=tenure,f=own,b,x=3",
+                "f=own,f=volume,b,x=3",
+                "f=own,f=shard,b,x=3",
+                "f=own,f=tenure,b,x=3",
+                "f=own,f=bare,b,x=3",
+                "serve",
+            ];
+            let (ended, said) = staged(&stage, &acts, &cell, &laid, |stage| {
+                until("the ninth start", || stage.starts().get(8).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let mut told = stage.told();
+            told.retain(|line| line.starts_with("counts "));
+            let counts = [
+                "counts 1 reports_late=none",
+                "counts 2 reports_late=none",
+                "counts 3 reports_late=none",
+                "counts 4 reports_late=3",
+                "counts 5 reports_late=3",
+                "counts 6 reports_late=3",
+                "counts 7 reports_late=3",
+                "counts 8 reports_late=3",
+                "counts 9 reports_late=none",
+            ];
+            assert_eq!(told, counts);
         },
     );
 }
@@ -2242,9 +2545,11 @@ fn held_final_told(code: u8, label: &str) -> Vec<String> {
         "status 1 phase=Starting",
         "status 1 phase=Serving",
         "status 1 phase=Held",
+        "counts 1 reports_late=none",
         &end,
         "start 2",
         "status 2 phase=Starting",
+        "counts 2 reports_late=none",
         "end 2 exit=0 label=stopped",
     ];
     told.map(str::to_owned).to_vec()
@@ -2357,6 +2662,7 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2381,8 +2687,10 @@ fn a_status_of_another_incarnation_or_volume_and_a_refused_frame_are_dropped_and
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=3 label=rerun",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2429,12 +2737,161 @@ fn each_frame_of_another_link_version_counts_in_the_cell_and_a_child_s_first_one
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=3 label=rerun",
                 "start 2",
                 "status 2 phase=Serving",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+#[test]
+fn a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends_no_status_to_the_next_status()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_report_counts_its_supervised_owner_from_the_third_start_in_a_row_that_sends_no_status_to_the_next_status",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-unstarted-report");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, ended: Option<Ended>| {
+                vec![("starting", starting(&stage, incarnation, ended))]
+            };
+            let read = OnceLock::new();
+            let acts = [
+                "b,w=go-0,x=10",
+                "b,w=go-1,x=10",
+                "b,w=go-2,x=10",
+                "t,b,w=go-3,f=starting,b,i",
+            ];
+            let (ended, _) = staged(&stage, &acts, &cell, &laid, |stage| {
+                let mut counted = Vec::new();
+                for at in 0..acts.len() {
+                    until("a start", || stage.starts().get(at).cloned());
+                    let ahead = sealed(stage).map_or(0, |report| report.sequence);
+                    let behind = |report: &HostReport| report.sequence > ahead + 1;
+                    let report = until("a report of that start", || sealed(stage).filter(behind));
+                    counted.push(report.host.unstarted_owners);
+                    stage.make(&format!("go-{at}"));
+                }
+                let served = |report: &HostReport| report.host.unstarted_owners == Some(0);
+                until("a report behind the status", || {
+                    sealed(stage).filter(served)
+                });
+                read.set(counted).unwrap();
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let counted = read.into_inner().expect("the counts the script read");
+            assert_eq!(counted, [Some(0), Some(0), Some(0), Some(1)]);
+        },
+    );
+}
+
+fn unstarted_at_each_start(tag: &str, acts: &[&str]) -> (Vec<bool>, bool, Result<Stopped, Failed>) {
+    let stage = Stage::new(tag);
+    let cell = StatusCell::default();
+    let read = Mutex::new(Vec::new());
+    let laid: Vec<String> = (acts.iter().enumerate())
+        .map(|(at, act)| act.replace('?', &format!("b,w=go-{at}")))
+        .collect();
+    let acts: Vec<&str> = laid.iter().map(String::as_str).collect();
+    let (ended, _) = staged(&stage, &acts, &cell, &tenure, |stage| {
+        for (at, act) in acts.iter().enumerate() {
+            let began = until("a start", || stage.starts().get(at).cloned());
+            if ["f=starting", "f=serving"]
+                .iter()
+                .any(|frame| act.starts_with(frame))
+            {
+                let incarnation = format!("incarnation={} ", began.incarnation);
+                let sent =
+                    |line: &String| line.starts_with("status ") && line.contains(&incarnation);
+                until("its first status", || stage.record().into_iter().find(sent));
+            }
+            read.lock().unwrap().push(cell.unstarted());
+            stage.make(&format!("go-{at}"));
+        }
+        if !acts[acts.len() - 1].ends_with('i') {
+            until("the supervision's own return", || {
+                let free = Record::open(&stage.state, VolumeId::new("vol-0a").unwrap());
+                free.ok().flatten().map(drop)
+            });
+        }
+    });
+    (read.into_inner().unwrap(), cell.unstarted(), ended)
+}
+
+#[test]
+fn an_owner_reads_unstarted_from_its_third_start_in_a_row_that_ends_ahead_of_a_status() {
+    exact_child::run(
+        "bind::supervise::tests::an_owner_reads_unstarted_from_its_third_start_in_a_row_that_ends_ahead_of_a_status",
+        CHILD_DEADLINE,
+        || {
+            let killed = "f=serving,?,s";
+            let serves = "f=serving,t,?,i";
+            let rows: [(&str, &[&str], &[bool]); 7] = [
+                ("one-lift", &[killed, "?,x=10", serves], &[false; 3]),
+                (
+                    "refused-then-lifted",
+                    &[killed, "?,x=10", "?,x=10", serves],
+                    &[false; 4],
+                ),
+                (
+                    "refused",
+                    &[killed, "?,x=10", "?,x=10", "?,x=10", "?,x=10", serves],
+                    &[false, false, false, false, true, false],
+                ),
+                (
+                    "no-pages",
+                    &["?,x=1", "?,x=1", "?,x=1", "?,x=1", "t,?,i"],
+                    &[false, false, false, true, true],
+                ),
+                (
+                    "signals",
+                    &["?,s", "?,s", "?,s", "t,?,i"],
+                    &[false, false, false, true],
+                ),
+                (
+                    "a-status-between",
+                    &[
+                        "?,x=10",
+                        "?,x=10",
+                        "f=starting,?,x=7",
+                        "?,x=10",
+                        "?,x=10",
+                        "t,?,i",
+                    ],
+                    &[false; 6],
+                ),
+                (
+                    "a-later-link-version-between",
+                    &[
+                        "?,x=10",
+                        "?,x=10",
+                        "f=later,?,x=7",
+                        "?,x=10",
+                        "?,x=10",
+                        "t,?,i",
+                    ],
+                    &[false; 6],
+                ),
+            ];
+            for (name, acts, expected) in rows {
+                let (read, _, ended) = unstarted_at_each_start(name, acts);
+                assert_eq!(read, expected, "{name}");
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{name}: {ended:?}");
+            }
+            for (name, acts) in [
+                ("last-at-once", &["?,x=9"][..]),
+                ("last", &[killed, "f=serving,?,x=9"]),
+            ] {
+                let (read, resting, ended) = unstarted_at_each_start(name, acts);
+                assert_eq!((read, resting), (vec![false; acts.len()], true), "{name}");
+                assert!(matches!(ended, Ok(Stopped::Last(9))), "{name}: {ended:?}");
+            }
         },
     );
 }
@@ -2477,8 +2934,10 @@ fn a_child_a_signal_ends_behind_its_last_frame_opens_no_hand_over_and_the_cell_k
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
                 "status 1 phase=Closing",
+                "counts 1 reports_late=none",
                 "end 1 signal=9 label=none",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2594,6 +3053,7 @@ fn a_second_supervisor_is_refused_while_the_first_one_s_child_serves_and_that_ch
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Serving",
+                "counts 1 reports_late=none",
                 "end 1 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -2993,6 +3453,7 @@ fn the_frames_a_child_left_behind_a_blocked_line_are_taken_whole_at_its_end() {
             assert!(one_line, "{said}");
             let mut told = vec!["start 1".to_owned(), "status 1 phase=Starting".to_owned()];
             told.extend(BEHIND.map(|(_, phase)| format!("status 1 phase={phase:?}")));
+            told.push("counts 1 reports_late=none".to_owned());
             told.push("end 1 exit=3 label=rerun".to_owned());
             assert_eq!(stage.told().get(..told.len()), Some(&told[..]));
             assert_eq!(cell.take(), Some(status(running, Phase::Closing, None)));
@@ -3062,6 +3523,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
                     format!("start {nth}"),
                     format!("status {nth} phase=Starting"),
                     format!("status {nth} phase=Serving"),
+                    format!("counts {nth} reports_late=none"),
                     format!("end {nth} exit=0 label=stopped"),
                 ]
             };
@@ -3069,6 +3531,7 @@ fn the_backoff_starts_over_behind_each_incarnation_that_served() {
             let last = SERVED + 1;
             told.extend([
                 format!("start {last}"),
+                format!("counts {last} reports_late=none"),
                 format!("end {last} exit=0 label=stopped"),
             ]);
             assert_eq!(stage.told(), told);
@@ -3113,11 +3576,17 @@ fn the_backoff_doubles_behind_each_incarnation_that_published_no_serving_status(
                 [
                     format!("start {nth}"),
                     format!("status {nth} phase=Starting"),
+                    format!("counts {nth} reports_late=none"),
                     format!("end {nth} exit=0 label=stopped"),
                 ]
             };
             let mut told: Vec<String> = (1..=4).flat_map(unserved).collect();
-            told.extend(["start 5", "end 5 exit=0 label=stopped"].map(str::to_owned));
+            let last = [
+                "start 5",
+                "counts 5 reports_late=none",
+                "end 5 exit=0 label=stopped",
+            ];
+            told.extend(last.map(str::to_owned));
             assert_eq!(stage.told(), told);
             let record = stage.record();
             let ends = record.iter().filter(|line| line.starts_with("end "));
@@ -3186,12 +3655,7 @@ fn starting(stage: &Stage, incarnation: Incarnation, ended: Option<Ended>) -> St
 /// The final status of the run `incarnation` on a keyed stage's volume whose bring-up ended on a setup fault,
 /// as that end's own builder makes it (`host::recover::setup_fault_status`).
 fn setup_fault(stage: &Stage, incarnation: Incarnation) -> Status {
-    let holder = Holder {
-        volume: stage.volume(),
-        host: Host::new(HOST).unwrap(),
-        instance: instance(),
-    };
-    let key = (&holder, Shard::new(1).unwrap(), (1, incarnation));
+    let key = (&holder(stage), Shard::new(1).unwrap(), (1, incarnation));
     let fault = Exit::Fault("volume attach: Closed".to_owned());
     setup_fault_status(key, &fault).expect("a setup fault's final status")
 }
@@ -3335,8 +3799,10 @@ fn an_early_end_s_entry_reads_in_the_report_file_as_the_report_s_reader_accepts_
             let told = [
                 "start 1",
                 "status 1 phase=Starting",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3545,9 +4011,11 @@ fn a_final_status_handed_over_ahead_of_a_start_is_sealed_where_a_seal_is_due_and
                 "start 1",
                 "status 1 phase=Starting",
                 "status 1 phase=Parked",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
                 "status 2 phase=Starting",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             let due = handed_over("supervise-handed-due", PAST_THE_PERIOD);
@@ -3662,8 +4130,10 @@ fn the_agent_seals_through_a_backoff_with_no_child() {
             );
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3710,8 +4180,10 @@ fn a_report_that_is_not_installed_is_said_once_and_changes_no_start() {
             );
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3925,9 +4397,11 @@ fn a_report_counts_the_recovery_attempts_of_its_writer_s_boot_across_children() 
             let told = [
                 "start 1",
                 "status 1 phase=Held",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
                 "status 2 phase=Held",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -3999,48 +4473,47 @@ fn a_lower_count_of_one_incarnation_lowers_neither_its_report_nor_the_boot_s_cou
     }
 }
 
-/// A sealer over the state directory of a keyed stage, with the directory held as its turns install into
-/// it, and an empty cell: what a case gives one status at a time, at turns whose times it sets.
-fn sealer_over(
-    stage: &Stage,
-) -> (
-    super::agent::Sealer,
-    super::super::held_directory::HeldDirectory,
-    StatusCell,
-) {
+/// A sealer over a keyed stage, with the stage's record open under the supervisor's lock, as a shell holds
+/// it, into whose state directory the sealer's turns install, and an empty cell: what a case gives one
+/// status at a time, at turns whose times it sets.
+fn sealer_over(stage: &Stage) -> (super::agent::Sealer, Record, StatusCell) {
     let (key, assignment) = fixture_pair();
     let sealer = super::agent::Sealer::new(&key, &assignment, &Source::INITIAL);
-    let held = super::super::held_directory::HeldDirectory::open(&stage.state);
     (
         sealer.expect("an agent over the stage's key and assignment"),
-        held.expect("the state directory's descriptor"),
+        record_of(stage, stage.volume()),
         StatusCell::default(),
     )
 }
 
 /// The turn `nth` of a sealer of [`sealer_over`], one report period behind the turn before it, over a cell
 /// that is first given `statuses`: a seal is due in the turn that takes them, so the agent holds them
-/// fresh at it, by times the case sets. Returns what the report that the turn installed says
-/// ([`attempts`]).
-fn sealed_turn(
-    (sealer, state, cell): &mut (
-        super::agent::Sealer,
-        super::super::held_directory::HeldDirectory,
-        StatusCell,
-    ),
+/// fresh at it, by times the case sets. Returns the report that the turn installed.
+fn sealed_report(
+    (sealer, record, cell): &mut (super::agent::Sealer, Record, StatusCell),
     stage: &Stage,
     nth: u64,
     statuses: &[Status],
-) -> (Vec<Option<u32>>, Option<u64>) {
+) -> HostReport {
     for status in statuses {
         assert!(cell.publish(*status), "turn {nth}");
     }
-    let turned = sealer.turn(cell, state, nth * STATUS_US);
+    let turned = sealer.turn(cell, record, nth * STATUS_US);
     assert!(turned.is_ok(), "turn {nth}: {turned:?}");
     assert_eq!(cell.take(), None, "turn {nth} took what the cell held");
     let report = sealed(stage).expect("a report behind each turn");
     assert_eq!(report.sequence, nth, "a seal was due in turn {nth}");
-    attempts(&report)
+    report
+}
+
+/// What the report of [`sealed_report`]'s turn says ([`attempts`]).
+fn sealed_turn(
+    over: &mut (super::agent::Sealer, Record, StatusCell),
+    stage: &Stage,
+    nth: u64,
+    statuses: &[Status],
+) -> (Vec<Option<u32>>, Option<u64>) {
+    attempts(&sealed_report(over, stage, nth, statuses))
 }
 
 /// The boot's attempt count is the sum, over the incarnations the agent took a status of, of the highest
@@ -4065,7 +4538,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
         Recovery, RecoveryCheck, RecoveryKind, RecoveryNext, RecoveryOutcome, StoreClass,
     };
     let stage = Stage::keyed("supervise-attempts-taken");
-    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (mut sealer, mut record, cell) = sealer_over(&stage);
     let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let counted = |incarnation: u64, count: u32| {
@@ -4163,7 +4636,7 @@ fn the_boot_s_attempt_count_sums_the_highest_count_the_agent_took_of_each_incarn
             sealed_us = now_us;
         }
         assert!(cell.publish(status), "{name}");
-        let turned = sealer.turn(&cell, &state, now_us);
+        let turned = sealer.turn(&cell, &mut record, now_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         assert_eq!(cell.take(), None, "{name}: the turn took the status");
         let report = sealed(&stage).expect("a report behind the first turn");
@@ -4231,7 +4704,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
  {
     use crate::failover::report::Captures;
     let stage = Stage::keyed("supervise-attempts-retained");
-    let (mut sealer, state, cell) = sealer_over(&stage);
+    let (mut sealer, mut record, cell) = sealer_over(&stage);
     let (volume, shard) = (stage.volume(), Shard::new(1).unwrap());
     let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
     let tenure = (
@@ -4297,7 +4770,7 @@ fn a_retained_status_s_entry_carries_the_boot_s_attempt_count_and_none_lower_tha
         if let Some(status) = status {
             assert!(cell.publish(status), "{name}");
         }
-        let turned = sealer.turn(&cell, &state, sequence * STATUS_US + behind_us);
+        let turned = sealer.turn(&cell, &mut record, sequence * STATUS_US + behind_us);
         assert!(turned.is_ok(), "{name}: {turned:?}");
         let report = sealed(&stage).expect("a report behind the first turn");
         assert_eq!(report.sequence, sequence, "{name}");
@@ -4465,8 +4938,10 @@ fn a_child_s_first_frame_of_another_link_version_ends_its_predecessor_s_held_ent
             let told = [
                 "start 1",
                 "status 1 phase=Held",
+                "counts 1 reports_late=none",
                 "end 1 exit=6 label=fault",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);
@@ -4516,7 +4991,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
     ];
     for (name, heard, carries) in rows {
         let stage = Stage::keyed("supervise-held-grace");
-        let (mut sealer, state, cell) = sealer_over(&stage);
+        let (mut sealer, mut record, cell) = sealer_over(&stage);
         let held = held_restart(&stage, run(1), 1);
         assert!(cell.publish(held), "{name}");
         for half in 2..=2 * last {
@@ -4534,7 +5009,7 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
                     _ => {}
                 }
             }
-            let turned = sealer.turn(&cell, &state, half * STATUS_US / 2);
+            let turned = sealer.turn(&cell, &mut record, half * STATUS_US / 2);
             assert!(turned.is_ok(), "{name}, half period {half}: {turned:?}");
             let report = sealed(&stage).expect("a report behind the first turn");
             assert_eq!(report.sequence, half / 2, "{name}, half period {half}");
@@ -4549,6 +5024,71 @@ fn a_held_entry_stands_for_the_restart_grace_from_the_first_evidence_of_a_later_
         let refused = heard.iter().filter(refused).count() as u64;
         let counted = sealed(&stage).unwrap().host.other_version_statuses;
         assert_eq!(counted, Some(refused), "{name}");
+    }
+}
+
+/// A reset's emptied record ends each entry the agent held of the volume: no report sealed behind it
+/// carries a status of the store cycle the reset erased. A sealer stands over a stage's record, which holds
+/// a child's `start` line, and is given one status of that child at turn 1: in one row the final status of
+/// a restart that held, which the agent latches, and in the other a setup fault's final status, which the
+/// agent holds as the volume's fresh row. The reports of turns 1 and 2 carry that status's entry. The
+/// record is then emptied in place, by the two functions a reset empties it by, and in the second row the
+/// next child's `start` line is appended behind the emptying, as a shell writes it ahead of its agent's
+/// next turn; the first row appends none. The reports of turns 3 and 4 carry no entry, and a late status
+/// of an earlier incarnation, given at turn 4, is dropped as it was before the reset. The next child's
+/// own held final status, given at turn 5, stands in the reports of turns 5 to 7 with the boot's attempt
+/// count, 2. A supervisor whose
+/// agent kept what it held would carry the first status's entry in turn 3; one that dropped a latch alone
+/// would carry the fresh row's; one that held the record's length to a reading behind its last append
+/// would miss an emptying that an append followed; one whose record told its emptying at every turn
+/// would lose the second child's entry at turn 6; and one that built its agent anew would take the late
+/// status at turn 4 and say 1 for the count at turn 5.
+#[test]
+fn a_reset_s_emptied_record_ends_each_entry_the_agent_held_of_the_volume() {
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let command = [OsString::from("owner"), OsString::from("run")];
+    type Held = fn(&Stage, Incarnation) -> Status;
+    let latched: Held = |stage, run| held_restart(stage, run, 1);
+    let rows: [(&str, Held, bool); 2] = [
+        ("a latched final status", latched, false),
+        ("a fresh row", attempted, true),
+    ];
+    for (name, held, appended) in rows {
+        let stage = Stage::keyed("supervise-reset-sign");
+        let mut over = sealer_over(&stage);
+        let written = over.1.started(run(2), 1, (7, None, None), &command);
+        written.expect("the first child's start line");
+        let first = held(&stage, run(2));
+        for (nth, given) in [(1, &[first][..]), (2, &[])] {
+            let report = sealed_report(&mut over, &stage, nth, given);
+            assert_eq!(report.entries, [carried(&first)], "{name}, turn {nth}");
+        }
+        let records = reset_files(over.1.state(), &[]).expect("the record's file");
+        emptied_in_place(records).expect("the emptying");
+        if appended {
+            let written = over.1.started(run(3), 2, (8, None, None), &command);
+            written.expect("the second child's start line");
+        }
+        let late = held_restart(&stage, run(1), 1);
+        let none: [VolumeEntry; 0] = [];
+        for (nth, given) in [(3, &[][..]), (4, &[late])] {
+            let report = sealed_report(&mut over, &stage, nth, given);
+            assert_eq!(
+                report.entries, none,
+                "{name}, appended {appended}, turn {nth}"
+            );
+        }
+        let second = held_restart(&stage, run(3), 1);
+        let mut stands = carried(&second);
+        stands.recovery.attempts = Some(2);
+        for (nth, given) in [(5, &[second][..]), (6, &[]), (7, &[])] {
+            let report = sealed_report(&mut over, &stage, nth, given);
+            assert_eq!(
+                report.entries,
+                [stands],
+                "{name}, appended {appended}, turn {nth}"
+            );
+        }
     }
 }
 
@@ -4585,8 +5125,10 @@ fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() 
             assert_eq!(foreign, clean);
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=1 label=none",
                 "start 2",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(
@@ -4597,6 +5139,959 @@ fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() 
                     vec![]
                 )
             );
+        },
+    );
+}
+
+/// The holder of a keyed stage's volume, as the stage's supervision names it.
+fn holder(stage: &Stage) -> Holder {
+    Holder {
+        volume: stage.volume(),
+        host: Host::new(HOST).unwrap(),
+        instance: instance(),
+    }
+}
+
+/// The final status of the run `incarnation` on a keyed stage's volume whose fresh first acquisition refused
+/// at a bump its client did not send and reruns, as that end's own builder makes it
+/// (`host::recover::fresh_rerun_status`, through the early ends' fixture).
+fn fresh_refusal(stage: &Stage, incarnation: Incarnation) -> Status {
+    let key = (&holder(stage), Shard::new(1).unwrap(), (1, incarnation));
+    fresh_refusal_final(key)
+}
+
+/// A root of another encoding version in slot A, which a bring-up reads as unsupported.
+const UNSUPPORTED: MetadataOutcome = MetadataOutcome::Unsupported {
+    slot: Slot::A,
+    version: 0x8003,
+};
+
+/// The final status of the run `incarnation` on a keyed stage's volume whose bring-up held short of `Live`
+/// under the authority state and over the root's outcome that `risen` gives, as that end's own builder
+/// makes it (`host::recover::unsupported_status`, through the early ends' fixture), and `None` where that
+/// builder builds no status.
+fn short_rise(
+    stage: &Stage,
+    incarnation: Incarnation,
+    risen: (serving::State, MetadataOutcome),
+) -> Option<Status> {
+    let key = (&holder(stage), Shard::new(1).unwrap(), (1, incarnation));
+    short_rise_final(key, risen)
+}
+
+/// The report file's successive bytes as one reader of the report accepts them (the alarm rows' cases).
+#[derive(Default)]
+struct Taken {
+    reader: Reader,
+    /// The bytes of the last read that the reader was given.
+    bytes: Vec<u8>,
+    /// Each report the reader accepted, in the order the file held them.
+    reports: Vec<HostReport>,
+}
+
+impl Taken {
+    /// Reads the report file of `stage` once. Bytes that differ from the last read's go to the one reader,
+    /// under the report key of the stage's host key, and the report it accepts joins the reports; the
+    /// reader refuses a report at or below the highest sequence it holds of the writer's boot, so the
+    /// reports stand in rising sequence. A file that is absent or holds the last read's bytes adds nothing.
+    ///
+    /// # Panics
+    ///
+    /// Where the reader refuses the file's bytes.
+    fn read(&mut self, stage: &Stage) {
+        let bytes = match fs::read(stage.state.join(REPORT_NAME)) {
+            Ok(bytes) => bytes,
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => return,
+            Err(error) => panic!("read the report file: {error}"),
+        };
+        if bytes == self.bytes {
+            return;
+        }
+        let accepted = (self.reader).accept(&bytes, |_| Some(ReportKey::derive(&HOST_KEY)));
+        let report = accepted
+            .unwrap_or_else(|refused| panic!("the report's reader refuses the file: {refused:?}"));
+        self.bytes = bytes;
+        self.reports.push(report);
+    }
+}
+
+/// The frames an alarm row's case lays out for one start of its stage.
+type Frames<'l> = &'l dyn Fn(&Stage, Incarnation, Option<Ended>) -> Vec<(&'static str, Status)>;
+
+/// What an alarm row's case keeps of one supervision ([`sealed_run`]).
+struct Sealed {
+    /// The stage the supervision ran over, whose directory stands until the case drops it.
+    stage: Stage,
+    /// Each report the script read from the file up to its stop, as one reader of the report accepted its
+    /// bytes.
+    reports: Vec<HostReport>,
+    /// The record as a case states it.
+    told: Vec<String>,
+    /// The span from ahead of the first start to behind the script's read of the boot's third report, where
+    /// it read one ([`stalled`]).
+    aged_us: Option<u64>,
+    /// For each report of `reports`, a reading of the boot clock behind which the shell installed it: the
+    /// reading ahead of the script's last look at the file that did not show it, and for a report the first
+    /// look showed, the reading ahead of the supervision.
+    behind_us: Vec<u64>,
+    /// The time the record gives the first child's end, the shell's own reading of the boot clock.
+    ended_us: Option<u64>,
+    /// The time the record gives the first status line behind that end, which is the successor's first in
+    /// the record a case expects.
+    followed_us: Option<u64>,
+    /// The longest span between two successive readings of the boot clock among the one ahead of the
+    /// supervision, the one ahead of each look of the script at the file, and the one behind its last look.
+    idle_us: u64,
+    /// The reading behind the script's last look at the file.
+    stopped_us: u64,
+}
+
+/// One supervision of a keyed stage under the shell's own policy ([`POLICY`]), a first backoff of 1 s that
+/// doubles to 8 s, read for an alarm row: each start's child takes the next act of `acts`, and the last act
+/// again behind them, over the frames `frames` lays out for that start. The script looks at the report
+/// file again and again, with a sleep of 2 ms between two looks, gives the file's bytes to one reader of
+/// the report wherever a look finds them changed ([`Taken`]), so that a seal which the next one replaced
+/// between two looks reaches no reader, and stops the supervision once `done` returns true for the stage
+/// and the reports accepted so far; `done` is called behind each read and may act on the stage, as the
+/// case that ends a child by a signal does. The supervision ends on that stop and the shell says nothing.
+/// The script reads the boot clock ahead of the supervision, ahead of each look and behind the last one.
+/// Where a look adds a report, the reading ahead of the look before it is kept for that report, and for a
+/// report the first look adds, the reading ahead of the supervision; the longest span between two
+/// successive readings is kept as well ([`stalled`], [`skipped`]).
+fn sealed_run(
+    tag: &str,
+    acts: &[String],
+    frames: Frames<'_>,
+    mut done: impl FnMut(&Stage, &[HostReport]) -> bool + Send,
+) -> Sealed {
+    let stage = Stage::keyed(tag);
+    let acts: Vec<&str> = acts.iter().map(String::as_str).collect();
+    let laid = |incarnation: Incarnation, ended: Option<Ended>| frames(&stage, incarnation, ended);
+    let (began, aged) = (OnceLock::new(), OnceLock::new());
+    let staging = Staging {
+        ahead: &|_| {
+            began.get_or_init(boot_us);
+        },
+        cell: &StatusCell::default(),
+        exited: &exited,
+        laid: &laid,
+        policy: POLICY,
+        said: &|_| (),
+    };
+    let read = OnceLock::new();
+    let mut looked_us = boot_us();
+    let (ended, said) = ran(&stage, &acts, &staging, |stage| {
+        let (mut taken, mut behind_us, mut idle_us) = (Taken::default(), Vec::new(), 0);
+        until("the reports the case waits for", || {
+            let ahead_us = boot_us();
+            idle_us = idle_us.max(ahead_us - looked_us);
+            taken.read(stage);
+            behind_us.resize(taken.reports.len(), looked_us);
+            looked_us = ahead_us;
+            if taken.reports.iter().any(|report| report.sequence == 3) {
+                aged.get_or_init(|| boot_us() - began.get().expect("a first start"));
+            }
+            done(stage, &taken.reports).then_some(())
+        });
+        let stopped_us = boot_us();
+        idle_us = idle_us.max(stopped_us - looked_us);
+        assert!(
+            read.set((taken.reports, behind_us, idle_us, stopped_us))
+                .is_ok()
+        );
+    });
+    assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+    assert_eq!(said, "");
+    let (reports, behind_us, idle_us, stopped_us) =
+        read.into_inner().expect("the reports the script read");
+    let record = stage.record();
+    let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
+    let mut from_the_end = record.iter().skip_while(|line| !line.starts_with("end "));
+    let ended_us = from_the_end.next().map(at_us);
+    let followed_us = from_the_end
+        .find(|line| line.starts_with("status "))
+        .map(at_us);
+    let told = stage.told();
+    Sealed {
+        stage,
+        reports,
+        told,
+        aged_us: aged.into_inner(),
+        behind_us,
+        ended_us,
+        followed_us,
+        idle_us,
+        stopped_us,
+    }
+}
+
+/// The firings of the shipped catalog's row `id` over `reports`: each accepted report goes to the catalog's
+/// test evaluator as its contract view, in the order the file held them, under the catalog's own row. The
+/// evaluator's time for a report is the report's sequence number. The three rows of these cases count
+/// reports and read no time, so a firing names the sequence of the report it fired on. A row with a window
+/// in time keeps every rise in its window under such a clock: no rise leaves its sum, so a silence the
+/// control reads of such a row stands, and no latch clears, so two bursts can read as one firing and no
+/// case counts the firings of such a row.
+fn fired(id: &str, reports: &[HostReport]) -> Vec<Fired> {
+    let record = |report: &HostReport| Input::Record {
+        at_us: report.sequence,
+        source: "report",
+        view: view(report),
+    };
+    let inputs: Vec<Input> = reports.iter().map(record).collect();
+    evaluate(&row(&catalog(), id), &inputs, Deltas::ResetAware)
+}
+
+/// Whether `reports` are two or more of one writer boot from its first seal, whose sequence is 1, with
+/// sequence numbers that rise by one from each to the next: the script read every seal from the
+/// supervision's first to the last it read, and a count of reports in a row is a count of seals.
+fn unbroken(reports: &[HostReport]) -> Result<(), String> {
+    let follows = |pair: &[HostReport]| {
+        pair[1].writer == pair[0].writer && pair[1].sequence == pair[0].sequence + 1
+    };
+    let first = reports.first().is_some_and(|report| report.sequence == 1);
+    match first && reports.windows(2).all(follows) {
+        true if reports.len() >= 2 => Ok(()),
+        _ => Err("the file gave no gapless run of one boot's reports from its first".to_owned()),
+    }
+}
+
+/// The judge of a row's positive sequence: the reports stand unbroken and the row `id` fired once over them.
+/// Returns the sequence number of the report it fired on.
+fn fired_once(id: &str, reports: &[HostReport]) -> Result<u64, String> {
+    unbroken(reports)?;
+    match fired(id, reports).as_slice() {
+        [once] => Ok(once.at_us),
+        fired => Err(format!(
+            "{id} fired {} times on the sealed reports",
+            fired.len()
+        )),
+    }
+}
+
+/// The reports as a failed case shows them: each one's sequence number with the phase and the exit label of
+/// each entry it carries.
+fn shown(reports: &[HostReport]) -> String {
+    let labels = |entry: &VolumeEntry| (entry.phase, entry.ended);
+    let one = |report: &HostReport| {
+        let entries: Vec<_> = report.entries.iter().map(labels).collect();
+        format!("{}: {entries:?}", report.sequence)
+    };
+    let each: Vec<String> = reports.iter().map(one).collect();
+    each.join(", ")
+}
+
+/// The sequence numbers of the reports that carry an entry and whose every entry `own` holds for.
+fn carrying(reports: &[HostReport], own: impl Fn(&VolumeEntry) -> bool) -> Vec<u64> {
+    let carries =
+        |report: &&HostReport| !report.entries.is_empty() && report.entries.iter().all(&own);
+    let sequence = |report: &HostReport| report.sequence;
+    reports.iter().filter(carries).map(sequence).collect()
+}
+
+/// The sequence numbers of no report: what [`carrying`] gives where no report carries such an entry.
+const NO_REPORT: [u64; 0] = [];
+
+/// Whether `entry` reads as `fresh-refused` reads a refusal: kind `fresh`, outcome `refused`, next `stop`.
+fn refusal(entry: &VolumeEntry) -> bool {
+    let read = (
+        entry.recovery.kind,
+        entry.recovery.outcome,
+        entry.recovery.next,
+    );
+    let stops = (
+        Some(RecoveryKind::Fresh),
+        Some(RecoveryOutcome::Refused),
+        Some(RecoveryNext::Stop),
+    );
+    read == stops
+}
+
+/// A stop for [`sealed_run`]: the record, as [`Stage::told`] states it, holds what `reached` asks for, and
+/// the script has read two reports behind its first read of the report file that followed the one in which
+/// it found so. A report read behind that read was sealed behind the record's line, by the agent's turn in
+/// the shell's turn that wrote the line or by a later one, so behind the agent's take of what that turn
+/// published.
+fn two_reports_behind(
+    reached: fn(&[String]) -> bool,
+) -> impl FnMut(&Stage, &[HostReport]) -> bool + Send {
+    let (mut found, mut from) = (false, None);
+    move |stage, reports| {
+        if found && from.is_none() {
+            from = Some(reports.len());
+        }
+        found = found || reached(&stage.told());
+        from.is_some_and(|at| reports.len() >= at + 2)
+    }
+}
+
+/// Whether the record holds the first status of the stage's second start: the successor's, which replaces
+/// its predecessor's final status in the agent's one row of the volume.
+fn successor(told: &[String]) -> bool {
+    told.iter().any(|line| line == "status 2 phase=Starting")
+}
+
+/// Whether the record holds the ends of three children.
+fn three_ends(told: &[String]) -> bool {
+    let ends = told.iter().filter(|line| line.starts_with("end "));
+    ends.count() >= 3
+}
+
+/// Whether the record's first three ends are each a rerun of exit 3, as a fresh refusal's child ends.
+fn three_reruns(told: &[String]) -> bool {
+    let ends = told.iter().filter(|line| line.starts_with("end "));
+    let reruns = ends
+        .take(3)
+        .filter(|line| line.ends_with(" exit=3 label=rerun"));
+    reruns.count() == 3
+}
+
+/// The count of attempts in the one entry of `report`, where that entry reads as a refusal, and `None` for
+/// any other report. The supervisor's agent sums the volume's recovery attempts over its boot
+/// (ATTEMPTS-SINCE-BOOT of `agent`) and writes that sum into the entry it seals, whichever status of the
+/// volume the entry is of. So the count tells how many refusals the agent had counted at that seal, 1, 2 or
+/// 3, and does not tell which start's status the report carries: the three refusals' entries are equal but
+/// for this count.
+fn refusal_count(report: &HostReport) -> Option<u32> {
+    match &*report.entries {
+        [entry] if refusal(entry) => entry.recovery.attempts,
+        _ => None,
+    }
+}
+
+/// The name of the file by which a script gives a waiting successor its word ([`word_at_the_entry`]).
+const WORD: &str = "word";
+
+/// A stop for [`sealed_run`] over an early end whose successor waits for the script's word ahead of its
+/// first status ([`ended_early`]): the script gives the word, the file [`WORD`] of the stage's directory,
+/// once it has read a report that carries an entry, and behind that the stop is `behind`'s. So the
+/// successor's first status follows a report that the script holds with its predecessor's entry in it, by
+/// the script's own sequence, and no case's verdict rests on which of the seal's timer and the backoff's
+/// comes first. A supervision whose reports carry no entry gets no word: a successor laid out to wait for
+/// it ([`AWAITS`]) then waits on, and where no entry is due the cases lay out a successor with no wait
+/// ([`ended_bare`]).
+fn word_at_the_entry(
+    mut behind: impl FnMut(&Stage, &[HostReport]) -> bool + Send,
+) -> impl FnMut(&Stage, &[HostReport]) -> bool + Send {
+    let mut given = false;
+    move |stage, reports| {
+        if !given && reports.iter().any(|report| !report.entries.is_empty()) {
+            stage.make(WORD);
+            given = true;
+        }
+        behind(stage, reports)
+    }
+}
+
+/// Whether the reports that carry an ended child's entry, `carried`, are the boot's second report alone,
+/// with the third behind it: the report the script read ahead of its word ([`word_at_the_entry`]), and the
+/// first report without the entry. The ordinals do not date that seal, and an entry no status replaced
+/// leaves the reports too, by age, past the three periods for which the agent reads a status fresh
+/// (`STALE_US` of `host::agent`). So the supervision measured the boot clock, which dates the agent's takes
+/// and seals, from ahead of its first start to behind the script's read of that report: inside the bound
+/// the entry was fresh at that seal, so where the third report lacks it, it was replaced or released, and
+/// a supervision past the bound decided nothing and was run again ([`decided`]).
+fn displaced(sealed: &Sealed, carried: &[u64]) -> bool {
+    carried == [2] && (sealed.reports.iter()).any(|report| report.sequence == 3)
+}
+
+/// Why `sealed` decided nothing of what [`displaced`] reads, and `None` for a supervision that decided.
+/// Each of the three is a comparison of readings of the boot clock, which paces the seals: the ordinals
+/// choose the second and the third report, and no ordinal stands in for a reading.
+///
+/// - The first child's final status reached the cell ahead of the time the record gives that child's end:
+///   the shell takes a child's last frames ahead of the wait that returns its end and reads the end's time
+///   behind that wait, ahead of its agent's turn. The reading is the `end` line's, which stands in the
+///   record behind a `counts` line whose own reading is later. Where that time stands ahead of a reading
+///   behind which the second report was installed, the agent held the status at the second seal.
+/// - The successor's first status reached the cell ahead of the time the record gives its status line,
+///   which the shell reads behind the publication and ahead of its agent's turn. Where that time stands
+///   ahead of a reading behind which the third report was installed, the agent held the status at the
+///   third seal.
+/// - The script read the third report inside the three periods for which the agent reads a status fresh,
+///   counted from ahead of the first start: the first child's final status was fresh at the third seal, so
+///   an entry that the third report lacks did not leave by age.
+///
+/// A supervision in which one of the three fails is run again ([`decided`]): a status reached the cell too
+/// late for a seal, or as near to one as two looks of the script are apart, or the script read the third
+/// report too late, and the reports then do not tell an agent that keeps a replaced row from one that was
+/// given the status late. The readings do not say who was late, the host or the shell: a shell that is
+/// late in each supervision fails the case at the third. One that seals the first child's entry a report
+/// late is such a shell, and fails the second reading, since the script's word, and with it the
+/// successor's status, then follows the third report. The first reading is taken where the script read the
+/// second report, and the other two where it read the third. A reading the supervision could not take
+/// fails nothing by itself: [`displaced`] holds for no supervision whose script read no third report, and
+/// [`skipped`] reads whether the script missed a report by a stall of its own. A supervision that meets
+/// all three is decided, and reports that are not what a case wants then fail that case, as those of an
+/// agent that keeps a row whose status was replaced.
+fn stalled(sealed: &Sealed) -> Option<String> {
+    let installed = |sequence: u64| {
+        let at = (sealed.reports.iter()).position(|report| report.sequence == sequence)?;
+        Some(sealed.behind_us[at])
+    };
+    let (second_us, third_us) = (installed(2), installed(3));
+    let late = |at_us: Option<u64>, seal_us: Option<u64>| {
+        (at_us.zip(seal_us)).is_some_and(|(at_us, seal_us)| at_us >= seal_us)
+    };
+    let aged = (sealed.aged_us).is_some_and(|aged_us| aged_us > crate::host::agent::STALE_US);
+    let late = late(sealed.ended_us, second_us) || late(sealed.followed_us, third_us);
+    (aged || late).then(|| {
+        format!(
+            "the first child's end at {:?} and the second report behind {second_us:?}, the successor's \
+             first status at {:?} and the third report behind {third_us:?}, read {:?} us behind the first \
+             start",
+            sealed.ended_us, sealed.followed_us, sealed.aged_us
+        )
+    })
+}
+
+/// Why the reports of `sealed` may lack a report that its script missed and the report's writer sealed,
+/// and `None` where the script read every report or the gap is the writer's. The report file holds the
+/// latest seal alone, so a script that stood still across two seals reads reports that skip a sequence
+/// number, or a first report that is not the boot's first, whose sequence is 1. The missed report and the
+/// one behind it were then both installed between the reads of two successive looks, or between the
+/// reading ahead of the supervision and the first look's read, and two installs stand a report period
+/// apart or more, less the work of the first. Each read stands between the reading ahead of its look and
+/// the next reading, so of the two successive spans around those installs one is half of that distance at
+/// the least, which is more than a third of a period while an install's work stays under a third of one.
+/// With no stall two readings stand a few milliseconds apart. The span kept is the supervision's longest,
+/// wherever it stood. A gap in a supervision whose readings all stood close is the writer's: that
+/// supervision is decided, and fails a case that holds its reports to a run with no gap from the boot's
+/// first.
+fn skipped(sealed: &Sealed) -> Option<String> {
+    let skips = |pair: &[HostReport]| pair[1].sequence > pair[0].sequence + 1;
+    let begun = (sealed.reports.first()).is_some_and(|report| report.sequence > 1);
+    let idle = sealed.idle_us > STATUS_US / 3 && (begun || sealed.reports.windows(2).any(skips));
+    idle.then(|| {
+        let apart_us = sealed.idle_us;
+        format!("the reports lack a sequence number, and two readings stood {apart_us} us apart")
+    })
+}
+
+/// The reading of a supervision whose case holds no premise of its own: only a report that its script
+/// missed leaves it undecided ([`decided`]).
+fn no_premise(_: &Sealed) -> Option<String> {
+    None
+}
+
+/// The supervision that `run` makes under the tag it is given, run again while it decided nothing, three
+/// times at the most, as [`handed_over_early`] runs its history again. A supervision decided nothing
+/// where its script may have missed a report ([`skipped`]), which every case reads, since each holds its
+/// reports to a run with no gap, or where `undecided` reads that the supervision missed the case's own
+/// premise: [`stalled`] for a supervision that reads an ended child's entry leave the reports, [`lapsed`]
+/// for one of refusals at every start, [`no_premise`] for every other.
+///
+/// # Panics
+///
+/// Where the third supervision decided nothing either, with the readings of all three.
+fn decided(
+    tag: &str,
+    undecided: fn(&Sealed) -> Option<String>,
+    mut run: impl FnMut(&str) -> Sealed,
+) -> Sealed {
+    let mut readings = Vec::new();
+    for supervision in 1..=3 {
+        let sealed = run(&format!("{tag}-{supervision}"));
+        match skipped(&sealed).or_else(|| undecided(&sealed)) {
+            None => return sealed,
+            Some(stall) => readings.push(stall),
+        }
+    }
+    panic!("the host decided nothing in three supervisions: {readings:#?}");
+}
+
+/// Why a supervision of refusals at every start decided nothing of a run of reports that each carry a
+/// refusal's entry, and `None` for one that decided. The record gives each child's status line the time
+/// the shell reads right behind giving that status to the cell. The agent takes a status in a turn behind
+/// that reading and reads it fresh while that take is at most `STALE_US` old (`fresh_at` of
+/// `host::agent`). So where the lines of two successive children stand no more than that bound apart,
+/// each seal between the agent's take of the earlier refusal and the later status's line reads the
+/// earlier refusal fresh, and where the reading behind the script's last look stands no further behind the
+/// last of the lines, so does each seal the script read behind the take of that last refusal. Where two of
+/// the first three lines stand further apart, a refusal could age out ahead of its successor's status: a
+/// child started too late, whether the host held it or a backoff ran long. Where the last look stands
+/// further behind the last of them, the script read on to where the last refusal could age out, which
+/// does not show that a child started late. The fourth start stands a backoff of 4 s behind the third end,
+/// which stands behind the third line, so a supervision that meets the bound read no report of a fourth
+/// child, and no count of a fourth refusal stands in for the count of the third. The case's script stops
+/// two reports behind the third end, which holds it inside the bound where nothing stalled.
+fn lapsed(sealed: &Sealed) -> Option<String> {
+    let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
+    let record = sealed.stage.record();
+    let statuses = record.iter().filter(|line| line.starts_with("status "));
+    let at: Vec<u64> = (statuses.take(3).map(at_us))
+        .chain([sealed.stopped_us])
+        .collect();
+    let apart = |pair: &[u64]| pair[1].saturating_sub(pair[0]) > crate::host::agent::STALE_US;
+    (at.windows(2).any(apart)).then(|| {
+        format!("the first three children's status lines and the script's last look at {at:?}")
+    })
+}
+
+/// The acts of an early end and of the start behind it: a child that writes its `Starting` status and the
+/// final status the case laid out and exits with `code`, and a successor that waits for the script's word
+/// ([`WORD`]), writes its `Starting` status and idles until it is stopped.
+fn ended_early(code: u8) -> [String; 2] {
+    [format!("f=starting,f=final,b,x={code}"), AWAITS.to_owned()]
+}
+
+/// The act of a successor that waits for the script's word, the file [`WORD`], ahead of its first status.
+const AWAITS: &str = "t,w=word,f=starting,b,i";
+
+/// The acts of an end that hands over no final status and of the start behind it: a child that writes its
+/// `Starting` status alone and exits with `code`, and a successor that writes its `Starting` status and
+/// idles until it is stopped, with no word to wait for, since no report carries an entry. An end for which
+/// its builder builds no final status ends so, and so does the plant that withholds a final status.
+fn ended_bare(code: u8) -> [String; 2] {
+    [
+        format!("f=starting,b,x={code}"),
+        "t,f=starting,b,i".to_owned(),
+    ]
+}
+
+/// The record of an early end under the exit `end` and of the successor the case stopped, each end behind
+/// the line of its child's counts, which reads `none` where the child's last status holds no count.
+fn told_of(end: &str) -> Vec<String> {
+    let told = [
+        "start 1",
+        "status 1 phase=Starting",
+        "counts 1 reports_late=none",
+        end,
+        "start 2",
+        "status 2 phase=Starting",
+        "counts 2 reports_late=none",
+        "end 2 exit=0 label=stopped",
+    ];
+    told.map(str::to_owned).to_vec()
+}
+
+/// `owner-ended-fault` fires once on the reports a supervised host sealed from a setup fault's end: a stub
+/// child writes its `Starting` status and then the final status the setup fault's own builder made for its
+/// run, and exits as a fault; the next child waits for the script's word, writes its `Starting` status and
+/// idles. The script reads each change of the report file through one reader of the report, gives its word
+/// at the first report that carries an entry, and reads on until two reports stand behind the successor's
+/// first status. Those reports are one boot's from its first seal with no gap in their sequence, the entry
+/// they carry is the builder's under the label `fault`, and it stands in the boot's second report alone
+/// ([`displaced`]): the successor's status replaced it in the agent's one row of the volume while it was
+/// fresh. The catalog's test evaluator, given each report's contract view under the catalog's own row,
+/// fires once, on that second report. The seal is a test build's, under the crate-test gate; outside the
+/// tests a lab build alone seals, and no build of a deployment does.
+///
+/// Under the plant that withholds the end's final status the child writes its `Starting` status alone and
+/// exits as a fault all the same: the record reads the same lines, the reports carry no entry, and the
+/// judge of the positive sequence fails on them, since the row fired no time. So the entry is the status
+/// the child wrote: a shell that made one from the end's label alone would seal it under the plant as
+/// well, and the row would fire there.
+#[test]
+fn a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervised_host_sealed() {
+    exact_child::run(
+        "bind::supervise::tests::a_setup_fault_s_end_fires_owner_ended_fault_once_on_the_reports_its_supervised_host_sealed",
+        CHILD_DEADLINE,
+        || {
+            let faulted = |stage: &Stage, incarnation: Incarnation, ended: Option<Ended>| {
+                vec![
+                    ("starting", starting(stage, incarnation, ended)),
+                    ("final", setup_fault(stage, incarnation)),
+                ]
+            };
+            let sealed = decided("supervise-row-fault", stalled, |tag| {
+                let stop = word_at_the_entry(two_reports_behind(successor));
+                sealed_run(tag, &ended_early(6), &faulted, stop)
+            });
+            let reports = &sealed.reports;
+            let first = run_of(&sealed.stage.starts()[0]);
+            let entry = carried(&setup_fault(&sealed.stage, first));
+            assert_eq!(entry.ended, Some(Ended::Fault));
+            let carried = carrying(reports, |own| *own == entry);
+            assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
+            assert!(displaced(&sealed, &carried), "{}", shown(reports));
+            assert_eq!(
+                fired_once("owner-ended-fault", reports),
+                Ok(2),
+                "{}",
+                shown(reports)
+            );
+            assert_eq!(sealed.told, told_of("end 1 exit=6 label=fault"));
+
+            let planted = decided("supervise-row-fault-withheld", no_premise, |tag| {
+                sealed_run(tag, &ended_bare(6), &faulted, two_reports_behind(successor))
+            });
+            assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
+            assert_eq!(
+                fired_once("owner-ended-fault", &planted.reports),
+                Err("owner-ended-fault fired 0 times on the sealed reports".to_owned())
+            );
+            assert_eq!(planted.told, told_of("end 1 exit=6 label=fault"));
+        },
+    );
+}
+
+/// The twin of a setup fault's end: a child that a signal ends hands over no final status, and its end reads
+/// no label in the record. The shell shows the next start a fault's end all the same, which the case holds
+/// as the label that the second start's frames were laid out with, so the successor's `Starting` status
+/// carries the label `fault`. A stub child writes its `Starting` status and idles, the
+/// script ends it with `SIGKILL` once the record holds that status, and the next child writes its `Starting`
+/// status and idles: this successor stays in `Starting` and publishes no entry. So the reports the script
+/// read, from the supervision's first to two behind the successor's first status, one boot's with no gap in
+/// their sequence, carry no entry, `owner-ended-fault` fires on none, and under the positive case's judge
+/// they fail it: the row fired no time. A successor that serves publishes its entry under `fault`, and the
+/// row then fires: step 5 of RB-activation names a death by a signal among the ends whose label it reads.
+#[test]
+fn a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_fault_stays_silent()
+{
+    exact_child::run(
+        "bind::supervise::tests::a_child_a_signal_ends_leaves_no_entry_in_the_sealed_reports_and_owner_ended_fault_stays_silent",
+        CHILD_DEADLINE,
+        || {
+            let labels = Mutex::new(Vec::new());
+            let started = |stage: &Stage, incarnation: Incarnation, ended: Option<Ended>| {
+                labels.lock().unwrap().push(ended);
+                vec![("starting", starting(stage, incarnation, ended))]
+            };
+            let acts = ["f=starting,b,i", "t,f=starting,b,i"].map(str::to_owned);
+            let sealed = decided("supervise-row-fault-twin", no_premise, |tag| {
+                labels.lock().unwrap().clear();
+                let (mut behind, mut signalled) = (two_reports_behind(successor), false);
+                let killed = move |stage: &Stage, reports: &[HostReport]| {
+                    // The record numbers a status 1 only once its start stands first among the stage's
+                    // starts.
+                    let running =
+                        (stage.told().iter()).any(|told| told == "status 1 phase=Starting");
+                    if !signalled && running {
+                        kill(stage.starts()[0].pid);
+                        signalled = true;
+                    }
+                    behind(stage, reports)
+                };
+                sealed_run(tag, &acts, &started, killed)
+            });
+            let reports = &sealed.reports;
+            assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
+            assert_eq!(carrying(reports, |_| true), NO_REPORT, "{}", shown(reports));
+            assert_eq!(fired("owner-ended-fault", reports), []);
+            assert_eq!(
+                fired_once("owner-ended-fault", reports),
+                Err("owner-ended-fault fired 0 times on the sealed reports".to_owned())
+            );
+            assert_eq!(sealed.told, told_of("end 1 signal=9 label=none"));
+            assert_eq!(*labels.lock().unwrap(), [None, Some(Ended::Fault)]);
+        },
+    );
+}
+
+/// The frames of a start whose fresh acquisition refuses: the `Starting` status and the final status the
+/// refusal's own builder made for the run.
+fn refusal_frames(
+    stage: &Stage,
+    incarnation: Incarnation,
+    ended: Option<Ended>,
+) -> Vec<(&'static str, Status)> {
+    vec![
+        ("starting", starting(stage, incarnation, ended)),
+        ("final", fresh_refusal(stage, incarnation)),
+    ]
+}
+
+/// The act of a child whose fresh acquisition refuses within one period of its relay: it writes the final
+/// status the case laid out and no status ahead of it, and exits as a rerun. An incarnation's relay writes
+/// so where the final status replaced the `Starting` status in the link's cell ahead of the relay's take.
+const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
+
+/// `fresh-refused` fires once on the reports a supervised host sealed from a fresh acquisition that refuses
+/// at every start: each stub child writes the final status the refusal's own builder made for its run
+/// ([`REFUSES_AT_ONCE`]) and exits as a rerun, and the shell starts the next one behind its backoff, 1 s and
+/// then 2 s. So the agent's one row of the volume holds a refusal's entry from the first end on: the first
+/// child's until the second's replaces it, and the second's until the third's does, each while it is fresh.
+/// The script reads each change of the report file through one reader of the report, on past the row's
+/// firing, until it has read two reports behind the third end in the record ([`two_reports_behind`]),
+/// whatever those reports carry, so no count the case asserts ends the supervision. The reports are one
+/// boot's from its first seal with no gap in their sequence, and from the first
+/// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
+/// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
+/// it seals, is read ([`refusal_count`]): over the reports it reads 1, 2 and 3 in that order, so the agent
+/// counted three refusals, and the record's first three ends are reruns of exit 3. The three refusals'
+/// entries are equal but for that count, so no assertion tells which start's status a report carries. The
+/// catalog's test evaluator, given each report's contract view under the catalog's own row, fires once over
+/// every report read: on the third report that carries a refusal, whichever of the three counts the timers
+/// give that report. More than three reports carry a refusal, so a report stands behind that firing, and
+/// the last report read carries the count 3: both reports behind the third end were sealed behind the
+/// agent's take of the third refusal. The refusal is a bump that the client did not send:
+/// a store request the class refused ends no cycle, so an owner's process behind it exits as the rerun the
+/// stub exits with. The seal is a test build's, under the crate-test gate; outside the tests a lab build
+/// alone seals, and no build of a deployment does.
+///
+/// Under the plant that withholds each end's final status the children write their `Starting` status alone
+/// and exit the same way: the record's first three ends are the same reruns, the reports the script read,
+/// to two behind the third end, carry no entry, and the judge of the positive sequence fails on them, since
+/// the row fired no time.
+#[test]
+fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_supervised_host_sealed()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_supervised_host_sealed",
+        CHILD_DEADLINE,
+        || {
+            // The stop: two reports behind the third end in the record, whatever those reports carry; or
+            // a report behind the first refusal that carries none, on which the judgments below fail.
+            let acts = [REFUSES_AT_ONCE.to_owned()];
+            let sealed = decided("supervise-row-fresh", lapsed, |tag| {
+                let mut behind = two_reports_behind(three_ends);
+                let stop = move |stage: &Stage, reports: &[HostReport]| {
+                    let counts = reports.iter().map(refusal_count);
+                    let bare = counts
+                        .skip_while(Option::is_none)
+                        .any(|count| count.is_none());
+                    behind(stage, reports) || bare
+                };
+                sealed_run(tag, &acts, &refusal_frames, stop)
+            });
+            let reports = &sealed.reports;
+            let first = run_of(&sealed.stage.starts()[0]);
+            let built = carried(&fresh_refusal(&sealed.stage, first));
+            assert!(refusal(&built), "{built:?}");
+            let from = reports.iter().position(|report| !report.entries.is_empty());
+            let run = &reports[from.expect("a report that carries an entry")..];
+            let mut counts = Vec::new();
+            for report in run {
+                let sequence = report.sequence;
+                assert_eq!(report.entries.len(), 1, "{sequence}: {}", shown(reports));
+                let mut entry = report.entries[0];
+                counts.push(entry.recovery.attempts);
+                entry.recovery.attempts = built.recovery.attempts;
+                assert_eq!(entry, built, "report {sequence}");
+            }
+            counts.dedup();
+            assert_eq!(counts, [Some(1), Some(2), Some(3)], "{}", shown(reports));
+            let last = run.last().and_then(refusal_count);
+            assert!(run.len() > 3 && last == Some(3), "{}", shown(reports));
+            assert_eq!(
+                fired_once("fresh-refused", reports),
+                Ok(run[2].sequence),
+                "{}",
+                shown(reports)
+            );
+            assert!(three_reruns(&sealed.told), "{:?}", sealed.told);
+
+            let acts = ["f=starting,b,x=3".to_owned()];
+            let planted = decided("supervise-row-fresh-withheld", no_premise, |tag| {
+                sealed_run(tag, &acts, &refusal_frames, two_reports_behind(three_ends))
+            });
+            assert_eq!(carrying(&planted.reports, |_| true), NO_REPORT);
+            assert_eq!(
+                fired_once("fresh-refused", &planted.reports),
+                Err("fresh-refused fired 0 times on the sealed reports".to_owned())
+            );
+            assert!(three_reruns(&planted.told), "{:?}", planted.told);
+        },
+    );
+}
+
+/// The clean twin of a fresh refusal at every start: the same refusal cured by the next start. The first
+/// stub child writes the refusal's final status ([`REFUSES_AT_ONCE`]) and exits as a rerun; the next one
+/// waits for the script's word, writes its `Starting` status and idles. The script gives its word at the
+/// first report that carries an entry. The reports it read, from the supervision's first to two behind the
+/// successor's first status, are one boot's with no gap in their sequence, and the refusal's entry stands
+/// in the boot's second report alone ([`displaced`]): the successor's status replaced it while it was
+/// fresh. `fresh-refused` fires on none: the row reads a refusal on three reports in a row, and one report
+/// carried this one. A refusal that no later status replaces stands in each seal for which the agent reads
+/// it fresh, three seals a period apart and four where the agent took it on a seal's own turn, so the row
+/// can fire on one refusal that stays unreplaced; this case holds the refusal that the next start cured.
+#[test]
+fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_reports_and_fresh_refused_stays_silent()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_reports_and_fresh_refused_stays_silent",
+        CHILD_DEADLINE,
+        || {
+            let acts = [REFUSES_AT_ONCE, AWAITS].map(str::to_owned);
+            let sealed = decided("supervise-row-fresh-twin", stalled, |tag| {
+                let stop = word_at_the_entry(two_reports_behind(successor));
+                sealed_run(tag, &acts, &refusal_frames, stop)
+            });
+            let reports = &sealed.reports;
+            assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
+            let carried = carrying(reports, refusal);
+            assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
+            assert!(displaced(&sealed, &carried), "{}", shown(reports));
+            assert_eq!(fired("fresh-refused", reports), []);
+            assert_eq!(sealed.told, told_of("end 1 exit=3 label=rerun"));
+        },
+    );
+}
+
+/// Whether `entry` reads the metadata label `unsupported` under the phase `phase`.
+fn unsupported(entry: &VolumeEntry, phase: Phase) -> bool {
+    (entry.metadata, entry.phase) == (Some(Metadata::Unsupported), Some(phase))
+}
+
+/// One supervision over a short rise that ended held under the authority state and over the root's outcome
+/// that `risen` gives: the first stub child takes the first of `acts`, over its `Starting` status and, where
+/// the end's own builder builds one, the final status that builder made for its run, and exits as a hold;
+/// the next child writes its `Starting` status, which carries the label `held`, and idles. Where the acts
+/// make that child wait for the script's word ([`ended_early`]), the script gives it at the first report
+/// that carries an entry ([`word_at_the_entry`]), and the supervision's own premise is the one [`stalled`]
+/// reads; with no such wait it holds none. Either is run again while it decided nothing ([`decided`]).
+/// The script stops once it has read two reports behind its first look after the
+/// one that found the successor's first status in the record ([`two_reports_behind`]). Returns the
+/// supervision with the entry of the builder's final status, where it builds one.
+fn short_rise_run(
+    tag: &str,
+    risen: (serving::State, MetadataOutcome),
+    acts: &[String],
+) -> (Sealed, Option<VolumeEntry>) {
+    let held = |stage: &Stage, incarnation: Incarnation, ended: Option<Ended>| {
+        let first = ("starting", starting(stage, incarnation, ended));
+        let last = short_rise(stage, incarnation, risen).map(|status| ("final", status));
+        std::iter::once(first).chain(last).collect()
+    };
+    let run = |tag: &str| {
+        let stop = word_at_the_entry(two_reports_behind(successor));
+        sealed_run(tag, acts, &held, stop)
+    };
+    let reading: fn(&Sealed) -> Option<String> = match acts[1] == AWAITS {
+        true => stalled,
+        false => no_premise,
+    };
+    let sealed = decided(tag, reading, run);
+    let first = run_of(&sealed.stage.starts()[0]);
+    let entry = short_rise(&sealed.stage, first, risen)
+        .as_ref()
+        .map(carried);
+    (sealed, entry)
+}
+
+/// `metadata-unsupported` fires once on the reports a supervised host sealed from a short rise over an
+/// unsupported root, in each of the row's two phases: under an authority that stands the end's own builder
+/// makes a final status of phase `Recovering`, and under one that withdrew, of phase `Withdrawn`. A stub
+/// child writes its `Starting` status and that final status and exits as a hold, and the next child waits
+/// for the script's word, writes its `Starting` status and idles. The reports the script read, from the
+/// supervision's first to two behind the successor's first status, are one boot's with no gap in their
+/// sequence, the entry they carry is the builder's, and it stands in the boot's second report alone
+/// ([`displaced`]). The catalog's test evaluator, given each report's contract view under the catalog's own
+/// row, fires once, on that second report. No later report carries the entry: the agent drops the copy it
+/// keeps of such a final status apart from its volume's row once a sealed report carried the entry
+/// (LATEST-INSTALLED of `agent` states each end of that keep), and the successor's status holds the row
+/// from its receipt, which the script's word puts behind that report. The seal is a test
+/// build's, under the crate-test gate; outside the tests a lab build alone seals, and no build of a
+/// deployment does. The plant of this case is its clean twin's supervision, whose child is this one's with
+/// the final status withheld.
+#[test]
+fn a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_two_phases()
+{
+    exact_child::run(
+        "bind::supervise::tests::a_short_rise_over_an_unsupported_root_fires_metadata_unsupported_once_in_each_of_its_two_phases",
+        CHILD_DEADLINE,
+        || {
+            let phases = [
+                ("recovering", serving::State::Recovering, Phase::Recovering),
+                ("withdrawn", serving::State::Withdrawn, Phase::Withdrawn),
+            ];
+            for (name, state, phase) in phases {
+                let tag = format!("supervise-row-unsupported-{name}");
+                let (sealed, entry) = short_rise_run(&tag, (state, UNSUPPORTED), &ended_early(4));
+                let reports = &sealed.reports;
+                let entry = entry.expect("the builder's final status");
+                assert!(unsupported(&entry, phase), "{entry:?}");
+                let carried = carrying(reports, |own| *own == entry);
+                assert_eq!(
+                    carrying(reports, |_| true),
+                    carried,
+                    "{name}: {}",
+                    shown(reports)
+                );
+                assert!(displaced(&sealed, &carried), "{name}: {}", shown(reports));
+                assert_eq!(
+                    fired_once("metadata-unsupported", reports),
+                    Ok(2),
+                    "{name}: {}",
+                    shown(reports)
+                );
+                assert_eq!(sealed.told, told_of_a_hold(Some(phase)), "{name}");
+            }
+        },
+    );
+}
+
+/// The record of a short rise that ended held and of the successor the case stopped: the first child's
+/// `Starting` status, its final status of `phase` where it handed one over, and its end as a hold.
+fn told_of_a_hold(phase: Option<Phase>) -> Vec<String> {
+    let mut told = told_of("end 1 exit=4 label=held");
+    if let Some(phase) = phase {
+        told.insert(2, format!("status 1 phase={phase:?}"));
+    }
+    told
+}
+
+/// The clean twin of a short rise over an unsupported root, and the plant of its positive case: the same
+/// rise over open metadata, for which the end's own builder builds no final status. A stub child writes its
+/// `Starting` status and exits as a hold, which is the positive case's child with its final status
+/// withheld, and the next child writes its `Starting` status and idles. The reports the script read, from
+/// the supervision's first to two behind the successor's first status, are one boot's with no gap in their
+/// sequence, none carries an entry, and `metadata-unsupported` fires on none. The same reports under the
+/// positive case's judge fail it: the row fired no time.
+#[test]
+fn a_short_rise_over_open_metadata_leaves_no_entry_in_the_sealed_reports_and_metadata_unsupported_stays_silent()
+ {
+    exact_child::run(
+        "bind::supervise::tests::a_short_rise_over_open_metadata_leaves_no_entry_in_the_sealed_reports_and_metadata_unsupported_stays_silent",
+        CHILD_DEADLINE,
+        || {
+            let risen = (serving::State::Recovering, MetadataOutcome::Open);
+            let (sealed, entry) =
+                short_rise_run("supervise-row-unsupported-twin", risen, &ended_bare(4));
+            let reports = &sealed.reports;
+            assert_eq!(
+                entry, None,
+                "the builder builds no status over open metadata"
+            );
+            assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
+            assert_eq!(carrying(reports, |_| true), NO_REPORT, "{}", shown(reports));
+            assert_eq!(fired("metadata-unsupported", reports), []);
+            assert_eq!(
+                fired_once("metadata-unsupported", reports),
+                Err("metadata-unsupported fired 0 times on the sealed reports".to_owned())
+            );
+            assert_eq!(sealed.told, told_of_a_hold(None));
+        },
+    );
+}
+
+/// The control of phase `closing`: the short rise over an unsupported root where the authority reads
+/// closed, for which the end's own builder makes a final status of phase `Closing`. A stub child writes its
+/// `Starting` status and that final status and exits as a hold, and the next child waits for the script's
+/// word, writes its `Starting` status and idles. The reports the script read, from the supervision's first
+/// to two behind the successor's first status, are one boot's with no gap in their sequence, and the
+/// builder's entry, which reads `unsupported` in phase `closing`, stands in the boot's second report alone
+/// ([`displaced`]). No report row of the shipped
+/// catalog fires on them: `metadata-unsupported` reads the phases `recovering` and `withdrawn` alone, and no
+/// other row reads this entry.
+#[test]
+fn control_an_unsupported_root_under_a_closed_authority_seals_a_closing_entry_and_no_report_row_fires()
+ {
+    exact_child::run(
+        "bind::supervise::tests::control_an_unsupported_root_under_a_closed_authority_seals_a_closing_entry_and_no_report_row_fires",
+        CHILD_DEADLINE,
+        || {
+            let risen = (serving::State::Closed, UNSUPPORTED);
+            let (sealed, entry) =
+                short_rise_run("supervise-row-unsupported-closing", risen, &ended_early(4));
+            let reports = &sealed.reports;
+            let entry = entry.expect("the builder's final status");
+            assert!(unsupported(&entry, Phase::Closing), "{entry:?}");
+            assert_eq!(unbroken(reports), Ok(()), "{}", shown(reports));
+            let carried = carrying(reports, |own| *own == entry);
+            assert_eq!(carrying(reports, |_| true), carried, "{}", shown(reports));
+            assert!(displaced(&sealed, &carried), "{}", shown(reports));
+            let catalog = catalog();
+            let rows = catalog["rows"].as_array().expect("the catalog's rows");
+            let of_reports = rows.iter().filter(|row| row["source"] == "report");
+            let ids: Vec<&str> = of_reports.filter_map(|row| row["id"].as_str()).collect();
+            assert!(ids.contains(&"metadata-unsupported"), "{ids:?}");
+            let firing: Vec<&str> = (ids.into_iter())
+                .filter(|id| !fired(id, reports).is_empty())
+                .collect();
+            assert_eq!(firing, [""; 0], "{}", shown(reports));
+            assert_eq!(sealed.told, told_of_a_hold(Some(Phase::Closing)));
         },
     );
 }
@@ -4818,6 +6313,7 @@ fn a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone
         rows(&[
             ("crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs", 1),
             ("crates/kestrike/src/host/duties_roll.rs", 2),
+            ("crates/kestrike/src/host/range_serves.rs", 1),
             ("crates/kestrike/src/host/serve.rs", 1),
         ])
     );
@@ -4980,8 +6476,8 @@ fn a_start_line_states_the_sha_256_of_the_image_its_child_runs_ahead_of_the_comm
             );
             let (ended, record) = started_once(&stage, &script, &[]);
             assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
-            let [start, end] = &record[..] else {
-                panic!("a start and an end: {record:#?}");
+            let [start, _, end] = &record[..] else {
+                panic!("a start, its counts and an end: {record:#?}");
             };
             let (pid, tick) = (field(start, "pid="), field(start, "started="));
             assert!(tick.parse::<u64>().is_ok(), "{start}");
@@ -5023,8 +6519,8 @@ fn a_child_whose_image_cannot_be_read_is_started_and_its_start_line_states_unrea
             let waits = "while [ ! -e \"$0\" ]; do sleep 0.01; done; exit 9";
             let (ended, record) = started_once(&stage, &copy, &["-c", waits]);
             assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
-            let [start, end] = &record[..] else {
-                panic!("a start and an end: {record:#?}");
+            let [start, _, end] = &record[..] else {
+                panic!("a start, its counts and an end: {record:#?}");
             };
             let (pid, tick) = (field(start, "pid="), field(start, "started="));
             let own = format!(
@@ -5101,9 +6597,11 @@ fn a_read_of_a_child_s_image_that_stays_pending_holds_neither_the_start_line_nor
             assert_eq!(said, "");
             let told = [
                 "start 1",
+                "counts 1 reports_late=none",
                 "end 1 exit=3 label=rerun",
                 "start 2",
                 "status 2 phase=Serving",
+                "counts 2 reports_late=none",
                 "end 2 exit=0 label=stopped",
             ];
             assert_eq!(stage.told(), told);

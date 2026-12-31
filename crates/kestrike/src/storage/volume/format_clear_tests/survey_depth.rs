@@ -11,15 +11,18 @@ use crate::storage::volume::volume_tests::CHUNK;
 use crate::storage::volume_fixture::TICK;
 
 /// One survey of `SMALL` takes 25 one-unit reads.
-const READS: usize = 25;
+pub(super) const READS: usize = 25;
 /// Survey read `LATE_READ` covers unit `LATE`.
 const LATE: u64 = 35;
 const LATE_READ: usize = 20;
 const _: () = assert!(15 + LATE_READ as u64 == LATE);
 const DEEP: u16 = 16;
-const FAILED: DeviceStatus = DeviceStatus::Kernel(-5);
+pub(super) const FAILED: DeviceStatus = DeviceStatus::Kernel(-5);
 
-fn storage_reading(layout: Layout, (reads, metadata): (u32, u32)) -> Storage<TestPlatform> {
+pub(super) fn storage_reading(
+    layout: Layout,
+    (reads, metadata): (u32, u32),
+) -> Storage<TestPlatform> {
     let grown = layout.units - 16;
     storage_changed(reads, |volume| {
         volume.metadata_units += grown;
@@ -29,7 +32,7 @@ fn storage_reading(layout: Layout, (reads, metadata): (u32, u32)) -> Storage<Tes
     .expect("valid")
 }
 
-fn device_of(store: &Media, transfer: u32, depth: u16) -> (SimDisk, SimControl) {
+pub(super) fn device_of(store: &Media, transfer: u32, depth: u16) -> (SimDisk, SimControl) {
     let capacity = store.borrow().len() as u64;
     let config = SimConfig {
         seed: 7,
@@ -43,7 +46,7 @@ fn device_of(store: &Media, transfer: u32, depth: u16) -> (SimDisk, SimControl) 
     sim_attached(config, Rc::clone(store), facts_for(capacity, transfer))
 }
 
-fn attach_deep<'s, 'a>(
+pub(super) fn attach_deep<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     arena: &'a BufferArena<TestPlatform>,
     disk: SimDisk,
@@ -63,23 +66,23 @@ fn attach_deep<'s, 'a>(
     .expect("attach")
 }
 
-fn ended(control: &SimControl, token: CommandToken) -> usize {
+pub(super) fn ended(control: &SimControl, token: CommandToken) -> usize {
     let delivered = super::super::bootstrap_tests::positions(control, token).1;
     delivered.expect("the read ended")
 }
 
 /// `surveys` and `held` list survey reads in submission order.
-struct Start<'v, 's, 'a> {
-    volume: &'v mut TestVolume<'s, 'a>,
+pub(super) struct Start<'v, 's, 'a> {
+    pub(super) volume: &'v mut TestVolume<'s, 'a>,
     control: &'v SimControl,
-    probes: usize,
+    pub(super) probes: usize,
     seen: usize,
-    surveys: Vec<CommandToken>,
-    held: Vec<CommandToken>,
+    pub(super) surveys: Vec<CommandToken>,
+    pub(super) held: Vec<CommandToken>,
 }
 
 impl<'v, 's, 'a> Start<'v, 's, 'a> {
-    fn formatted(volume: &'v mut TestVolume<'s, 'a>, control: &'v SimControl) -> Self {
+    pub(super) fn formatted(volume: &'v mut TestVolume<'s, 'a>, control: &'v SimControl) -> Self {
         assert_eq!(run(volume, control, 64), MetadataOutcome::Unformatted);
         let probes = commands(control).len();
         volume
@@ -97,11 +100,15 @@ impl<'v, 's, 'a> Start<'v, 's, 'a> {
 
     /// `holds` receives a zero-based survey-read ordinal across rounds. The return value counts all commands accepted since the previous round.
     fn round(&mut self, holds: impl Fn(usize) -> bool) -> usize {
+        self.round_of(Operation::Read, holds)
+    }
+
+    pub(super) fn round_of(&mut self, followed: Operation, holds: impl Fn(usize) -> bool) -> usize {
         let _ = self.volume.poll_storage(0, &mut Vec::with_capacity(16));
         let new = accepted(self.control).split_off(self.seen);
         self.seen += new.len();
         for (token, command) in &new {
-            if command.0 == Operation::Read && region(command) {
+            if command.0 == followed && region(command) {
                 if holds(self.surveys.len()) {
                     self.control.hold(*token);
                     self.held.push(*token);
@@ -113,18 +120,18 @@ impl<'v, 's, 'a> Start<'v, 's, 'a> {
         new.len()
     }
 
-    fn release(&mut self, token: CommandToken) {
+    pub(super) fn release(&mut self, token: CommandToken) {
         self.held.retain(|held| *held != token);
         self.control.release(token);
         self.control.tick(64);
     }
 
-    fn running(&self) -> bool {
+    pub(super) fn running(&self) -> bool {
         let bootstrapping = self.volume.metadata_outcome() == MetadataOutcome::Bootstrapping;
         bootstrapping && !self.volume.storage().is_closed()
     }
 
-    fn finish(&mut self) {
+    pub(super) fn finish(&mut self) {
         for _ in 0..256 {
             if !self.running() {
                 break;
@@ -134,7 +141,7 @@ impl<'v, 's, 'a> Start<'v, 's, 'a> {
         let _ = self.volume.poll_storage(0, &mut Vec::with_capacity(16));
     }
 
-    fn sent(&self) -> Vec<(Operation, u64, u32)> {
+    pub(super) fn sent(&self) -> Vec<(Operation, u64, u32)> {
         commands(self.control).split_off(self.probes)
     }
 
@@ -220,15 +227,15 @@ fn a_first_start_holds_as_many_survey_reads_at_the_device_as_its_kind_s_read_and
     }
 }
 
-struct Rig {
-    store: Media,
+pub(super) struct Rig {
+    pub(super) store: Media,
     storage: Storage<TestPlatform>,
     arena: BufferArena<TestPlatform>,
-    bound: usize,
+    pub(super) bound: usize,
 }
 
 impl Rig {
-    fn over(store: Media, (metadata, buffers): (u32, u32)) -> Self {
+    pub(super) fn over(store: Media, (metadata, buffers): (u32, u32)) -> Self {
         Self {
             store,
             storage: storage_reading(SMALL, (8, metadata)),
@@ -237,7 +244,7 @@ impl Rig {
         }
     }
 
-    fn attach(&self) -> (TestVolume<'_, '_>, SimControl) {
+    pub(super) fn attach(&self) -> (TestVolume<'_, '_>, SimControl) {
         let (disk, control) = device_of(&self.store, 16_384, DEEP);
         let volume = attach_deep(&self.storage, &self.arena, disk, (SMALL, DEEP));
         (volume, control)
@@ -245,9 +252,9 @@ impl Rig {
 }
 
 /// `SHARES` pairs each metadata share (one or two commands) with the maximum number of outstanding survey reads for eight read commands and sixteen maintenance buffers.
-const SHARES: [(u32, usize); 2] = [(1, 9), (2, 10)];
+pub(super) const SHARES: [(u32, usize); 2] = [(1, 9), (2, 10)];
 
-fn once() -> Vec<(Operation, u64, u32)> {
+pub(super) fn once() -> Vec<(Operation, u64, u32)> {
     readings(SMALL_AT, READS as u64, (4_096, 4_096), 1)
 }
 

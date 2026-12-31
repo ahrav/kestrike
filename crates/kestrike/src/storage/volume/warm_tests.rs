@@ -2647,8 +2647,8 @@ fn steps(storage: &Storage<TestPlatform>, slots: impl Iterator<Item = usize>) ->
 }
 
 /// A load whose entries ascend by slot over three destinations installs each lane's slots in slot order, whatever
-/// destination holds an entry and across the ticks a lane takes: within a lane the insertion steps ascend with the
-/// slots.
+/// destination holds an entry and across the ticks a lane takes. The list behind each install tick but the last, which
+/// links the whole list by slot, tells the order: from its tail on, each lane's members ascend by slot.
 #[test]
 fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ticks() {
     let (store, entries, _) = written_in(many, 200);
@@ -2671,22 +2671,29 @@ fn an_ascending_load_installs_each_lane_in_slot_order_across_destinations_and_ti
                     .iter()
                     .all(|converted| converted.late.is_empty())
             );
-            let mut installs = 0;
+            let (mut installs, mut most) = (0, 0);
             while stage(volume) == Some(Stage::Install) {
+                let list = listed(storage);
+                most = list.len();
+                for at in 0..512_usize.div_ceil(lane) {
+                    let members: Vec<_> = (list.iter()).filter(|&slot| slot / lane == at).collect();
+                    assert!(
+                        members.is_sorted(),
+                        "lane {at} behind {installs} ticks: {members:?}"
+                    );
+                }
                 tick(volume, control);
                 installs += 1;
                 assert!(installs < 64, "the installs end");
             }
-            assert!(installs > 1, "{installs} install ticks");
+            assert!(installs > 2, "{installs} install ticks");
+            assert!(
+                2 * most > entries.len(),
+                "{most} of {} members stood ahead of the last tick",
+                entries.len()
+            );
             let installed = steps(storage, entries.iter().map(CaptureEntry::slot));
             assert!(installed.iter().all(|&(_, step)| step > 0));
-            for pair in installed.windows(2) {
-                let ((low, before), (high, after)) = (pair[0], pair[1]);
-                assert!(
-                    low / lane != high / lane || before < after,
-                    "slot {low} at step {before}, slot {high} at step {after}"
-                );
-            }
         },
     );
 }
@@ -4984,7 +4991,7 @@ fn a_piece_that_holds_decides_a_load_whichever_of_its_pieces_lands_first() {
                 assert_eq!(
                     (
                         recovery.phase(RecoveryPhase::Adoption).operations,
-                        warm.converting
+                        warm.converting as usize
                     ),
                     (adopted, out),
                     "{name}: the terminals adopted, of three pieces, and the pieces not folded at the end"
@@ -5017,8 +5024,10 @@ fn a_conversion_of_late_entries_in_one_group_peaks_within_one_place_an_entry_of_
         let places = (converted.placed.len(), converted.late.capacity());
         assert_eq!(places, (1, 2048));
         assert!(peak <= bytes, "peak {peak} of {bytes} estimated bytes");
+        // The estimate holds the lanes' lists by part beside these terms, which the installs behind them take.
+        let lists = split(storage).0 * super::PARTS * size_of::<super::Links>();
         assert!(
-            peak > bytes - 2049 * size_of::<super::Placed>(),
+            peak > bytes - lists - 2049 * size_of::<super::Placed>(),
             "peak {peak} of {bytes} estimated bytes"
         );
     });
@@ -6122,7 +6131,7 @@ fn a_clean_inspection_is_never_followed_by_a_warm_install_it_misses() {
     }
 }
 
-/// Reaches the install stage over a written set of three, plants a domain head past the slot table so the install's
+/// Reaches the install stage over a written set of three, plants a domain tail past the slot table so the install's
 /// fold indexes past the records under the capture hold, runs `call` on the volume, and returns the capture mutex's
 /// state after it.
 fn capture_after_a_fold_panic(
@@ -6136,7 +6145,7 @@ fn capture_after_a_fold_panic(
             "premise: capture serialization is free and sound before the install"
         );
         let mut access = storage.pool().try_lock_quiet().unwrap();
-        access.tables().domain.head = storage.pool().records().len() as u32 + 5;
+        access.tables().domain.tail = storage.pool().records().len() as u32 + 5;
         access.release();
         call(volume, control);
         storage.pool().capture_lock().map(drop)
@@ -6144,7 +6153,7 @@ fn capture_after_a_fold_panic(
 }
 
 /// Capture serialization's poison rule (`Pool::capture_lock`, "# Errors": "`GateError::Poisoned` if a holder
-/// panicked while holding it"): the warm install's fold panics on a malformed domain head while the tick holds the
+/// panicked while holding it"): the warm install's fold panics on a malformed domain tail while the tick holds the
 /// capture mutex, and capture serialization is terminal after it.
 #[test]
 fn a_panicking_install_fold_poisons_capture_serialization() {
@@ -6184,9 +6193,9 @@ fn a_panicking_install_fold_poisons_capture_serialization_even_during_unwinding(
     assert_eq!(capture, Err(GateError::Poisoned));
 }
 
-/// The install's hold folds each lane's sublist onto the policy list on the thread that ticks; a list head outside the slot records panics that fold under the pool gate, and the panic poisons the gate (`gate.rs`: "A holder that panics poisons the gate on release"), also in a tick made by a destructor while its thread unwinds from another panic: the guard, taken during the unwind, would release open on drop.
+/// The install's hold folds each lane's sublist onto the policy list on the thread that ticks; a list tail outside the slot records panics that fold under the pool gate, and the panic poisons the gate (`gate.rs`: "A holder that panics poisons the gate on release"), also in a tick made by a destructor while its thread unwinds from another panic: the guard, taken during the unwind, would release open on drop.
 #[test]
-fn an_install_fold_over_a_malformed_policy_head_poisons_the_gate_even_during_unwinding() {
+fn an_install_fold_over_a_malformed_policy_tail_poisons_the_gate_even_during_unwinding() {
     struct CallsOnDrop<'c, F: FnMut()> {
         call: F,
         panicked: &'c std::cell::Cell<bool>,
@@ -6203,7 +6212,7 @@ fn an_install_fold_over_a_malformed_policy_head_poisons_the_gate_even_during_unw
             reach(volume, control, Stage::Install);
             let live = storage.live_pool().unwrap();
             let mut access = live.lock().unwrap();
-            access.tables().domain.head = live.records().len() as u32;
+            access.tables().domain.tail = live.records().len() as u32;
             access.release();
             let panicked = std::cell::Cell::new(false);
             let caller = CallsOnDrop {
@@ -7349,65 +7358,43 @@ fn a_warm_load_s_commit_starts_a_sweep_at_the_load_s_clock_and_a_loaded_sweep_re
     );
 }
 
+/// The hand spares the newest tenth of the members that were published behind a load. Here it clears the marks of the
+/// load's oldest 180 of 200 members and meets the 181st, which no reader has read.
 #[test]
-fn a_load_s_member_of_its_last_step_behind_leased_members_at_the_tail_is_the_selection_s_choice() {
+fn a_load_s_newest_tenth_is_not_spared_and_the_selection_takes_its_oldest_behind_read_members() {
     use super::super::super::budget::WorkBudget;
     use super::super::super::evict::{Commit, OBSERVE_COMMIT};
-    use std::sync::atomic::Ordering::Relaxed;
     thread_local! {
         static CHOSEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     }
     fn note(victim: super::super::super::allocation::AllocationId, _: Option<Commit>) {
         CHOSEN.set(Some(victim.slot_index()));
     }
-    let (store, entries, _) = written(7);
-    let turned = (0..8).any(|_| {
-        relaunch(
-            &store,
-            |storage, reader| decoded(storage, &entries, reader, false),
-            |storage, volume, control| {
-                settle(volume, control);
-                live(storage, volume);
-                let pool = storage.live_pool().unwrap();
-                let mut access = pool.lock().unwrap();
-                let mut members = access.tables().queue().members();
-                access.release();
-                members.reverse();
-                let clock = pool.insert_step.load(Relaxed);
-                let last = |&slot: &usize| pool.steps()[slot].load(Relaxed) == clock;
-                let Some(last) = members.iter().position(last).filter(|at| (1..6).contains(at))
-                else {
-                    return false;
-                };
-                let mut reader = storage.register().unwrap();
-                let leases: Vec<_> = (members[..last].iter())
-                    .map(|&slot| {
-                        let entry = entries.iter().find(|entry| entry.slot() == slot);
-                        lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap()
-                    })
-                    .collect();
-                CHOSEN.set(None);
-                OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
-                let report = storage
-                    .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
-                    .unwrap();
-                OBSERVE_COMMIT.with(|cell| cell.set(None));
-                assert_eq!(
-                    (CHOSEN.get(), report.commit),
-                    (Some(members[last]), Some(Commit::History)),
-                    "leases hold the {last} members from the tail, and the selection chooses the unread member \
-                     behind them, which the load linked with its last step; the fixture's volume holds no open \
-                     log, so the commit of a restored key refuses. Tail first: {members:?}, {report:?}"
-                );
-                drop(leases);
-                true
-            },
-        )
-    });
-    assert!(
-        turned,
-        "premise: one of the thread's next eight sessions turns the load's list of seven so that the member of \
-         the load's last step stands between the tail and the head"
+    let (store, entries, aged) = aged();
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        |storage, _| handed(storage, entries.clone()),
+        |storage, volume, control| {
+            settle(volume, control);
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            for slot in &aged[..180] {
+                let entry = entries.iter().find(|entry| entry.slot() == *slot);
+                lookup(&mut reader, &entry.expect("a member's entry").key, 4).unwrap();
+            }
+            OBSERVE_COMMIT.with(|cell| cell.set(Some(note)));
+            let report = storage
+                .evict_step(&mut WorkBudget::new(1 << 16), |_, _| true)
+                .unwrap();
+            OBSERVE_COMMIT.with(|cell| cell.set(None));
+            assert_eq!(
+                (CHOSEN.get(), report.commit, report.cleared),
+                (Some(aged[180]), Some(Commit::History), 180),
+                "the fixture's volume holds no open log, so the commit of a restored key refuses: {report:?}"
+            );
+        },
     );
 }
 
@@ -7460,6 +7447,141 @@ fn listed(storage: &Storage<TestPlatform>) -> Vec<usize> {
     access.release();
     members.reverse();
     members
+}
+
+/// 200 entries of [`many`]'s storage, each of another reading, in an order that neither the slots nor the entries have,
+/// and their slots from the oldest on.
+fn aged() -> (Media, Vec<CaptureEntry>, Vec<usize>) {
+    let (store, mut entries, _) = written_in(many, 200);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        entry.allocation = (at as u64 * 37 % 512) << 32 | 1;
+        entry.deadline_ns -= at as u64 * 73 % 200 * 1_000_000;
+    }
+    entries.sort_by_key(CaptureEntry::slot);
+    let mut aged: Vec<_> = (entries.iter())
+        .map(|entry| (entry.deadline_ns, entry.slot()))
+        .collect();
+    aged.sort_unstable();
+    (
+        store,
+        entries,
+        aged.into_iter().map(|(_, slot)| slot).collect(),
+    )
+}
+
+/// The commit leaves the oldest member at the tail and each member the step of its rank, over the lanes and the ticks of
+/// the installs. A capture behind it copies the rows as they were loaded, and a load of those ends in the same order.
+#[test]
+fn a_warm_load_links_its_members_by_reading_and_so_does_the_load_of_what_it_captures() {
+    let (store, entries, aged) = aged();
+    let row = |entry: &CaptureEntry| {
+        (
+            entry.key,
+            entry.allocation,
+            entry.deadline_ns,
+            entry.lifetime_ms,
+        )
+    };
+    let mut rows = entries.clone();
+    for load in 1..=2 {
+        rows = relaunch_in(
+            many,
+            &store,
+            &[],
+            |storage, _| handed(storage, rows),
+            |storage, volume, control| {
+                settle(volume, control);
+                live(storage, volume);
+                assert_eq!(listed(storage), aged, "load {load}: from the tail on");
+                let ranks = steps(storage, aged.iter().copied())
+                    .into_iter()
+                    .map(|(_, step)| step);
+                assert_eq!(ranks.collect::<Vec<_>>(), (1..=200).collect::<Vec<_>>());
+                storage.start_capture(1024, true, 1024).unwrap();
+                drain(storage)
+            },
+        );
+        assert_eq!(
+            rows.iter().map(row).collect::<Vec<_>>(),
+            entries.iter().map(row).collect::<Vec<_>>(),
+            "load {load} writes no row"
+        );
+    }
+}
+
+/// 200 entries of twenty readings, whose slots and places run apart, and their slots by age and by place inside an age.
+fn aged_in_twenty() -> (Media, Vec<CaptureEntry>, Vec<usize>) {
+    use super::super::super::extent::ExtentLocator;
+    let (store, mut entries, _) = written_in(many, 200);
+    for (at, entry) in entries.iter_mut().enumerate() {
+        entry.allocation = (at as u64 * 37 % 512) << 32 | 1;
+        entry.deadline_ns -= at as u64 % 20 * 1_000_000;
+    }
+    let mut wanted: Vec<(u64, u64, usize)> = (entries.iter())
+        .map(|entry| {
+            let place = ExtentLocator::from_bits(entry.extents[0]).start_unit();
+            (entry.deadline_ns, place, entry.slot())
+        })
+        .collect();
+    wanted.sort_unstable();
+    let wanted = wanted.into_iter().map(|(.., slot)| slot).collect();
+    (store, entries, wanted)
+}
+
+/// The older reading leaves the tail first, and the members of one reading leave it by their places, so what the hand
+/// returns adjoins. The parts take several steps, and a step whose worker the system refuses to start ends as another.
+#[test]
+fn a_warm_load_orders_the_members_of_one_age_by_place() {
+    let (store, entries, wanted) = aged_in_twenty();
+    for refused in [false, true] {
+        let list = relaunch_in(
+            many,
+            &store,
+            &[],
+            |storage, _| handed(storage, entries.clone()),
+            |storage, volume, control| {
+                reach(volume, control, Stage::Order);
+                assert_ne!(
+                    listed(storage),
+                    wanted,
+                    "premise: a first step orders some parts"
+                );
+                super::SPAWN_REFUSED.with(|flag| flag.set(refused));
+                while stage(volume) == Some(Stage::Order) {
+                    tick(volume, control);
+                }
+                super::SPAWN_REFUSED.with(|flag| flag.set(false));
+                settle(volume, control);
+                live(storage, volume);
+                listed(storage)
+            },
+        );
+        assert_eq!(list, wanted, "refused {refused}: from the tail on");
+    }
+}
+
+/// A stop asked inside a step is read by the tick behind it: that tick strings no part, and the list is whole.
+#[test]
+fn a_withdrawal_between_two_steps_of_the_order_in_parts_ends_withheld_over_a_whole_list() {
+    let (store, entries, wanted) = aged_in_twenty();
+    relaunch_in(
+        many,
+        &store,
+        &[],
+        |storage, _| handed(storage, entries),
+        |storage, volume, control| {
+            reach(volume, control, Stage::Order);
+            let before = listed(storage);
+            assert_ne!(before, wanted, "premise: parts are left to order");
+            assert_eq!(storage.withdraw(), State::Withheld);
+            tick(volume, control);
+            assert_eq!(volume.readiness(), State::Withheld);
+            assert_ne!(stage(volume), Some(Stage::Publish));
+            assert_eq!(listed(storage), before);
+            assert_eq!(before.len(), 200, "every member is linked");
+            assert_eq!(writes(control), 0);
+        },
+    );
 }
 
 fn joined_order() -> Vec<u64> {

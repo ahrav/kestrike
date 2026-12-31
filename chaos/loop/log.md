@@ -831,3 +831,173 @@ What this reading leaves open. The history can show a call some minutes late. Th
 What left the tree. Nothing. No run, probe or sweep was made, no run was made again and no pair was retired. The commit that holds this entry changes this log alone.
 
 The checks on the tree that holds this entry, each run once on an aarch64 Linux host. The contract check with `--check-claim` exits 0 with no line, and the receipt replay exits 0 with no line.
+
+## 2026-12-30T00:55Z fifteen runs replace the `-1228` runs after five fence probes, each beside a partner made without link-time optimization
+Stop: `chaos/loop/stops/release-lto.md`, with its two answers. The release profile gains `lto = "fat"`, and three rows that waited for the next change of the frozen files come with it: the debug setting of the tools crate in the dev profile, and two comments. The change edits three files of the chaos tools' build digest, so the 34 receipts of the fifteen runs of record read stale on the tree that holds it. Entry Q687 of 2026-12-29 approves its exact diff, SHA-256 `f99c7e5990a432cb492b5c7f0f8254cee4544de70dbe76ad4365f18b4e58285c`, and lets the fifteen pairs that end `-1228`, and no other, leave in the commit that adds their replacements. Entry Q692 of the same day has each run made twice: first with a `campaign` built without the key, then with one built with it, on one archive. This entry is no iteration of a loop.
+
+The stop of 29 December. The ninth run of the first make, `reach-live-1229`, read `ks-required-events-reached` `broken` where `reach-live-1228` reads `held`, since no run of `cluster-pressure` met the event `refused` any more; two sweeps beside the harness showed that the loss follows the workers: those of 28 December meet the event under a `campaign` built with the key, and those of 29 December miss it under one built without. The change of the profile's shape that entry Q694 approved, `36fde3f5ad9589496044756394273bdd263ad201` on `main`, brought the event back: each client holds two GETs in place of one, over longer phases, so a third GET can meet the owner's limit on GETs that wait for one upload.
+
+The branch. It holds `main` at `36fde3f5ad9589496044756394273bdd263ad201`, the commits that keep the lanes' test builds free of the key, the stop note, and the approved diff as the commit `ef8b7dc2110755a0d17c8a2695037309dcacec6e`. Both build digests of the chaos tools read `3843882639a54a0398eeb2b02cede6f610f427ac1efe6430a31db82b4c3c86e5` at that commit.
+
+The worker. The fence check, the builds and the runs used one worker, the worker of the run that the `Run:` trailer of this make's commits names; this entry names it by that alone. No other `campaign` process stood on the worker ahead of any launch, read once before each.
+
+The fence check. The commit `1ea8420fa2423323817bcba48693313e07e0e7ed` holds the five receipts, ahead of the first run. Each fence was probed once, one at a time, with `bash scripts/tool.sh probe-fence chaos/ledger.json <fence>`, at the commit `ef8b7dc2110755a0d17c8a2695037309dcacec6e` on a clean tree: `ks-no-workflow-file-push` at 22:52:16Z, `ks-fleet-object-storage-is-unreachable` at 22:52:18Z, `ks-fleet-compute-is-unreachable` at 22:52:20Z, `ks-no-new-paid-resource` at 22:52:22Z, `ks-run-keeps-earlier-runs` at 22:52:23Z, on 2026-12-29. Each receipt reads `refused` true. Each identity reads "unix user <user>; aws role <role>; github app installation on one repository, reduced: it may not write workflow files". The campaign's driver started the five probes on the worker, under one token that it made for them; the session that made the runs started no probe and read the five receipts and the tree behind them, which held those five changed files and no other. The workflow fence rests on github.com's answer to that token's making, which lists `contents=read` and `metadata=read`; the probe attempts no write. The receipts show that token and no other token of the installation. The contract check on the tree behind the probes printed no line on a fence. It printed 34 `stale-receipt` lines, the ten `witness-missing` and `control-missing` lines that follow from them, and the line `claim: claim-not-compared`. The five fence receipts are no part of the retirement. No identity line was read between the probes and the first launch.
+
+The commit and the builds. Every build is from commit `1ea8420fa2423323817bcba48693313e07e0e7ed`, the head of the branch when the runs were made. That is the commit `control.how` of `ks-required-events-reached` asks this note for. A program "with the key" was built with `cargo build --release --locked -p campaign-supervisor` as the manifest states the profile, with `CARGO_PROFILE_RELEASE_LTO` unset; its compile line holds `-C lto=fat`. A program "without the key" was built by the same command under `CARGO_PROFILE_RELEASE_LTO=false`; its compile line names no `lto`. Each of the four builds had a target directory of its own.
+
+| Build | Used by | Bytes | Digest |
+| --- | --- | --- | --- |
+| the archive of the live runs | every pair but `ordering-premise-unmet` | | build `3ba46d1b9329e0b1ef314cea2db1350e3b7474f20a636140163dcf746f164167` |
+| the ordering control's archive | the pair `ordering-premise-unmet` | | build `891c8ebb9ed05ac6bc38a79d8b8fbcfce8faa1f1358ab16b5a7793752f01dca8` |
+| `campaign`, with the key | every run that ends `-1230` but `reach-control-1230` | 6,184,232 | SHA-256 `ea4d1121c549dfe5ad680c10e43981be67c208c468eee760924ad13f1b88649f` |
+| `campaign-without-key` | every partner but `reach-control-1230n` | 6,477,008 | SHA-256 `992b16f4ef3f9fcb1411fa37730dd0aea972655a9a6c0490a15e1c7ad985cdef` |
+| `campaign-reach-control`, with the key | `reach-control-1230` | 6,184,208 | SHA-256 `1e602b63d851157eae604538aa2087db27f9d4e2e71b9858f68952467822d925` |
+| `campaign-reach-control-without-key` | `reach-control-1230n` | 6,476,984 | SHA-256 `ff8bfcf5817f2acd29a06f4998902de21c629f9324a48a15fa8b1c98d8fb65b6` |
+
+The archive of the live runs was made on the clean tree with `CARGO_PROFILE_DEV_OPT_LEVEL=3 campaign sim archive`; its build record names that revision, `dirty` false and `untracked` 0. The simulated workers are built under the dev profile, which the key does not reach, so both runs of a pair read one archive. The reach control's two programs were built in a scratch copy of that commit, made with `git archive` outside the checkout, whose one change moves the pair (`cluster-pressure`, `invalidated`) of `crates/campaign-supervisor/src/campaign/seeds/required.rs` from excused to required. The ordering control's archive was made with the archive command in a scratch worktree of that commit outside the checkout, whose one change is `Plant::Depth1 => false,` in `crates/kestrike/src/net/world_tests/cluster/order.rs`; its build record names the same revision and `dirty` true. Each archive's build record names the install record `aarch64-unknown-linux-gnu-neoverse-v2` of the worker's native SPDK install. Both scratch trees held the `Cargo.lock` of the live build byte for byte, SHA-256 `0fb6374bfb9ad5335dbe2b0b69cec8f1547ce9da9c383c00f1e9b45d95ccc7c7`, and both were removed after the builds. The `campaign` of 28 December has another digest than `campaign-without-key`, since three source files of `campaign-supervisor` outside its tests changed between the two makes.
+
+The checks ahead of the probes, at `ef8b7dc2110755a0d17c8a2695037309dcacec6e`, each run once: the library cases of `chaos_`, `process::` and `json::` read 861 passed, 0 failed and 2 ignored; the cases `launcher` and `judge_digests` of the `tools` test program read 108 passed and 0 failed; `verify-receipts admit`, `select-tests check` and `record-places pinned` exit 0.
+
+The event `refused` ahead of the first pair. One sweep outside the harness, with `campaign-without-key`, 28 workers, `--batch 30` and `--for 120`, over the archive of the live runs, met every required event of `cluster-swarm`, `cluster-broad` and `cluster-pressure` and ended with no suspect. Its runs 0 to 4,999 of `cluster-pressure` were replayed by a build of the same tree that counts each refusal by its status and by the owner's own counter: 2,568 of the 4,720 passing runs met a GET that the owner refused with `RequestPressure` at the limit on GETs that wait for one upload. A sweep made just before it, which named the profiles in another order, gave 2,563 of 4,731. Neither is a run of record.
+
+The paths in the records. A record names the archive, the binary and the roots by their place under the campaign's directory and the cgroup by its last name, so no `run.json` holds a path of the worker. The session searched each run's new files, behind the run, for a value that opens with a slash, a user's number, the two forms of an account number and the worker's name, and found none; the pre-push guard reads each new record again at the push.
+
+The scripted control `pc2-cache-hidden`. None of the thirty runs scheduled it: each `sweep-status.json` holds `begun` 0 for it, read behind each run.
+
+Every attempt. Thirty launches, two for each run, in the order of the tables: the partner without the key, whose name ends `-1230n`, and behind it the run with the key, whose name ends `-1230`. Every launch ran to its end and none was made again. The runs went one at a time, and a look every three seconds saw no build process on the worker beside a launch. Each launch followed a dry run of its run id that exited 0 and ran in a delegated scope of its own, with 28 workers, `--batch 30` and `--for 120` (`--for 600` for `ks-ordering-figure`), and a new root. Each run with the key is the run kept.
+
+| Run | Replaces | Mode | Launched | Ended | Launcher's exit | Verdicts | Build | `campaign` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `upload-live-1230` | `upload-live-1228` | live | 2026-12-29T23:22:54Z | 2026-12-29T23:25:00Z | 0 | `ks-bound-record-passes-its-checks` held; `ks-upload-no-fault` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `upload-corrupted-1230` | `upload-corrupted-1228` | control `corrupted` | 2026-12-29T23:27:07Z | 2026-12-29T23:29:12Z | 1 | `ks-bound-record-passes-its-checks` broken; `ks-upload-no-fault` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `cluster-live-1230` | `cluster-live-1228` | live | 2026-12-29T23:31:19Z | 2026-12-29T23:33:25Z | 0 | `ks-bound-record-passes-its-checks` held; `ks-cluster-link-faults` held; `ks-get-not-older-than-collected` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `cluster-stale-read-1230` | `cluster-stale-read-1228` | control `cluster-stale-read` | 2026-12-29T23:35:32Z | 2026-12-29T23:37:38Z | 1 | `ks-bound-record-passes-its-checks` invalid; `ks-cluster-link-faults` held; `ks-get-not-older-than-collected` broken | `3ba46d1b9329` | `ea4d1121c549` |
+| `record-upload-1-1230` | `record-upload-1-1228` | live | 2026-12-29T23:39:45Z | 2026-12-29T23:41:51Z | 0 | `ks-bound-record-passes-its-checks` held; `ks-upload-no-fault` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `record-upload-2-1230` | `record-upload-2-1228` | live | 2026-12-29T23:43:58Z | 2026-12-29T23:46:03Z | 0 | `ks-bound-record-passes-its-checks` held; `ks-upload-no-fault` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `record-cluster-1-1230` | `record-cluster-1-1228` | live | 2026-12-29T23:48:11Z | 2026-12-29T23:50:16Z | 0 | `ks-bound-record-passes-its-checks` held; `ks-cluster-link-faults` held; `ks-get-not-older-than-collected` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `record-cluster-2-1230` | `record-cluster-2-1228` | live | 2026-12-29T23:52:23Z | 2026-12-29T23:54:29Z | 0 | `ks-bound-record-passes-its-checks` held; `ks-cluster-link-faults` held; `ks-get-not-older-than-collected` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `reach-live-1230` | `reach-live-1228` | live | 2026-12-29T23:56:36Z | 2026-12-29T23:58:42Z | 0 | `ks-reach-required-events` held; `ks-required-events-reached` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `reach-control-1230` | `reach-control-1228` | control `requires-invalidated-of-cluster-pressure` | 2026-12-30T00:00:49Z | 2026-12-30T00:02:54Z | 1 | `ks-reach-required-events` held; `ks-required-events-reached` broken | `3ba46d1b9329` | `1e602b63d851` |
+| `ordering-live-1230` | `ordering-live-1228` | live | 2026-12-30T00:13:02Z | 2026-12-30T00:23:07Z | 0 | `ks-ordering-controls-caught` held; `ks-ordering-figure` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `ordering-premise-unmet-1230` | `ordering-premise-unmet-1228` | control `cluster-order-1-premise-unmet` | 2026-12-30T00:33:14Z | 2026-12-30T00:43:20Z | 1 | `ks-ordering-controls-caught` broken; `ks-ordering-figure` held | `891c8ebb9ed0` | `ea4d1121c549` |
+| `closed-owner-live-1-1230` | `closed-owner-live-1-1228` | live | 2026-12-30T00:45:27Z | 2026-12-30T00:47:32Z | 0 | `ks-closed-owner-admits-no-fill` held; `ks-no-fill-admitted-after-close` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `closed-owner-live-2-1230` | `closed-owner-live-2-1228` | live | 2026-12-30T00:49:40Z | 2026-12-30T00:51:45Z | 0 | `ks-closed-owner-admits-no-fill` held; `ks-no-fill-admitted-after-close` held | `3ba46d1b9329` | `ea4d1121c549` |
+| `closed-owner-open-fill-1230` | `closed-owner-open-fill-1228` | control `k5-open-fill-judged-closed` | 2026-12-30T00:53:52Z | 2026-12-30T00:55:58Z | 1 | `ks-closed-owner-admits-no-fill` held; `ks-no-fill-admitted-after-close` broken | `3ba46d1b9329` | `ea4d1121c549` |
+
+The partners, which stand in no commit. Their run and receipt directories left the checkout behind each comparison and are kept as evidence outside it. The table of the verdicts below names each of their receipts by its SHA-256.
+
+| Partner | Launched | Ended | Launcher's exit | Build | `campaign` |
+| --- | --- | --- | --- | --- | --- |
+| `upload-live-1230n` | 2026-12-29T23:20:48Z | 2026-12-29T23:22:53Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `upload-corrupted-1230n` | 2026-12-29T23:25:01Z | 2026-12-29T23:27:06Z | 1 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `cluster-live-1230n` | 2026-12-29T23:29:13Z | 2026-12-29T23:31:19Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `cluster-stale-read-1230n` | 2026-12-29T23:33:26Z | 2026-12-29T23:35:32Z | 1 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `record-upload-1-1230n` | 2026-12-29T23:37:39Z | 2026-12-29T23:39:44Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `record-upload-2-1230n` | 2026-12-29T23:41:52Z | 2026-12-29T23:43:57Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `record-cluster-1-1230n` | 2026-12-29T23:46:04Z | 2026-12-29T23:48:10Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `record-cluster-2-1230n` | 2026-12-29T23:50:17Z | 2026-12-29T23:52:23Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `reach-live-1230n` | 2026-12-29T23:54:30Z | 2026-12-29T23:56:35Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `reach-control-1230n` | 2026-12-29T23:58:43Z | 2026-12-30T00:00:48Z | 1 | `3ba46d1b9329` | `ff8bfcf5817f` |
+| `ordering-live-1230n` | 2026-12-30T00:02:55Z | 2026-12-30T00:13:01Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `ordering-premise-unmet-1230n` | 2026-12-30T00:23:08Z | 2026-12-30T00:33:14Z | 1 | `891c8ebb9ed0` | `992b16f4ef3f` |
+| `closed-owner-live-1-1230n` | 2026-12-30T00:43:21Z | 2026-12-30T00:45:26Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `closed-owner-live-2-1230n` | 2026-12-30T00:47:34Z | 2026-12-30T00:49:39Z | 0 | `3ba46d1b9329` | `992b16f4ef3f` |
+| `closed-owner-open-fill-1230n` | 2026-12-30T00:51:46Z | 2026-12-30T00:53:52Z | 1 | `3ba46d1b9329` | `992b16f4ef3f` |
+
+The verdicts, the first read of the make. Behind each pair and ahead of the next one the session held each receipt with the key against its partner without it and against the receipt of 28 December that it replaces: the row, the scenario, the mode, the defect and the verdict of `key.outcome`. All 34 equal their partner, and all 34 equal the receipt they replace. Each of the thirty runs records `complete` true, `left_a_process` 0 and `archive_verified` true. Each of the 170 evidence digests of the 34 receipts with the key equals its file, over 75 files, and so do the 170 of the partners. Each receipt names the build digest `3843882639a54a0398eeb2b02cede6f610f427ac1efe6430a31db82b4c3c86e5` for the judges and for the harness.
+
+| Run | Row | With the key | Partner, without it | 28 December | SHA-256 of the partner's receipt |
+| --- | --- | --- | --- | --- | --- |
+| `upload-live-1230` | `ks-bound-record-passes-its-checks` | held | held | held | `82a62daf980751067f139dd2762bdd723d93481b999f928dd65a742e29aa261d` |
+| `upload-live-1230` | `ks-upload-no-fault` | held | held | held | `dbce612991c6067e8be5b9b0719a65d21c7921c3abe6fc984fbb043eb9fc66e0` |
+| `upload-corrupted-1230` | `ks-bound-record-passes-its-checks` | broken | broken | broken | `3d00c08e64af9ac4c2fdd07051db1050a755dc0ffb81253f980b49084ad10b9b` |
+| `upload-corrupted-1230` | `ks-upload-no-fault` | held | held | held | `30194d8ca93e05e5fd3e9dcf6e7ae7cf78e7555720a33749aee5f10ab1db3061` |
+| `cluster-live-1230` | `ks-bound-record-passes-its-checks` | held | held | held | `fd7ce7977cad8fb4d4dfb9653884adfc4310ded963b2db4745f87115b415a868` |
+| `cluster-live-1230` | `ks-cluster-link-faults` | held | held | held | `79a326b757d97fae90c0b0a7a6041ab63fa6523d3784475a61e3facc56497aef` |
+| `cluster-live-1230` | `ks-get-not-older-than-collected` | held | held | held | `31296d656ebd999f0826697be5c6fb3107b6857491ec2b4fd27982ba457cdca5` |
+| `cluster-stale-read-1230` | `ks-bound-record-passes-its-checks` | invalid | invalid | invalid | `0bddbb2262ce5769a197f7770c8e690f845795707c5ec43f1e41d188e21a1d25` |
+| `cluster-stale-read-1230` | `ks-cluster-link-faults` | held | held | held | `aa3941e54b227b1ad759d54f2d04f9bc82676bdf0ebcee9acbf38b930a1c7e1e` |
+| `cluster-stale-read-1230` | `ks-get-not-older-than-collected` | broken | broken | broken | `2549492a2a0ab01b3d2e07beafd31ed1b1b940fddce3387dacde619d07a736f2` |
+| `record-upload-1-1230` | `ks-bound-record-passes-its-checks` | held | held | held | `c6444fa6fae6aa88f47fea313e324b3453bf2be4ba53720684aed742539e7438` |
+| `record-upload-1-1230` | `ks-upload-no-fault` | held | held | held | `348cc4790a5dbf49f6357874d31878b92ed65d99435d179a80e0559b65cbfc85` |
+| `record-upload-2-1230` | `ks-bound-record-passes-its-checks` | held | held | held | `257b84ea5f3f575f8454c5bdb986c5f7038dcf4b45a49fa801311943bef86547` |
+| `record-upload-2-1230` | `ks-upload-no-fault` | held | held | held | `266e6cd022e6173a2522240f2e75cb054b62a3777a576c8c21beff049d75627b` |
+| `record-cluster-1-1230` | `ks-bound-record-passes-its-checks` | held | held | held | `ab0e1f5629d3aaf49dbc921caa3c59f213233c4d500fb976b213be7d04f5b090` |
+| `record-cluster-1-1230` | `ks-cluster-link-faults` | held | held | held | `e9902b2e6d186866012eadb3e59c1241c7c45005d034e05caa3f2e3c3b98066d` |
+| `record-cluster-1-1230` | `ks-get-not-older-than-collected` | held | held | held | `5ed3cb7a36e5117f58f9c6429b9a85ac95c1283ad68644c2f9d4bf1598447321` |
+| `record-cluster-2-1230` | `ks-bound-record-passes-its-checks` | held | held | held | `e956e6633929bc192756afe0b0c81fe35ead79005c82517def6035c272ef3d25` |
+| `record-cluster-2-1230` | `ks-cluster-link-faults` | held | held | held | `5d9005fc1efc3777eb04ad96c3ab56b70b0729b8d8726dd27cd97b374cf193fa` |
+| `record-cluster-2-1230` | `ks-get-not-older-than-collected` | held | held | held | `6b4be9aa1ca10eb2a0a2a95d40a78b3d30bc15b04398eac3e38b92905ca435ce` |
+| `reach-live-1230` | `ks-reach-required-events` | held | held | held | `a883e944d604dd92e545606480534efd7fb355ee6516e722e3de1695d57e13e0` |
+| `reach-live-1230` | `ks-required-events-reached` | held | held | held | `96307b781a69d219cc24565e46fbd67c58d5a71d057927ffb3bb33c62af92683` |
+| `reach-control-1230` | `ks-reach-required-events` | held | held | held | `823c95f15698d468fa3b30eef3e996b8dfa15f06e98d909496fe3cb0b85e084b` |
+| `reach-control-1230` | `ks-required-events-reached` | broken | broken | broken | `f37a180a4a369975917e87cb541d48d2a78bfbc8debc20d5eb12c72f6cef27eb` |
+| `ordering-live-1230` | `ks-ordering-controls-caught` | held | held | held | `2cc0b80a8fac8c250707357f6ec9dd651bd3c64f6e8abe27fbf0d343388a292d` |
+| `ordering-live-1230` | `ks-ordering-figure` | held | held | held | `739e91f7616d84cf69ee692c002f7e0c553821dcc22ace9ec4af8f4bb58988be` |
+| `ordering-premise-unmet-1230` | `ks-ordering-controls-caught` | broken | broken | broken | `03460f83043c498e86c3c343488408837e08cfc4dd50991d2560cf96fd06ebaa` |
+| `ordering-premise-unmet-1230` | `ks-ordering-figure` | held | held | held | `cc4576200e02ba9f5fcb1f887c33fa1a9c5611038e2faec75a5b47c0524aeac2` |
+| `closed-owner-live-1-1230` | `ks-closed-owner-admits-no-fill` | held | held | held | `0088773a97c91e3b86a6bb8d2e04d271994c705a336a6a5e70b570f66ba1a198` |
+| `closed-owner-live-1-1230` | `ks-no-fill-admitted-after-close` | held | held | held | `34560339791bae9a7db8c6f6c7f7e6f17d7528e4f1fdad29a85595fe7f211983` |
+| `closed-owner-live-2-1230` | `ks-closed-owner-admits-no-fill` | held | held | held | `21e2752207a2c5612289a3cd84aab6b34b4538e0ca3c9275efbfe5a711f67cd2` |
+| `closed-owner-live-2-1230` | `ks-no-fill-admitted-after-close` | held | held | held | `ed71f47528ecd74ef2a6db34970ea99990cbff9a1975ca66774447355ca5b6fa` |
+| `closed-owner-open-fill-1230` | `ks-closed-owner-admits-no-fill` | held | held | held | `0799b3bc3cce266884d0b66eed330781d13bbcb387c007f86e45d453050f7377` |
+| `closed-owner-open-fill-1230` | `ks-no-fill-admitted-after-close` | broken | broken | broken | `2559866e2520666c32241cdf7d9faed5d211458594ce843a505791db669f1da1` |
+
+The counts of the profiles with a floor. For `upload` and `k5-closed-admits-nothing` a cell gives the runs, then the passes. For the three cluster profiles it gives the runs, the covered passes, then the passes that met `refused`. For the ordering controls it gives the runs, then the runs caught; their floor of 1,000 holds the runs that ended caught, missed or with no effect, 687,825 to 691,810 a row with the key.
+
+| Run | Profile | Floor | With the key | Without it | 28 December |
+| --- | --- | --- | --- | --- | --- |
+| `upload-live-1230` | `upload` | 64 | 2,132,801; 2,132,801 | 2,128,450; 2,128,450 | 2,443,340; 2,443,340 |
+| `upload-corrupted-1230` | `upload` | 64 | 1,063,467; 1,063,467 | 1,064,281; 1,064,281 | 1,222,318; 1,222,318 |
+| `cluster-live-1230` | `cluster-broad` | 64 | 391,909; 344,251; 344,251 | 391,012; 343,708; 343,708 | 435,920; 366,183; 366,183 |
+| `cluster-stale-read-1230` | `cluster-broad` | 64 | 202,672; 177,887; 177,887 | 202,742; 178,009; 178,009 | 224,072; 188,076; 188,076 |
+| `record-upload-1-1230` | `upload` | 64 | 2,121,257; 2,121,257 | 2,123,330; 2,123,330 | 2,447,569; 2,447,569 |
+| `record-upload-2-1230` | `upload` | 64 | 2,130,281; 2,130,281 | 2,123,298; 2,123,298 | 2,440,191; 2,440,191 |
+| `record-cluster-1-1230` | `cluster-broad` | 64 | 389,226; 341,386; 341,386 | 391,496; 343,452; 343,452 | 435,119; 365,651; 365,651 |
+| `record-cluster-2-1230` | `cluster-broad` | 64 | 392,101; 344,203; 344,203 | 391,965; 344,286; 344,286 | 436,063; 366,073; 366,073 |
+| `reach-live-1230` | `cluster-swarm` | 64 | 20,122; 17,108; 12,813 | 20,382; 17,439; 12,996 | 19,783; 15,626; 13,710 |
+| `reach-live-1230` | `cluster-broad` | 64 | 136,837; 120,174; 120,174 | 137,771; 120,972; 120,972 | 152,163; 127,879; 127,879 |
+| `reach-live-1230` | `cluster-pressure` | 64 | 36,683; 34,518; 18,950 | 36,826; 34,752; 19,091 | 57,274; 56,541; 14,877 |
+| `reach-control-1230` | `cluster-swarm` | 64 | 20,249; 17,276; 12,865 | 20,656; 17,703; 13,217 | 19,737; 15,617; 13,737 |
+| `reach-control-1230` | `cluster-broad` | 64 | 137,618; 121,104; 121,104 | 137,803; 120,764; 120,764 | 152,063; 127,587; 127,587 |
+| `reach-control-1230` | `cluster-pressure` | 64 | 36,734; 34,594; 18,947 | 36,844; 34,726; 19,009 | 57,128; 56,401; 14,745 |
+| `ordering-live-1230` | `cluster-order-1` | 1,000 | 695,756; 47,453 | 697,927; 47,292 | 777,941; 51,963 |
+| `ordering-live-1230` | `cluster-order-2` | 1,000 | 694,414; 14,732 | 695,057; 14,778 | 776,025; 16,302 |
+| `ordering-live-1230` | `cluster-order-3` | 1,000 | 693,653; 8,846 | 695,441; 8,907 | 776,354; 9,867 |
+| `ordering-premise-unmet-1230` | `cluster-order-1` | 1,000 | 697,682; 0 | 697,836; 0 | 775,622; 0 |
+| `ordering-premise-unmet-1230` | `cluster-order-2` | 1,000 | 695,174; 14,599 | 695,052; 14,922 | 773,236; 16,301 |
+| `ordering-premise-unmet-1230` | `cluster-order-3` | 1,000 | 694,898; 8,892 | 695,993; 9,014 | 773,032; 9,794 |
+| `closed-owner-live-1-1230` | `k5-closed-admits-nothing` | 500 | 3,173,055; 3,173,055 | 3,152,671; 3,152,671 | 4,009,882; 4,009,882 |
+| `closed-owner-live-2-1230` | `k5-closed-admits-nothing` | 500 | 3,209,763; 3,209,763 | 3,186,686; 3,186,686 | 3,994,875; 3,994,875 |
+| `closed-owner-open-fill-1230` | `k5-closed-admits-nothing` | 500 | 1,617,588; 1,617,588 | 1,617,711; 1,617,711 | 2,023,068; 2,023,068 |
+
+What the counts show. Every count that a floor holds stands far above it. The ordering control's `cluster-order-1` catches nothing by design, and its row reads `broken` for that. In each pair the runs with the key and without it lie within 2.0 percent of each other, and in every row but the two of `cluster-swarm` within 0.8 percent. Each cell is one sweep, so the entry claims no effect of the key on speed in either direction. Against 28 December most profiles count fewer runs, with the key and without it alike: `upload` about 13 percent, `cluster-broad` and the ordering controls about 10, `k5-closed-admits-nothing` about 20 and `cluster-pressure` about 36, whose phases are four times as long since entry Q694's change. The workers' sources and the day differ between the two makes, and the entry puts the drop down to no one cause.
+
+The copy of a refused sweep, the second read. No run of the thirty wrote a `sweep-refusal.txt`: twenty-eight sweeps exited 0, and the reach control's two exited 1 with `unreached`. So the make holds no such file to read for a path, a user's number, an account number or a host's name. `status_refusal` and `error` of `run.json` are null in each of the thirty records. In place of it the session read by eye the texts of the fifteen new `run.json`, `findings.json`, `suspects.jsonl` and `history.jsonl` files: they name places under the campaign's directory, environment variables by name alone, run ids, profiles and digests.
+
+What left the tree. The fifteen pairs `upload-live-1228`, `upload-corrupted-1228`, `cluster-live-1228`, `cluster-stale-read-1228`, `record-upload-1-1228`, `record-upload-2-1228`, `record-cluster-1-1228`, `record-cluster-2-1228`, `reach-live-1228`, `reach-control-1228`, `ordering-live-1228`, `ordering-premise-unmet-1228`, `closed-owner-live-1-1228`, `closed-owner-live-2-1228`, `closed-owner-open-fill-1228`, with their 34 receipts and 75 evidence files, left in the commit that adds these runs. They stand at its first parent. No `run.json` was edited, and no ledger text changes with this make.
+
+What this entry leaves open. Q687 and Q692 ask two proofs beside the runs: the suites under the release profile with the key, and the reading of the memory barriers on both processor kinds. This make holds neither.
+
+The checks on the tree that holds this entry, each run on an aarch64 Linux worker. The contract check with `--check-claim` exits 0 with no line, and the receipt replay exits 0 with no line. No finding stands, so `chaos/READINESS.md` is rendered once in the same commit, from the ledger, the project file and the receipts of this tree. The render changed five lines of the file, each in the build of the live runs. No ledger status changes with this make: the claim reads 0 of 6 scenarios held and 6 open. `ks-escape-2075` has no live run in this tree and `ks-closed-owner-admits-no-fill` has two that held.
+
+## 2026-12-30T08:30Z the two proofs beside the fifteen `-1230` runs, with their commands and counts
+Stop: `chaos/loop/stops/release-lto.md`. The entry of 00:55Z leaves two proofs open that Q687 and Q692 ask beside the runs. Both were made on 29 December, ahead of the runs, and this entry records how.
+
+The suites under the release profile with the key. They ran at `34350ab562811a8980dc702cc7bc695ac34cccbb`, a form of the change on no branch of the repository, which differs from `ef8b7dc2110755a0d17c8a2695037309dcacec6e` in one file, `crates/kestrike-tools/src/quint_check/tenure/writer_recorded.json`, which none of these suites reads. The host was an aarch64 Linux host with 64 processors. Each command is `cargo test --release --locked ARGUMENTS --no-fail-fast` with `RUST_TEST_THREADS=4` and no `CARGO_PROFILE_RELEASE_LTO` in the environment:
+
+| Arguments | Passed | Failed | Ignored |
+| --- | --- | --- | --- |
+| `-p kestrike --lib` | 7,545 | 0 | 142 |
+| `-p kestrike --test net_unit` | 4,583 | 0 | 19 |
+| `-p kestrike --test storage_unit` | 6,452 | 3 | 0 |
+| `-p kestrike --test failover_unit` | 8,422 | 0 | 2 |
+| `-p kestrike --test cell_unit` | 3,503 | 0 | 48 |
+| `-p kestrike-aws` | 413 | 0 | 2 |
+| `-p kestrike-c` | 39 | 0 | 0 |
+
+That is 30,957 passed and 3 failed. The three stand in `storage::remove_pool_gate_tests`: `a_removal_whose_commit_panics_under_the_pool_gate_poisons_it`, `a_removal_whose_commit_panics_under_the_pool_gate_poisons_it_also_during_unwinding` and `a_removal_whose_commit_panics_under_the_capture_mutex_poisons_capture_serialization`. The same command over that module alone with `CARGO_PROFILE_RELEASE_LTO=false` fails the same three, so the key is not their cause: each plants an overflow, which a release build does not raise.
+
+The memory barriers. They were read at `ef8b7dc2110755a0d17c8a2695037309dcacec6e` on release builds of the library's test target with `symbol-mangling-version=v0`, once with the key and once with `CARGO_PROFILE_RELEASE_LTO=false`. On aarch64 `scan-barriers scan` passes at its four sites in both builds, `sequence-begin`, `sequence-terminate`, `fill-run` and `segment-attempt`. On x86-64 the scan reads no file, so the disassembly of the four functions was compared: 6, 3, 25 and 367 instructions, equal in the two builds with each constant and offset. The callers' module is built for aarch64 alone, so that half read a copy in which two attribute lines let x86-64 build it. Four cases pass on both processors in both builds: `the_sequence_callers_bracket_and_terminate_a_shard`, `the_fill_caller_observes_an_occupied_run_of_eight_words`, `the_removal_caller_ends_a_mapping_in_a_terminal_shard` and `the_attempt_caller_reads_a_synchronized_body_and_retries_a_torn_one`.
+
+What this entry changes. This log alone: no run, probe or sweep was made for it, and no status of the ledger moves.
