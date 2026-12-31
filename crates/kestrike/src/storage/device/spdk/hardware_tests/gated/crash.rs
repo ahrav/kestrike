@@ -3,7 +3,9 @@
 //! `kill` ends the owner's unit by SIGKILL, `reuse` refills behind the
 //! next start until the recorded ranges are covered, and `check` judges the cycle. Behind a start that was armed
 //! with `late` the same commands run the exercise of a completion that arrives after its timeout, with the two
-//! commands of `late` between them.
+//! commands of `late` between them. In the form `killed` of that exercise the first tenure's `reuse` asks for
+//! the owner's record with a refill in flight, prints the instant at the record that names a write outstanding,
+//! goes on refilling until the kill cuts its pass, and states the cycle's form only behind that cut.
 //!
 //! Invariants:
 //!
@@ -182,7 +184,8 @@ pub(super) const WATCH: Duration = Duration::from_millis(10);
 /// to be owed, and `settle` in the form `settled`, which waits for a record with no command outstanding. A
 /// change of the value moves both periods.
 pub(super) const ASK_AGAIN: Duration = Duration::from_millis(100);
-/// `reuse` reserves 8 state-directory entries: its record, its asks and a staging name for each.
+/// `reuse` reserves 8 state-directory entries: its record, its asks, the settle record that the pass of a first
+/// tenure in the form `killed` writes, and a staging name for each.
 const REUSE_RESERVE: usize = 8;
 /// The cell's refusal of a stop mark that holds this boot's id, as [`marked`] returns it. The standing release
 /// hands that text on behind its own word, and `kill` takes a release as refused under this boot's mark by it.
@@ -264,6 +267,16 @@ pub(crate) type Timing<'t> = (
 
 /// The clock of a fill's wait for its relay, which the fill's thread and its watcher's both read.
 pub(super) type Shared<'t> = &'t (dyn Fn() -> Option<u64> + Sync);
+
+/// What the pass of a first tenure in the form `killed` takes its owner's record with: the start it asks, the
+/// clock that its limits are read from, the stream of its two lines, and the place of the record, which holds
+/// none until the pass takes one.
+type Asking<'t> = (
+    At<'t>,
+    &'t mut dyn FnMut() -> Option<u64>,
+    &'t mut dyn Write,
+    &'t mut Option<Record>,
+);
 
 /// `answer` publishes an ask for the owner of the start `at` names and waits for the record that states it, one
 /// `pause` of `WATCH` between two reads. It reads the clock behind each read of the record, and takes a record
@@ -1152,10 +1165,10 @@ pub(super) fn ranged_unheld(record: &Record, instant: Option<Instant>) -> bool {
 }
 
 /// The start that a cycle's last start stands behind, the interrupted one: its session, what it was armed with,
-/// the record its owner left, and, for `check` behind a start that was armed with `late`, the record of the
-/// `settle` that ran behind it.
-/// `reuse` reads no settle record, and behind any other start `check` reads none, so an exercise with no
-/// `settle` step rests on none.
+/// the record its owner left, and, for `check` behind a start that was armed with `late`, the settle record
+/// that stands for it.
+/// `reuse` reads no settle record, and behind any other start `check` reads none, so an exercise that arms no
+/// start with `late` rests on none.
 pub(super) struct Interrupted {
     pub(super) ordinal: u64,
     pub(super) session: Option<u64>,
@@ -1285,8 +1298,8 @@ impl Interrupted {
         }))
     }
 
-    /// `with_settle` reads for `check`, behind a start that was armed with `late`, the record of the `settle`
-    /// that ran behind it. Behind every other start it reads none, so a settle record there is never read.
+    /// `with_settle` reads for `check`, behind a start that was armed with `late`, the settle record of that
+    /// start. Behind every other start it reads none, so a settle record there is never read.
     ///
     /// # Errors
     ///
@@ -1501,12 +1514,36 @@ pub(super) fn stated(reuse: Option<instants::Reuse>, tally: &Reused) -> Result<u
 /// a hit with no bytes, and no such read with an error, so the pass ends at it as at every hit with other bytes.
 /// That answer is the one to the first read of a damaged object: a later read of its key is a miss, which the
 /// pass notes and reads on behind.
+///
+/// With `taking`, the pass of a first tenure in the form `killed`, it asks for the owner's record around each
+/// refill until it takes one. It publishes the ask ahead of the refill and waits for no answer, sends the
+/// refill, and behind the refill's reply, whatever that reply reads, waits for the record that states the
+/// ask's number through [`answered`]: one limit for each ask, read from `taking`'s clock behind the reply, and
+/// a wait on the host's clock between two reads. The owner looks for an ask at a turn's end, at most once in
+/// [`instants::ASK_PERIOD_US`], so a record that it writes while the refill's write is outstanding names that
+/// write. The pass takes the first record that names a payload write or a metadata command outstanding,
+/// whatever the record counts of the command table's commands: it holds the record to
+/// [`late_completion::disagreeing`], prints `ASKED` with the record and `INSTANT late` on a line of its own,
+/// puts the record in `taking`'s place and asks no more, so that record stays the owner's last one. A record
+/// that names neither is passed over, and the next refill asks again. The pass then goes on as every pass
+/// behind `late` does.
+///
+/// # Errors
+///
+/// `tried` returns the channel's error of a call, the error of an answer under another session than `session`
+/// or that the pass does not go on past, the ledger's refusal of a row, and the errors of a covering ask. With
+/// `taking` it returns as well the error of an ask that cannot be published, of an owner's record that is
+/// refused, that answers the ask under another session or that no read finds inside the limit, the reason
+/// [`late_completion::disagreeing`] names for the record it would take, and the failure of a line's write. It
+/// notes the refill's answer in the tally ahead of that wait, so the tally of a pass that ends there counts
+/// the refill.
 fn tried(
     (call, book): (&mut dyn Call, &mut Book),
     (pattern, keys, session): (&Pattern, &[(u64, u64)], u64),
     tally: &mut Reused,
     late: bool,
     mut covering: Option<(At<'_>, &mut dyn FnMut() -> Option<u64>)>,
+    mut taking: Option<Asking<'_>>,
 ) -> Result<(), String> {
     for &(key, version) in keys {
         tally.read += 1;
@@ -1540,13 +1577,39 @@ fn tried(
                 ));
             }
         }
-        match refill(call, book, pattern, (key, version), session)? {
+        // The ask of a pass that has taken no record yet stands ahead of the refill and waits for no answer.
+        let number = match taking.as_mut() {
+            Some((at, .., taken)) if taken.is_none() => Some(instants::ask(at.0, at.1, at.2)?),
+            _ => None,
+        };
+        let replied = refill(call, book, pattern, (key, version), session)?;
+        match &replied {
             Replied::Acked => tally.acked = tally.acked.map(|acked| acked.saturating_add(1)),
-            Replied::Error | Replied::Refused if late => {
-                tally.unacked.push(key);
-                continue;
+            Replied::Error | Replied::Refused if late => tally.unacked.push(key),
+            replied => return Err(unacked_refill(key, replied)),
+        }
+        if let (Some(number), Some((at, clock, out, taken))) = (number, taking.as_mut()) {
+            let (at, ordinal) = (*at, at.2);
+            let limit_us = window(&mut **clock, at.1.limit_s)?;
+            let record = answered(
+                at,
+                (number, session),
+                (&mut **clock, limit_us),
+                &mut std::thread::sleep,
+            )?;
+            let held = &record.outstanding;
+            if (held.payload_writes, held.metadata_commands) != (0, 0) {
+                if let Some(why) = late_completion::disagreeing(ordinal, &record) {
+                    return Err(why);
+                }
+                tagged(out, "ASKED", instants::line(&record).trim_end())
+                    .and_then(|()| tagged(out, "INSTANT", Instant::Late.word()))
+                    .map_err(|error| format!("standard output: {:?}", error.kind()))?;
+                **taken = Some(record);
             }
-            replied => return Err(unacked_refill(key, &replied)),
+        }
+        if replied != Replied::Acked {
+            continue;
         }
         if let Some((at, clock)) = covering.as_mut() {
             let limit_us = window(&mut **clock, at.1.limit_s)?;
@@ -1569,9 +1632,15 @@ pub(crate) fn reuse_command(var: Var<'_>) -> i32 {
     if let Err(why) = Form::read(var) {
         return usage(&why);
     }
+    // The late form's word, where it is set. `killed` alone changes a `reuse`, and that of a first tenure
+    // alone, so an unset variable and every other text run the pass of every other `reuse`.
+    let form = late_completion::Form::read(var).ok();
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
-        Ok(exercise) => reuse_in(exercise, StateDir::Of(0)),
+        Ok(exercise) => {
+            let (state, taking) = (StateDir::Of(0), (form, &mut Printed));
+            reusing_with(&exercise, state, commands::remote, &mut clock_us, taking)
+        }
         Err(why) => usage(&why),
     }
 }
@@ -1622,11 +1691,49 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// an ask that cannot be published or that no record answers inside its limit; a clock that cannot be read; an
 /// owner's record that is refused; an answer that [`stated`] refuses; or a channel, an append to the ledger or
 /// a publication of the record that fails.
+///
+/// `reusing` is every `reuse` but one: [`reusing_with`], which holds the pass, takes the word of the late form
+/// as well, and `reusing` hands it none.
 pub(crate) fn reusing<C: Call>(
     exercise: &Exercise,
     state: impl Into<StateDir>,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     clock: &mut dyn FnMut() -> Option<u64>,
+) -> i32 {
+    reusing_with(exercise, state, connect, clock, (None, &mut Printed))
+}
+
+/// `reusing_with` is [`reusing`] with `form`, the word of the late form where the command was given one, and
+/// `out`, the stream of its two lines. It is the `reuse` of a first tenure in the form `killed` only where
+/// `form` is `killed`, the last start was armed with `late` and stands behind no interrupted start. For every
+/// other `reuse`, the second tenure's behind the interrupted start among them, it writes nothing to `out`,
+/// publishes no ask of its own and no settle record, and exits as [`reusing`] states.
+///
+/// A killed owner's writes are outstanding only while a client still sends them, so in that form the pass
+/// itself asks for the owner's record and goes on refilling until the kill cuts it. [`tried`] takes the first
+/// record that an ask around a refill finds with a payload write or a metadata command outstanding and prints
+/// `ASKED` with it and `INSTANT late`, at which the exercise sends the kill. No command asks that owner behind
+/// the taken ask: `check` reads the owner's last record, and a later answer would replace the one that the
+/// settle record names. At the pass's end:
+///
+/// - Where a call of the pass ended with the channel's report of a channel that ended or broke, which is what
+///   the kill leaves of a call, and a record was taken, `reusing_with` publishes the settle record through
+///   [`late_completion::stated`], with the form `killed` over the taken record, then its reuse record, and
+///   exits 0. The reuse record of that pass lists the cut key last and names it in no list.
+/// - Where the pass ended whole behind a taken record, on another error, a call that ended at its limit among
+///   them, or with no record taken, it publishes its reuse record and no settle record and exits 1: the kill
+///   cut nothing that the command saw, and `check` reads the cycle as no result, since its start was armed
+///   with `late` and no settle record states its form.
+/// - Where the pass ended at a hit with other bytes it exits 0 with no settle record, as every `reuse` ends
+///   there: `check` fails the cycle on the record's hit, ahead of its rule on the settle record.
+///
+/// It exits 1 as well where the settle record cannot be published, behind the publication of its reuse record.
+pub(super) fn reusing_with<C: Call>(
+    exercise: &Exercise,
+    state: impl Into<StateDir>,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+    (form, out): (Option<late_completion::Form>, &mut impl Write),
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
     let input = [("WORKLOAD", exercise.workload.as_path())];
@@ -1752,6 +1859,9 @@ pub(crate) fn reusing<C: Call>(
     }
     let held = (interrupted.as_ref())
         .is_some_and(|interrupted| interrupted.instant().is_some_and(Instant::held));
+    // The pass of a first tenure in the form `killed`, which takes the owner's record itself.
+    let writer = form == Some(late_completion::Form::Killed) && late && interrupted.is_none();
+    let mut took: Option<Record> = None;
     // The last start is read again ahead of the dial and behind it: a later start that stands at one of the two
     // reads ends the pass ahead of its first request; neither read tells a start that opens behind the second
     // one.
@@ -1766,18 +1876,51 @@ pub(crate) fn reusing<C: Call>(
     let passed = dialed.and_then(|mut call| {
         another()?;
         let at: At<'_> = (dir, base, last);
-        let covering = (held && tally.ranges > 0).then_some((at, &mut *clock));
+        let (covering, taking): (_, Option<Asking<'_>>) = match writer {
+            true => (None, Some((at, &mut *clock, &mut *out, &mut took))),
+            false => (
+                (held && tally.ranges > 0).then_some((at, &mut *clock)),
+                None,
+            ),
+        };
         let keys = filled(&ledger);
         let over = (&pattern, keys.as_slice(), session);
-        tried((&mut call, &mut book), over, &mut tally, late, covering)
+        tried(
+            (&mut call, &mut book),
+            over,
+            &mut tally,
+            late,
+            covering,
+            taking,
+        )
     });
+    // The kill ends the channel, so the call that it cut ends with the channel's report of a channel that ended
+    // or broke. A call that ended at its limit ended beside an owner that still held the channel.
+    let cut = |why: &str| why == "the channel ended" || why.starts_with("the channel: ");
+    // The settle record stands only over a taken record and behind a cut, and ahead of the reuse record.
+    let form_stated = match (&took, &passed) {
+        (Some(record), Err(why)) if cut(why) => {
+            late_completion::stated((dir, base, last), late_completion::Form::Killed, record)
+        }
+        _ => Ok(()),
+    };
     let name = record_name("reuse", last);
     let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
     drop(hold);
     if let Err(error) = published {
         return failed(&format!("{name}: {:?}", error.kind()));
     }
+    if let Err(why) = form_stated {
+        return failed(&why);
+    }
+    let number = took.as_ref().and_then(|record| record.ask).unwrap_or(0);
     match (passed, tally.other.first()) {
+        (Err(why), _) if took.is_some() && cut(&why) => {
+            told(format_args!(
+                "{why}: the kill cut the pass behind ask {number}, and the settle record states the form killed"
+            ));
+            0
+        }
         (Err(why), _) => failed(&why),
         (Ok(()), Some(key)) => {
             told(format_args!(
@@ -1785,6 +1928,13 @@ pub(crate) fn reusing<C: Call>(
             ));
             0
         }
+        (Ok(()), None) if took.is_some() => failed(&format!(
+            "the pass ended whole behind ask {number}: the kill cut no call of it, and the reuse states no form"
+        )),
+        (Ok(()), None) if writer => failed(
+            "no record of the owner named a payload write or a metadata command outstanding behind a refill \
+             of the pass: the reuse took none and states no form",
+        ),
         (Ok(()), None) if held && tally.covered < tally.ranges => failed(&format!(
             "{} of {} recorded ranges are covered behind one refill of each key that hit",
             tally.covered, tally.ranges
@@ -3228,7 +3378,7 @@ impl Held<'_> {
 /// the refills of a later `reuse`, which appends fills of filled keys alone.
 ///
 /// Behind a start that was armed with `late` that `check` holds the late order of [`ruled`]. So the latest of
-/// those starts takes the record of its `settle` ([`Interrupted::with_settle`]), and `unserved` asks the rules on
+/// those starts takes its settle record ([`Interrupted::with_settle`]), and `unserved` asks the rules on
 /// the records alone: [`withheld_by`] with an event's rule that names nothing, and [`unrecorded`] behind it. It
 /// asks neither [`unreached`] nor [`unfilled`] there: in the late order those rules of the event cut only a cycle
 /// in which nothing fails, so a miss that fails is counted whatever they name, and a miss that passes is a judged
@@ -3312,7 +3462,7 @@ fn unserved(
              {recovery} show none that it stands behind"
         ));
     };
-    // The latest interruption takes the record of its `settle`, as `judged` gives it to the judged start's:
+    // The latest interruption takes its settle record, as `judged` gives it to the judged start's:
     // behind a start that was armed with `late` the rules on the records read it.
     interrupted.push(latest.with_settle(dir, base)?);
     let latest = &interrupted[interrupted.len() - 1];
@@ -3584,7 +3734,7 @@ pub(super) fn judged(
         ));
     }
     let halved = |start: &Interrupted| start.halved(exercise.keys);
-    // The start that the judged start stands behind takes the record of its `settle`, which stands only
+    // The start that the judged start stands behind takes its settle record, which stands only
     // behind a start that was armed with `late`.
     let settled = |mut all: Vec<Interrupted>| match all.pop() {
         Some(latest) => {
@@ -4081,7 +4231,8 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// of the event hides no failure that the cycle read behind a record that stands, while behind every other
 /// instant an instant that was not reached cuts ahead of a missed fill.
 ///
-/// Behind `late`, where the owner's record holds its counts and is the one that `settle` took, the report also
+/// Behind `late`, where the owner's record holds its counts and is the one that the settle record names, the
+/// report also
 /// holds the members `settle` (the cycle's form), `timeout_us`, `late_writes`, `late_reads`, `late_others`,
 /// `timeout_reports` and `window_closed`, the payload writes and the metadata commands the record names
 /// outstanding, of which a metadata command may be a read (`held_payload_writes`, `held_metadata_commands`),
@@ -4090,7 +4241,7 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// `reuse_unacked`). The reuse record names those keys. A count that no `reuse` took reads null: all three
 /// where no `reuse` ran behind the last start, and the refills where that `reuse` counted none because its
 /// start was not armed with `late`. A record that [`unrecorded`] refuses gives the report none of these
-/// members, so no count of another ask stands beside the form that `settle` stated.
+/// members, so no count of another ask stands beside the form that the settle record states.
 pub(super) fn ruled(
     (interrupted, opens): (&[Interrupted], &[(u64, u64)]),
     reused: Option<&Reused>,

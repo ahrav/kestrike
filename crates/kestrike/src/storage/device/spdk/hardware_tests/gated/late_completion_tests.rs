@@ -21,11 +21,12 @@ use super::super::cell::pattern::Pattern as Acts;
 use super::super::cell::rules::Opening;
 use super::super::cell::sim::{CYCLE, RUN, Sim};
 use super::super::cell::state;
+use super::super::cell::tools::sha256_of;
 use super::commands::counted;
 use super::commands_tests::{Raised, SPAN, rebooted, unhooked};
 use super::crash::{
     Handed, Interrupted, Reads, Reused, Stream, admitted, checking, filled, judged, late_marked,
-    reusing, ruled, unreached, voided,
+    reusing, reusing_with, ruled, unreached, voided,
 };
 use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
 use super::instant_tests::heard;
@@ -8124,4 +8125,709 @@ fn a_hit_with_other_bytes_in_the_first_start_s_reuse_record_fails_a_cycle_that_n
         "the hit that the first start's reuse record names fails the cycle, and no rule on the settle \
          record withholds the result: {report}"
     );
+}
+
+/// The triples that the records of a scripted owner name outstanding, ask by ask: each the payload writes, the
+/// metadata commands and the table's commands.
+type Triples<'t> = &'t [(u64, u64, u64)];
+
+/// What a case changes of each record of a scripted owner ahead of its publication.
+type Changed<'c> = &'c dyn Fn(&mut Record);
+
+/// A stand-in for the owner of one start beside a scripted pass. At each turn it answers the ask that stands
+/// unanswered with [`held_record`] of the next triple of its script, and of the last triple again once the
+/// others are spent; with no triple it answers nothing.
+struct Holding<'h> {
+    dir: &'h Path,
+    start: (u64, u64),
+    script: RefCell<VecDeque<(u64, u64, u64)>>,
+    answered: Cell<u64>,
+    changed: Changed<'h>,
+}
+
+impl<'h> Holding<'h> {
+    fn of(dir: &'h Path, start: (u64, u64), script: Triples<'_>) -> Self {
+        Self {
+            dir,
+            start,
+            script: RefCell::new(script.iter().copied().collect()),
+            answered: Cell::new(0),
+            changed: &|_| {},
+        }
+    }
+
+    fn turn(&self) {
+        let (ordinal, _) = self.start;
+        let Some(text) = state::read(self.dir, &record_name("ask", ordinal)).unwrap() else {
+            return;
+        };
+        let ask: Value = serde_json::from_str(text.trim_end()).unwrap();
+        let number = ask["ask"].as_u64().unwrap();
+        let mut script = self.script.borrow_mut();
+        let held = match script.len() {
+            _ if number <= self.answered.get() => return,
+            0 => return,
+            1 => script[0],
+            _ => script.pop_front().expect("a scripted triple"),
+        };
+        let mut record = held_record(self.start, number, held);
+        (self.changed)(&mut record);
+        let name = record_name("instant", ordinal);
+        state::publish(self.dir, &name, line(&record).as_bytes()).unwrap();
+        self.answered.set(number);
+    }
+}
+
+/// The stream that a scripted command writes its lines to, which the case's connection reads beside it.
+struct Lines<'l>(&'l RefCell<Vec<u8>>);
+
+impl std::io::Write for Lines<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What a scripted round answers one call with, in the place of its own answer.
+#[derive(Clone)]
+enum Answer {
+    /// The call ends with this report of the channel.
+    Ends(&'static str),
+    /// The owner's answer, under the open record's session.
+    Says(Replied),
+    /// The round's own answer, under another session than the open record's.
+    Strays,
+}
+
+/// One call that a scripted round took: its act and key, and whether the line `INSTANT` and a settle record of
+/// the start stood by then.
+type Took = (Op, u64, bool, bool);
+
+/// A connection of one round to no owner. It answers each read with the hit of the pattern's bytes at the
+/// key's last filled version and each refill with an acknowledgment, under the start's session, and lets
+/// `owner` take its turn inside each refill, as an owner answers an ask while a refill's write is outstanding.
+/// `twists` name the calls that it answers otherwise. Once it has taken as many calls as `ended` counts, its
+/// channel has ended: each later call ends with the report beside that count, and the round takes none of it.
+struct Round<'r> {
+    acts: &'r Acts,
+    owner: &'r Holding<'r>,
+    twists: &'r [((Op, u64), Answer)],
+    ended: Option<(usize, &'static str)>,
+    lines: &'r RefCell<Vec<u8>>,
+    took: &'r RefCell<Vec<Took>>,
+}
+
+impl Call for Round<'_> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let (ordinal, session) = self.owner.start;
+        if let Some((behind, report)) = self.ended
+            && self.took.borrow().len() >= behind
+        {
+            return Err(report.to_owned());
+        }
+        let instant = String::from_utf8_lossy(&self.lines.borrow()).contains("\nINSTANT ");
+        let settled = (self.owner.dir)
+            .join(record_name("settle", ordinal))
+            .exists();
+        let call = (request.op, request.key);
+        self.took
+            .borrow_mut()
+            .push((call.0, call.1, instant, settled));
+        if request.op == Op::Fill {
+            self.owner.turn();
+        }
+        let own = || match request.op {
+            Op::Get => {
+                let filled = ROUND.iter().find(|(key, _)| *key == request.key);
+                let (key, version) = *filled.expect("a read of a filled key");
+                Replied::Hit {
+                    version,
+                    bytes: self.acts.content(key, version),
+                    at_us: None,
+                    judged_error: false,
+                }
+            }
+            Op::Fill => Replied::Acked,
+            Op::Invalidate => unreachable!("a round sends no invalidation"),
+        };
+        let twist = self.twists.iter().find(|(twisted, _)| *twisted == call);
+        let (session, replied) = match twist.map(|(_, answer)| answer.clone()) {
+            Some(Answer::Ends(report)) => return Err(report.to_owned()),
+            Some(Answer::Says(replied)) => (session, replied),
+            Some(Answer::Strays) => (session + 1, own()),
+            None => (session, own()),
+        };
+        Ok(Reply { session, replied })
+    }
+}
+
+/// What a scripted `reuse` left: its exit, its lines, the calls that its round took, the number of the ask
+/// that stands for the start, 0 with none, and the start's owner's record, settle record and reuse record.
+struct Left {
+    exit: i32,
+    out: String,
+    took: Vec<Took>,
+    asked: u64,
+    record: Option<Record>,
+    settled: Option<Settled>,
+    tally: Option<Reused>,
+}
+
+/// How a scripted round departs from its own answers: the calls it answers otherwise, and the count of calls
+/// behind which its channel has ended, with the channel's report from then on.
+type Twists<'t> = (&'t [((Op, u64), Answer)], Option<(usize, &'static str)>);
+
+/// `reused_by` runs the `reuse` that was given the word `form` behind the start of `owner`, the last start of
+/// `cycle`, over a [`Round`] that departs by `twists`, with its limits read from `clock`.
+fn reused_by(
+    cycle: &Cycle,
+    owner: &Holding<'_>,
+    form: Option<Form>,
+    (twists, ended): Twists<'_>,
+    clock: &mut dyn FnMut() -> Option<u64>,
+) -> Left {
+    let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+    let (lines, took) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let connect = |_: &Exercise, _: &Acts, _: &Opening| -> Result<Round<'_>, String> {
+        Ok(Round {
+            acts: &cycle.acts,
+            owner,
+            twists,
+            ended,
+            lines: &lines,
+            took: &took,
+        })
+    };
+    let stream = (form, &mut Lines(&lines));
+    let exit = reusing_with(exercise, own_euid(), connect, clock, stream);
+    let (ordinal, _) = owner.start;
+    let ask = state::read(dir, &record_name("ask", ordinal)).unwrap();
+    let asked = ask.map_or(0, |ask| {
+        let ask: Value = serde_json::from_str(ask.trim_end()).unwrap();
+        ask["ask"].as_u64().expect("an ask's number")
+    });
+    Left {
+        exit,
+        out: String::from_utf8(lines.into_inner()).unwrap(),
+        took: took.into_inner(),
+        asked,
+        record: Record::read(dir, base, ordinal).unwrap(),
+        settled: Settled::read(dir, base, ordinal).unwrap(),
+        tally: recorded(dir, "reuse", ordinal, base).unwrap(),
+    }
+}
+
+/// Whether the judge's rule on a reuse record's counts and lists admits `record`, the record of a first
+/// start's pass. The rule reads nothing of the start that a record names, and `admitted` reaches it for a
+/// record behind an interrupted start, so the case holds the same counts and lists to it as the record of a
+/// recovery behind start 1, over the filled keys of [`ROUND`].
+fn written_admits(record: &Reused) -> Result<(), String> {
+    let mut recovery = record.clone();
+    recovery.earlier = Some(1);
+    let late = Some(counted_late(0, 0, false));
+    let behind = interrupted(Some(asked_record(Some(1), 0, late)), None);
+    let filled = ROUND.iter().map(|(key, _)| *key).collect();
+    admitted(&behind, Some(&recovery), Some(&filled)).map(drop)
+}
+
+/// The two lines of a first tenure's `reuse` in the form `killed` over `record`, the record it took: `ASKED`
+/// with the record, and `INSTANT late` behind it.
+fn two_lines(record: &Record) -> String {
+    format!("\nASKED {}\n\nINSTANT late\n", line(record).trim_end())
+}
+
+/// The owner of start 1 beside a pass in the form `killed`, with the triples that its records name
+/// outstanding, ask by ask.
+fn first_owner<'h>(cycle: &'h Cycle, script: Triples<'_>) -> Holding<'h> {
+    Holding::of(cycle.dir(), (1, SESSION), script)
+}
+
+/// The form `killed` of a first tenure's `reuse`, case 1: the take. The pass takes the first record that names
+/// a payload write or a metadata command outstanding and prints its two lines behind the refill whose ask that
+/// record answers. A round of five keys sends ten calls, a read and a refill for each key.
+#[test]
+fn a_first_tenure_s_reuse_in_the_form_killed_takes_the_first_record_that_names_a_write_outstanding_and_prints_its_two_lines_behind_that_refill()
+ {
+    // Each row: the triples of the owner's records, ask by ask, and the refill, counted from 1, behind which
+    // the pass takes its record. A record that names a command of the table alone is passed over.
+    let rows: [(Triples<'_>, u64); 3] = [
+        (&[(1, 0, 1)], 1),
+        (&[(0, 1, 0)], 1),
+        (&[(0, 0, 1), (1, 0, 0)], 2),
+    ];
+    for (script, refill) in rows {
+        let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+        let owner = first_owner(&cycle, script);
+        let form = Some(Form::Killed);
+        let left = reused_by(&cycle, &owner, form, (&[], None), &mut clock_us);
+        let held = *script.last().expect("a triple");
+        let taken = held_record((1, SESSION), refill, held);
+        assert_eq!(
+            left.out,
+            two_lines(&taken),
+            "{script:?}: ASKED with the record that answers ask {refill} and INSTANT late, once each"
+        );
+        let stood: Vec<bool> = left.took.iter().map(|(.., instant, _)| *instant).collect();
+        let behind: Vec<bool> = (0..10).map(|call| call >= 2 * refill).collect();
+        assert_eq!(
+            stood, behind,
+            "{script:?}: the line INSTANT stands at no call up to refill {refill} and at each call behind \
+             it, so it is printed behind that refill's reply and ahead of the next read"
+        );
+        assert_eq!(
+            (left.asked, owner.answered.get(), left.record),
+            (refill, refill, Some(taken)),
+            "{script:?}: one ask ahead of each refill up to the one that is taken"
+        );
+    }
+}
+
+/// Case 2: one ask is taken and none stands behind it. The take comes at the second refill of five, so three
+/// refills follow it.
+#[test]
+fn the_pass_asks_no_more_behind_the_ask_it_took_so_the_owner_s_last_record_is_the_taken_one() {
+    let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+    let owner = first_owner(&cycle, &[(0, 0, 1), (1, 0, 1)]);
+    let form = Some(Form::Killed);
+    let left = reused_by(&cycle, &owner, form, (&[], None), &mut clock_us);
+    let refills = left.took.iter().filter(|(op, ..)| *op == Op::Fill);
+    assert_eq!(refills.count(), 5, "premise: the round sent five refills");
+    assert_eq!(
+        (left.asked, owner.answered.get()),
+        (2, 2),
+        "two asks were published, one ahead of each of the first two refills, and none ahead of the three \
+         refills behind the take"
+    );
+    let taken = held_record((1, SESSION), 2, (1, 0, 1));
+    assert_eq!(
+        left.record.as_ref(),
+        Some(&taken),
+        "the owner's record at the pass's end is the one that answers ask 2, which the pass took"
+    );
+    assert_eq!(left.out, two_lines(&taken));
+}
+
+/// Case 3: the cut. The pass takes the record of its first ask, and the channel then ends as a kill ends it: at
+/// a refill, at a read, between two calls, and with a reset in the place of an end. Each pass states the form
+/// `killed` over the taken ask at its end and at no call ahead of it, and leaves a reuse record that lists the
+/// cut key last and names it in no list.
+#[test]
+fn a_pass_that_the_kill_cut_states_the_form_killed_over_the_taken_ask_and_leaves_the_reuse_record_of_one_pass()
+ {
+    let ended = |call: (Op, u64)| vec![(call, Answer::Ends("the channel ended"))];
+    let reset = vec![((Op::Fill, 3), Answer::Ends("the channel: ConnectionReset"))];
+    // Each row: where the channel ends, the calls that the round took, and the reuse record of the cut pass:
+    // the keys it read, its exact hits and its acknowledged refills. Key 3 is the fourth key of the round.
+    type Row = (
+        &'static str,
+        Vec<((Op, u64), Answer)>,
+        Option<(usize, &'static str)>,
+        (usize, &'static [u64], u64, u64),
+    );
+    let rows: [Row; 4] = [
+        (
+            "at the refill of the fourth key",
+            ended((Op::Fill, 3)),
+            None,
+            (8, &[0, 2, 1, 3], 4, 3),
+        ),
+        (
+            "at the read of the fourth key",
+            ended((Op::Get, 3)),
+            None,
+            (7, &[0, 2, 1, 3], 3, 3),
+        ),
+        (
+            "between the reply to the second refill and the third read",
+            Vec::new(),
+            Some((4, "the channel ended")),
+            (4, &[0, 2, 1], 2, 2),
+        ),
+        (
+            "at the refill of the fourth key, with a reset",
+            reset,
+            None,
+            (8, &[0, 2, 1, 3], 4, 3),
+        ),
+    ];
+    for (what, twists, ends, (calls, keys, exact, acked)) in rows {
+        let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+        let owner = first_owner(&cycle, &[(1, 0, 1)]);
+        let form = Some(Form::Killed);
+        let left = reused_by(&cycle, &owner, form, (&twists, ends), &mut clock_us);
+        let taken = held_record((1, SESSION), 1, (1, 0, 1));
+        let stated = Settled {
+            form: 1,
+            run: RUN.to_owned(),
+            cycle: CYCLE,
+            ordinal: 1,
+            settle: Form::Killed,
+            ask: 1,
+            record_sha256: sha256_of(line(&taken).as_bytes()),
+        };
+        assert_eq!(
+            (left.exit, left.settled, left.out.as_str()),
+            (0, Some(stated), two_lines(&taken).as_str()),
+            "{what}: exit 0 behind a settle record of the form killed, the taken ask and its digest"
+        );
+        assert_eq!(
+            (
+                left.took.len(),
+                left.took.iter().any(|(.., settled)| *settled)
+            ),
+            (calls, false),
+            "{what}: the round took {calls} calls, and no settle record stood at one of them"
+        );
+        let tally = left.tally.expect("the reuse record");
+        assert_eq!(
+            tally,
+            round_record((1, None), keys, (exact, Some(acked)), &[]),
+            "{what}: the cut key is listed once, last, and stands in no list"
+        );
+        assert_eq!(written_admits(&tally), Ok(()), "{what}");
+        assert_eq!(
+            (left.asked, left.record),
+            (1, Some(taken)),
+            "{what}: the settle record names the owner's last record"
+        );
+    }
+}
+
+/// Case 4: no cut. The pass takes the record of its first ask, prints its two lines and then ends with the
+/// channel standing: whole, on a reply under another session, behind a refill that the owner refused, which a
+/// pass behind `late` goes on past, and at a call that ended at its limit. Each states no form and exits 1.
+#[test]
+fn a_pass_that_ends_with_its_channel_standing_states_no_form_and_exits_1_behind_its_reuse_record() {
+    let limit = Answer::Ends("the owner did not answer inside the limit");
+    // Each row: the one call that the round answers otherwise, the calls that the round took, and the reuse
+    // record: the keys read, the exact hits, the acknowledged refills and the keys left unacknowledged.
+    type Row = (
+        &'static str,
+        Vec<((Op, u64), Answer)>,
+        (usize, &'static [u64], u64, u64, &'static [u64]),
+    );
+    let rows: [Row; 4] = [
+        (
+            "a pass that ends whole",
+            Vec::new(),
+            (10, &[0, 2, 1, 3, 4], 5, 5, &[]),
+        ),
+        (
+            "a read answered under another session",
+            vec![((Op::Get, 3), Answer::Strays)],
+            (7, &[0, 2, 1, 3], 3, 3, &[]),
+        ),
+        (
+            "a refill that the owner refused",
+            vec![((Op::Fill, 3), Answer::Says(Replied::Refused))],
+            (10, &[0, 2, 1, 3, 4], 5, 4, &[3]),
+        ),
+        (
+            "a read that ended at its limit",
+            vec![((Op::Get, 3), limit)],
+            (7, &[0, 2, 1, 3], 3, 3, &[]),
+        ),
+    ];
+    for (what, twists, (calls, keys, exact, acked, unacked)) in rows {
+        let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+        let owner = first_owner(&cycle, &[(1, 0, 1)]);
+        let form = Some(Form::Killed);
+        let left = reused_by(&cycle, &owner, form, (&twists, None), &mut clock_us);
+        let taken = held_record((1, SESSION), 1, (1, 0, 1));
+        assert_eq!(
+            (left.exit, left.settled, left.out.as_str()),
+            (1, None, two_lines(&taken).as_str()),
+            "{what}: the kill cut nothing, so no settle record states the form behind the two lines"
+        );
+        assert_eq!(
+            (left.took.len(), left.tally),
+            (
+                calls,
+                Some(round_record((1, None), keys, (exact, Some(acked)), unacked))
+            ),
+            "{what}: the reuse record of the pass as it ended"
+        );
+    }
+}
+
+/// Case 5: no take. A pass whose every answer names commands of the table alone, one that the channel's end
+/// cuts with no record taken, and one whose ask no record answers inside its limit each print no line, state
+/// no form and exit 1.
+#[test]
+fn a_pass_that_takes_no_record_prints_no_line_states_no_form_and_exits_1() {
+    let table: Triples<'_> = &[(0, 0, 1), (0, 0, 2), (0, 0, 3)];
+    let ended = vec![((Op::Fill, 1), Answer::Ends("the channel ended"))];
+    // A clock that steps 100 s a reading: the second reading behind an ask's limit of 160 s lies past it.
+    let stepped = Cell::new(0u64);
+    let mut steps = || {
+        stepped.set(stepped.get() + 100_000_000);
+        Some(stepped.get())
+    };
+    // Each row: the owner's triples, the round's one twist, the clock, the asks that were published, and the
+    // reuse record: the keys read, the exact hits and the acknowledged refills. Key 1 is the third key.
+    type Row<'r> = (
+        &'static str,
+        Triples<'r>,
+        Vec<((Op, u64), Answer)>,
+        &'r mut dyn FnMut() -> Option<u64>,
+        (u64, &'static [u64], u64, u64),
+    );
+    let rows: [Row<'_>; 3] = [
+        (
+            "each record names commands of the table alone",
+            table,
+            Vec::new(),
+            &mut clock_us,
+            (5, &[0, 2, 1, 3, 4], 5, 5),
+        ),
+        (
+            "the channel ends at the third refill with no record taken",
+            table,
+            ended,
+            &mut clock_us,
+            (3, &[0, 2, 1], 3, 2),
+        ),
+        (
+            "no record answers the first ask inside its limit",
+            &[],
+            Vec::new(),
+            &mut steps,
+            (1, &[0], 1, 1),
+        ),
+    ];
+    for (what, script, twists, clock, (asks, keys, exact, acked)) in rows {
+        let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+        let owner = first_owner(&cycle, script);
+        let left = reused_by(&cycle, &owner, Some(Form::Killed), (&twists, None), clock);
+        assert_eq!(
+            (left.exit, left.out.as_str(), left.settled),
+            (1, "", None),
+            "{what}: no line, no settle record, exit 1"
+        );
+        assert_eq!(
+            (left.asked, left.tally),
+            (
+                asks,
+                Some(round_record((1, None), keys, (exact, Some(acked)), &[]))
+            ),
+            "{what}: an ask ahead of each refill, and the reuse record of the pass as it ended"
+        );
+    }
+}
+
+/// The take holds its record to the rules that `settle` holds the record it takes to. A record that names a
+/// payload write outstanding and keeps no counts of `late`, one that names a range, and one that answers under
+/// another session than the open record's are each taken by no pass: it ends there with no line and exit 1.
+#[test]
+fn the_pass_takes_no_record_that_settle_refuses_or_that_answers_under_another_session() {
+    let rows: [(&str, Changed<'_>); 3] = [
+        ("no counts of late", &|record| record.late = None),
+        ("a range", &|record| record.ranges = vec![[0, 4096]]),
+        ("another session", &|record| record.session += 1),
+    ];
+    for (what, changed) in rows {
+        let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+        let owner = Holding {
+            changed,
+            ..first_owner(&cycle, &[(1, 0, 1)])
+        };
+        let form = Some(Form::Killed);
+        let left = reused_by(&cycle, &owner, form, (&[], None), &mut clock_us);
+        assert_eq!(
+            (left.exit, left.out.as_str(), left.settled),
+            (1, "", None),
+            "a record with {what}: no line, no settle record, exit 1"
+        );
+        assert_eq!(
+            (left.asked, left.took.len(), left.tally),
+            (1, 2, Some(round_record((1, None), &[0], (1, Some(1)), &[]))),
+            "a record with {what}: the pass ends behind its first refill, which its record counts"
+        );
+    }
+}
+
+/// A pass in the form `killed` that meets a hit with other bytes ends there as every `reuse` does: exit 0, the
+/// key under `other` in its record, and no settle record, since no kill cut it. The hit is the third key's,
+/// behind the take at the first refill.
+#[test]
+fn a_pass_in_the_form_killed_that_meets_other_bytes_names_the_key_exits_0_and_states_no_form() {
+    let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+    let owner = first_owner(&cycle, &[(1, 0, 1)]);
+    let mut bytes = cycle.acts.content(1, 2);
+    bytes[0] ^= 0xff;
+    let other = Replied::Hit {
+        version: 2,
+        bytes,
+        at_us: None,
+        judged_error: false,
+    };
+    let twists = [((Op::Get, 1), Answer::Says(other))];
+    let form = Some(Form::Killed);
+    let left = reused_by(&cycle, &owner, form, (&twists, None), &mut clock_us);
+    let mut named = round_record((1, None), &[0, 2, 1], (2, Some(2)), &[]);
+    named.other = vec![1];
+    assert_eq!(
+        (left.exit, left.settled, left.tally),
+        (0, None, Some(named)),
+        "the pass ends at the hit of key 1 with other bytes, names it and states no form"
+    );
+    assert_eq!(
+        left.out,
+        two_lines(&held_record((1, SESSION), 1, (1, 0, 1)))
+    );
+}
+
+/// What a pass in the form `killed` tells on its error stream at its three ends: behind a cut, the channel's
+/// report with the ask that the settle record names; behind a whole pass, that the kill cut nothing; and with
+/// no record taken, that it took none. The child writes the cell's lines to its own descriptors, so its
+/// standard error holds what was told.
+#[test]
+fn a_pass_in_the_form_killed_tells_in_one_line_why_it_states_the_form_or_none() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::late_completion_tests::a_pass_in_the_form_killed_tells_in_one_line_why_it_states_the_form_or_none",
+        Duration::from_secs(120),
+        || {
+            let ended = [((Op::Fill, 3), Answer::Ends("the channel ended"))];
+            type Row<'r> = (Triples<'r>, &'r [((Op, u64), Answer)], (i32, &'static str));
+            let rows: [Row<'_>; 3] = [
+                (
+                    &[(1, 0, 1)],
+                    &ended,
+                    (
+                        0,
+                        "cell: the channel ended: the kill cut the pass behind ask 1, and the settle record \
+                         states the form killed",
+                    ),
+                ),
+                (
+                    &[(1, 0, 1)],
+                    &[],
+                    (
+                        1,
+                        "cell: the pass ended whole behind ask 1: the kill cut no call of it, and the reuse \
+                         states no form",
+                    ),
+                ),
+                (
+                    &[(0, 0, 1)],
+                    &[],
+                    (
+                        1,
+                        "cell: no record of the owner named a payload write or a metadata command \
+                         outstanding behind a refill of the pass: the reuse took none and states no form",
+                    ),
+                ),
+            ];
+            for (script, twists, (exit, line)) in rows {
+                let cycle = filled_by_no_owner(&late(TIMEOUT_US));
+                let owner = first_owner(&cycle, script);
+                let form = Some(Form::Killed);
+                let (left, told) =
+                    heard(|| reused_by(&cycle, &owner, form, (twists, None), &mut clock_us));
+                let left = left.expect("the reuse returned");
+                assert_eq!(
+                    (left.exit, told.lines().collect::<Vec<_>>()),
+                    (exit, vec![line]),
+                    "{script:?}"
+                );
+            }
+        },
+    );
+}
+
+/// Case 6: the mode's guard. The word `killed` changes the `reuse` of a first tenure whose start was armed with
+/// `late`, and no other. With the word unset, with the word `settled`, behind a start that was armed with no
+/// instant and in the second tenure behind the interrupted start, the pass publishes no ask, prints no line,
+/// writes no settle record, leaves the reuse record of every `reuse` there and exits 0. The owner of each row
+/// would answer an ask with a payload write outstanding, so a pass that asked would take that record.
+#[test]
+fn every_other_reuse_asks_nothing_prints_nothing_and_states_no_form_whatever_the_word_reads() {
+    let killed = Some(Form::Killed);
+    let settled = Some(Form::Settled);
+    let rows = [
+        ("the word unset", None, late(TIMEOUT_US), false),
+        ("the word settled", settled, late(TIMEOUT_US), false),
+        (
+            "a start armed with no instant",
+            killed,
+            Given::default(),
+            false,
+        ),
+        ("the second tenure", killed, late(TIMEOUT_US), true),
+    ];
+    for (what, form, given, second) in rows {
+        let cycle = filled_by_no_owner(&given);
+        if second {
+            cycle.started(2, &given);
+            opened(&cycle, 2, NEXT_SESSION);
+        }
+        let start = if second {
+            (2, NEXT_SESSION)
+        } else {
+            (1, SESSION)
+        };
+        let owner = Holding::of(cycle.dir(), start, &[(1, 0, 1)]);
+        let left = reused_by(&cycle, &owner, form, (&[], None), &mut clock_us);
+        assert_eq!(
+            (left.exit, left.out.as_str(), left.settled),
+            (0, "", None),
+            "{what}: exit 0, no line and no settle record"
+        );
+        assert_eq!(
+            (left.asked, owner.answered.get(), left.record),
+            (0, 0, None),
+            "{what}: no ask is published, so the owner states no record"
+        );
+        // The record of every `reuse` there: each of the five keys an exact hit; the count of acknowledged
+        // refills behind a start that was armed with `late` alone; the interrupted start behind start 2.
+        let acked = given.instant.map(|_| 5);
+        let earlier = second.then_some(1);
+        let whole = round_record((start.0, earlier), &[0, 2, 1, 3, 4], (5, acked), &[]);
+        assert_eq!(left.tally, Some(whole), "{what}: the reuse record");
+        let rows = cycle.ledger().lines;
+        let refills = rows.iter().filter(|line| line.seq >= 11);
+        assert_eq!(
+            refills
+                .map(|line| (line.key, line.session))
+                .collect::<Vec<_>>(),
+            [0, 2, 1, 3, 4].map(|key| (key, start.1)),
+            "{what}: a row behind each acknowledged refill, under the start's session"
+        );
+    }
+}
+
+/// The command `reuse` reads the late form's word behind the takeover's and ahead of the exercise's variables,
+/// and hands it to the pass with the standard output. The command reads the host, and the one case that runs
+/// it whole is ignored outside a cell, so its source holds that it hands the word on.
+#[test]
+fn the_reuse_command_reads_the_late_form_s_word_behind_the_takeover_s_and_hands_it_to_the_pass() {
+    let reads = RefCell::new(Vec::new());
+    let exit = super::crash::reuse_command(&|name: &str| {
+        reads.borrow_mut().push(name.to_owned());
+        None
+    });
+    let reads = reads.into_inner();
+    assert_eq!(
+        (exit, &reads[..2]),
+        (
+            2,
+            &["KESTRIKE_CELL_TAKEOVER", "KESTRIKE_CELL_SETTLE"].map(str::to_owned)[..]
+        ),
+        "with no variable set the command ends at the exercise's own, behind its read of the two words"
+    );
+    let source = include_str!("crash.rs");
+    let from = source.find("\npub(crate) fn reuse_command(").unwrap();
+    let body = &source[from..source.find("\npub(crate) fn reuse_in(").unwrap()];
+    let handed = [
+        "let form = late_completion::Form::read(var).ok();",
+        "(StateDir::Of(0), (form, &mut Printed));",
+        "reusing_with(&exercise, state, commands::remote, &mut clock_us, taking)",
+    ];
+    for text in handed {
+        assert_eq!(body.matches(text).count(), 1, "{text}");
+    }
 }

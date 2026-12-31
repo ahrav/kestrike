@@ -2096,9 +2096,12 @@ stay at or below the count.
 ### `settle` and `quiet`
 
 A cycle whose starts carry the instant `late` runs two more cases, `settle` and `quiet` of
-`storage::device::spdk::hardware_tests::gated::late_completion`. One cycle is `wipe`, `prepare`, `start`,
-`fill`, the cell's delay on the volume, `reuse`, `settle`, `kill`, `start`, `reuse`, `quiet`, `check` and
-`stop`. Both starts take `KESTRIKE_FIS_TIMEOUT_US`, the driver's I/O timeout in microseconds, from 200,000 to
+`storage::device::spdk::hardware_tests::gated::late_completion`. One cycle of the form `settled` is `wipe`,
+`prepare`, `start`, `fill`, the cell's delay on the volume, `reuse`, `settle`, `kill`, `start`, `reuse`,
+`quiet`, `check` and `stop`. One cycle of the form `killed` is `wipe`, `prepare`, `start`, `fill`, the delay,
+`reuse`, which the cell holds at its line `INSTANT late`, `kill`, the host's reboot, `start`, `reuse`, `quiet`,
+`check` and `stop`; it runs no `settle`, and "`reuse` in the form `killed`" below states its first `reuse`.
+Both starts take `KESTRIKE_FIS_TIMEOUT_US`, the driver's I/O timeout in microseconds, from 200,000 to
 30,000,000, the report threshold of the hardware tests' standing configuration; `late` with no timeout
 exits 2. The late rig registers the driver's timeout report, at that timeout for I/O commands and at the
 standing 30 s for admin commands, where the standing rig registers none, and it changes nothing else of the
@@ -2113,7 +2116,8 @@ the state directory once, ahead of its first read, and exits 2 where the directo
 identity record states another run, cycle or byte count, or a serial that the directory's mappings record
 does not name.
 
-`settle` is started behind the first tenure's `reuse`. `KESTRIKE_CELL_SETTLE` gives it the cycle's form,
+`settle` is started behind the first tenure's `reuse`, in the cycle of the form `settled`.
+`KESTRIKE_CELL_SETTLE` gives it the cycle's form,
 `settled` or `killed`; an unset variable and another word exit 2. It asks the owner of the last start for its
 record, through `cell-ask.<ordinal>`, and publishes `cell-settle.<ordinal>`: the form, the number of the ask
 it took and the SHA-256 of the record that answered it, to which `check` holds the owner's record.
@@ -2130,6 +2134,46 @@ answers under another session, where the record it took holds no counts of `late
 its record or its line cannot be written. In the form `settled` it exits 1 too where the wall clock reads
 short of the delay's end at the limit and where a command stays outstanding there. It exits 0 behind its
 line.
+
+`settle` keeps its form `killed` as the table states it, and the cycle of the form `killed` does not run it.
+`reuse` returns behind its last reply, and a later command's ask arrives behind every write of the tenure, so
+the record of such an ask names no write outstanding and `check` reads the cycle as no result.
+
+**`reuse` in the form `killed`.** The first tenure's `reuse` of that cycle is given
+`KESTRIKE_CELL_SETTLE=killed`. The word changes a `reuse` only where the last start was armed with `late` and
+stands behind no interrupted start: the second tenure's `reuse`, and a `reuse` with the variable unset or
+with any other text, runs as every other `reuse` does, publishes no ask and prints no line. The first
+tenure's `reuse` runs the same pass and asks for the owner's record inside it:
+
+- Ahead of each refill it publishes an ask through `cell-ask.<ordinal>` and waits for no answer. It sends
+  the refill, and behind the refill's reply it waits for the record that answers that ask, inside the
+  command's limit, read anew for each ask. The owner looks for an ask at most every 10 ms, so it writes its
+  record while the refill's write is outstanding.
+- It takes the first record that names a payload write or a metadata command outstanding, whatever the
+  record counts of the command table's commands, and holds it to the two rules of `settle`: the record keeps
+  the counts of `late` and names no range. It then prints two lines, each once, and asks no more:
+
+  ```text
+  ASKED <record>
+  INSTANT late
+  ```
+
+  The cell holds the step at `INSTANT late` and runs `kill` while the pass goes on refilling. No command asks
+  that owner behind the taken ask, so the printed record stays the owner's last one, which `check` reads.
+- A record that names neither is passed over, and the next refill asks again.
+
+The settle record is written at the pass's end, and only behind a cut:
+
+| How the pass ended | What `reuse` does |
+| --- | --- |
+| a call ended with the channel's report of a channel that ended or broke, which is what the kill leaves, behind the two lines | publishes `cell-settle.<ordinal>` with the form `killed`, the number of the taken ask and the SHA-256 of the taken record, then its reuse record, whose list ends at the key of the cut call, and exits 0 |
+| whole, at a call's limit or on another error, behind the two lines | publishes its reuse record and no settle record, says why on the error stream and exits 1: the kill cut nothing, and `check` reads the cycle as no result, since no settle record states its form |
+| with no record taken | prints no line, publishes its reuse record and exits 1 |
+| at a hit with other bytes | as every `reuse`: it names the key under `other`, writes no settle record and exits 0, and `check` fails the cycle with `check:1` |
+
+It exits 1 as well, behind its reuse record and with no settle record, where an ask cannot be published,
+where no record answers one inside its limit or one answers under another session, and where the record it
+would take holds no counts of `late` or names a range.
 
 `quiet` is started behind the second tenure's `reuse`, ahead of `check`. It reads the delay's record, returns
 once the wall clock reads at or past the delay's end plus its latency, and prints `QUIET` with the record's
