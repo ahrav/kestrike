@@ -7029,9 +7029,13 @@ file, and a debug build goes on and prints the same line once as a `cargo::warni
 build pass, and a bindings-only build, which links no library, reads no archive. An install with a
 further patch passes. `crates/spdk-sys/native/install.sh build PREFIX`, run from the checkout, makes an
 install with every patch, and `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig` names it. A change that
-adds a patch adds its check or its row:
+adds a patch adds its check or its row. One patch has neither, by the decision of 2026-12-31 under
+"Install records" of `docs/DECISIONS.md`, and
 `each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows` of
-`crates/spdk-sys/src/select_tests.rs` fails for a patch file with neither.
+`crates/spdk-sys/src/select_tests.rs` holds its name and its file's digest; the case fails for any
+other patch file with neither. That patch holds DPDK's lookups of five libraries of the build host
+to one answer, and the header digest of an install's record refuses an install built without it on
+a host that holds one of the five.
 
 `apply ROOT COPY TREE` makes the directory COPY and the directory `patches` in it, each at mode 0700
 by a create that fails on an entry of that name, and writes each patch of ROOT into a new file
