@@ -11,10 +11,11 @@ use super::checker::check;
 use super::evidence::{DurableFact, Evidence, Qualified};
 use super::golden::*;
 use super::history::History;
-use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Subject, Tenure};
+use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Ordinal, Subject, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
+use super::retention::used_drops;
 use super::row::Field;
 use super::rules::{Rule, without};
 use super::script::Script;
@@ -515,6 +516,22 @@ fn a_row_of_a_loads_end_that_names_a_key_is_refused() {
     });
     let expected = refused(&history, ActionKind::Loaded, Field::Subject);
     assert_eq!(check(&history), expected);
+}
+
+/// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
+/// which the log starts that tenure, lends it none, and the tenure's page row is no use of a cut that it drops.
+#[test]
+fn a_restart_at_ordinal_zero_lends_the_initial_tenure_no_hypothesis() {
+    let mut s = Script::new();
+    s.without_information_next();
+    let unread = s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.page_saturated(RECOVERED, Tenure::INITIAL, K);
+    s.dropped(RECOVERED, (Tenure::INITIAL, CUT), LoadCause::Saved);
+    let history = edited(&s.finish(), |rows| {
+        let row = rows.iter_mut().find(|row| row.op == unread);
+        row.expect("the restart's row").responded = Some(Ordinal(0));
+    });
+    assert_eq!(used_drops(&history), [false]);
 }
 
 /// A page row counts as a use of the cut under the hypothesis of the row that activated its tenure alone. `T1` drops

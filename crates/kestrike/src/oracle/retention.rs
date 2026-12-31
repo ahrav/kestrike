@@ -769,12 +769,14 @@ pub(super) fn damages(
 }
 
 /// Whether `row` stands under the hypothesis of the row that activated `tenure`. A row of qualified evidence stands
-/// under none: this does not ask what the recovery ledger asks of a qualified write.
+/// under none: this does not ask what the recovery ledger asks of a qualified write. The initial tenure, which no row
+/// activated, has no hypothesis.
 fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Row) -> bool {
     let activated = |of: &&Row| {
         of.kind == ActionKind::Restart
-            && (log.activations().iter())
-                .any(|by| by.tenure == tenure && of.responded == Some(by.at))
+            && (log.activations().iter()).any(|by| {
+                by.tenure == tenure && by.op == Some(of.op) && of.responded == Some(by.at)
+            })
     };
     matches!(row.evidence, Evidence::Abstract(_))
         && (rows.iter().copied().filter(activated)).any(|of| of.evidence == row.evidence)
