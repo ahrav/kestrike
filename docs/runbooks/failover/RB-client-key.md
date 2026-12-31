@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 14 |
+| Revision | 15 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -200,9 +200,9 @@ process has started again.
   every client of the shard fails. The next tenure admits the new key for `{principal}` and every other
   principal's key as before, and the shard's row reads the class `Served`. Where the hosts' agents declare the
   owner lost meanwhile, the standby of step 3 takes the shard over with the new keys.
-- **Timeout:** `{owner_wait}`. The owner's own restart ends inside the agent's restart grace, 60 s
-  (`RESTART_GRACE_US`). Past the grace the agents declare the owner lost, and the wait is that of a standby's
-  takeover, `{takeover_wait}`.
+- **Timeout:** `{owner_wait}`, sized from how long the shard's recovery takes, which no constant bounds ([the sizing guide](../../sizing.md)). The agent's restart grace, 60 s (`RESTART_GRACE_US`), bounds a silence and no restart: a recovery that publishes
+  progress renews [the host's silence clock](RB-blocker.md#the-health-bit-of-a-host). The wait is that of a standby's takeover, `{takeover_wait}`, from the evidence of one and from no time counted behind the stop: a report of the owner's host reads `health` `unhealthy`, the standby's entry reads `entries.recovery.kind` `takeover`, or the shard
+  record names the standby owner.
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of
   step 3 as owner: that process holds the new keys. Where the slot of the service's process does not list
