@@ -5,7 +5,7 @@ test_commands:
 limits:
   - model_fix_rounds 2
   - build_budget_s 2700
-  - check_timeout_s 900
+  - check_timeout_s 16200
   - test_timeout_s 2700
 scope:
   - quint/
@@ -19,11 +19,16 @@ trusted_base:
   - the formal binary at the pinned digest
   - Quint 0.33.0 and Apalache 0.62.1 as verification/quint/expected.json pins them
   - Kani 0.68.0 as verification/kani/expected.json declares it, with the CBMC 6.11.0 its release bundles, as COMPARED of crates/kestrike-tools/src/kani/mod.rs records it
-  - the models under quint/ and tla/, which are written by hand
+  - the models under quint/ and tla/, which are written by hand, the four configurations under tla/suffixClosed and tla/suffixAttempt among them, but for the two texts suffixClosed.tla and suffixCase.tla there and the two modules beside each
+  - Quint's emitter of TLA+, trusted and unproved, by which Quint 0.33.0 made those two texts from quint/suffix.qnt and quint/attempt.qnt
+  - the module suffixCase, which the quint lane generates to bind BOUND at 18 for the second text
+  - the modules Apalache.tla and Variants.tla of Apalache 0.62.1 as TLC reads them, trusted and unproved
+  - the TLC jar of the version 2026.12.27.014309, trusted and unproved, with the sha256 660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8 as verification/tlc/expected.json pins it, a version that the formal binary was not built against
 tools:
   - quint 0.33.0
   - kani 0.68.0
   - cbmc 6.11.0
+  - tlc 2026.12.27.014309
   - formal 0.1.0
 judge_builds:
   - formal 0.1.0 aarch64-unknown-linux-gnu sha256:ea3cdb370018874081a34fb253f5d53b737f13879028ed5cf17bc2415b83fe08
