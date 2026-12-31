@@ -1582,6 +1582,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "fill and check exit 2 where a record of the cycle that they read is refused: an open, end, tenure, took, ready, endings, pending, fence, overwrite, readback, late, instant, loaded, successor, returned or gated record, a gated owner's record of its last status or a hold record of the fixture owner's above the last start; the last start's start, open, tenure or ready record, an open record of the last start with no tenure record, and a warm or cold open with no ready record; and, where the last open names no owner file, a record of an earlier start",
         "check exits 2 too behind a warm or cold open with no pattern record, which it reads ahead of the end record, with two exceptions",
         "At activation-write or root-slot-write in the event arm with no KESTRIKE_CELL_EVENT, the gated check judges start 2 without a pattern record",
+        "start 1 left no open record, a refused one included, no ready, armed, instant or loaded record, no check or reuse report and no record that the lookup of an earlier start counts (endings, hold, the recording disk's), start 2 left no reuse report and no endings record",
         "It reads every key without a fill. Any hit fails rule 1",
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",

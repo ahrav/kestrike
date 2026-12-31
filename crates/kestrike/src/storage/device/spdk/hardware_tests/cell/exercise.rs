@@ -584,7 +584,9 @@ or cold open with no pattern record, which it reads ahead of the end record, wit
 A check that is given the takeover boundary holds the peer's ledger to the cell's seed and key count and judges a
 successor ahead of that cell's own fill, with no pattern record and no ledger. At activation-write or root-slot-write
 in the event arm with no KESTRIKE_CELL_EVENT, the gated check judges start 2 without a pattern record if the
-confirmed trip and the writes record tie the pre-open hold to start 1, no record shows that start opened, and the
+confirmed trip and the writes record tie the pre-open hold to start 1, start 1 left no open record, a refused one
+included, no ready, armed, instant or loaded record, no check or reuse report and no record that the lookup of an
+earlier start counts (endings, hold, the recording disk's), start 2 left no reuse report and no endings record, and the
 ledger is absent or holds only its header. It reads every key without a fill. Any hit fails rule 1, including the
 first pattern key at its first version. The second open and the held unit keep their usual checks; the gated check
 prints one RESULT and exits 0 for either verdict. fill and check exit 2 too where the
