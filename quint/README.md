@@ -6195,6 +6195,38 @@ fill took, are absent. The unit of a run's member stays taken through the
 run's terminal by the premise PLACE, and no search of a joined write returns a
 unit.
 
+### TLA+ texts of the two modules
+
+`quint compile` writes one TLA+ module of `suffixClosed` and one of `attempt`,
+for a checker that takes TLA+ and no Quint. Both stand under [`tla/`](../tla/README.md#texts-that-quint-makes)
+as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
+`attempt.qnt` makes them again:
+
+```sh
+bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
+```
+
+The command needs the programs that [the cases](#cases) need, and `QUINT_HOME` as an
+absolute path.
+It compiles each text into the new directory `DIR` from the input texts of the
+case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
+`suffixCase` binds `BOUND` to 18, takes the two modules that the texts extend out
+of Apalache's jar, and compares each of the six files with the committed one byte
+for byte. Apalache's `Variants.tla` holds one line that links a code review, which
+[no tracked file holds](../docs/agents/comments.md#tracker-references): the command
+writes the committed copy's line in its place, and fails where the module holds no
+such line or two.
+It prints one line for each file that differs as it finds it, with the
+first line that does and the file made, and ends 1: copy that file over the committed
+one. A failed compile ends it 1 too, behind the lines printed by then. It leaves `DIR`
+to its caller. The lane removes its own, so run the command by hand to get the files.
+Quint writes of an imported module only what is named, so the second compile names
+`StaleAttemptServesNoHit` and `neverRecoveredOldBytesRefused`. The lane's single run
+and its first shard start the command ahead of their models. A pass says that the
+texts are what the `quint` of `--quint` and the Apalache under `QUINT_HOME` make: the
+lane holds both to their declared digests ahead of the command, and a run by hand
+holds neither. It checks no property of the texts.
+
 ### Replay of the suffix manifest
 
 `handoffSealed` (16 steps) compares the journal image and manifest across an
