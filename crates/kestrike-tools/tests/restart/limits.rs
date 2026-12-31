@@ -660,9 +660,11 @@ fn a_traced_stop_is_no_end_of_the_child() {
 const ORPHAN: &str = "restart::limits::a_child_gets_sigkill_when_its_starter_ends";
 const ORPHAN_AT: &str = "KESTRIKE_TOOLS_ORPHAN";
 
-/// The role's thread that started the sleeper ends when the role's process exits. The sleeper
-/// ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
-/// `env` sets the ignored signal dispositions before the shell publishes its PID.
+/// The role's process exits while its sleeper runs, and the watcher of the role then sends the
+/// sleeper `SIGKILL`. The sleeper ignores every signal it can ignore, so SIGKILL alone ends it
+/// ahead of its own end. `env` sets the ignored signal dispositions before the shell publishes
+/// its PID. The case rejects a `bounded` that hands the watcher no descriptor of its child: that
+/// sleeper runs on behind the role.
 #[test]
 fn a_child_gets_sigkill_when_its_starter_ends() {
     if let Some(place) = started_again(ORPHAN_AT) {
@@ -705,6 +707,163 @@ fn a_child_gets_sigkill_when_its_starter_ends() {
     assert!(
         watched.ended_early(begun),
         "the sleeper ends with the process that started it"
+    );
+}
+
+const UNFORKED: &str =
+    "restart::limits::a_bounded_start_forks_this_process_as_a_start_with_no_hook_does";
+const UNFORKED_AT: &str = "KESTRIKE_TOOLS_UNFORKED";
+
+/// A bounded start adds to the executable's count of forks what a start with no hook adds, where
+/// a start behind an empty hook adds one. The case runs in a process of its own, where no other
+/// thread forks. It rejects a `bounded` that registers a `pre_exec` hook on its command.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_bounded_start_forks_this_process_as_a_start_with_no_hook_does() {
+    if !alone(UNFORKED, UNFORKED_AT) {
+        return;
+    }
+    let forks = |start: &mut dyn FnMut()| {
+        let before = crate::FORKS.load(std::sync::atomic::Ordering::Relaxed);
+        start();
+        crate::FORKS.load(std::sync::atomic::Ordering::Relaxed) - before
+    };
+    let (mut plain, mut hooked) = (Command::new("/bin/true"), Command::new("/bin/true"));
+    // SAFETY: the hook runs nothing in the child.
+    unsafe { hooked.pre_exec(|| Ok(())) };
+    let unhooked = forks(&mut || assert!(plain.status().unwrap().success()));
+    let behind = forks(&mut || assert!(hooked.status().unwrap().success()));
+    let started = forks(&mut || {
+        let output = bounded(Command::new("/bin/true"), LIMIT);
+        assert!(output.status.success(), "{output:?}");
+    });
+    assert_eq!((behind, started), (1, unhooked));
+}
+
+const UNWATCHED: &str =
+    "restart::limits::a_start_in_a_process_that_holds_no_watcher_is_refused_and_its_child_stopped";
+const UNWATCHED_AT: &str = "KESTRIKE_TOOLS_UNWATCHED";
+
+/// In a process that holds no socket of a watcher, `bounded` stops the child it started and
+/// returns no output. The case runs in a process of its own and takes the socket away for its
+/// one start. It rejects a `bounded` that runs on with a child that no watcher holds.
+#[test]
+fn a_start_in_a_process_that_holds_no_watcher_is_refused_and_its_child_stopped() {
+    use std::sync::atomic::Ordering;
+
+    use super::watched::REPORT;
+
+    if !alone(UNWATCHED, UNWATCHED_AT) {
+        return;
+    }
+    let report = REPORT.swap(-1, Ordering::SeqCst);
+    assert!(
+        report >= 0,
+        "premise: a watcher answered at the start of this process"
+    );
+    let mut command = Command::new("/usr/bin/sleep");
+    command.arg(SLEEPS.to_string());
+    let begun = Instant::now();
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded(command, LIMIT)));
+    let lasted = begun.elapsed();
+    REPORT.store(report, Ordering::SeqCst);
+    let payload = ended.expect_err("the run is refused");
+    let message = payload
+        .downcast_ref::<String>()
+        .expect("the panic carries a formatted message");
+    let said = format!(
+        " is not supervised: its process descriptor gave no watcher answered at the start of \
+         this process, so the watcher holds no descriptor of the child; {KILLED}"
+    );
+    assert!(message.ends_with(&said), "{message}");
+    assert!(lasted < LIMIT / 2, "the refused run ended in {lasted:?}");
+}
+
+const ADOPTED: &str =
+    "restart::limits::a_subreaper_reaps_the_ended_watchers_it_adopted_and_no_other_child";
+const ADOPTED_AT: &str = "KESTRIKE_TOOLS_ADOPTED";
+const ADOPTED_ROLE: &str = "KESTRIKE_TOOLS_ADOPTED_ROLE";
+
+/// `ended_watchers` counts the children of this process's first thread that have ended under
+/// the watcher's name and stand unreaped, or returns `None` where the kernel lists no children
+/// of a thread.
+fn ended_watchers() -> Option<usize> {
+    let own = std::process::id();
+    let children = fs::read_to_string(format!("/proc/{own}/task/{own}/children")).ok()?;
+    let ended = format!(
+        "({}) Z ",
+        super::watched::NAME.to_str().expect("a name of ASCII")
+    );
+    let count = children
+        .split_ascii_whitespace()
+        .filter(|child| {
+            fs::read_to_string(format!("/proc/{child}/stat"))
+                .is_ok_and(|record| record.contains(&ended))
+        })
+        .count();
+    Some(count)
+}
+
+/// A test process that marked itself a subreaper adopts the watcher of each test executable it
+/// starts again, and `swept` takes the status of each such watcher that has ended and of no
+/// other child. The case runs in a process of its own. It starts three roles, which return at
+/// once, and a shell that leaves it one further orphan, a sleeper that ends under its own name.
+/// It rejects a process that leaves the watchers it adopted as zombies, and a turn that takes the
+/// status of another child that has ended.
+#[test]
+fn a_subreaper_reaps_the_ended_watchers_it_adopted_and_no_other_child() {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    if started_again(ADOPTED_ROLE).is_some() {
+        return;
+    }
+    if !alone(ADOPTED, ADOPTED_AT) {
+        return;
+    }
+    if ended_watchers().is_none() {
+        eprintln!("skipped: the kernel lists no children of a thread");
+        return;
+    }
+    crate::pre_push_checks::push::subreaper();
+    for _ in 0..3 {
+        let mut role = restarted(ADOPTED);
+        let start = Start::of(&mut role, ADOPTED_ROLE);
+        let output = bounded(role, LIMIT);
+        assert!(output.status.success(), "{output:?}");
+        assert!(start.taken(), "{output:?}");
+    }
+    let shell = Command::new("/bin/sh")
+        .args(["-c", "/usr/bin/sleep 0.2 > /dev/null 2>&1 & echo $!"])
+        .output()
+        .expect("the shell starts");
+    let orphan = id_in(&String::from_utf8_lossy(&shell.stdout));
+    let ended = || {
+        fs::read_to_string(format!("/proc/{orphan}/stat"))
+            .is_ok_and(|record| record.contains("(sleep) Z "))
+    };
+    let begun = Instant::now();
+    while !(ended_watchers() == Some(3) && ended()) && begun.elapsed() < SEEN {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        ended(),
+        "premise: the sleeper ended as a child of this process"
+    );
+    assert_eq!(
+        ended_watchers(),
+        Some(3),
+        "premise: the watchers of the three roles ended as children of this process"
+    );
+    assert_eq!(super::watched::swept(), 3);
+    assert_eq!(ended_watchers(), Some(0));
+    let sleeper = Pid::from_raw(orphan).expect("a process id is positive");
+    let taken = waitid(
+        WaitId::Pid(sleeper),
+        WaitIdOptions::EXITED | WaitIdOptions::NOHANG,
+    );
+    assert!(
+        matches!(taken, Ok(Some(_))),
+        "the sleeper's status stood for its own wait: {taken:?}"
     );
 }
 

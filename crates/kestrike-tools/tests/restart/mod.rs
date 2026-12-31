@@ -28,6 +28,9 @@ mod token;
 #[cfg(target_os = "linux")]
 mod traced;
 #[cfg(target_os = "linux")]
+#[path = "../../src/restart/watched.rs"]
+mod watched;
+#[cfg(target_os = "linux")]
 mod work;
 #[cfg(target_os = "linux")]
 mod writer;
@@ -55,7 +58,26 @@ pub(crate) use token::{expect_child, started_again, unclaimed};
 #[cfg(target_os = "linux")]
 pub(crate) use traced::try_trace_me;
 #[cfg(target_os = "linux")]
+use watched::passed;
+#[cfg(target_os = "linux")]
 pub(crate) use work::bounded_by_work;
+
+/// `watch` starts the watcher of this process and keeps the owner's end of its record socket,
+/// through which [`bounded`] hands over each child it starts. Its caller is the function of
+/// `.init_array` in `tools.rs`, which runs before `main` on the process's one thread. Where no
+/// watcher answers, the socket stays unset and [`bounded`] refuses each start.
+#[cfg(target_os = "linux")]
+pub(crate) fn watch() {
+    // SAFETY: `getpid` takes no operand and reads no memory of the caller.
+    let own = unsafe { libc::getpid() };
+    if let Some(([report, spare], _answer)) = watched::watched(own) {
+        watched::REPORT.store(report, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: `watched` gave this caller the descriptor `spare`, a second copy of the
+        // socket's end that no fork handler of this executable takes, and nothing else holds
+        // its number.
+        unsafe { libc::close(spare) };
+    }
+}
 
 #[test]
 fn a_relative_directory_takes_no_token() {

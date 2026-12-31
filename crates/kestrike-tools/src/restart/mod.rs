@@ -24,6 +24,8 @@ mod token;
 #[path = "../../tests/restart/traced.rs"]
 mod traced;
 #[cfg(all(target_os = "linux", not(miri)))]
+mod watched;
+#[cfg(all(target_os = "linux", not(miri)))]
 mod watcher;
 
 use std::path::Path;
@@ -43,9 +45,17 @@ pub(crate) use token::started_again;
 #[cfg(target_os = "linux")]
 pub(crate) use traced::{trace_me, try_trace_me};
 #[cfg(all(target_os = "linux", not(miri)))]
+use watched::passed;
+#[cfg(all(target_os = "linux", not(miri)))]
 pub(crate) use watcher::{
     exempt, fork_handlers_registered, inherited_death_signal, watcher_answered,
 };
+
+/// Miri starts no process, so no child of [`bounded`] stands for a watcher to stop.
+#[cfg(all(target_os = "linux", miri))]
+fn passed(_pin: &std::os::fd::OwnedFd) -> std::io::Result<()> {
+    Ok(())
+}
 
 /// Linux builds outside Miri use `watcher::exempt` to exempt the calling thread from the fork
 /// handler for the duration of `start`.

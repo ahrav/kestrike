@@ -1,9 +1,19 @@
-//! A child that [`bounded`] starts leads a process group of its own and gets `SIGKILL` when the
-//! thread that started it ends. The calling thread is the child's one waiter from the start to the
-//! return: it reads both streams itself, holds the child unreaped while it signals the child's
-//! group, and reaps the child before it returns or panics. The calling thread determines the
-//! child's state solely through `waitid`. The integration tests and the library's unit tests both
-//! include this file and `sigchld.rs`.
+//! A child that [`bounded`] starts leads a process group of its own. The calling thread is the
+//! child's one waiter from the start to the return: it reads both streams itself, holds the child
+//! unreaped while it signals the child's group, and reaps the child before it returns or panics.
+//! The calling thread determines the child's state solely through `waitid`.
+//!
+//! The start registers no `pre_exec` hook, so the standard library starts the command through
+//! `posix_spawn` where the command and the C library allow it, and such a start forks no copy of
+//! this process. Behind the start, [`bounded`] hands the watcher of this process a descriptor of
+//! the child (`watched.rs` of `crates/kestrike-tools/src/restart/`), and the watcher sends the
+//! child and the group it leads `SIGKILL` once this process has ended, by any exit. A process
+//! that ends between the start's return and the handoff leaves a child that nothing of this
+//! module stops: the starting thread opens the child's descriptor and sends one record in
+//! between. While the process stands, the stop is the
+//! calling thread's: at the limit, at a failure, and where the thread unwinds.
+//!
+//! The integration tests and the library's unit tests both include this file and `sigchld.rs`.
 
 use std::fmt;
 use std::io::{self, Read};
@@ -29,12 +39,13 @@ pub(super) const KEPT: usize = 256 << 20;
 
 /// `bounded` starts `command` as a process-group leader and returns its output. The child must
 /// exit and close both streams within `limit` of the monotonic clock reading taken before the
-/// start. The child gets `SIGKILL` when the thread that started it ends; that signal reaches the
-/// direct child alone. When the clock reads past the deadline, `bounded` stops the run through
+/// start. The child gets `SIGKILL` from the watcher when this process ends; that signal reaches
+/// the child and, on Linux 6.9 or later, the group it leads. When the clock reads past the
+/// deadline, `bounded` stops the run through
 /// [`Held::kill`]. `bounded` compares the clock with the deadline once `spawn` has returned, so a
 /// start that stays inside `spawn` runs without a bound. `bounded` needs a kernel that opens a
 /// process descriptor for the child (`pidfd_open`) and looks at the child through it (`waitid`
-/// with `P_PIDFD`).
+/// with `P_PIDFD`), and a process whose watcher answered at its start.
 ///
 /// # Panics
 ///
@@ -44,7 +55,9 @@ pub(super) const KEPT: usize = 256 << 20;
 /// panics when a stream read fails, waiting for the child fails, the run exceeds its time limit, or
 /// the bytes read from both streams exceed [`KEPT`].
 /// It panics where the child's process descriptor cannot be opened, a full descriptor table
-/// (`EMFILE`, `ENFILE`) included, and where a look through it fails with an error other than
+/// (`EMFILE`, `ENFILE`) included, where the watcher takes no descriptor of the child, as in a
+/// process whose watcher did not answer, and where a look through the descriptor fails with an
+/// error other than
 /// `ECHILD`: it then stops the child and its group by the child's id. Each of these panics says
 /// what [`Held::kill`] and [`Held::reaped_within`] did.
 pub(crate) fn bounded(command: Command, limit: Duration) -> Output {
@@ -267,28 +280,6 @@ pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
     crate::process_support::opened(id)
 }
 
-/// `at_parent_death` makes the child that `command` starts get `SIGKILL` when the thread that
-/// starts it ends. A child whose parent is no longer the process that started it fails its start.
-fn at_parent_death(command: &mut Command) {
-    let parent = libc::pid_t::try_from(std::process::id()).expect("a process id fits");
-    // `prctl` reads its four variadic operands as `unsigned long` values.
-    let death = libc::c_ulong::try_from(libc::SIGKILL).expect("a signal number fits");
-    let unused: libc::c_ulong = 0;
-    // SAFETY: Between fork and exec, the closure uses the system calls `prctl` and `getppid`,
-    // which are async-signal-safe and touch no memory of the parent.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, death, unused, unused, unused) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if libc::getppid() != parent {
-                return Err(io::Error::from_raw_os_error(libc::ESRCH));
-            }
-            Ok(())
-        });
-    }
-}
-
 /// Only the starting thread waits for the child by PID. The id names the child, and its negation
 /// the child's group, while the child stands unreaped and no wait for it has failed. `lost` holds
 /// the error of a failed wait: from then on the id may name another process, so `Held` sends no
@@ -308,7 +299,10 @@ struct Held {
 
 impl Held {
     /// `start` starts `command` as the leader of a new process group with standard input connected
-    /// to `/dev/null` and both output streams piped, and takes the child's pidfd from `open`.
+    /// to `/dev/null` and both output streams piped, takes the child's pidfd from `open` and hands
+    /// the watcher of this process a copy of it. A handoff that fails leaves its error in `watch`,
+    /// so the run ends as one whose pidfd could not be opened: the child is stopped by its id and
+    /// no output is returned.
     ///
     /// # Panics
     ///
@@ -317,7 +311,6 @@ impl Held {
         command: &mut Command,
         open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
     ) -> (Self, Streams) {
-        at_parent_death(command);
         let child = command
             .process_group(0)
             .stdin(Stdio::null())
@@ -325,7 +318,16 @@ impl Held {
             .stderr(Stdio::piped())
             .spawn()
             .expect("the binary starts");
-        Self::of(child, open)
+        let (mut held, streams) = Self::of(child, open);
+        if let Ok(watch) = &held.watch
+            && let Err(error) = super::passed(watch)
+        {
+            held.watch = Err(io::Error::new(
+                error.kind(),
+                format!("{error}, so the watcher holds no descriptor of the child"),
+            ));
+        }
+        (held, streams)
     }
 
     fn of(mut child: Child, open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>) -> (Self, Streams) {
