@@ -383,8 +383,18 @@ type ParkRow = (
     Publishes,
 );
 
+/// Ten parks with no served tenure, each held to what its own end built for it. A restart that found nobody
+/// holding publishes the status of its `unheld` refusal, also where another shard's name lands behind its
+/// Report; a restart over a record of another reach publishes the status of its reach refusal; a fresh
+/// acquisition whose connect refuses publishes the status of its request to retire, which carries the request's
+/// entry and its target; a park under another shard's name publishes the entryless parked status of that name;
+/// and every other park publishes nothing behind its `Starting` status. An agent that turns four times over
+/// each park takes exactly those statuses. Of the ten, the no-holder restart's two rows alone seal an entry
+/// whose recovery check reads `unheld` and fire the page `hold-no-holder`, on their first report; no status of
+/// any row carries a flip request, and the request's status alone carries a target. Behind the stop of a
+/// no-holder park the host's health bit reads true through the restart grace and false past it.
 #[test]
-fn only_a_restart_with_no_holder_and_a_refusal_of_single_reach_park_on_a_status_that_carries_the_refusal()
+fn each_park_with_no_served_tenure_publishes_what_its_own_end_built_and_the_no_holder_park_alone_pages_hold_no_holder()
  {
     use Publishes::{EntrylessParked, ReachParked, RequestParked, StartingAlone, UnheldParked};
     let plain: Customize = |_, drive| drive;
