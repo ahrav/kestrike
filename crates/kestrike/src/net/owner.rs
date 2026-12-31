@@ -208,6 +208,10 @@ mod round_tag_tests;
 #[path = "owner_body_run_tests.rs"]
 mod body_run_tests;
 
+#[cfg(test)]
+#[path = "owner_seats_tests.rs"]
+mod seats_tests;
+
 #[cfg(kani)]
 mod verification {
     use super::{OwnerConfig, PutConfig};
@@ -6024,6 +6028,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Starts the reads of the requests that wait for a seat, each list in its order while its first request's bytes fit, at most `batch` of a list in a turn. A request that ended leaves its list, and one whose deadline passed ends `TimedOut`. A GET that never parked is looked up by its key afresh; a GET that joined a fill reads the version it joined or ends, as [`read_version`](Self::read_version) states.
+    /// This pass prioritizes GETs for records above [`SMALL_BYTES`], giving the head GET first claim on released buffers and bytes.
     fn seat_waiting(&mut self, now_us: u64) {
         if self.seats.waiting() == 0 {
             return;
