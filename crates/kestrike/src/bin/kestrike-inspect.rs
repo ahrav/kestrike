@@ -1626,11 +1626,11 @@ mod plan_word {
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands with one of --layout and --owner or by itself and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates, and holds each key of the file, its clients among them; a file that names several owners is refused without --owner, and that refusal is no verdict on their starts; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
-  --owner is the number of one owner of a configuration that states several, from 0, the number in the name of its state directory, owner.<k>; the plan is then of a start of that owner over a new range of the device, and range=, base_bytes= and length_bytes= end the line, the range's number and its bytes of the device; a configuration of one owner is refused with it
-  exit 0 with --config is the word of a plan over a new volume or a new range: it compares nothing with the records of one that stands, and it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, each of which can refuse the start
+  --owner is the number of one owner of a configuration that states several, from 0, the number in the name of its state directory, owner.<k>; the plan is then of a start of that owner over a new range of the device, and range=, base_bytes= and length_bytes= end the line, the range's name, by which the owner's start names what it serves, and its bytes of the device; a configuration of one owner is refused with it
+  exit 0 with --config and no --layout is the word of a plan over a new volume or a new range; with --layout the plan is held to the layout that the option states and to no other record of the volume; it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, each of which can refuse the start
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
-  exit 2: an argument, or an answer that cannot be written";
+  exit 2: an argument, a configuration or a mappings file that cannot be read, or an answer that cannot be written";
 
     fn count(name: &str, value: &OsString, least: u64) -> Result<u64, String> {
         let given = text(name, value)?;
@@ -1733,6 +1733,10 @@ mod plan_word {
         let path = Path::new(path);
         let config = Config::load(path)
             .map_err(|refused| (false, format!("--config {path:?}: {refused:?}")))?;
+        if owner.is_some() && config.owners == 1 {
+            let one = "the configuration states one owner, whose plan takes no --owner".to_owned();
+            return Err((true, one));
+        }
         let mappings = Mappings::ruled_at(&config.state).map_err(|refused| {
             (
                 false,
@@ -1745,10 +1749,6 @@ mod plan_word {
                 format!("the mappings of {:?} record no volume", config.state),
             )
         })?;
-        if owner.is_some() && config.owners == 1 {
-            let one = "the configuration states one owner, whose plan takes no --owner".to_owned();
-            return Err((true, one));
-        }
         let plan = match (owner, recorded) {
             (Some(index), _) => Plan::of_owner(&config, CpuSet::empty(), Some(&mapped), index),
             (None, Some(recorded)) => {
@@ -1775,7 +1775,7 @@ mod plan_word {
         let ranged = match (plan.range(), plan.spdk().slice) {
             (Some(split), Some(slice)) => format!(
                 " range={} base_bytes={} length_bytes={}",
-                split.index(),
+                split.name(&mapped.volume).unwrap_or_default(),
                 slice.base,
                 slice.length
             ),

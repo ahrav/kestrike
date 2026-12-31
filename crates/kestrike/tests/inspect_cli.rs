@@ -3314,11 +3314,11 @@ mod plan_word {
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands with one of --layout and --owner or by itself and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates, and holds each key of the file, its clients among them; a file that names several owners is refused without --owner, and that refusal is no verdict on their starts; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
-  --owner is the number of one owner of a configuration that states several, from 0, the number in the name of its state directory, owner.<k>; the plan is then of a start of that owner over a new range of the device, and range=, base_bytes= and length_bytes= end the line, the range's number and its bytes of the device; a configuration of one owner is refused with it
-  exit 0 with --config is the word of a plan over a new volume or a new range: it compares nothing with the records of one that stands, and it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, each of which can refuse the start
+  --owner is the number of one owner of a configuration that states several, from 0, the number in the name of its state directory, owner.<k>; the plan is then of a start of that owner over a new range of the device, and range=, base_bytes= and length_bytes= end the line, the range's name, by which the owner's start names what it serves, and its bytes of the device; a configuration of one owner is refused with it
+  exit 0 with --config and no --layout is the word of a plan over a new volume or a new range; with --layout the plan is held to the layout that the option states and to no other record of the volume; it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, each of which can refuse the start
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
-  exit 2: an argument, or an answer that cannot be written";
+  exit 2: an argument, a configuration or a mappings file that cannot be read, or an answer that cannot be written";
 
     fn run(words: &[&OsStr]) -> (Option<i32>, String, String) {
         let output = inspect(&[&[OsStr::new("plan")], words].concat());
@@ -3775,7 +3775,7 @@ mod plan_word {
         }
         for (owner, base) in [("0", 0), ("1", 32u64 << 30)] {
             let range = format!(
-                " range={owner} base_bytes={base} length_bytes={}\n",
+                " range=vol-0123456789abcd2{owner} base_bytes={base} length_bytes={}\n",
                 32u64 << 30
             );
             let line = format!("{}{range}", whole.1.trim_end());
@@ -3823,6 +3823,24 @@ mod plan_word {
             "no owner of an ebs volume of two plans: {printed}"
         );
         assert_eq!(asked(two, &["--owner", "2"]), none(2, 2));
+        let lost = |owners: &str| {
+            laid(
+                &dir,
+                (DeviceKind::Nvme, "vol-0123456789abcd"),
+                (1 << 30, owners),
+            );
+            fs::remove_dir_all(dir.join("state")).unwrap();
+            let mut words = vec!["--config".as_ref(), file.as_os_str()];
+            words.extend(["--owner", "0"].map(OsStr::new));
+            run(&words)
+        };
+        let refused_alone = (Some(1), alone.to_owned(), String::new());
+        assert_eq!(
+            lost(one),
+            refused_alone,
+            "the file alone refuses the option"
+        );
+        assert_eq!(lost(two).0, Some(2), "a plan needs the host's mappings");
         let usage = |sentence: &str| {
             let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
             (Some(2), String::new(), said)
