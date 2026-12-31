@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
+use crate::clients_closed_tests::{
+    REACHED, SHARED, reached, reached_outside, reached_own, reached_past_own, reaching,
+    reaching_shared,
+};
 use crate::failover::assignment::{self, AssignmentError};
 use crate::failover::evidence::{NotSole, Pair};
 use crate::failover::records::{Ancestry, EventKind, RecordedPair, Suffix};
@@ -3726,9 +3729,9 @@ fn test_source(path: &str) -> bool {
 /// source names one, so the list holds exactly the sources that do. A comment and a longer identifier name no type,
 /// a planted source that names `VolumeEntry` outside the list fails the check, and a listed source that is absent
 /// or names a type only in a comment reads as stale. A file that a binary takes from outside the `src` trees by a
-/// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the list, under its path
-/// from the workspace's root. The check reads type names, so a source that holds an accepted report through an
-/// inferred type passes it.
+/// followed `path` attribute, and a file that a binary of this package takes that way from another package's `src`
+/// (`clients_closed_tests::reached_own`), is read as a source outside the list, under its path from the workspace's
+/// root. The check reads type names, so a source that holds an accepted report through an inferred type passes it.
 #[test]
 fn report_types_appear_only_in_the_allowed_readers() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -3742,19 +3745,25 @@ fn report_types_appear_only_in_the_allowed_readers() {
             .any(|(path, _)| path == "failover/report/tests.rs")
     );
     // The unlisted readers among the crate's sources and `outside`, the files that a binary takes from outside
-    // the `src` trees.
+    // this crate's `src`: those under no `src` tree, and those a binary of this package takes from another
+    // package's tree.
     let unlisted = |outside: &[(String, String)]| {
         let outside = outside.iter().filter(|(path, _)| !test_source(path));
         let outside: Vec<_> = outside.cloned().collect();
         [unlisted_readers(&sources), unlisted_readers(&outside)].concat()
     };
-    assert_eq!(unlisted(reached()), Vec::<String>::new());
+    assert_eq!(unlisted(reached_own()), Vec::<String>::new());
+    let reader = "fn plan(entry: &VolumeEntry) {}";
     assert_eq!(
-        unlisted(&reached_outside(&reaching(
-            "fn plan(entry: &VolumeEntry) {}"
-        ))),
+        unlisted(&reached_past_own(&reaching(reader))),
         [REACHED],
         "control: a reader that a binary takes from outside `src`, which a check of the crate's `src` alone passes"
+    );
+    assert_eq!(
+        unlisted(&reached_past_own(&reaching_shared(reader))),
+        [SHARED],
+        "control: a reader that a binary of this package takes from another package's `src`, which a check of \
+         the crate's `src` and of the files under no `src` tree passes"
     );
     assert_eq!(stale_readers(&sources), Vec::<&str>::new());
     let plant = |text: &str| ("failover/zone_loop/unlisted.rs".to_owned(), text.to_owned());
@@ -3781,7 +3790,6 @@ fn report_types_appear_only_in_the_allowed_readers() {
         ["failover/standbys.rs", "net/owner.rs"],
         "control: a listed source that names no report type, and one that is absent"
     );
-    let reader = "fn plan(entry: &VolumeEntry) {}";
     let child = ("failover/report/publish.rs".to_owned(), reader.to_owned());
     assert_eq!(
         unlisted_readers(&[child]),

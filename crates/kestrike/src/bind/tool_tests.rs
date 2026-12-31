@@ -21,7 +21,9 @@ use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
-use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
+use crate::clients_closed_tests::{
+    REACHED, SHARED, reached_own, reached_past_own, reaching, reaching_shared,
+};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
@@ -2591,9 +2593,10 @@ fn declared_under_test(source: &str, tokens: &[&str], name: &str) -> bool {
 }
 
 /// [`wrapper_sites`] over the crate's sources and over `outside`, the files
-/// that a binary takes from outside the `src` trees by a followed `path`
-/// attribute (`clients_closed_tests::reached`), each under its path from
-/// the workspace's root.
+/// that a binary takes by a followed `path` attribute from outside the
+/// `src` trees and those that a binary of this package takes that way from
+/// another package's `src` (`clients_closed_tests::reached_own`), each
+/// under its path from the workspace's root.
 fn sites_with<'a>(
     scanned: &'a [(String, String)],
     outside: &'a [(String, String)],
@@ -2614,7 +2617,7 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
     scanned.sort();
     let site = |(path, holder): (&'static str, &str)| (path, holder.to_owned());
     let standing = [site(("bind/tool.rs", "raw")), site(INSTALLER)];
-    assert_eq!(sites_with(&scanned, reached()), standing);
+    assert_eq!(sites_with(&scanned, reached_own()), standing);
     let (_, tree) = scanned
         .iter()
         .find(|(path, _)| path == "mod.rs")
@@ -2686,13 +2689,19 @@ fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_th
         scanned.push((path.to_owned(), text));
         expected.extend(holder.map(|holder| (path, holder.to_owned())));
     }
-    let taken = reached_outside(&reaching(CALL));
+    let taken = reached_past_own(&reaching(CALL));
     expected.push((REACHED, "planted".to_owned()));
     assert_eq!(
         sites_with(&scanned, &taken),
         expected,
         "each planted site outside a test module, the one in a file that a binary takes from outside `src` \
          among them, which a scan of the crate's `src` alone passes, and none inside one or in text"
+    );
+    assert_eq!(
+        wrapper_sites(&reached_past_own(&reaching_shared(CALL))),
+        [(SHARED, "planted".to_owned())],
+        "the site in a file that a binary of this package takes from another package's `src`, which a scan \
+         of the crate's `src` and of the files under no `src` tree passes"
     );
 }
 
