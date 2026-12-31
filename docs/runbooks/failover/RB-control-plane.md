@@ -1731,12 +1731,14 @@
     follow the exit 4 branch for its line. Read the count
     (`sudo stat -c %h {state_dir}/watermark`) and the file's mount point
     (`findmnt -n -o TARGET -T {state_dir}`),
-    and list the file's names: `sudo find <mount point> -xdev -samefile {state_dir}/watermark`. For each listed
-    name other than `{state_dir}/watermark`, first read its directory beside the state directory:
-    `sudo stat -L -c '%d:%i' -- <directory of the name> {state_dir}`. Where the two lines are equal and the last
-    part of the name is `watermark`, the name is the live entry by a second path, as a bind mount gives one:
-    remove nothing, keep the unit stopped and escalate to `{escalation_owner}` with the listing. For every other
-    name, establish what made it and what reads it. A name that nothing reads,
+    and list the file's names: `sudo find <mount point> -xdev -samefile {state_dir}/watermark`. Remove no name
+    until the whole listing has passed. For each listed name read
+    `sudo stat -L -c '%d:%i' -- <directory of the name> {state_dir}`. The listing passes only where all of this
+    holds: `find` and each `stat` exit 0; the names are as many as the count; no two names agree in both the
+    first line and the last part of the name; exactly one name has equal lines and final part `watermark`; and
+    all others are known spares, needed by no reader or writer, outside other services' state directories. Keep
+    that equal-lines `watermark` entry. Where the listing does not pass, remove nothing, keep the unit stopped
+    and escalate to `{escalation_owner}` with the count and the listing. A name that nothing reads,
     such as a backup: with `{approver}`, who checks the name against the listing, remove it
     (`sudo rm -- <name>`). For a wanted backup at count 1, choose a vacant name in a directory reserved for this
     copy through verification. Require `sudo cp -npT -- {state_dir}/watermark <name>` to exit 0. A skipped
