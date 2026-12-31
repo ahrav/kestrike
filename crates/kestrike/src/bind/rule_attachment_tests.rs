@@ -487,6 +487,11 @@ fn the_links_and_the_ipv4_rules_share_the_bound_of_one_tool_run() {
     // One rule's object and its comma.
     let ((links, few), _) = read(2);
     let ((_, one), _) = read(1);
+    assert!(
+        links > 0 && few > one,
+        "premise: the fixture's kernel prints the link array, and one object more for a rule \
+         more: {links} bytes of links, {one} and {few} bytes of rules"
+    );
     let object = few - one;
     let within = (BOUND - one) / object;
     let ((links_at, rules_at), refused) = read(within);
