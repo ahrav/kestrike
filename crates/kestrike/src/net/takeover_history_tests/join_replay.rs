@@ -162,7 +162,7 @@ enum Driver {
     /// The takeover reads each page with no cover, so the recovery stands under a fencing that knows none. The coverage
     /// half refuses that fencing at its first reply.
     CoverUnread,
-    /// The takeover reads page 0 behind its first read of the shard's record, ahead of its preempt.
+    /// The takeover reads page 0 ahead of its first read of the shard's record, and so ahead of its preempt.
     PagesAhead,
     /// `Owner::replaced` is called ahead of the comparison of the load's holds.
     ReplacedEarly,
