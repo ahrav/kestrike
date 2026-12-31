@@ -2033,7 +2033,7 @@ fn a_held_sample_is_judged_by_each_reading_s_own_clocks() {
     assert_eq!(reader.host_mut().segment_reads, sampled);
 }
 
-/// The last snapshot that a reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing, and the body stood in the segment at construction: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`. The memory is the pair: the refused generation over a body that differs in its bound alone, and another generation over the refused body, are each judged by their own `as_of`.
+/// The last snapshot that a reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing, and the body stood in the segment at construction: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`. The memory is the pair: the refused generation over a body that differs in its bound alone, and another generation over the refused body, are each judged by their own `as_of`, and the first reads with the interval of its own bound.
 #[test]
 fn the_last_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_later_reading() {
     const SECOND: u64 = NANOS_PER_SECOND;
@@ -2115,9 +2115,13 @@ fn the_last_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_la
         }));
         now.set(CONSTRUCTED + 2 * SECOND);
         assert_eq!(
-            cause(reader.read()),
-            None,
-            "writer {recorded:?}: the refused generation over a body that differs from the refused one in its bound alone"
+            reader.read(),
+            Reading {
+                earliest: REAL - 950_000,
+                latest: REAL + 950_000,
+                trust: Trust::Trusted,
+            },
+            "writer {recorded:?}: the refused generation over a body that differs from the refused one in its bound alone, whose own bound of 900,000 ns grows over 1 s at 50,000 ppb"
         );
 
         let (mut reader, now) = refused(recorded);
