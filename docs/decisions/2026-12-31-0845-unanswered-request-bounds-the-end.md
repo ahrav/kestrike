@@ -53,7 +53,7 @@ completion of the get its wait ended.
 
 Five cases of the runtime's own module stop on a thread under the entry
 of 2026-12-29 as it stands, each for an entry that is in use at its stop.
-Three hold the entry themselves:
+In three the entry is a request of the case's own:
 `a_stop_that_closes_admission_inside_a_turn_whose_post_is_uncertain_begins_no_recovery`
 and
 `a_get_answered_in_a_recovering_turn_that_sends_behind_its_poll_s_ask_reads_its_hit_through_its_wait`
