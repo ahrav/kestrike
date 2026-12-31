@@ -602,13 +602,15 @@ fn each_refused_put_counts_at_one_cause_and_a_cause_with_no_place_counts_in_othe
         reserve_refused_writes_failed: 1 << 16,
         reserve_refused_bootstrapping: 1 << 17,
         reserve_refused_history_unready: 1 << 18,
+        record_refused: 1 << 21,
         failed_other: 1 << 41,
         cancelled: 1 << 42,
+        failed_publish: 1 << 43,
         ..PutReport::default()
     };
     let expected = PutRefusals {
         client: Some(1),
-        journal: Some((1 << 9) + (1 << 10)),
+        journal: Some((1 << 9) + (1 << 10) + (1 << 21)),
         class: Some(1 << 11),
         slots: Some(1 << 12),
         runs: Some((1 << 8) + (1 << 13)),

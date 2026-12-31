@@ -250,12 +250,12 @@ impl PutRefusals {
                 .iter()
                 .fold(0, |sum: u64, count| sum.saturating_add(*count))
         };
-        let journal = sum(&[puts.refused_journal, puts.reserve_refused_history_full]);
+        let unreserved = sum(&[puts.refused_journal, puts.reserve_refused_history_full]);
         let class = puts.refused_class;
         let slots = puts.reserve_refused_slots;
         let payload = puts.reserve_refused_payload;
         let retired = puts.reserve_refused_retired;
-        let named = sum(&[journal, class, slots, payload, retired]);
+        let named = sum(&[unreserved, class, slots, payload, retired]);
         let other = sum(&[
             puts.refused_live.saturating_sub(puts.refused_peer_share),
             puts.refused_namespace,
@@ -264,6 +264,7 @@ impl PutRefusals {
             puts.refused_other,
             puts.reserve_refused.saturating_sub(named),
         ]);
+        let journal = sum(&[unreserved, puts.record_refused]);
         let runs = sum(&[payload, puts.run_wait_refused]);
         let [journal, class, slots, runs, retired, client, other] = [
             journal,
