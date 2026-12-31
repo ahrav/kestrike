@@ -662,17 +662,19 @@ const UNLIFTED: &str = "cell-unstopped held this boot's id, and the proof of a q
 
 /// A removal that fails behind the proofs ends the start with a line that says what the mark's name held: by
 /// then another file can stand at that name. The line names the proofs that passed, carries the removal's
-/// refusal and the files that stay in the pool, and asks for the reboot.
+/// refusal and the files that stay in the pool, and asks for the reboot. The rows: one function beside a file
+/// that stays, two functions beside none, and one function whose mark a writer rewrites in place, which the
+/// removal's second read refuses.
 #[test]
 fn a_removal_that_fails_behind_the_proofs_ends_the_start_with_what_the_mark_s_name_held() {
-    for each in [false, true] {
+    for row in 0..3 {
+        let (stays, each, rewritten) = (row == 0, row == 1, row == 2);
         let place = Place::new("0000:c9:0e.0");
         let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
         place.killed();
         let mut line = UNLIFTED.to_owned();
-        if each {
-            // A record of two functions, and a start of a build that takes no lock, whose file no lift gives back.
-            wired(&place);
+        if stays {
+            // A start of a build that takes no lock, whose file no lift gives back.
             let older = place.held(1, 4096);
             fs::set_permissions(&older, fs::Permissions::from_mode(0o700)).unwrap();
             let stands = format!(
@@ -680,9 +682,18 @@ fn a_removal_that_fails_behind_the_proofs_ends_the_start_with_what_the_mark_s_na
                  files are left; reboot",
                 older.parent().unwrap().display()
             );
+            line = line.replace("; reboot", &stands);
+        }
+        if each {
+            wired(&place);
             let each = "the proofs of a quiet controller and of each recorded network function";
             line = line.replace("the proof of a quiet controller", each);
-            line = line.replace("; reboot", &stands);
+        }
+        if rewritten {
+            let displaced = "its name links another file than the one this process laid or read, which \
+                             stays as it stands";
+            let reread = "second read: the mark holds the running boot's id no longer";
+            line = line.replace(displaced, reread);
         }
         stated(&place, Place::bound());
         let double = Double::over(Scene::killed());
@@ -693,12 +704,17 @@ fn a_removal_that_fails_behind_the_proofs_ends_the_start_with_what_the_mark_s_na
                 function: &double,
                 exchange: None,
             });
-            // Another file of the same bytes takes the mark's name behind the proof's last read.
+            // Behind the proof's last read another file of the same bytes takes the mark's name, or the
+            // mark's own bytes change in place.
             function.admitted(
                 |interval| double.paused(interval),
                 |proof| {
-                    fs::remove_file(place.mark()).unwrap();
-                    place.killed();
+                    match rewritten {
+                        true => fs::write(place.mark(), EARLIER).unwrap(),
+                        false => fs::remove_file(place.mark())
+                            .map(|()| place.killed())
+                            .unwrap(),
+                    }
                     other.set(place.standing());
                     lift(proof)
                 },
@@ -711,7 +727,7 @@ fn a_removal_that_fails_behind_the_proofs_ends_the_start_with_what_the_mark_s_na
         let pool = place.pool();
         let ended = under_mark(host, lock, place.shown(), &ahead, &pool, controller, port);
         assert_eq!(ended, Err(line));
-        assert_eq!(place.standing(), other.take(), "the other file stays");
+        assert_eq!(place.standing(), other.take(), "what the writer left stays");
     }
 }
 

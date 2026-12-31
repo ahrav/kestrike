@@ -11,7 +11,8 @@ the start ends with status 10 and the line
 `cell-unstopped held this boot's id, and the proof of a quiet controller passed, but the mark's removal failed: <the removal's line>; reboot the host before the next start`
 
 It reads `the proofs of a quiet controller and of each recorded network
-function` in the proof's place over mappings that record a network function,
+function` in the proof's place where the mappings record a network function
+or an owner's record below the state directory names one,
 and it names the files of an earlier start that stand in the pool ahead of
 its last words, as the start's other refusals do. The line no longer opens
 `cell-unstopped holds this boot's id: a process may have taken this state
