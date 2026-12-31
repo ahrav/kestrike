@@ -26,8 +26,9 @@ and took a file of any length whole.
 `truncated` takes its caller's path. The public `supervise` of the
 run's module and a `Start` of the lane's supervision pass on the paths
 they were given. Each command of the crate that reaches them hands in
-names it composed, in a directory the run made by an exclusive `mkdir`
-or in the row judge's scratch copy, and the save composes the record's
+names it composed, in a directory the run made by an exclusive `mkdir`,
+or, as the row judge does, the path of its own descriptor of a file it
+made; the save composes the record's
 name in the run directory. So in a run of one of the crate's commands
 an entry at such a name that is no regular file, a link among them,
 was put there behind the directory's making, and is refused.
@@ -43,7 +44,21 @@ What a user reads differently, for the hardware lane and for the tool
 - A FIFO with a reader and a device there are refused by what the
   descriptor is, where the tool wrote into them. A socket there fails
   the open itself, as it did.
-- A link there is refused, where the tool truncated its target.
+- A link there is refused, where the tool truncated its target. One
+  path is opened with no refusal of a link: `/proc/self/fd/<number>`,
+  the path of one of this process's own descriptors, which the row
+  judge (`child` of
+  `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) hands
+  the supervisor for a stream's file that it made itself, new, so that
+  no name can be put in the file's place. That path is the kernel's
+  link to the file the descriptor names; the open follows it and holds
+  what it opens to a regular file, as for every path. The rule gives
+  up the refusal of a link for that spelling alone. It takes `/proc`
+  for the kernel's own: the listing of this process's descriptors
+  holds what this process opened and nothing a case can put there, and
+  the caller answers for what its descriptor names. Every other
+  spelling of a descriptor's path, `/dev/fd/<number>` among them, is a
+  link at a name and is refused.
 - A file there on which another process holds a lease fails the open
   at once with `EWOULDBLOCK`, where the open waited for the lease's
   holder.
