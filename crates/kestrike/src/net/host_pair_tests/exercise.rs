@@ -4258,9 +4258,16 @@ struct Follower<'f> {
     marked: &'f mut dyn FnMut() -> Option<bool>,
     /// Asks the unit's stop through the owner program's `stop` and gives its status.
     stop: &'f mut dyn FnMut() -> Option<i32>,
+    /// The seconds since the follower began, on the host's clock.
+    elapsed: &'f mut dyn FnMut() -> u64,
     /// Waits between two looks at the record.
     pause: &'f mut dyn FnMut(),
 }
+
+/// The most seconds that a kill form follows the starts behind its kill: behind them the cycle is not
+/// met. With the most that the owner program's `stop` waits for its unit, 310 s, the bound stands
+/// inside what the kill row's deadline leaves behind the minute, which the budget case holds.
+const FOLLOW_SECONDS: u64 = 480;
 
 /// Follows the starts behind the kill of the second owner-side case until [`followed`] decides, and gives
 /// the lines of the run's record with the incarnation of the child that serves: `recorded` reads the
@@ -4268,6 +4275,9 @@ struct Follower<'f> {
 /// other reads and acts. The mark is read once, behind a record that holds the `end` line of the first
 /// child behind the killed one. Where the cycle is not met it asks the stop once, sends no signal, and
 /// reads the record once more behind the stop, so that a start which began ahead of the stop is named.
+/// A wait that lasts [`FOLLOW_SECONDS`] with nothing decided is a cycle that is not met. Its line, and
+/// the line of a record that did not read, stand as they are behind the stop: the stop itself gives
+/// the awaited child an end, which is no cause of the cycle's end.
 ///
 /// # Errors
 ///
@@ -4289,8 +4299,23 @@ fn restart_followed(
     let mut mark = None;
     let mut lines = Vec::new();
     loop {
-        match recorded().map_or_else(unread, |runs| judge(runs, mark)) {
-            Followed::Pending => (host.pause)(),
+        let runs = recorded();
+        let read = runs.is_some();
+        // The line of the cycle's end, and whether it stands as it is behind the stop.
+        let (line, kept) = match runs.map_or_else(unread, |runs| judge(runs, mark)) {
+            Followed::Pending if (host.elapsed)() < FOLLOW_SECONDS => {
+                (host.pause)();
+                continue;
+            }
+            Followed::Pending => {
+                let what = format!(
+                    "the starts behind the kill gave no child that serves and no end inside \
+                     {FOLLOW_SECONDS} s"
+                );
+                let line =
+                    format!("observe: restart: the cycle is not met: {what}; the unit is stopped");
+                (line, true)
+            }
             Followed::Mark => {
                 let read = (host.marked)();
                 let word = match read {
@@ -4300,24 +4325,24 @@ fn restart_followed(
                 };
                 lines.push(row("RUN", &["mark", "2", word]));
                 mark = Some(read);
+                continue;
             }
             Followed::Serves(line, incarnation) => {
                 lines.push(line);
                 return Ok((lines, incarnation));
             }
-            Followed::Unmet(line) => {
-                let status = (host.stop)();
-                let line = match recorded().map(|runs| judge(runs, mark)) {
-                    Some(Followed::Unmet(behind)) => behind,
-                    _ => line,
-                };
-                lines.push(match status {
-                    Some(0) => line,
-                    other => format!("{line}; the stop ended at {other:?}"),
-                });
-                return Err(lines);
-            }
-        }
+            Followed::Unmet(line) => (line, !read),
+        };
+        let status = (host.stop)();
+        let line = match recorded().map(|runs| judge(runs, mark)) {
+            Some(Followed::Unmet(behind)) if !kept => behind,
+            _ => line,
+        };
+        lines.push(match status {
+            Some(0) => line,
+            other => format!("{line}; the stop ended at {other:?}"),
+        });
+        return Err(lines);
     }
 }
 
@@ -4464,12 +4489,15 @@ fn restarted(
         (MarkedBoot::of(&held, &boot) == MarkedBoot::Current).then_some(true)
     };
     let mut stop = || ran(binary, &["stop", "--config", config]).0;
+    let since = Instant::now();
+    let mut elapsed = || since.elapsed().as_secs();
     let mut pause = || std::thread::sleep(Duration::from_millis(250));
     let host = Follower {
         iommu,
         running: &crate::bind::supervise::running,
         marked: &mut marked,
         stop: &mut stop,
+        elapsed: &mut elapsed,
         pause: &mut pause,
     };
     match restart_followed(serving, &mut recorded, host) {
@@ -6974,9 +7002,9 @@ fn succeeded(side: Side) {
                 // Behind the kill a reading that does not show this end is a cycle that is not met:
                 // its line, the rows of what stands, and no stop of a unit that is held down.
                 let unmet = |what: &str| -> ! { unmet_stopped("kill", what, &config, directory) };
-                let (shown, state) = ran("systemctl", &show);
+                let (shown, active) = ran("systemctl", &show);
                 if shown != Some(0) {
-                    unmet(&format!("the state of {unit} does not read: {state}"));
+                    unmet(&format!("the state of {unit} does not read: {active}"));
                 }
                 let running =
                     |run: &&crate::bind::supervise::Run| crate::bind::supervise::running(run);
@@ -6986,7 +7014,7 @@ fn succeeded(side: Side) {
                 let kept = Kept {
                     release: (status, &out, &errors),
                     sums: [ahead, sum()],
-                    unit: (&unit, state.trim_end()),
+                    unit: (&unit, active.trim_end()),
                     running: runs.iter().filter(running).count(),
                     boot: boot.as_deref().expect("the boot of the mark that was read"),
                 };
@@ -7180,6 +7208,14 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         "the read of the volume ends ahead of the latest minute"
     );
     assert_eq!((cases[0].2, cases[1].2), (61, 841));
+    // The follower's bound and the most that the owner program's `stop` waits, 1,240 looks of
+    // 250 ms, stand inside what the supervised form keeps behind its minute.
+    let stop = 1_240 / 4;
+    assert!(
+        FOLLOW_SECONDS + stop <= cases[1].2,
+        "the follower's wait and the stop behind it end inside the deadline"
+    );
+    assert_eq!((FOLLOW_SECONDS, stop), (480, 310));
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
@@ -8378,11 +8414,14 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
                 "the follower waits on a record that does not change"
             );
         };
+        // Each pause of the case stands for 100 s of the host's clock.
+        let mut elapsed = || pauses.get() * 100;
         let host = Follower {
             iommu,
             running: &|run| !gone.contains(&run.start.incarnation.get()),
             marked: &mut marked,
             stop: &mut stop,
+            elapsed: &mut elapsed,
             pause: &mut pause,
         };
         let lines = restart_followed(serving, &mut recorded, host);
@@ -8494,21 +8533,48 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     let mut unstopped = unmet(none);
     unstopped[0].push_str("; the stop ended at Some(1)");
     assert_eq!(run(&[&other], Some(false), Some(1)), (Err(unstopped), 0, 1));
-    // A record that did not read.
-    let stops = Cell::new(0);
-    let host = Follower {
-        iommu: Some(false),
-        running: &|_| true,
-        marked: &mut || panic!("no mark is read behind a record that did not read"),
-        stop: &mut || {
-            stops.set(stops.get() + 1);
-            Some(0)
-        },
-        pause: &mut || panic!("no pause behind a record that did not read"),
-    };
-    let lines = restart_followed(serving, &mut || None, host);
+    // A record that did not read: the stop is asked once, and the line stands as it is behind the
+    // stop, whatever the record then reads, since the stop gives the awaited child an end. A
+    // follower that took the second look's line names an end that its own stop made.
     let unread = "the supervisor's record does not read";
-    assert_eq!((lines, stops.get()), (Err(unmet(unread)), 1));
+    for behind in [None, Some(failed.as_str())] {
+        let (looks, stops) = (Cell::new(0), Cell::new(0));
+        let host = Follower {
+            iommu: Some(false),
+            running: &|_| true,
+            marked: &mut || panic!("no mark is read behind a record that did not read"),
+            stop: &mut || {
+                stops.set(stops.get() + 1);
+                Some(0)
+            },
+            elapsed: &mut || 0,
+            pause: &mut || panic!("no pause behind a record that did not read"),
+        };
+        let mut recorded = || {
+            looks.set(looks.get() + 1);
+            let behind = behind.filter(|_| looks.get() > 1);
+            behind.map(|record| crate::bind::supervise::runs(record.as_bytes()))
+        };
+        let lines = restart_followed(serving, &mut recorded, host);
+        assert_eq!((lines, stops.get()), (Err(unmet(unread)), 1), "{behind:?}");
+    }
+    // A wait that ran out: the starts behind the kill gave no child that serves and no end inside
+    // the follower's bound, 480 s, here five pauses of 100 s. The stop is asked once, and the line
+    // stands behind it where the record then holds the end that the stop gave the child. A
+    // follower with no bound waits to the case's deadline, which the bound of this case's pauses
+    // ends.
+    let waited = "the starts behind the kill gave no child that serves and no end inside 480 s";
+    assert_eq!(
+        run(&[&second], Some(false), Some(0)),
+        (Err(unmet(waited)), 0, 1)
+    );
+    let stopped = format!("{second}{}", end(3, "signal=15"));
+    let looks = [&second[..]; 6];
+    let looks = [&looks[..], &[&stopped[..]]].concat();
+    assert_eq!(
+        run(&looks, Some(false), Some(0)),
+        (Err(unmet(waited)), 0, 1)
+    );
 
     // A proof under the mark is a host with no IOMMU's alone: an end at status 10 with no mark left
     // is no passed proof where the class lists a unit or did not read.
