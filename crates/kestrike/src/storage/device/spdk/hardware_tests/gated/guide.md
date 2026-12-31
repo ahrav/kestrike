@@ -3694,7 +3694,8 @@ variables of the cell's `start` and one of their own:
 
 The step reads the shard record and the volume record from the cycle's store under the owner lock. It takes the seed,
 the key count and the workload that the cycle's fill wrote into `cell-pattern` and no others, since it knows a key on
-the device by the pattern alone. It reaches the
+the device by the pattern alone. It asks that the ledger holds every act of that pattern: over a checkpoint with no
+entry a later start would serve the fills it took itself, and a pass would show no recovery. It reaches the
 device as a `start` and a `stop` do: it probes and binds the device, starts the environment, connects the cell's
 own driver, and hands the device back. It attaches no volume and commits no record of the store. Of the standing
 files of the program that way changes the two module lists and the list of the module's cases alone.
@@ -3740,7 +3741,7 @@ step that was cut leaves none.
 
 It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`,
 the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
-held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send; for a cycle with an event or a peer, a cycle of a takeover, a cycle
+held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a cycle with an event or a peer, a cycle of a takeover, a cycle
 whose last start left no accepted open of the gated owner, one in which a step ran ahead of the next start
 already, and one that holds an attempt; and for a store or a state directory that it cannot take. It exits 1 with
 no record where the units do not list, where the attempt does not stand and where a step on the device failed. It
@@ -3769,6 +3770,7 @@ that is the program's rendering of it. The ordinal is that of the start that fol
 | `damage.class` | `chunk`, the class that the cache's decode gave behind the write |
 | `damage.takes` | for a unit, each key and version of the pattern with a row on it; for a block, each key and version of the pattern that a record at or behind it in the suffix inserts or removes |
 | `damage.refilled` | for a unit, the fills that a whole record of a suffix makes for a key of `takes` where that record is the key's last; empty for a block |
+| `lines` | the rows of the ledger at the step, which hold every act of the pattern |
 
 ### damage_check
 
@@ -3819,7 +3821,7 @@ starts it judges:
 - the cycle has an event or a peer, or is a takeover's;
 - the cycle holds another record of the step, or too few starts for the word;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but on the road above;
-- the ledger lacks an act of the pattern;
+- the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern;
 - a judged warm start states a clock reading by which the cache holds no entry of an earlier process.
 
 Wrong bytes, and a failure of the standing check, fail the cycle also where a judged start holds no entry. The

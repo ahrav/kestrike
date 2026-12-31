@@ -44,7 +44,7 @@ use super::super::cell::exercise::{
     stoppable,
 };
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::Ledger;
+use super::super::cell::ledger::{Book, Ledger};
 use super::super::cell::measure::{
     MARK_PAUSE, Stopped, Tenures, Untenured, bind_by, carried, clock_us, device_started, fitted,
     held_to, kernel_read, mark_written, reused_under, tagged, tenures_by, unrecorded_read,
@@ -212,10 +212,12 @@ pub(super) struct Damaged {
     pub(super) changed: u64,
     /// Null for the word `none`.
     pub(super) damage: Option<Struck>,
+    /// The rows of the ledger at the step. They hold every act of the pattern.
+    pub(super) lines: u64,
 }
 
 impl Damaged {
-    fn of(base: &Base, ordinal: u64, word: Word, found: Found) -> Self {
+    fn of(base: &Base, (ordinal, lines): (u64, u64), word: Word, found: Found) -> Self {
         Self {
             form: FORM,
             run: base.run.clone(),
@@ -226,6 +228,7 @@ impl Damaged {
             units: found.units,
             changed: found.damage.as_ref().map_or(0, |_| BURST as u64),
             damage: found.damage,
+            lines,
         }
     }
 
@@ -892,6 +895,31 @@ fn following(exercise: &Exercise) -> Result<u64, String> {
     }
 }
 
+/// The rows of the cycle's ledger, which hold every act of `pattern`: a start behind the step that serves the whole
+/// pattern then serves what its recovery kept, and no fill that it took itself.
+///
+/// # Errors
+///
+/// The refusal of the ledger, and the reason for a cycle with none and for one that lacks an act.
+fn acknowledged(exercise: &Exercise, pattern: &Pattern) -> Result<u64, String> {
+    let held = Book::open(&exercise.base.state, &exercise.header())?;
+    let (ledger, _) = held.ok_or("no ledger stands: no fill of the cycle ran ahead of the step")?;
+    whole(pattern, &ledger).map(|()| ledger.lines.len() as u64)
+}
+
+/// # Errors
+///
+/// The key of the first act of `pattern` that `ledger` lacks.
+fn whole(pattern: &Pattern, ledger: &Ledger) -> Result<(), String> {
+    match unwritten(pattern, ledger) {
+        None => Ok(()),
+        Some(act) => Err(format!(
+            "the ledger lacks the pattern's act on key {} ahead of the step",
+            act.key
+        )),
+    }
+}
+
 /// The shard record and its volume's layout, read through the store's own client under the owner lock.
 fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
     super::replace::stored(dir)?;
@@ -913,10 +941,10 @@ fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
 ///
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with nothing written for a state directory the cell's rule
 /// refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that another holds, an active
-/// unit of the cycle, a cycle with no accepted
-/// open ahead of the step or with a step's attempt or record in place, a store it cannot read and a device with no
-/// target. It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and
-/// where the record or the line cannot be written.
+/// unit of the cycle, a cycle with no accepted open ahead of the step or with a step's attempt or record in place, a
+/// ledger that lacks an act of the pattern, a store it cannot read and a device with no target. It exits 1 where the
+/// units do not list, where the attempt or a device step failed, with no record, and where the record or the line
+/// cannot be written.
 pub(super) fn stepped<U: Units>(
     mut exercise: Exercise,
     (owner, word): (u32, Word),
@@ -958,10 +986,11 @@ pub(super) fn stepped<U: Units>(
         Err(why) => return failed(&why),
     }
     let ahead = following(&exercise).and_then(|ordinal| {
+        let lines = acknowledged(&exercise, &pattern)?;
         let lock = OwnerLock::acquire(dir).map_err(|error| unlocked(error.kind()))?;
-        Ok((ordinal, stored(dir, &lock)?, lock))
+        Ok((ordinal, lines, stored(dir, &lock)?, lock))
     });
-    let (ordinal, stored, lock) = match ahead {
+    let (ordinal, lines, stored, lock) = match ahead {
         Ok(ahead) => ahead,
         Err(why) => return usage(&why),
     };
@@ -990,7 +1019,7 @@ pub(super) fn stepped<U: Units>(
         Err(Unstruck::Refused(why)) => return usage(&why),
         Err(Unstruck::Failed(why)) => return failed(&why),
     };
-    let record = Damaged::of(base, ordinal, word, found);
+    let record = Damaged::of(base, (ordinal, lines), word, found);
     let name = record_name(RECORD, ordinal);
     if let Err(error) = state::lodged_first(dir, &name, line(&record).as_bytes()) {
         return failed(&format!("{name}: {:?}", error.kind()));
@@ -1661,8 +1690,8 @@ pub(super) fn checking<C: Call>(
 ///
 /// # Errors
 ///
-/// The reason why the cycle gets no verdict: a report or lines of the standing check that do not read, a pattern that
-/// the ledger does not hold whole, and the refusal of [`Judging::ruled`].
+/// The reason why the cycle gets no verdict: a report or lines of the standing check that do not read, a ledger whose
+/// rows ahead of the step do not hold the pattern whole, and the refusal of [`Judging::ruled`].
 fn judged(
     exercise: &Exercise,
     judging: &Judging<'_>,
@@ -1680,12 +1709,15 @@ fn judged(
         .ok_or("the standing check printed no CLOCK")?
         .to_owned();
     let (pattern, _) = exercise.loaded()?;
-    if let Some(act) = unwritten(&pattern, judging.ledger) {
-        return Err(format!(
-            "the ledger lacks the pattern's act on key {}",
-            act.key
-        ));
-    }
+    let rows = usize::try_from(judging.record.lines).ok();
+    let ahead = rows.and_then(|rows| judging.ledger.lines.get(..rows));
+    let ahead = Ledger {
+        header: judging.ledger.header.clone(),
+        lines: ahead
+            .ok_or("the ledger has lost rows since the step")?
+            .to_vec(),
+    };
+    whole(&pattern, &ahead)?;
     let code = result["reason_code"]
         .as_str()
         .unwrap_or_default()

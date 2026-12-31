@@ -1028,6 +1028,14 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
             member("\"units\":3", "\"units\":1"),
         ),
         (
+            "of more rows than the ledger holds",
+            member("\"lines\":125", "\"lines\":126"),
+        ),
+        (
+            "of rows that lack an act of the pattern",
+            member("\"lines\":125", "\"lines\":124"),
+        ),
+        (
             "with a member more",
             member("\"units\":3", "\"units\":3,\"more\":1"),
         ),
@@ -1124,8 +1132,9 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// The step's own refusals and failures. Each leaves no record of the step and no line, and the device part runs in
 /// the last ones alone. A step that failed behind its attempt leaves the cycle to no later step, whatever its word.
 ///
-/// Rejects a step that writes a second damage beside one that no record shows, and one that lists what its damage takes
-/// by another pattern than the cycle's fill sent.
+/// Rejects a step that writes a second damage beside one that no record shows, one that lists what its damage takes by
+/// another pattern than the cycle's fill sent, and one ahead of the fill's end, behind which a later start would serve
+/// fills of its own as the recovery's.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
     let arena = Left::Suffix.arena();
@@ -1199,6 +1208,18 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     let (place, text) = edit("cell-pattern", &|_| None);
     ended(stepped(&mut cell, idle()), 2, "no pattern record");
     std::fs::write(place, text).unwrap();
+    let unended = |text: &str| Some(text[..text.trim_end().rfind('\n').unwrap() + 1].to_owned());
+    for (what, change) in [
+        ("no ledger", &(|_: &str| None) as &dyn Fn(&str) -> _),
+        ("a fill that did not end", &unended),
+    ] {
+        let (place, text) = edit(LEDGER, change);
+        for word in Word::ALL {
+            let early = cell.freed(|cell| cell.stepped(word, idle(), ahead));
+            ended(early, 2, what);
+        }
+        std::fs::write(place, text).unwrap();
+    }
     cell.cycle.exercise.event = Event::Replace;
     ended(stepped(&mut cell, idle()), 2, "a cycle with an event");
     cell.cycle.exercise.event = Event::Plain;
