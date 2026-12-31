@@ -4089,7 +4089,7 @@ fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
                         return Some(exit);
                     }
                     let capture = duties.capture.as_ref().unwrap();
-                    // A reading of an open log moves `ahead_at` to the end of its rest.
+                    // Outside a roll, a reading that found the log open moves `ahead_at` to the end of its rest.
                     let (measured, ahead_at) = (capture.measured, capture.ahead_at);
                     churn.step(owner, storage, now);
                     let (end, pass) = *ended.get_or_insert((now, measured?));
@@ -4103,11 +4103,11 @@ fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
                         }
                         return None;
                     };
+                    assert!(
+                        now <= since + RISES_US,
+                        "the log is read within a millisecond of the rise, and of the reading ahead"
+                    );
                     if ahead_at == read_at {
-                        assert!(
-                            now <= since + RISES_US,
-                            "the log is read within a millisecond of the rise, and of the reading ahead"
-                        );
                         return None;
                     }
                     waits = Some((now, ahead_at));
