@@ -5690,8 +5690,14 @@ taken,
 states the listing that finds its holder, and how a run ends a lost shell
 of its own that still holds it. A takeover that cut bytes
 it did not write goes no further until `{escalation_store}`, the contact
-that step sends their copy to, has answered on them. Take nothing over
-while a hold of another run stands for the unit. A restore's hold keeps
+that step sends their copy to, has answered on them. Take nothing over while a
+hold of another run stands for the unit. On a former host that is not gone,
+write no `hold` line, disable and stop nothing and take nothing over where an
+outside write of its `watermark` is known or its unit fails the check of step
+3's evidence ahead of the enable below. Leave that unit as it is, release the
+lock and escalate to `{escalation_owner}`, for a known write also as step W1 of
+`docs/runbooks/failover/RB-store-degraded.md` states: a ruling in
+`{evidence_store}` ends this stop. A restore's hold keeps
 every reconciler of its table stopped, and a start on the new host is one:
 that hold has ended where the file carries the `end` line of its run, and
 until then the takeover waits with the lock released, since that run
@@ -5703,8 +5709,8 @@ run stops there, and so does a run that finds a `watermark` in the new
 host's state directory that it did not copy there. It changes nothing on
 either host and escalates as stated below for a takeover that was cut.
 
-With no hold of another run standing, make the disable and the stop as
-that step makes them, under that unit's lock, with that step's `hold` line
+With no hold of another run standing, make the disable and the stop as step R1
+makes them, under that unit's lock, with that step's `hold` line
 ahead of the disable and its `held` line behind the stop, the sync of the
 removal, the read-backs and the reads of the unit's other start paths,
 and take nothing over where a line is not shown written, where those reads
@@ -6145,7 +6151,13 @@ Hold the unit's lock through both commands, and require `whole` and no standing
 R1 hold. Read this unit's
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 evidence. A full read with no watermark referral in it passes, unless an
-outside write is known. Otherwise read the escalation: the disable of that step
+outside write is known, a disable is recorded there with no escalation behind
+it, or that step's history read shows a run of this unit that ended at exit 3
+or 4, or that step's unit and service-manager journal reads leave the ending of
+its last ended run unread, and no record there names that run as settled, by
+that step's repair or start or by the settling party's ruling. A unit that
+never ran on this host, or whose first run is still active, has no ended run.
+Otherwise read the escalation: the disable of that step
 writes no hold, but it bars this act until the party that settles the file has
 recorded its leave for this act, also where the step found the unit disabled or
 left its boot protection unproved. Where you are unsure, do not act: escalate.
@@ -6173,9 +6185,9 @@ shows nothing of it, since a unit that was enabled behind its stop reads
 `enabled` with no exit status, no start time and an empty `InvocationID`,
 and a `disable` behind a stop drops all three. The read that shows it is
 `systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
-whose empty `InvocationID` says that nothing was kept. The runbooks read
-those values of a stopped unit, so enable the unit on each host that runs
-it and that no such hold and no such disable holds.
+whose empty `InvocationID` says that nothing was kept. The runbooks read those
+values of a stopped unit. Enable the unit on a host that runs it only when the
+hold and watermark checks above permit it.
 
 Read a first deployment's start as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -6420,10 +6432,9 @@ why; the first test prints none.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
-a hold stands. Answer `yes` only behind `locked` and `whole` and only where no
-hold stands by that step's rule and no such disable over the watermark, as the
-enable above states it; every other answer ends the
-block with nothing stopped:
+a hold stands. Answer `yes` only behind `locked` and `whole` where the enable's
+hold and watermark checks permit this act. Every other answer ends the block
+with nothing stopped:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
