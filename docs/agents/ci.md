@@ -1728,6 +1728,7 @@ reaches the judge: a cancel or timeout marker, which with one command stood
 in the run's text and made the judge refuse the run. The tool appends each
 line of the standard-error sections it printed that the selector's reader of
 a run refuses as such a marker to the judged text, behind the streams' texts,
+and one marker of its own behind them,
 so the judge refuses that run as before and no other status changes. Until the
 last stream's text stands it keeps those lines in `markers.txt` of its
 directory, where a line takes the disk a second time, at three bytes for each

@@ -93,12 +93,15 @@ pub(crate) fn put_all<E>(
     Ok(())
 }
 
-/// `put_at_once` writes `text` to `stream` itself, for a line that is worth no wait on a stream with no
-/// [`second_open`]. One `poll` with no wait stands ahead of each piece of [`put_all`]'s size. Where it reports
-/// no room or fails, and behind a write that moves no byte or fails, the rest of `text` is dropped. A write that
-/// takes a part, or that a signal ended, is followed by the next such look. Behind a report of room that
-/// another writer took, a write waits until the stream's reader takes data.
-pub(crate) fn put_at_once(stream: BorrowedFd<'_>, text: &[u8]) {
+/// `put_at_once` writes `text` for a line that is worth no wait: through `second`, a [`second_open`] of the
+/// pipe of `stream`, or on `stream` itself where there is none. A piece has [`put_all`]'s size. Through a second
+/// open a full pipe refuses the piece at once; on `stream` itself one `poll` with no wait stands ahead of each.
+/// Where the pipe refuses a piece, where the `poll` reports no room or fails, and behind a write that moves no
+/// byte or fails, the rest of `text` is dropped. A write that takes a part, or that a signal ended, is followed
+/// by the next try. On `stream` itself, behind a report of room that another writer took, a write waits until
+/// the stream's reader takes data.
+pub(crate) fn put_at_once(stream: BorrowedFd<'_>, second: Option<&File>, text: &[u8]) {
+    let through = second.map_or(stream, File::as_fd);
     let mut left = text;
     while !left.is_empty() {
         let mut polled = libc::pollfd {
@@ -107,10 +110,10 @@ pub(crate) fn put_at_once(stream: BorrowedFd<'_>, text: &[u8]) {
             revents: 0,
         };
         // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
-        if unsafe { libc::poll(&raw mut polled, 1, 0) } != 1 {
+        if second.is_none() && unsafe { libc::poll(&raw mut polled, 1, 0) } != 1 {
             return;
         }
-        match Unbuffered(stream).write(piece(left)) {
+        match Unbuffered(through).write(piece(left)) {
             Ok(count @ 1..) => left = &left[count..],
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Ok(0) | Err(_) => return,
