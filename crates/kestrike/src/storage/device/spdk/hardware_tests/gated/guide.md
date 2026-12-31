@@ -3730,9 +3730,13 @@ other block of the root area.
   behind it: `takes` is then empty.
 
 A device with no such target ends the step with exit 2, nothing written and a reason that states what the slot or
-the suffix holds. So does a slot that reads damaged already, and so does a journal whose blocks do not state all that
-a replay does: one with a block that passes its checks behind a suffix's first hole, as a command that landed in part
-leaves it, and one with a removal whose fill no block read names. Such a cycle gives no result.
+the suffix holds. So does, under every word, a slot or a journal that the cache's own load and replay do not install
+whole ahead of the step: a hole below the certified end or ahead of a block of a later command, and a block that
+passes its checks and holds an invalid record. A recovery that ignores the step's damage and refuses that one would
+pass. The unflushed tail of a suffix is no damage, also where blocks of the hole's own command landed behind it: a load
+takes nothing of them, so a record there refills no key of a damaged unit, and it stands in `takes` of a damaged
+block. A damaging word also refuses a journal with a removal whose fill no block read names. Such a cycle gives no
+result.
 
 **The damage.** The step complements 4 bytes of the target, from byte 128 on: one burst of 32 bits, which the
 target's crc32c never misses. The header ends at or below that byte and stays whole, so the target fails its chunk

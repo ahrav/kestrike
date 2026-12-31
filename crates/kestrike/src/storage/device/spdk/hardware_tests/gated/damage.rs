@@ -79,13 +79,14 @@ use crate::index::KeyHasher;
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
 use crate::storage::device::BlockWrite;
+use crate::storage::geometry::EXTENT_LIMIT;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::checkpoint::{
     self, Checkpoint, Chunk, Reread, SlotDecode, SlotLoad, UnitDamage, run,
 };
 use crate::storage::recovery::delta::{self, Assembler, Block, BlockHole};
-use crate::storage::recovery::delta_replay::replayed;
+use crate::storage::recovery::delta_replay::{Fold, SuffixReport, replayed};
 use crate::storage::recovery::{
     Decision, LoadCause, LoadLimits, LoadRefusal, Probed, decide_under, session_at,
 };
@@ -401,13 +402,14 @@ struct Entry {
     inserted: Option<(delta::Name, Fill)>,
 }
 
-/// The records of a suffix ahead of its first hole.
+/// The records of a suffix, those of the blocks that landed behind its unflushed tail's first hole among them. A load
+/// takes nothing of the tail.
 struct Walk {
     entries: Vec<Entry>,
-    /// The LSN of that hole, or the end of the suffix's range.
+    /// The LSN of the first hole, or the end of the suffix's range.
     hole: u64,
-    /// Why `entries` does not hold everything that a replay of the suffix does.
-    lacks: Option<String>,
+    /// The lowest block with a removal whose fill no block read names, which `entries` leaves out.
+    lacks: Option<u64>,
 }
 
 /// The slot and the suffixes that the next load reads, as one pass over the device gave them.
@@ -537,18 +539,9 @@ impl Reading<'_> {
         self.keys.get(key).map(|&key| (key, version))
     }
 
-    /// The product's load of `slot` with no suffix behind it, for a reader of the last tenure's session.
-    fn loaded(&self, slot: &[Vec<u8>]) -> Result<SlotLoad, String> {
-        let (shard, layout, units) = (
-            &self.stored.shard,
-            self.stored.layout,
-            self.checkpoint.units,
-        );
-        let checkpoint = Checkpoint {
-            shard: shard.shard,
-            session: self.checkpoint.session,
-            capture: self.checkpoint.capture,
-        };
+    /// The session of the last tenure, whose reader a load is, and the bounds of that load.
+    fn reader(&self) -> Result<(u64, LoadLimits), String> {
+        let (shard, layout) = (&self.stored.shard, &self.stored.layout);
         let tenure = u32::try_from(shard.generation.get())
             .ok()
             .zip(shard.attempts.checked_mul(2));
@@ -561,12 +554,27 @@ impl Reading<'_> {
             slot_count: layout.entries as usize,
             n_max: layout.entries as usize,
             record_chunk_len: CHUNK_LEN,
-            extents: usize::MAX,
+            extents: EXTENT_LIMIT as usize,
             tails: false,
         };
+        Ok((session_of(generation, epoch), limits))
+    }
+
+    /// The product's load of `slot` with no suffix behind it, for a reader of the last tenure's session.
+    fn loaded(&self, slot: &[Vec<u8>]) -> Result<SlotLoad, String> {
+        let (shard, layout, units) = (
+            &self.stored.shard,
+            self.stored.layout,
+            self.checkpoint.units,
+        );
+        let checkpoint = Checkpoint {
+            shard: shard.shard,
+            session: self.checkpoint.session,
+            capture: self.checkpoint.capture,
+        };
+        let (reader, limits) = self.reader()?;
         // The decode takes the writer's key pair from unit 0 in place of this hasher's.
         let hasher = (KeyHasher::with_key_pair(0, 0), 1);
-        let reader = session_of(generation, epoch);
         let alone = (layout, 0, &[][..]);
         let decode = SlotDecode::new(self.seal, checkpoint, units, reader, limits, hasher, alone);
         let mut decode = decode.ok_or("the slot's decode did not start")?;
@@ -585,6 +593,23 @@ impl Reading<'_> {
         decode
             .finish()
             .ok_or_else(|| "a job of the slot's decode failed".to_owned())
+    }
+
+    /// The product's replay of the suffixes of `image`, whose report tells a suffix's unflushed tail from damage.
+    fn replay(&self, image: &Image) -> Result<SuffixReport, String> {
+        let (shard, (reader, limits)) = (&self.stored.shard, self.reader()?);
+        let suffixes = (shard.cut, shard.ancestry.as_slice());
+        let of = (&self.stored.layout, &limits);
+        let fold = Fold::new(self.seal, (shard.shard, reader), of, suffixes);
+        let mut fold =
+            fold.map_err(|refusal| format!("the journal's replay did not start: {refusal:?}"))?;
+        for journal in &image.journals {
+            for (lsn, (_, bytes)) in journal.lsns.clone().zip(&journal.blocks) {
+                fold.take(lsn, 1, &mut bytes.clone());
+            }
+        }
+        let (_, report, ..) = fold.finish();
+        Ok(report)
     }
 
     /// The identities of the entries that `load` keeps and that are fills of the pattern.
@@ -674,26 +699,22 @@ impl Reading<'_> {
     }
 
     /// `names` holds the fill of each entry that the slot or an earlier record names by its allocation and session,
-    /// since a short removal states no key. A replay goes on behind a hole: it takes the removals of each block there
-    /// that passes its checks and drops its inserts.
+    /// since a short removal states no key. The walk is of a journal that [`replay`](Self::replay) found whole, so a hole
+    /// ends an unflushed tail: the walk goes on behind it as the replay does, for what the damaged block's list states.
     fn walked(&self, journal: &Journal, names: &mut Names) -> Walk {
         let mut walk = Walk {
             entries: Vec::new(),
             hole: journal.lsns.end,
             lacks: None,
         };
-        let (mut assembler, mut lsns) = (Assembler::default(), journal.lsns.clone());
-        let hole = lsns.find(|&lsn| {
+        let mut assembler = Assembler::default();
+        for lsn in journal.lsns.clone() {
             let read = self.records(journal, lsn, (&mut assembler, names), &mut walk);
-            read.is_none()
-        });
-        let behind = lsns.find(|&lsn| self.command(journal, lsn).is_some());
-        if let Some((hole, behind)) = hole.zip(behind) {
-            walk.lacks.get_or_insert_with(|| {
-                format!("block {behind} passes its checks behind the hole at {hole}")
-            });
+            if read.is_none() {
+                walk.hole = walk.hole.min(lsn);
+                assembler.reset();
+            }
         }
-        walk.hole = hole.unwrap_or(walk.hole);
         walk
     }
 
@@ -722,9 +743,7 @@ impl Reading<'_> {
                 let own = stated.and_then(|entry| self.fill(&entry.key, entry.version));
                 let fill = own.or_else(|| names.get(&removed.name).copied());
                 if fill.is_none() {
-                    walk.lacks.get_or_insert_with(|| {
-                        format!("block {lsn} removes an entry whose fill no block read names")
-                    });
+                    walk.lacks.get_or_insert(lsn);
                 }
                 Some((removed.name, fill?))
             });
@@ -747,16 +766,30 @@ impl Reading<'_> {
         Some(())
     }
 
-    /// The step's target for `word` in the slot of `load` and the suffixes of `image`, and `None` for the word `none`.
+    /// The step's target for `word` in the slot of `load` and the suffixes of `image`, which replay as `replay` states,
+    /// and `None` for the word `none`.
     ///
     /// # Errors
     ///
-    /// The reason states what the slot or the suffix holds: one that reads damaged already, or no target.
-    fn chosen(&self, image: &Image, load: &SlotLoad, word: Word) -> Result<Option<Chosen>, String> {
-        if load.damage.is_some() || load.verdict.is_err() {
+    /// The reason states what the slot or the suffix holds: a history that the next load does not install whole, whatever
+    /// the word, or no target. Over damage that the step did not make, a recovery that ignores the step's own passes.
+    fn chosen(
+        &self,
+        image: &Image,
+        (load, replay): (&SlotLoad, &SuffixReport),
+        word: Word,
+    ) -> Result<Option<Chosen>, String> {
+        if load.damage.is_some() || load.verdict.is_err() || load.slot_withheld != 0 {
             return Err(format!(
-                "the slot loads as {:?} with {:?}",
-                load.verdict, load.damage
+                "the slot loads as {:?} with {:?} and {} entries withheld",
+                load.verdict, load.damage, load.slot_withheld
+            ));
+        }
+        if !replay.installable() || replay.withheld != 0 {
+            return Err(format!(
+                "the journal is damaged ahead of the step: holes {:?}, unread blocks {:?}, blocks of the other \
+                 encoding {:?}, a replay past its bound {:?} and {} entries withheld",
+                replay.damage, replay.unread, replay.other, replay.crowded, replay.withheld
             ));
         }
         let mut names = self.kept(load);
@@ -765,10 +798,17 @@ impl Reading<'_> {
             .iter()
             .map(|journal| self.walked(journal, &mut names));
         let walks: Vec<Walk> = walks.collect();
+        // What stands behind a tail's hole is in the damaged block's list alone.
+        let counts = |walk: &Walk, at: u64| word != Word::CheckpointUnit || at < walk.hole;
+        let lacks = walks
+            .iter()
+            .find_map(|walk| walk.lacks.filter(|&at| counts(walk, at)));
         if word != Word::None
-            && let Some(lacks) = walks.iter().find_map(|walk| walk.lacks.as_ref())
+            && let Some(lacks) = lacks
         {
-            return Err(format!("the journal states no whole history: {lacks}"));
+            return Err(format!(
+                "the journal states no whole history: block {lacks} removes an entry whose fill no block read names"
+            ));
         }
         match word {
             Word::None => Ok(None),
@@ -802,7 +842,11 @@ impl Reading<'_> {
         let takes: Vec<Fill> = on(unit).collect();
         // A removal ends the incarnation that it names and no later one of its key.
         let mut last: BTreeMap<u64, (delta::Name, Fill)> = BTreeMap::new();
-        for entry in walks.iter().flat_map(|walk| &walk.entries) {
+        let loaded = |walk: &'_ Walk, entry: &&Entry| entry.lsn < walk.hole;
+        let ahead = walks
+            .iter()
+            .flat_map(|walk| walk.entries.iter().filter(move |entry| loaded(walk, entry)));
+        for entry in ahead {
             if let Some((name, (key, _))) = entry.removed
                 && last.get(&key).is_some_and(|(own, _)| *own == name)
             {
@@ -868,10 +912,11 @@ impl Reading<'_> {
 ///
 /// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a layout whose slots or journal
 /// end past the metadata prefix ([`Stored::slot`]), a root pair that no cold open writes over
-/// ([`Stored::resettable`]), a slot that reads damaged already, a journal that states no whole history ([`Walk`])
-/// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver that did not start, a command that
-/// failed, a decode of the slot that did not end, an attempt that did not stand, a read behind the write that shows
-/// another damage than the word's, and a stop that is not proven.
+/// ([`Stored::resettable`]), a slot or a journal that the next load does not install whole ahead of the step, a journal
+/// that states no whole history ([`Walk`]) and a device that holds no target of the word. [`Unstruck::Failed`] for a
+/// driver that did not start, a command that failed, a decode of the slot or a replay of the journal that did not end,
+/// an attempt that did not stand, a read behind the write that shows another damage than the word's, and a stop that is
+/// not proven.
 pub(super) fn struck<'a, R: CellRig<'a>>(
     rig: &mut R,
     stored: &Stored,
@@ -920,9 +965,10 @@ fn strike<'a, R: CellRig<'a>>(
         units: checkpoint.units,
         damage: None,
     };
-    // A decode that did not end tells nothing of a target, so it is no refusal.
+    // A decode or a replay that did not end tells nothing of a target, so it is no refusal.
     let load = reading.loaded(&image.units).map_err(Unstruck::Failed)?;
-    let chosen = reading.chosen(&image, &load, word);
+    let replay = reading.replay(&image).map_err(Unstruck::Failed)?;
+    let chosen = reading.chosen(&image, (&load, &replay), word);
     let Some(chosen) = chosen.map_err(Unstruck::Refused)? else {
         return Ok(found);
     };

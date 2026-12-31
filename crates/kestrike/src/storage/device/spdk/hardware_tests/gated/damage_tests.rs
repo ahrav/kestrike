@@ -57,7 +57,7 @@ use crate::storage::{BufferArena, IO_UNIT};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
-use crate::storage::recovery::delta_tests::{packed_bodies, pad_unit, short_body, wide};
+use crate::storage::recovery::delta_tests::{packed_bodies, packed_in, pad_unit, short_body, wide};
 use crate::storage::recovery::{CaptureEntry, FormatId, LoadCause, LoadRefusal, Slot, encode_in};
 use crate::storage::store::Key;
 
@@ -741,12 +741,14 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 
 /// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names and
 /// no newer one of its key, and it names its fill by itself where it states the whole identity. A removal that names no
-/// entry, and a block that passes its checks behind a hole, leave the lists short of what a replay does: the step refuses
-/// each. The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on in
+/// entry leaves the lists short of what a replay does, and the step refuses it. Behind the hole of an unflushed tail a
+/// load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list of a damaged block.
+/// The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on in
 /// the place of the pattern's own there, whose count hangs on the tenure's last capture.
 ///
 /// Rejects a step that takes a late removal for the end of the key's newer fill, one that leaves out a removal of an
-/// entry that it never read, and one that lists the records ahead of a hole as all there are.
+/// entry that it never read, one that takes a record behind a tail's hole for a refill, and one that writes beside a
+/// hole ahead of a later command.
 #[test]
 fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     use Word::{CheckpointUnit, JournalCertified};
@@ -815,9 +817,9 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     ];
     assert_eq!(damage.takes, listed);
 
-    let refused = |cell: &mut Cell<'_>, holds: &str| {
+    let refused = |cell: &mut Cell<'_>, words: &[Word], holds: &str| {
         let ahead = cell.device();
-        for word in [CheckpointUnit, JournalCertified] {
+        for &word in words {
             let found = cell.struck(word);
             let Err(Unstruck::Refused(why)) = &found else {
                 panic!("{word:?}: {found:?}");
@@ -825,19 +827,42 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
             assert!(why.contains(holds), "{word:?}: {why}");
             assert!(cell.device() == ahead, "{word:?}");
         }
-        assert_eq!(cell.struck(Word::None).unwrap().damage, None);
     };
     let unnamed = short_body(&entry(e, 234, 15), Cause::Evict, suffix.session, None);
     restored(&mut cell, &[bodies[0].clone(), unnamed]);
+    cell.certified_to(first + 2);
     let block = first + 1;
-    refused(&mut cell, &format!("block {block} removes an entry"));
+    let words = [CheckpointUnit, JournalCertified];
+    refused(
+        &mut cell,
+        &words,
+        &format!("block {block} removes an entry"),
+    );
+    assert_eq!(cell.struck(Word::None).unwrap().damage, None);
+
     restored(&mut cell, &bodies[..3]);
     cell.placed(block, &[0; IO_UNIT]);
-    let hole = format!(
-        "block {} passes its checks behind the hole at {block}",
-        block + 1
-    );
-    refused(&mut cell, &hole);
+    cell.certified_to(first);
+    let hole = format!("damaged ahead of the step: holes [Hole {{ lsn: {block}");
+    refused(&mut cell, &Word::ALL, &hole);
+
+    let own = delta::Block {
+        shard: shard.shard,
+        session: suffix.session,
+        lsn: first + 4,
+    };
+    let landed = packed_in(first + 3, own, [(0, &insert(b, 232, 13))]);
+    let tailed = |cell: &mut Cell<'_>| {
+        restored(cell, &bodies[..3]);
+        cell.placed(own.lsn, &landed[0][..]);
+    };
+    cell.certified_to(first + 3);
+    tailed(&mut cell);
+    let damage = cell.struck(CheckpointUnit).unwrap().damage.unwrap();
+    assert_eq!((damage.takes, damage.refilled), (taken, vec![(a, 12)]));
+    tailed(&mut cell);
+    let damage = cell.struck(JournalCertified).unwrap().damage.unwrap();
+    assert_eq!(damage.takes, [(a, 11), (a, 12), (b, 13)]);
 }
 
 /// Asserts what the check beside the serving owner printed, sent and published for a cycle that its rule passes, and
@@ -1280,8 +1305,14 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
 /// the target's own command is none, and a target needs no record of the pattern at or behind it. The step refuses a
 /// root pair of two formats too, over which no cold open can follow a drop.
 ///
+/// Under every word it refuses a journal that the next load does not install whole ahead of the step: a hole below the
+/// certified end with no block behind it, and a block that passes its checks and holds an invalid record ahead of a
+/// removal. A recovery that ignores the step's damage and refuses that one would pass. An unflushed tail is no damage,
+/// also where a block of the hole's own command landed.
+///
 /// Rejects a step that damages the suffix's last command under the word `journal-uncertified`, one that takes any later
-/// block for a later command's, and one that counts whole roots alone.
+/// block for a later command's, one that counts whole roots alone, one that writes beside damage that stood ahead of it,
+/// and one that takes a tail for damage.
 #[test]
 fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     let arena = Left::Suffix.arena();
@@ -1332,21 +1363,51 @@ fn the_step_refuses_a_device_that_holds_no_target_and_states_what_it_holds() {
     cell.rig.media.borrow_mut()[last..last + IO_UNIT].fill(0);
     let holds = format!("reads whole from LSN 0 to {} and is certified", head - 1);
     refused(&mut cell, Word::JournalUncertified, &holds);
+    cell.certified_to(head);
+    for word in Word::ALL {
+        let holds = format!(
+            "damaged ahead of the step: holes [Hole {{ lsn: {}",
+            head - 1
+        );
+        refused(&mut cell, word, &holds);
+    }
 
     cell.rig.media.borrow_mut().copy_from_slice(&pristine);
-    cell.certified_to(head);
     let shard = cell.stored().shard;
-    let pad = |lsn: u64, distance: u64| {
-        let block = delta::Block {
-            shard: shard.shard,
-            session: shard.ancestry.as_slice()[0].session,
-            lsn,
-        };
-        pad_unit(BlockWrite::Atomic, block, distance, |_| {})
+    let block = |lsn: u64| delta::Block {
+        shard: shard.shard,
+        session: shard.ancestry.as_slice()[0].session,
+        lsn,
     };
-    cell.placed(head, &pad(head, 0)[..]);
+    let pad = |lsn: u64, distance: u64| pad_unit(BlockWrite::Atomic, block(lsn), distance, |_| {});
+    let (kind, body) = Record::Remove {
+        identity: identity_of(&wide(230, 1840, 1)),
+        cause: Cause::Evict,
+    }
+    .body()
+    .unwrap();
+    let bodies = [(kind, body[1..].to_vec()), (kind, body)];
+    let units = packed_bodies(BlockWrite::Atomic, block(head), (0..).zip(bodies));
+    cell.placed(head, &units[0][..]);
+    for word in Word::ALL {
+        let holds = format!("damaged ahead of the step: holes [Hole {{ lsn: {head}");
+        refused(&mut cell, word, &holds);
+    }
+
+    cell.placed(head, &[0; IO_UNIT]);
     cell.placed(head + 1, &pad(head + 1, 1)[..]);
     let lacks = "no whole block at or above that end has a block of a later command";
+    refused(&mut cell, Word::JournalUncertified, lacks);
+    let found = cell.struck(Word::JournalCertified).unwrap();
+    assert_eq!(
+        found.damage.unwrap().target,
+        Target::Lsn(0),
+        "control: a block of the hole's own command leaves the hole the end of a tail"
+    );
+
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+    cell.placed(head, &pad(head, 0)[..]);
+    cell.placed(head + 1, &pad(head + 1, 1)[..]);
     refused(&mut cell, Word::JournalUncertified, lacks);
     cell.placed(head + 1, &pad(head + 1, 0)[..]);
     let found = cell.struck(Word::JournalUncertified).unwrap();
