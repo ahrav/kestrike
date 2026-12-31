@@ -6033,10 +6033,10 @@ ties the module to the code: the records `return-under-closed-admission-recovers
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
 
 A case over `suffix` takes the text of that module alone, the file up to the line
-that closes it, and so do the digests of its replay traces. A change of
-`suffixClosed` therefore moves no copy, no digest and no pinned count of the
-first module. The traces of capture with suffix pin the whole file, so a change to
-`suffixClosed` changes the `suffix_sha256` they must record.
+that closes it, and so do the digests of its replay traces. Changing the body of
+`suffixClosed` while keeping its opening line therefore moves no copy, digest or
+pinned count of the first module. The traces of capture with suffix pin the whole file, so
+a change to `suffixClosed` changes the `suffix_sha256` they must record.
 
 ### Stale attempt at a reused unit
 

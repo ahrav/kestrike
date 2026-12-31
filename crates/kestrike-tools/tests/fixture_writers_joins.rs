@@ -185,12 +185,25 @@ fn a_missing_source_or_projection_module_starts_no_quint() {
     let model = |file: &str| fs::read_to_string(top().join("quint").join(file)).unwrap();
     let joins = |new: &str| model("joins.qnt").replacen(OPENING, new, 1).into_bytes();
     let twice = "module captureSuffix {\n}\nmodule captureSuffix {\n  const BOUND: int\n";
-    let commented =
+    let doubled =
         "/*\nmodule captureSuffix {\n}\n*/\nmodule captureSuffix { \n  const BOUND: int\n";
     let bound = "module captureSuffix {\n  pure val BOUND = 40\n";
+    const STEP: &str = "  action step = any {\n";
     const BIND: &str = "any { bind(s, u), publish(s), remove(s), release(s) },";
     let held = "any { all { turn != 1, bind(s, u) }, publish(s), remove(s), release(s) },";
-    let held = model("joins.qnt").replacen(BIND, held, 1).into_bytes();
+    let scheduler = model("joins.qnt");
+    let scheduler = &scheduler[scheduler.find(STEP).unwrap()..];
+    let scheduler = &scheduler[..scheduler.find("\n  }\n").unwrap() + 5];
+    let commented = format!("/*\n{scheduler}*/\n");
+    let held = scheduler.replacen(BIND, held, 1);
+    let unread = [held.clone(), commented.clone(), commented + &held];
+    let unread = unread.map(|step| {
+        model("joins.qnt")
+            .replacen(scheduler, &step, 1)
+            .into_bytes()
+    });
+    let [held, step_commented, held_beside_comment] = unread;
+    let unread = "captureSuffix: replay recipes have not been checked against this scheduler";
     let bytes = [b"\xff", model("suffix.qnt").as_bytes()].concat();
     let absent = "No such file or directory (os error 2)";
     let refused = "joins_fixtures: joins.qnt";
@@ -214,14 +227,12 @@ fn a_missing_source_or_projection_module_starts_no_quint() {
         ),
         (
             "joins.qnt",
-            Some(joins(commented)),
+            Some(joins(doubled)),
             format!("{refused} opens the module captureSuffix more than once"),
         ),
-        (
-            "joins.qnt",
-            Some(held),
-            "captureSuffix: replay recipes have not been checked against this scheduler".into(),
-        ),
+        ("joins.qnt", Some(held), unread.into()),
+        ("joins.qnt", Some(step_commented), unread.into()),
+        ("joins.qnt", Some(held_beside_comment), unread.into()),
         (
             "joins.qnt",
             Some(joins(bound)),

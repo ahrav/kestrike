@@ -166,7 +166,7 @@ use crate::failover::retire::Target;
 
 #[path = "suffix_manifest_replay_tests.rs"]
 mod manifest;
-pub(super) use manifest::{activated, loaded};
+pub(super) use manifest::{DESTINATIONS, activated, loaded};
 
 /// One run of the model, its committed trace and how far the replay drives it.
 pub(super) struct Run {

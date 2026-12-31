@@ -649,8 +649,7 @@ impl Replay {
                 row.module
             ));
         }
-        let scheduler = classes::compiled(r"\baction\s+step\b");
-        if scheduler.find_iter(&module).count() != 1 || !module.contains(self.scheduler) {
+        if !self.scheduled(&module) {
             return Err(format!(
                 "{}: replay recipes have not been checked against this scheduler",
                 row.module
@@ -670,6 +669,21 @@ impl Replay {
             ))
         };
         self.recipes().map(trace).collect()
+    }
+
+    /// Whether `module` holds one `step` outside its comments, whose text up to the next declaration is the one that the
+    /// recipes were read against.
+    fn scheduled(&self, module: &str) -> bool {
+        const NEXT: &str = r"(?m)^\s*(?:pure\s+)?(?:val|def|action|temporal|run|const|var|type|import|export|assume)\b";
+        let live = forms::quint_code(module);
+        let step = classes::compiled(r"\baction\s+step\b");
+        let mut steps = step.find_iter(&live);
+        let (Some(step), None) = (steps.next(), steps.next()) else {
+            return false;
+        };
+        let next = classes::compiled(NEXT).find_at(&live, step.end());
+        let end = next.map_or(live.len(), |next| next.start());
+        live[step.start()..end].trim_end() == self.scheduler.trim()
     }
 
     /// What Quint checks in every state of the run of `trace`, one of [`writer_traces`](Self::writer_traces): the model's
