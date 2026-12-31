@@ -1561,6 +1561,8 @@
             "failover::report::alarm_tests::matched::the_clock_row_fires_once_over_an_entry_of_each_class_and_the_record_reads_the_class",
             "failover::report::alarm_tests::matched::a_firing_of_fresh_refused_names_the_three_reports_of_its_window_by_host_boot_and_sequence",
             "failover::report::alarm_tests::matched::a_firing_of_owner_stalled_names_its_baseline_report_and_the_six_reports_of_its_window",
+            "failover::report::alarm_tests::a_catalog_whose_version_is_below_the_grammar_a_row_uses_is_refused_for_that_row",
+            "host::standby_tests::a_waiting_host_s_entry_carries_no_refused_first_acquisition_so_fresh_refused_reads_an_owner_s_alone",
             "failover::report::alarm_tests::near_cap::a_page_gauge_that_reads_unavailable_fires_nothing_and_ends_a_run",
             "failover::report::alarm_tests::near_cap::the_row_fires_on_the_first_report_at_nine_tenths_of_the_page_capacity",
             "failover::report::alarm_tests::no_row_with_an_assumed_number_is_evaluated_above_ticket",

@@ -1046,6 +1046,88 @@ fn a_valid_witness_starts_one_takeover_that_ends_in_a_tenure() {
     assert!(stood.persists.is_empty());
 }
 
+/// The alarm row `fresh-refused` reads the recovery kind `fresh` beside the next step `stop` and reads no role.
+/// One role's entry can carry that pair: the final status of a refused first acquisition is built with the role
+/// `owner` (`fresh_rerun_status`), and a waiting host publishes the part of its last takeover or none (`standing`).
+/// The case runs a wait whose process finds, as the volume's recovery status, a first acquisition that refused
+/// with the next step `stop`: the record names another host owner and this host standby, so the role read finds
+/// it waiting. Each entry the wait publishes reads the role `standby` and no recovery kind, next step or outcome,
+/// the wait leaves the status as it found it, and three reports of that entry leave `fresh-refused` silent. The
+/// refusal's own final status, built from the same recovery status, reads the role `owner` beside the pair, and
+/// three reports of its entry fire the row once. A wait that published its process's last attempt whatever its
+/// kind would seal the refusal under the role `standby`, and the row, which reads no role, would fire on it.
+#[test]
+fn a_waiting_host_s_entry_carries_no_refused_first_acquisition_so_fresh_refused_reads_an_owner_s_alone()
+ {
+    use crate::failover::fresh;
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::failover::report::{RecordedRole, RecoveryKind, RecoveryRefusal, RecoveryStatus};
+    use crate::storage::store::{Refusal, StoreError};
+    let refusal = fresh::Refused {
+        check: fresh::Check::Bump(StoreError::Refused(Refusal::Unsent)),
+        flip: None,
+    };
+    let mut found = RecoveryStatus::NO_ATTEMPT;
+    found.start(RecoveryKind::Fresh, 0);
+    found.refuse(RecoveryRefusal::from(&refusal));
+    let part = found.recovery(0);
+    assert_eq!(
+        (part.kind, part.next),
+        (Some(RecoveryKind::Fresh), Some(RecoveryNext::Stop)),
+        "the pair the row reads"
+    );
+    let store = store(shard_record(), with_c());
+    let registry = own_holds();
+    let now = Cell::new(0);
+    let link = super::Link::default();
+    let mut waiting = Vec::new();
+    let stood = stood(
+        &store,
+        &Standby {
+            link: Some(&link),
+            found,
+            ..standby(c_host(), c_record(), &registry, &now)
+        },
+        &mut |period, stop| {
+            waiting.extend(link.status.take().and_then(|status| status.entry));
+            stop.store(period == 4, Ordering::Release);
+            None
+        },
+        &no_persist,
+    );
+    assert_eq!(stood.exit, Some(Exit::Stopped));
+    assert_eq!(
+        stood.status.recovery(0),
+        part,
+        "the wait starts and ends no attempt"
+    );
+    assert!(waiting.len() >= 3, "an entry a view period: {waiting:?}");
+    for entry in &waiting {
+        assert_eq!(entry.role, Some(RecordedRole::Standby));
+        let read = (
+            entry.recovery.kind,
+            entry.recovery.next,
+            entry.recovery.outcome,
+        );
+        assert_eq!(read, (None, None, None), "no part of the refusal");
+    }
+    assert_eq!(
+        fired_on_entries("fresh-refused", &waiting[..3]),
+        0,
+        "an entry of another role than owner raises the row"
+    );
+    let holder = holder_on(volume_id(), c_host(), instance_of(c_host()));
+    let exit = Exit::Rerun(Rerun::Unactivated);
+    let last = super::recover::fresh_rerun_status((&holder, shard(), run(2)), &exit, &found, 0);
+    let owner = last.and_then(|status| status.entry).expect("an entry");
+    assert_eq!(owner.role, Some(RecordedRole::Owner));
+    assert_eq!(
+        (owner.recovery.kind, owner.recovery.next),
+        (part.kind, part.next)
+    );
+    assert_eq!(fired_on_entries("fresh-refused", &[owner; 3]), 1);
+}
+
 /// A standby with no nomination, with an expired witness, with a witness for another shard and with a witness of
 /// a stale target issues one role read a period and the stale takeover's own step-1 reads, no write, no Register
 /// and no device command, and stays in the wait until its stop request. The witness of period 2 expires in that

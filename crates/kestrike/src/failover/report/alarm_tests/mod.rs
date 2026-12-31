@@ -1,7 +1,9 @@
 //! The alarm catalog `failover/report/alarms.json`, its validator and a test-only reference evaluator.
 //!
 //! The catalog pins the host report contract and the reconciler status contract by path, schema and SHA-256, lists
-//! the closed route classes and holds one row per alarm in a closed row shape. The validator checks the catalog
+//! the closed route classes and holds one row per alarm in a closed row shape. Its `version` numbers its grammar,
+//! and the validator refuses a catalog that states a lower version than a row of it needs (`VERSION`). The
+//! validator checks the catalog
 //! against that shape and the pinned contracts. Rows specify alarm conditions and routing; the validator rejects
 //! rows containing `action`. A number's basis is `derived` only for a window of one report, a delta of at least one,
 //! a ratio above zero or the zero of an `above` row over a count the report contract resets at the tenure, which
@@ -84,6 +86,13 @@ const ROW_KEYS: [&str; 15] = [
 ];
 const BASES: [&str; 3] = ["assumed", "owner", "derived"];
 const AGAIN: &str = "again";
+/// The catalog's `version`, the number of its grammar: the head's members, the row shape, and the conditions with
+/// the members and windows each takes. Version 1 holds the keys of [`ROW_KEYS`] and the conditions `in`, `positive`,
+/// `full`, `ratio`, `above`, `delta` and `absent`; version 2 adds the row member [`AGAIN`] and the condition `flat`.
+/// The validator refuses a version outside 1 to this one, and a catalog that states a version below the grammar a
+/// row of it uses ([`grammar`]). A reader that finds a version above the highest it knows may hold a row it cannot
+/// evaluate, and refuses the catalog.
+const VERSION: u64 = 2;
 /// The validator refuses a `page` row that reads this signal, because a sender without a key can raise the count.
 const KEYLESS: &str = "other_version_frames";
 /// The conditions a run counts: the row fires when one holds on its window of consecutive records. `flat` holds
@@ -349,6 +358,18 @@ fn keys_of(value: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
+/// The part of `row` that the grammar of version 1 does not hold, with the version that brought it: the condition
+/// `flat` and the member [`AGAIN`], both of version 2. `None` for a row that version 1 holds whole.
+fn grammar(row: &Value) -> Option<(u64, &'static str)> {
+    if row["condition"]["op"] == "flat" {
+        Some((2, "the condition flat"))
+    } else if row.get(AGAIN).is_some() {
+        Some((2, "the member again"))
+    } else {
+        None
+    }
+}
+
 /// The validator: every refusal of `catalog` against the pinned contracts and the registered control histories.
 pub(crate) fn validate(catalog: &Value, histories: &BTreeSet<String>) -> Vec<Refusal> {
     let mut out = Vec::new();
@@ -360,7 +381,8 @@ pub(crate) fn validate(catalog: &Value, histories: &BTreeSet<String>) -> Vec<Ref
     if keys != BTreeSet::from(["record", "version", "contracts", "routes", "rows"]) {
         refuse(&mut out, "head", format!("keys {keys:?}"));
     }
-    if catalog["record"] != "alarm-catalog" || catalog["version"] != 1 {
+    let version = (catalog["version"].as_u64()).filter(|stated| (1..=VERSION).contains(stated));
+    if catalog["record"] != "alarm-catalog" || version.is_none() {
         refuse(&mut out, "head", "record or version".into());
     }
     let sources = keys_of(&catalog["contracts"]);
@@ -439,6 +461,12 @@ pub(crate) fn validate(catalog: &Value, histories: &BTreeSet<String>) -> Vec<Ref
                 &id,
                 "the clean history is not the control's twin".into(),
             );
+        }
+        let below = version.zip(grammar(row));
+        if let Some((stated, (needs, part))) = below.filter(|(stated, (needs, _))| stated < needs) {
+            let reason =
+                format!("{part} needs version {needs} of the catalog, which states {stated}");
+            refuse(&mut out, &id, reason);
         }
         validate_row(row, &id, &pinned, &routes, &mut out);
     }
@@ -2114,6 +2142,53 @@ fn the_shipped_catalog_validates() {
     assert_eq!(routes.len(), 9, "nine route classes");
 }
 
+/// The catalog states version 2, the number of the grammar its rows use: `owner-stalled` stands under the condition
+/// `flat` and fifteen rows state the member `again`, and version 1 holds neither. Over the shipped rows under a
+/// stated version of 1 the validator refuses those sixteen rows, each for the part that needs version 2, and
+/// refuses nothing else: every other row stands in the grammar of version 1. The sixteen ids are written here from
+/// the catalog's text. A validator that took the version for one fixed number alone could not tell this catalog
+/// from one of version 1, and one that took any number would pass a catalog whose version is below the conditions
+/// it uses.
+#[test]
+fn a_catalog_whose_version_is_below_the_grammar_a_row_uses_is_refused_for_that_row() {
+    let mut catalog = catalog();
+    assert_eq!(catalog["version"], 2, "the shipped catalog's version");
+    catalog["version"] = 1.into();
+    let again = [
+        "no-standby-past-target",
+        "replacement-held",
+        "replacement-exhausted",
+        "quorum-unreachable",
+        "volume-lost",
+        "stale-serving",
+        "shard-blocked",
+        "store-unread",
+        "fence-foreign",
+        "fence-overdue",
+        "shard-unserved",
+        "standby-silent",
+        "moved-unserved",
+        "owner-lost-unfenced",
+        "owner-unstarted",
+    ];
+    let needs = |row: &str, part: &str| {
+        let reason = format!("{part} needs version 2 of the catalog, which states 1");
+        (row.to_owned(), reason)
+    };
+    let mut expected: BTreeSet<(String, String)> = (again.iter())
+        .map(|row| needs(row, "the member again"))
+        .collect();
+    expected.insert(needs("owner-stalled", "the condition flat"));
+    assert_eq!(expected.len(), 16, "sixteen rows of version 2");
+    let refused: BTreeSet<(String, String)> = (validate(&catalog, &controls::names()).into_iter())
+        .map(|refusal| (refusal.row, refusal.reason))
+        .collect();
+    assert_eq!(
+        refused, expected,
+        "a catalog whose version is below the conditions it uses"
+    );
+}
+
 /// `budget-lsn`, `budget-attempts` and `budget-generation` share one row form parameterized by `id`, `signal`,
 /// `control` and `clean`.
 #[test]
@@ -2833,7 +2908,19 @@ fn each_planted_row_fails_validation() {
             "keys {\"contracts\", \"extra\", \"record\", \"routes\", \"rows\", \"version\"}",
             &|c| c["extra"] = 1.into(),
         ),
-        ("head", "record or version", &|c| c["version"] = 2.into()),
+        ("head", "record or version", &|c| c["version"] = 3.into()),
+        ("head", "record or version", &|c| c["version"] = 0.into()),
+        ("head", "record or version", &|c| c["version"] = "2".into()),
+        (
+            "owner-stalled",
+            "the condition flat needs version 2 of the catalog, which states 1",
+            &|c| c["version"] = 1.into(),
+        ),
+        (
+            "shard-blocked",
+            "the member again needs version 2 of the catalog, which states 1",
+            &|c| c["version"] = 1.into(),
+        ),
         ("head", "report contract schema", &|c| {
             c["contracts"]["report"]["schema"] = 17.into()
         }),
