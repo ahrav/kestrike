@@ -65,6 +65,8 @@ mod witness_tests;
 
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
+#[cfg(kestrike_lab)]
+pub use reader::lab_recorded;
 pub use reader::{
     CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
     recorded, runs,

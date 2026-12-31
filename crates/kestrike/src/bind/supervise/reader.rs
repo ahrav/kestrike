@@ -574,6 +574,13 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 /// As [`newest`]; and `InvalidData` that carries [`Exposed`], with the record's path under `named`, its
 /// owner and its mode, for a record that fails the rule.
 pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
+    let (mut runs, newest) = ruled(state, named)?;
+    Ok(runs.pop().filter(|_| newest))
+}
+
+/// The children of the record in `state`, with whether its last whole `start` line reads as the last of
+/// them ([`children`]), behind the rule of a state directory's record as [`newest_run`] states it.
+fn ruled(state: &HeldDirectory, named: &Path) -> io::Result<(Vec<Run>, bool)> {
     let record = state.regular(OsStr::new(RECORD_NAME), false)?;
     let entry = record.metadata()?;
     if !owned(&entry, Trusted::of_held(state)?) {
@@ -582,8 +589,33 @@ pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Opti
         let exposed = Exposed { path, owner, mode };
         return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
     }
-    let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
-    Ok(runs.pop().filter(|_| newest))
+    Ok(children(&last(record, TAIL_BYTES)?))
+}
+
+/// The children and the open file's bytes that [`lab_recorded`] gives.
+#[cfg(kestrike_lab)]
+type LabRecorded = (Option<Vec<Run>>, Option<Vec<u8>>);
+
+/// What the lab words of an orderly change read of the state directory `state`, through one hold of it.
+/// The first member is the record's children under the rule of [`newest_run`], which those words act on:
+/// `None` where the record's last whole `start` line reads as no child, so that no child of the list
+/// is the newest. The second is the open file's bytes, read through the same hold with no link followed
+/// at its name: `None` where no open file stands and for one longer than an open line of 4,096 bytes with
+/// its line feed.
+///
+/// # Errors
+///
+/// As [`newest_run`], and the error of the open file's open or read.
+#[cfg(kestrike_lab)]
+pub fn lab_recorded(state: &Path) -> io::Result<LabRecorded> {
+    let held = HeldDirectory::open(state)?;
+    let (runs, newest) = ruled(&held, state)?;
+    let open = match held.regular(OsStr::new(super::record::OPEN_NAME), false) {
+        Ok(file) => crate::bind::Host::bytes_within(file, 4_097)?,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    Ok((newest.then_some(runs), open))
 }
 
 /// The refusal of [`newest_run`] for a supervisor's record that fails the rule of a state directory's

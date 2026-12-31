@@ -36,6 +36,9 @@
 //!   key and of the assignment and the tag's verification are the lock's. It is the read of a nomination,
 //!   which runs beside the standby's owner while that owner holds the lock, and it returns the verified
 //!   assignment alone.
+//! - [`lab_recorded`]: the children of a state directory's supervisor record under the rule of the
+//!   kill's reader, and the open file's bytes, through one hold of the directory, for the two words of an
+//!   orderly owner change, which ask the unit by what they read.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
 //! - [`LabStop`]: the guard of the process's SIGTERM and the flag its handler sets, which an incarnation reads
@@ -183,6 +186,7 @@ pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::bind::authority::lab_unlocked_assignment;
+pub use crate::bind::supervise::lab_recorded;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::LabRangesStore;
 pub use crate::storage::device::held::LabHeldDrive;

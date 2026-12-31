@@ -1332,6 +1332,11 @@ struct Stand<'s> {
     shown: &'s [&'s str],
     /// The directory of the control groups, in which a case lays a group's `cgroup.events`.
     groups: &'s str,
+    /// What the first wait leaves in the `cgroup.events` of [`GROUP`]: the file's text, the empty text
+    /// for a group that is removed, and `None` for a stand that lays no group.
+    emptied: Option<&'s str>,
+    /// The active state that [`TARGET`] reads; [`UNSEEN`] stands for a look that fails.
+    target: &'s str,
     /// The text each wait appends to the supervisor's record; a wait behind the last appends nothing.
     appended: &'s [&'s str],
     /// The line each wait leaves in the state directory's open file; a wait behind the last, and one
@@ -1352,6 +1357,8 @@ const BOUND: Stand<'static> = Stand {
     states: &["active"],
     shown: &[""],
     groups: "",
+    emptied: None,
+    target: "active",
     appended: &[],
     opened: &[],
     gone: &[],
@@ -1392,10 +1399,20 @@ impl io::Write for Taking {
 const OWNER_UNIT: &str = "kestrike-owner@owner.service";
 /// The words the exercise's words read a unit's active state with.
 const SHOW: &str = "systemctl show --property=ActiveState --value kestrike-owner@owner.service";
+/// The word `stop-proven` reads the proof's properties with, written out: a property that the program's
+/// own constant misspelled meets no stand-in.
+const PROOF: &str = "--property=LoadState,ActiveState,InvocationID,Result,ExecMainCode,ExecMainStatus,\
+    ExecMainExitTimestampMonotonic,ControlGroup";
+/// The control group of [`OWNER_UNIT`] and the target that `stop-proven` names the unit under.
+const GROUP: &str = "/system.slice/kestrike-owner@owner.service";
+const TARGET: &str = "multi-user.target";
 /// A bind program's path, which no case starts.
 const BIND: &str = "/usr/local/bin/kestrike-bind";
 /// The entry of a stand-in's states at which the service manager refuses the look.
 const UNSEEN: &str = "a look that fails";
+/// The word that opens an entry of a stand's appended texts which replaces the record whole: the
+/// record's front left its last bytes.
+const REPLACED: &str = "replaced:";
 /// The most waits a word takes over a stand-in: above the 1240 looks of `stop`, so a word that would wait
 /// on fails its case in place of holding it.
 const WAITS: usize = 2000;
@@ -1412,7 +1429,7 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         ran.borrow_mut()
             .push(format!("systemctl {}", words.join(" ")));
         match words {
-            ["show", exercise::SHOWN, _] => {
+            ["show", PROOF, _] => {
                 let at = reads.get().min(stand.shown.len() - 1);
                 reads.set(reads.get() + 1);
                 match stand.shown[at] {
@@ -1420,6 +1437,10 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
                     shown => Ok(shown.to_owned()),
                 }
             }
+            ["show", _, _, TARGET] => match stand.target {
+                UNSEEN => Err(io::Error::other("Failed to connect to bus")),
+                state => Ok(format!("{state}\n")),
+            },
             ["show", ..] => {
                 let at = looks.get().min(stand.states.len().saturating_sub(1));
                 looks.set(looks.get() + 1);
@@ -1454,8 +1475,20 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
         );
         if let Some(lines) = stand.appended.get(waits.get()) {
             let mut written = std::fs::read(record).unwrap_or_default();
-            written.extend_from_slice(lines.as_bytes());
+            match lines.strip_prefix(REPLACED) {
+                Some(whole) => written = whole.as_bytes().to_vec(),
+                None => written.extend_from_slice(lines.as_bytes()),
+            }
             std::fs::write(record, written).expect("the record");
+        }
+        // The first wait of a stop leaves the group as the stand states it: emptied, or removed.
+        let events = Path::new(stand.groups)
+            .join(&GROUP[1..])
+            .join("cgroup.events");
+        match stand.emptied.filter(|_| waits.get() == 0) {
+            Some("") => std::fs::remove_file(events).expect("the group's removal"),
+            Some(left) => std::fs::write(events, left).expect("the group's events"),
+            None => {}
         }
         let opened = stand.opened.get(waits.get());
         if let Some(line) = opened.filter(|line| !line.is_empty()) {
@@ -1522,7 +1555,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         "  4  stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart\n",
         "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
         "  6  stop-proven: the stop gave no proof of an orderly end; it is no event of the exercise, and the host is held until its next boot\n",
-        "  7  start-kept: no mappings record stands or the record's newest child has no end, and the unit was not asked for\n",
+        "  7  start-kept: the mappings record's binding does not name the volume of a newest child of the record that has an end, or the unit does not read inactive or failed, and the unit was not asked for\n",
     );
     assert!(usage.ends_with(statuses), "{usage}");
     let read = format!(" --config {}/%i.conf\n", exercise::UNITS);
@@ -2127,9 +2160,14 @@ const STOPPED_END: &str = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 lab
 #[test]
 fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invocation_alone() {
     let gone = || Err(io::ErrorKind::NotFound.into());
+    let children = |record: &str| kestrike::bind::supervise::runs(record.as_bytes());
+    // The child the word held ahead of its request: incarnation 2 of the record that serves.
+    let served = children(SERVED).pop().expect("the child that serves");
     let proof = |record: &str, held: &str, shown: &str, events: io::Result<String>| {
-        let runs = kestrike::bind::supervise::runs(record.as_bytes());
-        exercise::orderly(&runs, held, shown, events)
+        let newest = children(record)
+            .pop()
+            .ok_or("the record shows no child".to_owned());
+        exercise::orderly(&served, newest, held, shown, events)
     };
     let stopped = format!("{SERVED}{STOPPED_END}");
     let child = Ok("volume=vol-0a incarnation=2 end_us=5200".to_owned());
@@ -2145,6 +2183,14 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     assert_eq!(proof(SERVED, INVOCATION, ORDERLY, gone()), newest("no end"));
     let none = Err("the record shows no child".to_owned());
     assert_eq!(proof("", INVOCATION, ORDERLY, gone()), none);
+    // A child that started behind the request is not the child the word held, whatever its end.
+    let later = "start volume=vol-0a incarnation=3 at_us=6000 pid=45 started=20 command=owner run\n\
+                 end volume=vol-0a incarnation=3 at_us=6500 exit=0 label=stopped\n";
+    let behind = Err(
+        "the record's newest child is incarnation 3, started behind the stop's request".to_owned(),
+    );
+    let record = format!("{stopped}{later}");
+    assert_eq!(proof(&record, INVOCATION, ORDERLY, gone()), behind);
     let other = "InvocationID=00000000000000000000000000000001";
     let unit = [
         ("Result=success", "Result=timeout"),
@@ -2173,9 +2219,20 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     let asked = format!("the unit does not read InvocationID={INVOCATION}: ");
     assert!(unnamed.starts_with(&asked), "{unnamed}");
     assert!(proof(&stopped, "", DROPPED, gone()).is_err());
-    let unstamped = ORDERLY.replace("Monotonic=5200", "Monotonic=0");
     let no_stamp = Err("the unit reads no stamp of its main process's exit".to_owned());
-    assert_eq!(proof(&stopped, INVOCATION, &unstamped, gone()), no_stamp);
+    for stamp in [
+        "Monotonic=0",
+        "Monotonic=00",
+        "Monotonic=soon",
+        "Monotonic=",
+    ] {
+        let unstamped = ORDERLY.replace("Monotonic=5200", stamp);
+        assert_eq!(
+            proof(&stopped, INVOCATION, &unstamped, gone()),
+            no_stamp,
+            "{stamp}"
+        );
+    }
     let held = Err("the unit's control group holds a process".to_owned());
     let populated = Ok("populated 1\nfrozen 0\n".to_owned());
     assert_eq!(proof(&stopped, INVOCATION, ORDERLY, populated), held);
@@ -2187,21 +2244,28 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     );
 }
 
-/// `stop-proven` reads its unit's invocation and control group, names the unit under `multi-user.target`
-/// for the running boot, runs `stop`, whose line it prints, and
-/// reads the proof behind it: it ends at 0 with its line only where [`exercise::orderly`] holds for the
-/// record, for the unit under the invocation read ahead of the request, and for the kernel's events of
-/// the group read there. It ends at 6, with what it read and the sentence on what such a stop is, over
-/// a unit that reads `failed`, over a result of `timeout`, over a newest child that a signal ended,
-/// where a word that read the unit alone would print the proof, over a unit that is not loaded behind
-/// its stop, over one of another invocation, where a word that held the proof to the invocation of its
-/// second read would print it, over a group that holds a process, and behind a look that failed. Each
-/// of those runs asks the want and the one stop beside its reads: no start, no signal and no bind
-/// command. The want stands ahead of the stop (LOADED-BEHIND-ITS-STOP): a word that asked the stop first,
-/// or no want, would leave the manager free to unload the stopped unit ahead of the proof's read. A
-/// refused want ends the word at 1 by the act's name, with the unit not asked to stop. A unit
-/// with no invocation or no control group ahead of the request is not asked to stop, and a report that standard output
-/// refuses ends the word at 1.
+/// `stop-proven` holds the record's newest child, which has no end and runs, reads its unit's invocation
+/// and control group, the group's events with a process in it and the target's state, names the unit
+/// under `multi-user.target` for the running boot, runs `stop`, whose line it prints, and reads the
+/// proof behind it, the record ahead of the unit: it ends at 0 with its line only where
+/// [`exercise::orderly`] holds for the child it held, for the unit under the invocation read ahead of
+/// the request, and for the kernel's events of the group read there, emptied or removed. It ends at 6,
+/// with what it read and the sentence on what such a stop is, over a unit that reads `failed`, over a
+/// result of `timeout`, over a newest child that a signal ended, where a word that read the unit alone
+/// would print the proof, over a child that started behind the request, over a unit that is not loaded
+/// behind its stop, over one of another invocation, where a word that held the proof to the invocation
+/// of its second read would print it, over a group that holds a process, and behind a look that failed.
+/// Each of those runs asks the want and the one stop beside its reads: no start, no signal and no bind
+/// command. The want stands ahead of the stop (LOADED-BEHIND-ITS-STOP): a word that asked the stop
+/// first, or no want, would leave the manager free to unload the stopped unit ahead of the proof's read.
+/// Ahead of the want each row of `unasked` ends the word at 1 with the unit not asked to stop and
+/// nothing asked of the manager behind the read it names: a newest child that had ended ahead of the
+/// request, which a word that read the record behind the stop alone would prove; one whose process does
+/// not run; a record that another user can write and one whose last start line reads as no child, which
+/// a word that read by the path would act on; a group with no events file and one that reads no
+/// process, which a word that never saw the group would take as gone behind the stop; a target that is
+/// not active; a refused want; and a unit with no invocation or no control group. A report that
+/// standard output refuses ends the word at 1.
 #[test]
 fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_nothing_started() {
     let (files, state, config) = lab_host("exercise-stop-proven", None);
@@ -2209,55 +2273,51 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
         state.join(RECORD_NAME),
         config.to_str().expect("a path of text"),
     );
-    let group = "/system.slice/kestrike-owner@owner.service";
     let groups = files.join("groups");
-    std::fs::create_dir_all(groups.join(&group[1..])).expect("the group");
-    let events = groups.join(&group[1..]).join("cgroup.events");
+    std::fs::create_dir_all(groups.join(&GROUP[1..])).expect("the group");
+    let events = groups.join(&GROUP[1..]).join("cgroup.events");
     let ahead = ORDERLY.replace("=inactive", "=active");
-    let ahead = ahead.replace("ControlGroup=", &format!("ControlGroup={group}"));
-    let run = |shown: &[&str], end: &str, states: &[&str], taken: usize| {
+    let ahead = ahead.replace("ControlGroup=", &format!("ControlGroup={GROUP}"));
+    let words = ["stop-proven", "--config", config];
+    let shown = [ahead.as_str(), ORDERLY];
+    let stopping = ["active", "deactivating", "inactive"];
+    let groups = groups.to_str().expect("a path of text");
+    let full = "populated 1\nfrozen 0\n";
+    // A run over the record of a child that serves and a group that holds a process, which the first
+    // wait leaves as `emptied` states.
+    let run = |shown: &[&str], end: &str, states: &[&str], emptied: &str, taken: usize| {
         std::fs::write(&record, SERVED).expect("the record");
+        std::fs::write(&events, full).expect("the group's events");
         let stand = Stand {
             states,
             shown,
-            groups: groups.to_str().expect("a path of text"),
+            groups,
             appended: &[end],
+            emptied: Some(emptied),
             taken,
             ..BOUND
         };
-        stood(
-            &files,
-            &record,
-            &stand,
-            &["stop-proven", "--config", config],
-        )
+        stood(&files, &record, &stand, &words)
     };
-    let stopping = ["active", "deactivating", "inactive"];
-    let done = run(&[&ahead, ORDERLY], STOPPED_END, &stopping, usize::MAX);
+    let done = run(&shown, STOPPED_END, &stopping, "", usize::MAX);
     let printed = format!(
         "stop unit={OWNER_UNIT} state=inactive\nstop-proven unit={OWNER_UNIT} \
          invocation={INVOCATION} volume=vol-0a incarnation=2 end_us=5200 result=success \
-         group={group} kept=multi-user.target\n"
+         group={GROUP} kept=multi-user.target\n"
     );
     assert_eq!(
         (done.status, done.out.as_str(), done.err.as_str()),
         (Some(0), printed.as_str(), "")
     );
-    let read = format!("systemctl show {} {OWNER_UNIT}", exercise::SHOWN);
+    let read = format!("systemctl show {PROOF} {OWNER_UNIT}");
+    let target = format!("systemctl show --property=ActiveState --value {TARGET}");
     let stop = format!("systemctl stop --no-block {OWNER_UNIT}");
-    let want = format!("systemctl add-wants --runtime multi-user.target {OWNER_UNIT}");
-    assert_eq!(
-        done.ran,
-        [
-            read.as_str(),
-            want.as_str(),
-            stop.as_str(),
-            SHOW,
-            SHOW,
-            SHOW,
-            read.as_str()
-        ]
-    );
+    let want = format!("systemctl add-wants --runtime {TARGET} {OWNER_UNIT}");
+    let ran = [&read, &target, &want, &stop, SHOW, SHOW, SHOW, &read[..]];
+    assert_eq!(done.ran, ran);
+    let empty = "populated 0\nfrozen 0\n";
+    let emptied = run(&shown, STOPPED_END, &stopping, empty, usize::MAX);
+    assert_eq!((emptied.status, emptied.out), (Some(0), printed));
     let no_event = "no proof of an orderly end, so the stop is no event of the exercise and the host is \
                     held until its next boot";
     let unproven = |stood: Stood, read: &str| {
@@ -2271,17 +2331,15 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     };
     let signalled = "end volume=vol-0a incarnation=2 at_us=5200 signal=15 label=none\n";
     let child = "the record's newest child shows signal=15";
-    unproven(
-        run(&[&ahead, ORDERLY], signalled, &stopping, usize::MAX),
-        child,
+    unproven(run(&shown, signalled, &stopping, "", usize::MAX), child);
+    let later = format!(
+        "{STOPPED_END}start volume=vol-0a incarnation=3 at_us=6000 pid=45 started=20 command=owner run\n"
     );
+    let child = "the record's newest child is incarnation 3, started behind the stop's request";
+    unproven(run(&shown, &later, &stopping, "", usize::MAX), child);
     let failed = ORDERLY.replace("=inactive", "=failed");
-    let stood = run(
-        &[&ahead, &failed],
-        STOPPED_END,
-        &["deactivating", "failed"],
-        usize::MAX,
-    );
+    let states = ["deactivating", "failed"];
+    let stood = run(&[&ahead, &failed], STOPPED_END, &states, "", usize::MAX);
     unproven(stood, "stop ended at status 4");
     let other = "InvocationID=00000000000000000000000000000001";
     let rows = [
@@ -2289,54 +2347,91 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
         ("LoadState=loaded", "LoadState=not-found"),
         ("InvocationID=5f0c1d2e3a4b4c5d8e9fa0b1c2d3e4f5", other),
     ];
-    for (asked, shown) in rows {
-        let behind = ORDERLY.replace(asked, shown);
-        let stood = run(&[&ahead, &behind], STOPPED_END, &stopping, usize::MAX);
+    for (asked, read) in rows {
+        let behind = ORDERLY.replace(asked, read);
+        let stood = run(&[&ahead, &behind], STOPPED_END, &stopping, "", usize::MAX);
         let behind = behind.trim_end().replace('\n', " ");
         unproven(stood, &format!("the unit does not read {asked}: {behind}"));
     }
-    let unseen = run(
-        &[&ahead, ORDERLY],
-        STOPPED_END,
-        &["deactivating", UNSEEN],
-        usize::MAX,
-    );
+    let states = ["deactivating", UNSEEN];
+    let unseen = run(&shown, STOPPED_END, &states, "", usize::MAX);
     unproven(unseen, "stop ended at status 1");
-    std::fs::write(&events, "populated 1\nfrozen 0\n").expect("the group's events");
-    let populated = run(&[&ahead, ORDERLY], STOPPED_END, &stopping, usize::MAX);
+    let populated = run(&shown, STOPPED_END, &stopping, full, usize::MAX);
     unproven(populated, "the unit's control group holds a process");
-    std::fs::write(&events, "populated 0\nfrozen 0\n").expect("the group's events");
-    let emptied = run(&[&ahead, ORDERLY], STOPPED_END, &stopping, usize::MAX);
-    assert_eq!((emptied.status, emptied.out), (Some(0), printed));
-    let unnamed = run(&[DROPPED], STOPPED_END, &stopping, usize::MAX);
-    let line = format!(
-        "kestrike-owner: stop-proven: unit={OWNER_UNIT} reads no invocation or no group, and is not \
-         asked to stop\n"
-    );
-    assert_eq!(
-        (unnamed.status, unnamed.err.as_str(), unnamed.ran),
-        (Some(1), line.as_str(), vec![read.clone()])
-    );
-    std::fs::write(&record, SERVED).expect("the record");
-    let refused = Stand {
-        shown: &[&ahead],
-        unasked: true,
+    // Ahead of the want: what the word read, the unit not asked to stop, and what it had asked by then.
+    let unasked = |stood: Stood, read: &str, ran: &[&str]| {
+        let line = format!("kestrike-owner: stop-proven: {read}\n");
+        let said = (stood.status, stood.out.as_str(), stood.err.as_str());
+        assert_eq!(said, (Some(1), "", line.as_str()), "{read}");
+        assert_eq!(stood.ran, ran, "{read}");
+    };
+    let over = |text: &str, mode: u32, group: Option<&str>, stand: Stand<'_>| {
+        std::fs::write(&record, text).expect("the record");
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(&record, mode).expect("the record's mode");
+        match group {
+            Some(group) => std::fs::write(&events, group).expect("the group's events"),
+            None => drop(std::fs::remove_file(&events)),
+        }
+        let stand = Stand { groups, ..stand };
+        self::stood(&files, &record, &stand, &words)
+    };
+    let quiet = || Stand {
+        shown: &shown,
         ..BOUND
     };
-    let unkept = self::stood(
-        &files,
-        &record,
-        &refused,
-        &["stop-proven", "--config", config],
+    let not_asked = "and the unit is not asked to stop";
+    let ended = format!("{SERVED}{STOPPED_END}");
+    let idle = format!("the record's newest child does not run, {not_asked}");
+    unasked(over(&ended, 0o644, Some(full), quiet()), &idle, &[]);
+    let dead = Stand {
+        gone: &[43],
+        ..quiet()
+    };
+    unasked(over(SERVED, 0o644, Some(full), dead), &idle, &[]);
+    let exposed = over(SERVED, 0o666, Some(full), quiet());
+    let named = "kestrike-owner: stop-proven: the supervisor's record or the open file: ";
+    assert_eq!((exposed.status, exposed.ran.len()), (Some(1), 0));
+    let tail = format!(", {not_asked}\n");
+    assert!(
+        exposed.err.starts_with(named) && exposed.err.ends_with(&tail),
+        "{}",
+        exposed.err
     );
+    let unread = format!("{SERVED}start volume=vol-0a incarnation=x at_us=6000 pid=45\n");
+    let line = format!("the record's last start line reads as no child, {not_asked}");
+    unasked(over(&unread, 0o644, Some(full), quiet()), &line, &[]);
     let line = format!(
-        "kestrike-owner: stop-proven: {want}: Failed to connect to bus; the unit is not asked to stop\n"
+        "{} does not read `populated 1`, {not_asked}",
+        events.display()
     );
-    assert_eq!(
-        (unkept.status, unkept.err.as_str(), unkept.ran),
-        (Some(1), line.as_str(), vec![read, want])
+    unasked(over(SERVED, 0o644, None, quiet()), &line, &[&read]);
+    unasked(over(SERVED, 0o644, Some(empty), quiet()), &line, &[&read]);
+    let down = Stand {
+        target: "inactive",
+        ..quiet()
+    };
+    let line = format!("{TARGET} reads inactive and not active, {not_asked}");
+    unasked(
+        over(SERVED, 0o644, Some(full), down),
+        &line,
+        &[&read, &target],
     );
-    let unread = run(&[&ahead, ORDERLY], STOPPED_END, &stopping, 1);
+    let refused = Stand {
+        unasked: true,
+        ..quiet()
+    };
+    let line = format!("{want}: Failed to connect to bus; the unit is not asked to stop");
+    let asked = [&read[..], &target, &want];
+    unasked(over(SERVED, 0o644, Some(full), refused), &line, &asked);
+    let dropped = Stand {
+        shown: &[DROPPED],
+        ..BOUND
+    };
+    let line =
+        format!("unit={OWNER_UNIT} reads no invocation or no group, and is not asked to stop");
+    unasked(over(SERVED, 0o644, Some(full), dropped), &line, &[&read]);
+    let unread = run(&shown, STOPPED_END, &stopping, "", 1);
     let line =
         "kestrike-owner: stop-proven: standard output refused the report: no storage space\n";
     assert_eq!((unread.status, unread.err.as_str()), (Some(1), line));
@@ -2344,105 +2439,166 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
 }
 
 /// `start-kept` asks for its unit with no bind command, on the binding that stands, and prints the child
-/// that serves behind the ended one with both tenures. The record of the first run ends with a child at
-/// exit 0 whose open line stands at tenure 3.4. Behind the request a child starts that ends at status
-/// 10, as one that met the mark of the boot and lifted it, and the child behind that one serves, a look
-/// ahead of its open line at tenure 3.6: a word that took the first child behind the ended one, or that
-/// ended short at a child's end, would not print the child that serves, and one that read the open file
-/// at the look in which the child serves would print no tenure. A tenure that did not rise ends the word
-/// at 1, by name: the same tenure, and a higher epoch under a lower generation, which a word that
-/// compared the epochs alone would pass. Where the open file names another child than the ended one
-/// ahead of the request, the word prints `tenure=unread`. It ends at 7 with nothing asked of the unit
-/// over a newest child that still runs, over a state directory with no record and over one with no
-/// mappings record, and at 1 where the unit reads `inactive` behind the request.
+/// that serves behind the ended one with both tenures and the ended child. The record of the first run
+/// ends with a child at exit 0 whose open line stands at tenure 3.4. Behind the request a child starts
+/// that ends at status 10, as one that met the mark of the boot and lifted it, and the child behind that
+/// one serves, a look ahead of its open line at tenure 3.6: a word that took the first child behind the
+/// ended one, or that ended short at a child's end, would not print the child that serves, and one that
+/// read the open file at the look in which the child serves would print no tenure. A tenure that did
+/// not rise ends the word at 1, by name: the same tenure, and a higher epoch under a lower generation,
+/// which a word that compared the epochs alone would pass. Each row of `unread` prints `tenure=unread`:
+/// an open file of another child than the ended one, a refused open that holds a tenure word, which a
+/// word that took any such word would read, and an open in a spelling the writer does not write. Each
+/// row of `unkept` ends at 7 with the unit not asked for: a newest child that still runs, a record of
+/// another volume than the binding's, which a word that asked only for a mappings record would start
+/// over, a record that another user can write, one whose last start line reads as no child, no record,
+/// a link at the open file's name, which a word that read that file by its path would follow,
+/// no mappings record, and a unit that reads `active` ahead of the request, where the request would do
+/// nothing. In its wait the word ends at 1 by name where the unit reads `inactive`, where a child of
+/// another volume serves, where the record no longer holds the ended child's start and where its last
+/// start line reads as no child, each of which a word that read on would wait across.
 #[test]
 fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenure_above_the_ended_one_s()
  {
     let (files, state, config) = lab_host("exercise-start-kept", None);
     let (record, open) = (state.join(RECORD_NAME), state.join(OPEN_NAME));
     let config = config.to_str().expect("a path of text");
+    // The record's children are of the volume that the lab host's mappings record binds.
+    let bound = |text: &str| text.replace("vol-0a", VOLUME);
     let lifted =
         "start volume=vol-0a incarnation=3 at_us=6000 pid=45 started=20 command=owner run\n";
     let serves = "start volume=vol-0a incarnation=4 at_us=9000 pid=47 started=31 command=owner run\n\
                   status volume=vol-0a incarnation=4 at_us=9150 phase=Serving\n";
-    let appended = [
-        lifted,
-        "end volume=vol-0a incarnation=3 at_us=6500 exit=10 label=none\n",
-        serves,
-    ];
-    let run = |record_text: &str, below: &str, above: &str, states: &[&str]| {
+    let lifts = "end volume=vol-0a incarnation=3 at_us=6500 exit=10 label=none\n";
+    let appended = [lifted, lifts, serves].map(bound);
+    let appended = appended.each_ref().map(String::as_str);
+    let rest = ["inactive", "active"];
+    let run = |record_text: &str, below: &str, above: &str, states: &[&str], behind: &[&str]| {
         std::fs::write(&record, record_text).expect("the record");
         std::fs::write(&open, below).expect("the open file");
         let stand = Stand {
             states,
-            appended: &appended,
+            appended: behind,
             opened: &["", "", "", above],
             ..BOUND
         };
         stood(&files, &record, &stand, &["start-kept", "--config", config])
     };
-    let ended = format!("{SERVED}{STOPPED_END}");
+    let ended = bound(&format!("{SERVED}{STOPPED_END}"));
     let opened = |child: u8, tenure: &str| {
-        format!("open volume=vol-0a incarnation={child} opened-warm tenure={tenure}\n")
+        format!("open volume={VOLUME} incarnation={child} opened warm tenure={tenure}\n")
     };
-    let kept = run(&ended, &opened(2, "3.4"), &opened(4, "3.6"), &["active"]);
-    let printed = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=3.6 above=3.4\n";
+    let kept = run(
+        &ended,
+        &opened(2, "3.4"),
+        &opened(4, "3.6"),
+        &rest,
+        &appended,
+    );
+    let printed = format!(
+        "start-kept volume={VOLUME} incarnation=4 serving_us=9150 tenure=3.6 above=3.4 ended=2\n"
+    );
     assert_eq!(
         (kept.status, kept.out.as_str(), kept.err.as_str()),
-        (Some(0), printed, "")
+        (Some(0), printed.as_str(), "")
     );
     let asked = format!("systemctl start {OWNER_UNIT}");
-    assert_eq!(kept.ran, [asked.as_str(), SHOW, SHOW, SHOW, SHOW]);
+    assert_eq!(kept.ran, [SHOW, asked.as_str(), SHOW, SHOW, SHOW, SHOW]);
     assert_eq!(kept.waits, 4);
     for (above, tenures) in [
         ("3.4", "(3, 4) is not above (3, 4)"),
         ("2.8", "(2, 8) is not above (3, 4)"),
     ] {
-        let level = run(&ended, &opened(2, "3.4"), &opened(4, above), &["active"]);
+        let level = run(
+            &ended,
+            &opened(2, "3.4"),
+            &opened(4, above),
+            &rest,
+            &appended,
+        );
         let line = format!("kestrike-owner: start-kept: the tenure did not rise: {tenures}\n");
         assert_eq!(
             (level.status, level.out.as_str(), level.err.as_str()),
             (Some(1), "", line.as_str())
         );
     }
-    let unread = run(&ended, &opened(1, "3.4"), &opened(4, "3.6"), &["active"]);
-    let printed = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=unread\n";
-    assert_eq!(
-        (unread.status, unread.out.as_str(), unread.waits),
-        (Some(0), printed, 3)
-    );
-    let down = run(&ended, &opened(2, "3.4"), "", &["activating", "inactive"]);
-    let line = format!(
-        "kestrike-owner: start-kept: unit={OWNER_UNIT} state=inactive: the unit does not run\n"
-    );
-    assert_eq!((down.status, down.err.as_str()), (Some(1), line.as_str()));
-    let unkept = "kestrike-owner: start-kept: no mappings record stands or the record's newest child has \
-                  no end, and the unit is not asked for\n";
-    let refused = |stood: Stood| {
-        let said = (stood.status, stood.out.as_str(), stood.err.as_str());
-        assert_eq!(said, (Some(7), "", unkept));
-        assert_eq!((stood.ran.len(), stood.waits), (0, 0));
+    let printed =
+        format!("start-kept volume={VOLUME} incarnation=4 serving_us=9150 tenure=unread ended=2\n");
+    let unread = [
+        opened(1, "3.4"),
+        format!("open volume={VOLUME} incarnation=2 refused held tenure=3.4\n"),
+        opened(2, "3.4").replace("opened warm", "opened-warm"),
+    ];
+    for below in unread {
+        let unread = run(&ended, &below, &opened(4, "3.6"), &rest, &appended);
+        let said = (unread.status, unread.out.as_str(), unread.waits);
+        assert_eq!(said, (Some(0), printed.as_str(), 3), "{below}");
+    }
+    let failed = |stood: Stood, read: &str| {
+        let line = format!("kestrike-owner: start-kept: {read}\n");
+        assert_eq!((stood.status, stood.err.as_str()), (Some(1), line.as_str()));
     };
-    refused(run(
-        SERVED,
-        &opened(2, "3.4"),
-        &opened(4, "3.6"),
-        &["active"],
-    ));
+    let states = ["inactive", "activating", "inactive"];
+    let down = run(&ended, &opened(2, "3.4"), "", &states, &appended);
+    let line = format!("unit={OWNER_UNIT} state=inactive: the unit does not run");
+    failed(down, &line);
+    let other = [lifted, lifts, serves];
+    let strange = run(&ended, &opened(2, "3.4"), "", &rest, &other);
+    failed(strange, "the child that serves is of the volume vol-0a");
+    let cut = format!("{REPLACED}{}", bound(serves));
+    let cut = run(&ended, &opened(2, "3.4"), "", &rest, &[&cut]);
+    failed(cut, "the record no longer holds the ended child's start");
+    let torn = bound("start volume=vol-0a incarnation=x at_us=6000 pid=45\n");
+    let torn = run(&ended, &opened(2, "3.4"), "", &rest, &[&torn]);
+    failed(torn, "the record's last start line reads as no child");
+    let not_asked = "and the unit is not asked for";
+    let refused = |stood: Stood, read: &str, ran: &[&str]| {
+        let said = (stood.status, stood.out.as_str(), stood.ran, stood.waits);
+        let ran = ran.iter().map(|ran| (*ran).to_owned()).collect();
+        assert_eq!(said, (Some(7), "", ran, 0), "{read}");
+        let line = format!("kestrike-owner: start-kept: {read}");
+        let named = stood.err.starts_with(&line) && stood.err.ends_with(&format!("{not_asked}\n"));
+        assert!(named, "{}", stood.err);
+    };
+    let wait = |text: &str, states: &[&str]| run(text, &opened(2, "3.4"), "", states, &[]);
+    let unended =
+        "the record's newest child has no end or is of another volume than the binding's, ";
+    refused(wait(&bound(SERVED), &rest), unended, &[]);
+    refused(wait(&format!("{SERVED}{STOPPED_END}"), &rest), unended, &[]);
+    let unit = format!("unit={OWNER_UNIT} reads active, neither inactive nor failed, ");
+    refused(wait(&ended, &["active"]), &unit, &[SHOW]);
+    let unread = format!(
+        "{ended}{}",
+        bound("start volume=vol-0a incarnation=x at_us=6000 pid=45\n")
+    );
+    refused(
+        wait(&unread, &rest),
+        "the record's last start line reads as no child, ",
+        &[],
+    );
+    // A link at the open file's name is no open file of the held directory.
+    let aside = files.join("open-aside");
+    std::fs::write(&aside, opened(2, "3.4")).expect("a file beside");
+    std::fs::write(&record, &ended).expect("the record");
+    std::fs::remove_file(&open).expect("the open file's removal");
+    std::os::unix::fs::symlink(&aside, &open).expect("a link at the open file's name");
+    let linked = stood(&files, &record, &BOUND, &["start-kept", "--config", config]);
+    refused(linked, "the supervisor's record or the open file: ", &[]);
+    std::fs::remove_file(&open).expect("the link's removal");
+    std::fs::write(&record, &ended).expect("the record");
+    let exposed = std::fs::Permissions::from_mode(0o666);
+    std::fs::set_permissions(&record, exposed).expect("the record's mode");
+    let exposed = stood(&files, &record, &BOUND, &["start-kept", "--config", config]);
+    refused(exposed, "the supervisor's record or the open file: ", &[]);
     std::fs::remove_file(&record).expect("the record's removal");
-    refused(stood(
-        &files,
-        &record,
-        &BOUND,
-        &["start-kept", "--config", config],
-    ));
+    let absent = stood(&files, &record, &BOUND, &["start-kept", "--config", config]);
+    refused(absent, "the supervisor's record or the open file: ", &[]);
     std::fs::remove_file(kestrike::bind::mappings_path(&state)).expect("the mappings' removal");
-    refused(run(
-        &ended,
-        &opened(2, "3.4"),
-        &opened(4, "3.6"),
-        &["active"],
-    ));
+    refused(
+        wait(&ended, &rest),
+        "no mappings record names a volume, ",
+        &[],
+    );
     removed([files, state]);
 }
 
