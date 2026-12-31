@@ -313,9 +313,13 @@ impl Pairing {
     ///   ([`Carried::undecided`]) is no finding, and [`unmet`](Self::unmet) withholds its pass. A row under a session out of
     ///   order ([`Carried::disordered`]) is `check:6` beside it, since the standing rule stopped at the silence.
     ///
-    /// Every other standing failure stays.
+    /// Every other standing failure stays. Where the former's records do not read, a silence is no finding either: nothing
+    /// shows which end it was, and [`unmet`](Self::unmet) withholds the pass by the read's reason.
     pub(super) fn judged(&self, result: &mut Value) {
         let Ok(carried) = &self.carried else {
+            if result["reason_code"] == SILENT {
+                (result["ok"], result["reason_code"]) = (true.into(), Value::Null);
+            }
             return;
         };
         if let Ok(stream) = &carried.pending {

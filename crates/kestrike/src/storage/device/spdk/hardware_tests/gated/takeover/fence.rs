@@ -285,6 +285,15 @@ fn last_shows<'c>(
 }
 
 impl Fence {
+    /// Whether a Preempt-and-Abort of the fence names another key than its issuer's own, as that of a second host does. A
+    /// restart's names its own.
+    pub(super) fn displaces(&self) -> bool {
+        let other = |command: &Command| command.next.is_some() && command.next != command.current;
+        let mut preempts =
+            (self.commands.iter()).filter(|command| command.kind == Kind::PreemptAndAbort);
+        preempts.any(other)
+    }
+
     /// `preempted` holds the fence to what a restart's takeover needs: a Preempt-and-Abort of `own` that names its own
     /// key and succeeded, with the last Report ahead of it and the last Report behind it each showing `own` alone
     /// holding. A restart builds its preempt from such a Report. `own` is the pair that the serving host issues its

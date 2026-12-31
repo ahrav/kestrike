@@ -290,7 +290,7 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
     let row = |at: usize, read: Value, differs: Value| json!({"range": ranges()[at], "read": read, "equal": at == 2, "differs": differs});
     let differs = |offset: u64, tag: &str, sequence: u64| json!({"offset": offset, "tag": tag, "session": SESSION, "sequence": sequence});
     let landed = json!({"nvme": 0});
-    // The last byte of the first block is the high byte of its sequence number, 1.
+    // The changed byte is the high one of the sequence number, 1, in the block's last word, 33 bytes ahead of its end.
     let extents = [
         row(0, landed.clone(), differs(4063, "verified", 1 | 1 << 56)),
         row(1, json!({"kernel": -5}), Value::Null),
@@ -1321,7 +1321,8 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
 }
 
 /// A record is evidence only where it states each of the four named extents once, in their order, and no row reads
-/// equal beside a transfer that failed or a byte that differs. An overwrite's row names its verified block by the digest
+/// equal beside a transfer that failed or a byte that differs, or states another byte beside no whole read or outside the
+/// extent. An overwrite's row names its verified block by the digest
 /// that its session, extent and sequence number give, the four numbers stand one behind the other, and no block has the
 /// number 0: a row that an earlier overwrite of the same extent left is none of this one's. Another record is no answer
 /// and no base for a further check: the command exits 1 with no line, and a standing one stays. Each row changes one valid
@@ -1343,12 +1344,6 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         change(&mut all[1]);
         all
     };
-    let differs = Differs {
-        offset: 0,
-        tag: None,
-        session: None,
-        sequence: None,
-    };
     let whole = || rows(None).to_vec();
     let first = rows(None)[0].clone();
     let listed = [
@@ -1360,7 +1355,23 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         changed(&|row| row.read = None).to_vec(),
         changed(&|row| row.read = Some(Raw::Nvme(0x80 << 1))).to_vec(),
         changed(&|row| row.read = Some(Raw::Kernel(512))).to_vec(),
-        changed(&|row| row.differs = Some(differs)).to_vec(),
+        changed(&|row| row.differs = Some(OTHER)).to_vec(),
+        changed(&|row| (row.read, row.equal, row.differs) = (None, false, Some(OTHER))).to_vec(),
+        changed(&|row| {
+            (row.read, row.equal) = (Some(Raw::Kernel(512)), false);
+            row.differs = Some(OTHER);
+        })
+        .to_vec(),
+        changed(&|row| {
+            (row.equal, row.differs) = (
+                false,
+                Some(Differs {
+                    offset: 4096,
+                    ..OTHER
+                }),
+            );
+        })
+        .to_vec(),
     ];
     let of = &played.of(1);
     let written_all = |rows: &[Reread]| -> Vec<Written> {

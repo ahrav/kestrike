@@ -289,10 +289,12 @@ pub(super) struct Reread {
 }
 
 impl Reread {
-    /// Whether the row is of the extent `range`, and reads equal only behind a whole read that found no other byte.
+    /// Whether the row is of the extent `range` and does not contradict itself: it reads equal only behind a whole read that
+    /// found no other byte, and states another byte only behind a whole read and inside the extent.
     fn states(&self, range: [u64; 2]) -> bool {
-        let read = self.read.is_some_and(Raw::whole) && self.differs.is_none();
-        self.range == range && (read || !self.equal)
+        let whole = self.read.is_some_and(Raw::whole);
+        let found = |differs: Differs| whole && !self.equal && differs.offset < UNIT as u64;
+        self.range == range && self.differs.is_none_or(found) && (whole || !self.equal)
     }
 
     /// Whether the read ended without success or found another byte. A row that is unequal with neither, as a read whose

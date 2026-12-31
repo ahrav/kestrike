@@ -191,7 +191,7 @@ pub(crate) fn opened(
     path: &Path,
     (bytes, sha256): &Reading,
 ) -> std::io::Result<(Option<u64>, Reading)> {
-    let mut file = std::io::BufReader::new(regular(path)?);
+    let mut file = std::io::BufReader::new(regular(path)?.0);
     let (mut inside, mut whole) = (sha2::Sha256::new(), sha2::Sha256::new());
     let (mut read, mut feeds, mut ended) = (0_u64, 0_u64, false);
     loop {

@@ -794,7 +794,8 @@ refuses a later `mark`: one that ran ahead of the stream's end is asked again be
 - the stream ended with every write landed, or failed with a status that deposes nobody: no write was on its way at the
   preempt;
 - the pending record counts a write with no terminal and no end of the start is on record. The disk states the stream's end
-  once more behind the last terminal, and the boundary names that record by its digest;
+  once more behind the last terminal, and the boundary names that record by its digest. Where that end never comes, the
+  cycle is no result, and its ledger stays for the caller to read;
 - in the form `refused`, the late record does not stand, is no late attempt, names an earlier ask than the pending record, or
   states a command that the device accepted. That command stays the finding of `late`;
 - in the form `foreign`, an entry stands under the late record's name: that form's disk tries nothing late;
@@ -810,8 +811,9 @@ asked as well where the boundary record is of another cycle or start than the la
 with what `mark` read. It reads the ledger once more and writes that
 reading into the record, so a copy of the ledger that was taken ahead of it does not fit. A second `mark` and a second
 `probe` exit 2. An owner that listened as it began and that left an ask without a reply, or whose channel ended ahead of
-the first, is `unanswered`, whatever a later look finds, and so is the record that stands while it asks. Where an entry
-under the name of the end record is none of that start, `probe` keeps the replies, states no end and exits 1.
+the first, is `unanswered`, whatever a later look finds, and so is the record that stands while it asks. A boundary with
+no end on record has `probe` read the end record. Where an entry under that name is none of that start or does not read,
+`probe` keeps the replies, states no end and exits 1.
 
 `cell-boundary.<start>` of these forms is one line of JSON:
 
@@ -834,7 +836,10 @@ limit of the other form is refused by that name.
 
 **`check`** is the crash exercise's, on the second host, under the takeover's word and the event `successor`, with
 `KESTRIKE_CELL_PEER_OPEN`, `KESTRIKE_CELL_PEER_LEDGER` and `KESTRIKE_CELL_BOUNDARY`, as
-[fill and check on the successor](#fill-and-check-on-the-successor) says. It reads the former's pending record too, as
+[fill and check on the successor](#fill-and-check-on-the-successor) says. The usage text that the command prints under
+`KESTRIKE_CELL_BOUNDARY` describes the record of a detach. For a record whose `excluded_by` is `preempt` the rules of this
+section hold, and where the two differ, on the causes of a former's end and on a former with none among them, this section
+is right. The check reads the former's pending record too, as
 that stands once the stream's end is on file: the caller takes its copy behind `mark` and lays it beside the peer's open
 record under its own name, `cell-pending.<start>`. No `fill` runs on the second host ahead of this `check`. Each "no
 result" below is exit 1 with no `RESULT` and with the reason on the error stream. Another event gives no result. With no
@@ -843,9 +848,10 @@ it exits 1 and names the event. It may have refilled the cache by then, so no la
 `event`. Under `control` rule 6 is not asked, so `check:6` and `check:6-silent` are not told; the other findings below are,
 and each other cycle gives no result with that arm named.
 
-The check reads the boundary record and the peer's open record twice, once for the standing rules and once for the rules
-here. The caller holds them still from the copy to the end of `check`. A peer's open record that does not read the second
-time gives no result.
+The check reads the boundary record and the peer's open record for the standing rules and again for the rules here. The
+caller holds them still from the copy to the end of `check`. One that does not read for the standing rules is exit 2
+ahead of any connection. One that does not read for the rules here gives no result, but for a finding of the standing
+rules on what they had read.
 
 The rows stand in the order in which they are told. The two that exit 2 decide ahead of any connection and publish no
 report.
@@ -855,11 +861,11 @@ report.
 | the boundary's `form` is not that of the judged start, or its `excluded_by` is `listing` | exit 2 |
 | the peer's ledger does not open with the bytes of `pending`, `last_seq` is not the last row inside them, or the whole file is not the one of `ledger` | exit 2 |
 | the fence record would print no line at `successor`: no Preempt-and-Abort that names the former's key and succeeded, between a Report that shows the former alone holding and one that shows nothing of it left | no result. The reason names the first command that did not succeed. No row below is asked, but `check:1` and `check:2` stand ahead of it |
-| the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal or its start record | `check:former`, in the place of each finding below. A failure of the second host's own under `check:3`, as a cold open, stays |
+| the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal or its start record | `check:former`, in the place of each finding below. A failure under `check:3` with no key missed is the second host's own and stays |
 | the ledger holds a row behind `pending`, or the replies hold an acknowledged fill, a hit or a mismatched get | `check:6` |
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | the former gave fewer than two replies, and its end states a cause that is no loss of its registration | `check:6-silent` |
-| an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result for one that was never tried or whose read states no other byte and is not equal |
+| an extent of an `overwrite` or `readback` record failed | `check:overwrite` or `check:readback`, as in the form `self`, and no result where none failed and a command was never tried, or a whole read states no other byte and is not equal |
 | the former gave fewer than two replies, and its silence decides nothing: the boundary states no end of it, one with no cause or one behind a requested stop; or its end is one of the two below, and it had left an ask of `probe` unanswered, had given one reply or still listened when `mark` looked | no result, with the case named. A stop ends any tenure, an owner that still runs can still answer, and the other three can befall a former that the preempt deposed a moment later |
 | the pending record does not read, contradicts itself, is one of another run or cycle or another one than `mark` read, states no whole listing, states another reading of the ledger than `pending`, or states no end; or its stream ended with no write out and no status that deposes | no result: nothing shows that the preempt met the stream |
 | the pending record names other extents than the `overwrite` and `readback` records | no result |
@@ -880,13 +886,14 @@ cause with a requested stop is none, and decides nothing.
 - `Exit::Rerun(Withdrawn)`, where the pending record holds a write that ended with a conflict or a preempt's abort. A
   command of the former's cache met the device's refusal ahead of that Report. This exit is also the one of a withdrawn
   store client, which would leave no refused write in the stream: beside a stream that ended whole with none it is
-  `check:6-silent`. Beside a pending record that was not carried, does not read, states no end of the stream or is of
+  `check:6-silent`. In a cycle that ran by its steps `mark` refuses that stream ahead of any `check`, so this word is for
+  records that another hand laid. Beside a pending record that was not carried, does not read, states no end of the stream or is of
   another run or cycle, and beside a write with no terminal and none refused, this cause is undecided: it is no finding,
   and the cycle is no result.
 
 **Findings stand ahead of a refusal.** Behind a fence that shows the takeover, a failure of any row is told also where a
 later row would withhold a pass. The report then states that reason under `refused`, but for an extent that was never
-tried, which it states in that extent's record alone. Otherwise an acknowledgment of the
+tried or whose read was not compared, which it states in that extent's record alone. Otherwise an acknowledgment of the
 former behind the boundary would go untold in a cycle whose readback began early. That holds behind a crash judge that
 gave a verdict: behind one that refused, as over a `cell-reuse.<start>` that does not read, the cycle is no result and
 says why. An acknowledgment behind the boundary is told as `check:6` beside a missed fill too: a late invalidation of a

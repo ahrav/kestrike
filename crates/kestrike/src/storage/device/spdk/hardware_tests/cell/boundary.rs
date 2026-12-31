@@ -810,12 +810,12 @@ fn reopened(base: &Base, last: u64, taken: u64) -> Result<bool, String> {
     Ok(false)
 }
 
-/// `regular` opens the ledger at `path`, follows no link at its name and waits on nothing.
+/// `regular` opens the ledger at `path`, follows no link at its name and waits on nothing. It returns the length that it held to a ledger's size.
 ///
 /// # Errors
 ///
 /// The failure of the open, an entry that is no regular file and a file past a ledger's size.
-fn regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+fn regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, u64)> {
     use std::os::unix::fs::OpenOptionsExt;
     let file = std::fs::OpenOptions::new()
         .read(true)
@@ -823,7 +823,7 @@ fn regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
         .open(path)?;
     let meta = file.metadata()?;
     match meta.is_file() && meta.len() <= super::ledger::MAX_LEDGER {
-        true => Ok(file),
+        true => Ok((file, meta.len())),
         false => Err(std::io::ErrorKind::InvalidData.into()),
     }
 }
@@ -836,8 +836,7 @@ fn regular(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 #[cfg(test)]
 pub(crate) fn closed(path: &std::path::Path) -> std::io::Result<(u64, String)> {
     use std::os::unix::fs::FileExt;
-    let file = regular(path)?;
-    let bytes = file.metadata()?.len();
+    let (file, bytes) = regular(path)?;
     let read = |block: &mut [u8], at: u64| file.read_at(block, at);
     Ok((bytes, super::tools::sha256_read_at(read, bytes)?))
 }

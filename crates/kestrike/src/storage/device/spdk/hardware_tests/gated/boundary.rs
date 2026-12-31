@@ -859,8 +859,9 @@ pub(super) fn probing<C: Call>(
             "the ledger holds no fill at or below the boundary to ask the former owner for",
         );
     };
-    // `ledger` holds the ledger lock until the final publication, so the length and digest read here match the
-    // ledger file at every publication. In the record of a preempt the same read holds the bytes of `pending`.
+    // `ledger` holds the ledger lock until the final publication. Each writer of a cycle appends under that lock and no
+    // command puts another file at the name, so the length and digest read here match the ledger file at every publication.
+    // In the record of a preempt the same read holds the bytes of `pending`.
     let path = dir.join(LEDGER);
     let read = match &record.excluded {
         Excluded::Preempt(preempt) => opened(&path, &preempt.pending),
@@ -991,12 +992,22 @@ pub(super) fn former_ended(
     if let Some(end) = end()? {
         return Ok(Some(end));
     }
-    match std::fs::symlink_metadata(base.state.join(&name)) {
+    match stands(std::fs::symlink_metadata(base.state.join(&name))) {
         // The record can have come behind the first read.
-        Ok(_) => end()?
+        Ok(true) => end()?
             .map(Some)
             .ok_or_else(|| format!("{name} is no end record of start {last}")),
-        Err(_) => Ok(None),
+        Ok(false) => Ok(None),
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
+    }
+}
+
+/// `stands` is whether the look at a name found an entry. Every failure of it but an absent name is handed on.
+pub(super) fn stands<T>(look: std::io::Result<T>) -> std::io::Result<bool> {
+    match look {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

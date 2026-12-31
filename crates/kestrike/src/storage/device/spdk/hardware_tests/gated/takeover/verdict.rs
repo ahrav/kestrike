@@ -20,7 +20,7 @@
 //! fails a verdict that holds, by the same two names and with no prerequisite ahead of it. The check asks no fence
 //! record, no pending record, no readback record, no asked wait and no named overwrite there, and a record that is
 //! refused withholds nothing. The arm is the word that the check was given. A start that took the volume over from the
-//! other host, as its successor record shows, is no such tenure, whatever the event that the check was given.
+//! other host, as its successor record or its fence shows, is no such tenure, whatever the event that the check was given.
 //!
 //! A record is evidence for the start at whose name it stands only where it is of the session that this start's
 //! accepted open states, states the digest of this start's own record and states the four named extents. A record that
@@ -157,17 +157,19 @@ impl Taken {
     pub(crate) fn of(exercise: &Exercise, ordinal: u64, taking: Taking) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
         // A start that took the volume over from another host left a record of its takeover, also one that does not read, and
-        // no word of its check makes it the one tenure of a control.
+        // a fence that preempts another key than its own. No word of its check makes it the one tenure of a control.
         let took = state::read(&base.state, &overtaking::record_name(ordinal));
+        let fence: Result<Option<Fence>, String> = taken(base, ordinal, bound);
+        let displaced = matches!(&fence, Ok(Some(fence)) if fence.displaces());
         let alone = exercise.arm == Arm::Control && exercise.event != Event::Successor;
-        let paired = taking.form.made() && !(alone && matches!(took, Ok(None)));
+        let paired = taking.form.made() && !(alone && matches!(took, Ok(None)) && !displaced);
         Self {
             taking,
             arm: exercise.arm,
             ordinal,
             former: former(base, ordinal),
             pairing: paired.then(|| Pairing::of(exercise, ordinal, taking.form)),
-            fence: taken(base, ordinal, bound),
+            fence,
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
             readback: listed(base, ordinal, bound),

@@ -45,7 +45,7 @@ use super::form::Form;
 use super::hosts_tests::{Plant, Step, stepped};
 use super::pairing::Pairing;
 use super::records::Pending;
-use super::verdict::Taking;
+use super::verdict::{Taken, Taking};
 use crate::bind::record_step::{RecordStep, scripted_run};
 use crate::failover::fresh::tests::own as issued;
 
@@ -1175,6 +1175,27 @@ fn a_row_under_the_successor_s_session_is_told_beside_a_silence_that_decides_not
     assert_eq!(told(&disordered), "check:6");
 }
 
+/// The standing rule calls each silence that the landed form does not take `check:6-silent`. Where the pairing does not
+/// read the records behind it, nothing shows which end it was: no result, with the read's reason. Another finding stays.
+#[test]
+fn a_silence_beside_records_that_the_pairing_does_not_read_is_no_finding() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let exercise = crossing.lays(&crossing.carried());
+    std::fs::remove_file(exercise.boundary.as_ref().unwrap()).unwrap();
+    let pairing = Pairing::of(&exercise, 1, crossing.form);
+    for (code, stays) in [
+        ("check:6-silent", false),
+        ("check:6", true),
+        ("check:3", true),
+    ] {
+        let mut result = json!({"ok": false, "reason_code": code});
+        pairing.judged(&mut result);
+        assert_eq!(result["reason_code"] == code, stays, "{code}");
+        let why = pairing.unmet(&result, std::iter::empty()).unwrap();
+        assert!(why.contains("is unreadable"), "{why}");
+    }
+}
+
 /// A start of the former that the records name otherwise stands in the place of a failure that rests on those records, as a
 /// key that missed. It hides no failure of the second host's own under the same rule: one that opened cold missed no key
 /// that the check owes.
@@ -1440,6 +1461,26 @@ fn another_event_than_successor_gives_no_result_whatever_the_standing_rules_say(
     // The control of one host is a start that took nothing over. This one did, and its empty ledger would owe no fill.
     let control = crossing.checks(|all| (all.event, all.arm) = (Event::Plain, Arm::Control));
     withheld(&control, "KESTRIKE_CELL_EVENT is not successor");
+    // Its fence names the former's key, so it is no such start with its successor record gone either.
+    let mut carried = crossing.carried();
+    (carried.event, carried.arm) = (Event::Plain, Arm::Control);
+    let exercise = crossing.lays(&carried);
+    let taking = Taking {
+        form: crossing.form,
+        bound: shape().bytes,
+        own: issued(),
+    };
+    let verdict = without(crossing.second().dir(), ("successor", 1), &|_| None, || {
+        let holds = json!({"ok": true, "reason_code": null});
+        Taken::of(&exercise, 1, taking)
+            .ruled(json!({}), Ok((holds, "{}".to_owned())))
+            .1
+    });
+    let why = verdict.unwrap_err();
+    assert!(
+        why.contains("KESTRIKE_CELL_EVENT is not successor"),
+        "{why}"
+    );
 }
 
 /// The two hosts' records name the same four extents, or the second host read blocks that the former never wrote: no
@@ -1699,6 +1740,10 @@ fn a_cycle_whose_records_contradict_themselves_or_show_no_kept_fill_is_no_result
     stream["session"] = standing(second, "open", 1).unwrap()["session"].clone();
     stream["run"] = crossing.second().base().run.clone().into();
     stream["cycle"] = crossing.second().base().cycle.into();
+    let header = crossing.second().exercise.header();
+    let own_ledger = serde_json::to_string(&header).unwrap() + "\n";
+    stream["ledger"] =
+        json!({"bytes": own_ledger.len(), "sha256": sha256_of(own_ledger.as_bytes())});
     let lays = |stream: &Value| {
         let stream: Pending = serde_json::from_value(stream.clone()).unwrap();
         std::fs::write(&own, line(&stream)).unwrap();
