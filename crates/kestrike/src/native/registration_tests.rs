@@ -709,6 +709,13 @@ impl Recorder {
         Self(Mutex::default(), Mutex::default(), true)
     }
 
+    /// A recorder with the gate that its first request opens, for a case that waits on another thread for that request.
+    pub(crate) fn gated() -> (Self, Receiver<()>) {
+        let (open, gate) = mpsc::channel();
+        let recorder = Self(Mutex::default(), Mutex::new(Some(open)), false);
+        (recorder, gate)
+    }
+
     pub(crate) fn requests(&self) -> u32 {
         *self.0.lock().unwrap()
     }

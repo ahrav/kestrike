@@ -76,6 +76,7 @@ pub(crate) mod owner_ports;
 mod pin_order;
 mod runner;
 pub(crate) mod several;
+mod stalled_stop;
 
 /// The bytes of one page the made library takes.
 const LIBRARY_PAGE: usize = 2 << 20;
@@ -204,6 +205,8 @@ pub(super) enum Plant {
     /// The caller's stop refuses, and the driver's stop fails where the
     /// port, dropped unstopped behind that refusal, stops itself.
     UnprovenDrop,
+    /// The port's driver does not return from its stop until the case lets it go ([`Script::in_stop`]), and the scripted clock passes the teardown watchdog's deadline inside that stop, where a watchdog stands by then.
+    StalledStop,
     /// The script builds the header pool over the caller's device id.
     ForeignPool,
     /// The caller's stop returns a proof from another registration's device lease.
@@ -390,7 +393,7 @@ pub(super) struct Script {
     pub(super) kept: KeptLog,
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`] and [`Plant::Late`].
+    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`] and [`Plant::StalledStop`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
@@ -399,6 +402,8 @@ pub(super) struct Script {
     allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's hold of the scripted port's driver inside its stop under [`Plant::StalledStop`], on the thread that stops the port: the driver answers once the hold returns.
+    pub(super) in_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -896,6 +901,9 @@ impl Stages<TestPlatform> for Scripted {
             false => 0,
         };
         let mut at_refused = self.script.at_refused_stop.take();
+        let stalled = self.script.plants(Plant::StalledStop);
+        let mut in_stop = self.script.in_stop.take();
+        let script = Rc::clone(&self.script);
         let card = Rc::clone(&self.script.card);
         let wire = self.script.wire.borrow().clone();
         let port = match &wire {
@@ -909,6 +917,15 @@ impl Stages<TestPlatform> for Scripted {
             .leased(registration.device_attached())
             .device(Rc::clone(&card))
             .driver_stop(move |_| {
+                if stalled {
+                    // The deadline passes with the stop in its driver, where a watchdog stands by then, and the driver answers only once the case's hold returns.
+                    if let Some(clock) = script.deadline.borrow().as_ref() {
+                        assert!(clock.pass(), "the deadline passed inside the port's stop");
+                    }
+                    if let Some(hold) = in_stop.as_mut() {
+                        hold();
+                    }
+                }
                 if !unproven {
                     if let Some(wire) = &wire {
                         wire.borrow_mut().stopped();
@@ -1238,7 +1255,8 @@ impl Stages<TestPlatform> for Scripted {
                 expiry @ (Plant::Expire(_)
                 | Plant::ExpireInFinish
                 | Plant::Cross(_)
-                | Plant::Late(_)),
+                | Plant::Late(_)
+                | Plant::StalledStop),
             ) => {
                 let (watchdog, clock) = scripted(supervisor);
                 if expiry == Plant::Expire(ReleaseStage::Undo) {
