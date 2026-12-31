@@ -42,7 +42,8 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// The blob ID of the manifest as the tree holds it: the bytes at [`COMMIT`] with the tracker
 /// numbers in its `owner` and `excluded` texts replaced by names, with the profiles
 /// `ena-failed-start`, `spdk-grant-shape`, `page-pin`, `owner-supervised`, `owner-supervised-sigkill`,
-/// `hosted-client-containment`, `end-to-end` and `owner-standby-takeover` added, with the input
+/// `owner-supervised-orderly`, `hosted-client-containment`, `end-to-end`, `owner-standby-takeover` and
+/// `owner-standby-takeover-orderly` added, with the input
 /// `KESTRIKE_FIS_EXPECTED_VOLUME` behind the last input of the one case of `fis-read`, of
 /// `fis-write` and of `fis-stop`, with the values of the envelope of the row `x86_64-nitro-ebs`,
 /// with the profiles `prerequisites` and `ena-failed-start` reading `pending` on that row, and
@@ -52,7 +53,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// envelope themselves where they read the row as supported, so they replay over these bytes; the
 /// one row of the role `host` of `prerequisites` is a sum of seconds, and the case that holds it
 /// adds what the two cases count.
-pub(crate) const REPLAYED: &str = "300051e7f6639a92d0a40aeb0b422c7597f80835";
+pub(crate) const REPLAYED: &str = "9d5e69858069c78a0a0a657539ed29fc7f22c043";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =
