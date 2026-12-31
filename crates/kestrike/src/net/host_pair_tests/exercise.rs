@@ -8227,6 +8227,12 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     let namesake = beside(process(64, "/root/kestrike-owner", named, None));
     // The kernel ends an executable's link ` (deleted)` once its file was replaced or removed.
     let replaced = beside(process(65, "/root/kestrike-owner (deleted)", outside, None));
+    let rebuilt = beside(process(
+        4_302,
+        "/target/debug/deps/kestrike-0a (deleted)",
+        outside,
+        None,
+    ));
     let holder = beside(process(
         61,
         "/usr/bin/cat",
@@ -8336,6 +8342,13 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
                 ..shown
             },
             "process 65 executes the owner program outside kestrike-owner@lab.service",
+        ),
+        (
+            Exclusive {
+                processes: (&rebuilt, 4_300, program),
+                ..shown
+            },
+            "process 4302 executes this case's test executable",
         ),
         (
             Exclusive { group: "", ..shown },
@@ -8792,6 +8805,19 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let clause = "; the kill file holds the note of an earlier cycle, which names no child of the \
                   record; no file store stands; ";
     assert!(second.contains(clause), "{second}");
+    // A note names a child by its process and its start together: the note of the child's process
+    // ID at another start, as a reused ID leaves it, and the note of another process at the child's
+    // start are an earlier cycle's as well. A reading by one of the two alone refuses a cycle over
+    // such a note.
+    for (pid, start_us) in [(41, 90), (40, 100)] {
+        let other = noted(pid, start_us);
+        let passed = Retained {
+            kill: Some(Some(&other)),
+            ..shown
+        };
+        let passed = passed.shown().expect("a note that names no child");
+        assert!(passed.contains(clause), "{pid} {start_us}: {passed}");
+    }
 
     let altered = "the kill could alter state that is retained: ";
     let unshown = "the state the kill could alter is not shown to be this cycle's alone: ";
