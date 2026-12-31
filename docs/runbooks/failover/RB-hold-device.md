@@ -660,7 +660,8 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 - **Deviation:** the shard record names another owner of the alarm's volume at the same generation: a takeover
   ended the hold, and its write keeps `g`. The shard record holds a later generation: a flip to the spare ended
   it, and the alarm's volume is no longer the shard's active volume. In both cases record the successor's
-  `(g, owner, E)`, confirm that it passes [the serving check](README.md#the-serving-check), and stop. `E`
+  `(g, owner, E)`, confirm that it passes [the serving check](README.md#the-serving-check), and stop; where it does not
+  within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. `E`
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement. `E` stays
   where it was across reruns while the row keeps firing: the arm refused before its bump at a full table; go to
@@ -916,8 +917,8 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   another active volume at a later generation: a flip to the spare moved the shard, the flip of a replacement's
   activation, where a `Replacing` row ends, or of a served retirement request, and the volume of this step is no
   longer the shard's active volume. Record the successor's `(g, owner, E)`, add these reads to the provider case of
-  step V3 where one is open, confirm that the new owner passes [the serving check](README.md#the-serving-check), and stop; an entry
-  that reads another phase past `{recovery_wait}` goes by RB-blocker step 1. The impairment cleared, at this step or
+  step V3 where one is open, confirm that the new owner passes [the serving check](README.md#the-serving-check), and stop; where it
+  does not within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. The impairment cleared, at this step or
   on a later pass through it: the row no longer reads `VolumeImpaired`, `describe-volume-status` reads `ok` and
   `describe-volumes` the state `in-use`, a shard record read now still names the same active volume, a read of
   `replacement#<shard>` made now shows no receipt of a later generation, and the owner passes [the serving check](README.md#the-serving-check) on reports issued after these reads:
