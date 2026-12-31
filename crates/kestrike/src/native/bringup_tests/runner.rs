@@ -267,9 +267,9 @@ const HELD: &str = concat!(
     "the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown",
 );
 
-/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the caller's attach over that register; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which the started port's drop asks to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table.
+/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the caller's attach over that register; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which panics where the started port's drop asks it to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table.
 ///
-/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The row refused at the caller's attach rejects a reading that classes a caller's refusal with the refusals behind an attached port: that reading finds no stop of a port proven behind the release held at the port's stop and asks again, so the row reads two attempts at the stop. The last row rejects a hardware supervisor that panics where it is asked to contain during an unwind: that second panic aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic outside an unwind. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
+/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The row refused at the caller's attach rejects a reading that classes a caller's refusal with the refusals behind an attached port: that reading finds no stop of a port proven behind the release held at the port's stop and asks again, so the row reads two attempts at the stop. The last row rejects a port whose drop lets its supervisor's panic out: that second panic leaves a destructor inside the body's unwind and aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic, outside an unwind and on a thread that unwinds: under a supervisor that returns there, the last row passes over such a port as well. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -281,6 +281,22 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
         assert!(
             asked.is_err(),
             "outside an unwind, the hardware cases' supervisor panics where it is asked to contain"
+        );
+        /// Asks the hardware cases' supervisor to contain where it drops, and keeps whether the request panicked.
+        struct Asks<'a>(&'a Cell<bool>);
+        impl Drop for Asks<'_> {
+            fn drop(&mut self) {
+                self.0.set(catch_unwind(|| Unexpected.contain()).is_err());
+            }
+        }
+        let panicked = Cell::new(false);
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _asks = Asks(&panicked);
+            panic!("{UNWOUND}");
+        }));
+        assert!(
+            unwound.is_err() && panicked.get(),
+            "on a thread that unwinds, the hardware cases' supervisor panics where it is asked to contain"
         );
         let zeroed = Scene {
             register: Some(0),

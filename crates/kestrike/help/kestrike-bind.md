@@ -412,7 +412,7 @@ refuses the bind as well: the tool refuses once and ends, and one more
 run of the same command reads the neighbors afresh, while under
 RB-bind-volume its step 3 escalates the line. A release
 reads the host's links as the
-JSON `ip -json -details link show` prints, ahead of its first command and
+JSON `ip -json link show` prints, ahead of its first command and
 again in its route read, behind the route listings, in
 a closed form: one array of objects, each device's `ifindex` an
 unsigned whole number, its `ifname` a string and its `altnames`, where
@@ -643,6 +643,10 @@ hold:
   No alternative name of the ENI holds a line feed: a rule that selects
   by such a name prints over two lines, an index can open the second, and
   a bind beside that name refuses with `text`.
+  Each alternative name of the ENI holds a word: a rule that selects by
+  a name of ASCII whitespace alone, or of no byte, prints no word of it,
+  so the rule's line names no name of the ENI, and a bind beside that
+  name refuses with `text`.
   An IPv6 rule's device name is one string of the JSON listing, and a
   bind compares it whole: a rule whose `iif` or `oif` is a name of the
   ENI refuses with `rules`, with a newline in it or without.
@@ -691,7 +695,8 @@ So a deployment that binds an ENI holds these for the bind tool: the
 network namespace whose devices its `/sys` shows; the ENI's name and the word `if<N>`
 reserved against other devices' names and alternative names, and the
 ENI's interface index kept through a release; IPv4 rule device
-names with no newline and alternative names of the ENI with no line feed; an `ip` that reads its names files from the three
+names with no newline and alternative names of the ENI that each hold
+a word and no line feed; an `ip` that reads its names files from the three
 directories the tool judges, names
 files that stay as the tool judged them, with each recorded name at
 its value through the release; one device
@@ -1041,7 +1046,11 @@ that run read them: its default routes of the main table; its routes
 of another table, without the kernel's own entries of its
 addresses; and the rules that name it, an IPv4 rule by a word behind
 its priority and an IPv6 rule by its `iif`, `oif`, `src` or `dst`, as
-stated above. An IPv4 entry prints as the words of
+stated above. The class of rules can list a rule of the kernel's own:
+a word of one of the ENI's altnames that such a rule holds names the
+ENI there, as `main` of the altname `up main` stands in
+`32766: from all lookup main`, and a bind refuses with `rules` while
+that altname stands. An IPv4 entry prints as the words of
 its line; an IPv6 entry prints as compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as
@@ -1334,7 +1343,8 @@ another instance or of another boot at a release and at a bind with
 `Eni(Attribute("local-ipv4s"))`
 and `Eni(Unverifiable(..))`, the last with the condition its word stands
 for and, for a word of the ENI's addresses, its master or its upper
-devices, the listing that shows it. Every other
+devices, the listing that shows it, and for `version` at a bind also
+with the error of the tool's read of `ip -V`. Every other
 refusal prints its first line alone. The exit status is the code's with
 the two lines or without them, and, as for the first line, whether or not
 standard error takes each of them. A remedy names no removal of a record
@@ -2238,7 +2248,7 @@ queue depth and its largest transfer.
 The root of a shared drive. One process of several owners shares one
 drive, and its state root holds one record for each device: the drive's
 in the root itself, and the interface of owner `<k>` in the directory
-`owner.<k>` below it, `<k>` from 0 to 3. No build that this text ships
+`owner.<k>` below it, `<k>` from 0 to 7. No build that this text ships
 with starts such a process: the binds are stated for the state they
 leave. Bind the drive first, with `--volume` and no `--eni`, then each
 interface with `--eni`, its `--peer` addresses, `--owner-file` and no
@@ -2259,7 +2269,7 @@ itself, named or not, ahead of every check of a device, and refuses:
 - `Root(FunctionAlone)` where the record of an `owner.<k>`, or a bind in
   it, names a volume.
 - `Root(Inside)` for every other state directory inside one that holds a
-  record, `owner.4` and `owner.0/owner.0` among them.
+  record, `owner.8` and `owner.0/owner.0` among them.
 - `OtherOwner` where another `owner.<k>` of the root records the same
   ENI, of this boot or of an earlier one.
 
@@ -2272,7 +2282,8 @@ A release acts on its own directory alone: the release of one interface
 leaves the drive and the other owners bound. Stop the process, release
 the interfaces, and release the drive last: the record of an interface
 alone reads as a client's once the root holds no record. The mark of the
-boot bars the directory that holds it and no other.
+boot bars the directory that holds it, and one in the root bars each
+`owner.<k>` below it as well.
 
 Release each binding before installing another build or changing the
 running kernel or VFIO modules: a release that restores devices applies

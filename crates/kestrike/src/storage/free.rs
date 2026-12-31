@@ -9,14 +9,14 @@
 //! [`words`] sizes it.
 //!
 //! A claim with a placement takes the lowest free slot of its [`WINDOW`]
-//! slots, else the first free slot after the window, wrapping at the slot
+//! slots, else a slot that the pool names as returned last and that the set
+//! still holds, else the first free slot after the window, wrapping at the slot
 //! count; a claim without one takes the first free slot at or after the
 //! pool's claim cursor. A cursor search reads at most two words per level
 //! on the way up and one per level on the way down; a placement search
-//! reads one window word first, then the same bound. So a claim costs a
-//! bounded number of word reads whatever the pool's fill, and the slot it
-//! finds is the lowest free slot of its window or the nearest free slot
-//! after it.
+//! reads one window word first, then one word for each name it passes over,
+//! then the same bound. So a claim costs a
+//! bounded number of word reads whatever the pool's fill.
 //!
 //! The window of a key's slots is derived from its fingerprint by
 //! [`window_of`], so every path that knows the key can hint the window's

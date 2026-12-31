@@ -354,16 +354,27 @@ impl Owner {
     }
 
     fn pick(&mut self, room: usize) -> Vec<(u64, u16)> {
+        self.picked(false, room).1
+    }
+
+    /// One pick into an output of `room`, the reaping pick where `reaping` is true: the reaping pick's answer,
+    /// the count of the entries its polls took (`None` for the ordinary pick), and the terminals delivered.
+    fn picked(&mut self, reaping: bool, room: usize) -> (Option<usize>, Vec<(u64, u16)>) {
         let mut out: Vec<Completion> = Vec::with_capacity(room);
-        self.disk
-            .pick_completions(&mut CompletionSink::new(&mut out, room));
+        let mut sink = CompletionSink::new(&mut out, room);
+        let taken = match reaping {
+            true => Some(self.disk.pick_arrived(&mut sink)),
+            false => {
+                self.disk.pick_completions(&mut sink);
+                None
+            }
+        };
         let raw = |completion: &Completion| match completion.status {
             crate::storage::DeviceStatus::Nvme(raw) => raw,
             other => panic!("the driver reports NVMe status words: {other:?}"),
         };
-        out.iter()
-            .map(|done| (done.token.raw(), raw(done)))
-            .collect()
+        let delivered = out.iter().map(|done| (done.token.raw(), raw(done)));
+        (taken, delivered.collect())
     }
 
     fn phase(&self) -> SeatPhase {
@@ -933,7 +944,9 @@ fn failed_write(early: bool) {
         failing.disk.stop_proof().is_none(),
         "a failed write gives no proof"
     );
+    assert_eq!(drive.failed(), None, "ahead of the turn that reads the end");
     assert_eq!(drive.turn(1), Turn::Closing);
+    assert_eq!((drive.failed(), drive.undrained()), (Some(0), None));
     assert_eq!(drive.lend(0).err(), Some(LendRefusal::Closed));
     assert_eq!(
         sibling.submit(true, 0, 0),
@@ -1092,10 +1105,17 @@ fn negative_control_a_loss_that_one_range_keeps_to_itself_is_read() {
 }
 
 /// `private` withdraws the controller's flag behind the cause, as a loss latched by one range alone.
+///
+/// The case runs over both picks, which expand one body: each pick below is the ordinary pick in the first pass
+/// and the reaping pick in the second, whose answer counts the entries its polls took (one for the write whose
+/// poll read the failure flag, one for the write ended with an abort status, none for a pick that made no poll).
 fn loss_reaches(private: bool) {
     use Cause::{Abort, FailureFlag, QueueDeleted, Removal, SubmitGone};
-    for cause in [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted] {
-        let mut drive = lender(&format!("loss-{cause:?}-{private}"));
+    let passes = [false, true].into_iter().flat_map(|reaping| {
+        [FailureFlag, Removal, SubmitGone, Abort, QueueDeleted].map(|cause| (reaping, cause))
+    });
+    for (reaping, cause) in passes {
+        let mut drive = lender(&format!("loss-{cause:?}-{private}-{reaping}"));
         let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
         let word = sibling.disk.loss_word().unwrap();
         assert!(
@@ -1106,15 +1126,20 @@ fn loss_reaches(private: bool) {
             FailureFlag => {
                 assert_eq!(seeing.submit(true, 0, 0), Ok(()));
                 SCRIPT.with_borrow_mut(|script| script.failed.push_back(true));
-                assert!(
-                    seeing.pick(4).is_empty(),
-                    "a poll with the flag set certifies nothing"
+                assert_eq!(
+                    seeing.picked(reaping, 4),
+                    (reaping.then_some(1), vec![]),
+                    "reaping {reaping}: a poll with the flag set certifies nothing"
                 );
             }
             Removal => {
                 SCRIPT.with_borrow_mut(|script| script.requested = true);
                 for _ in 0..super::super::PICKS_PER_REMOVAL_READ {
-                    seeing.pick(1);
+                    assert_eq!(
+                        seeing.picked(reaping, 1),
+                        (reaping.then_some(0), vec![]),
+                        "reaping {reaping}"
+                    );
                 }
             }
             SubmitGone => {
@@ -1125,7 +1150,11 @@ fn loss_reaches(private: bool) {
                 let status = if cause == Abort { ABORTED } else { SQ_DELETED };
                 SCRIPT.with_borrow_mut(|script| script.status.push_back(status));
                 assert_eq!(seeing.submit(true, 0, 0), Ok(()));
-                assert_eq!(seeing.pick(4), [(0, status)]);
+                assert_eq!(
+                    seeing.picked(reaping, 4),
+                    (reaping.then_some(1), vec![(0, status)]),
+                    "reaping {reaping}"
+                );
             }
         }
         assert!(seeing.disk.lost(), "{cause:?}");
@@ -1141,11 +1170,15 @@ fn loss_reaches(private: bool) {
             "{cause:?}: the sibling's loss word reads the flag"
         );
         let from = calls().len();
-        assert!(sibling.pick(0).is_empty());
+        assert_eq!(
+            sibling.picked(reaping, 0),
+            (reaping.then_some(0), vec![]),
+            "{cause:?}, reaping {reaping}"
+        );
         assert_eq!(
             sibling.submit(true, 0, 0),
             Err(RefusalReason::DeviceGone),
-            "{cause:?}: a pick with no room latched the loss"
+            "{cause:?}, reaping {reaping}: a pick with no room latched the loss"
         );
         assert_eq!(
             sibling.disk.controller_event(),
@@ -1928,6 +1961,60 @@ fn a_callback_of_another_pair_inside_a_stop_s_poll_certifies_nothing_and_closes_
 }
 
 #[test]
+fn a_pick_reads_as_not_drained_while_either_pair_s_poll_has_spent_its_budget() {
+    for (writes, reads) in [(5, 2), (2, 5)] {
+        for stalled in [1, 2] {
+            let mut drive = evenly(lender(&format!("spent-{writes}-{stalled}")));
+            let mut owner = owner(&mut drive, 0);
+            let from = calls().len();
+            stall();
+            for token in 0..writes {
+                assert_eq!(owner.submit(true, token, 2 * token), Ok(()));
+            }
+            for token in writes..writes + reads {
+                assert_eq!(owner.submit(false, token, 64 + token), Ok(()));
+            }
+            for _ in 0..stalled {
+                assert!(owner.pick(8).is_empty());
+            }
+            let sent = pairs_of(Call::Submit, from);
+            let on = |pair| sent.iter().filter(|&&sent| sent == pair).count() as u64;
+            assert_eq!(
+                [on(0), on(1)],
+                [writes, reads],
+                "premise: the writes are out on the first pair and the reads on the second"
+            );
+            let order = [stalled % 2, 1 - stalled % 2];
+            let takes = order.map(|pair| [writes, reads][pair].min(4));
+            let from = calls().len();
+            let polls = SCRIPT.with_borrow_mut(|script| {
+                script.finished = takes.map(|takes| takes as usize).into();
+                script.poll_returns.len()
+            });
+            let first = owner.pick(8);
+            let read = owner.disk.drained();
+            let took = SCRIPT.with_borrow(|script| script.poll_returns[polls..].to_vec());
+            let case = format!(
+                "{writes} writes, {reads} reads, pair {} polled first",
+                order[0]
+            );
+            assert_eq!(
+                (pairs_of(Call::Poll, from), took, first.len()),
+                (order.to_vec(), takes.map(|takes| takes as i32).to_vec(), 6),
+                "{case}: premise: one poll takes its budget of four, and the other takes two of the room left"
+            );
+            assert!(!read, "{case}: a completion is still posted");
+            let last = owner.pick(8);
+            assert_eq!(
+                (last.len(), owner.disk.drained()),
+                (1, true),
+                "{case}: the next pick takes the completion that was left"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_callback_of_a_sibling_s_command_inside_a_stop_s_poll_certifies_nothing_for_the_sibling() {
     for dropped in [false, true] {
         let mut drive = lender(&format!("crossed-sibling-{dropped}"));
@@ -2412,6 +2499,10 @@ impl crate::host::owners::Holding for Counted<'_> {
 
     fn turn(&mut self, now_us: u64) -> Turn {
         self.0.turn(now_us)
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.0.turn_beside(now_us)
     }
 
     fn close(&mut self, now_us: u64) {

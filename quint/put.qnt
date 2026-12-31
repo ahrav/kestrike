@@ -1,8 +1,11 @@
 /// The owner and device half of one remote PUT of two fragments, in the steps the owner shows at its
 /// frames and its device terminals: BEGIN, PREPARE, DATA and CANCEL frames, an invalidation, the
 /// terminal of each write, and one successor upload of the same key after a revocation. The owner
-/// answers, submits, fails and publishes inside the step that enables it. Range 0 is the write that
-/// carries the record's header and range 1 the other payload write.
+/// answers, submits, fails and publishes inside the step that enables it; under `stepWaits` the
+/// publication can also stand behind the last write's end for a later turn. Range 0 is the write
+/// that carries the record's header and range 1 the other payload write. The upload copies: both
+/// writes leave once every fragment is credited. `payload.qnt` holds the upload that lends, whose
+/// fragments go to the device ahead of their bodies' check.
 module put {
   const BOUND: int
   type Event = {act: str, arg: int, ok: bool, reply: str, base: int}
@@ -31,9 +34,16 @@ module put {
     tick, st.stage == "idle",
     st' = {...st, stage: "authority", ev: event("begin", 0, true, "AUTHORITY", 0)}
   }
+  /// The grant, which a revoked upload does not get.
   action prepare = all {
-    tick, st.stage == "authority",
+    tick, st.stage == "authority", not(st.revoked),
     st' = {...st, stage: "ready", ev: event("prepare", 0, true, "READY", 0)}
+  }
+  /// A revoked upload ahead of its READY ends with no write: its PREPARE meets the revoked record, or
+  /// the owner's turn finds it revoked in its wait for the grant.
+  action endRevoked = all {
+    tick, st.stage == "authority", st.revoked,
+    st' = {...st, stage: "ended", ev: event("endRevoked", 0, true, "Contended", 0)}
   }
   /// `repeated` records whether the latest DATA named a fragment the upload had already credited.
   action data(i: int): bool = {
@@ -59,8 +69,9 @@ module put {
     tick, Set("authority", "ready").contains(st.stage),
     st' = {...st, stage: ending(st.ws), cancelled: st.stage, ev: event("cancel", 0, true, "Cancelled", 0)}
   }
+  /// An INVALIDATE revokes the upload behind its BEGIN, in its wait for the grant as well.
   action invalidate = all {
-    tick, st.stage == "ready", not(st.revoked),
+    tick, Set("authority", "ready").contains(st.stage), not(st.revoked),
     st' = {...st, revoked: true, ev: event("invalidate", 0, true, "", 0)}
   }
   action terminal(w: int, ok: bool): bool = {
@@ -73,6 +84,20 @@ module put {
         else if (st.revoked) {...st, ws: ws, stage: "ended", ev: event("terminal", w, ok, "Contended", 0)}
         else {...st, ws: ws, stage: "ended", published: 1, bytes: st.data, ev: event("terminal", w, ok, "RESULT", 0)}
     }
+  }
+  /// The good terminal of the last write on a turn in which the publication waits: the journal lacks
+  /// room for the record, or a gate is busy. The upload stays ready with both ranges written.
+  action terminalWaits(w: int): bool = {
+    val ws = st.ws.set(w, "written")
+    all {tick, st.stage == "ready", st.ws.get(w) == "submitted", RANGES.forall(x => ws.get(x) == "written"),
+      st' = {...st, ws: ws, ev: event("terminalWaits", w, true, "", 0)}
+    }
+  }
+  /// The publication on a later turn, which asks the revocation again.
+  action publish = all {
+    tick, st.stage == "ready", RANGES.forall(x => st.ws.get(x) == "written"),
+    st' = if (st.revoked) {...st, stage: "ended", ev: event("publish", 0, true, "Contended", 0)}
+      else {...st, stage: "ended", published: 1, bytes: st.data, ev: event("publish", 0, true, "RESULT", 0)}
   }
   action sbegin = all {
     tick, st.revoked, st.succ == "none",
@@ -91,7 +116,10 @@ module put {
   val HeaderLast = st.ws.get(0) != "none" implies (st.ws.get(1) != "none" and st.order == List(1, 0))
   val WriteCustody = st.stage == "ended" implies not(outstanding(st.ws))
   val SuccessorIsolated = st.succ == "published" implies st.sterm
+  /// No READY leaves for an upload that an INVALIDATE revoked.
+  val GrantNeedsStandingRecord = not(st.ev.act == "prepare" and st.ev.reply == "READY" and st.revoked)
   val safety = PublishedComplete and PublishedClientBytes and HeaderLast and WriteCustody and SuccessorIsolated
+    and GrantNeedsStandingRecord
   val witnessPublished = st.ev.reply == "RESULT" and st.published == 1
   val witnessOutOfOrder = st.ev.act == "data" and st.ev.arg == 1 and st.ev.base == 0 and st.ev.reply == "ACK"
   val witnessDuplicate = st.ev.act == "data" and st.repeated and st.credit.get(st.ev.arg) == 1 and outstanding(st.ws)
@@ -108,10 +136,23 @@ module put {
   val witnessSuccessorBesideOldWrite = st.succ == "published" and outstanding(st.ws)
   val witnessLateTerminalAfterSuccessor = st.ev.act == "terminal" and st.succ == "published" and st.published == 2
   val witnessSuccessorFailed = st.succ == "failed"
+  val witnessRevokedAheadOfReady = st.ev.act == "endRevoked" and st.credit.get(0) == 0 and not(outstanding(st.ws))
+  val witnessSuccessorBesideWaiting = st.stage == "authority" and st.succ == "published"
+  val witnessPublishedLater = st.ev.act == "publish" and st.ev.reply == "RESULT" and st.published == 1
+  val witnessRevokedBeforePublication = st.ev.act == "publish" and st.ev.reply == "Contended"
   action step = {
     nondet i = FRAGS.oneOf()
     nondet w = RANGES.oneOf()
     nondet ok = Set(true, false).oneOf()
     any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}
+  }
+  /// The steps of `step`, the end of an upload that was revoked ahead of its READY, the last write's end
+  /// with the publication left standing, and the publication on a later turn.
+  action stepWaits = any {
+    step,
+    endRevoked,
+    nondet w = RANGES.oneOf()
+    terminalWaits(w),
+    publish,
   }
 }

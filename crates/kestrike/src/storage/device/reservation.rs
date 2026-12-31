@@ -98,6 +98,10 @@ impl ReservationLimits {
 /// no form names another holder's key. The ended form names neither the own key nor a key that a recorded pair of a
 /// live attach carries; the lineage form names a recorded superseded holder, on a live attach or an ended entry.
 ///
+/// The cache's one other reservation command is the unregister of a soak that ends clean, and it has no variant here:
+/// the soak's release takes a `Register` of the run's own key as the request to unregister that key and sends it
+/// through `SpdkDisk::unregister_own`.
+///
 /// ```compile_fail,E0559
 /// use kestrike::storage::ReservationCommand;
 /// let _ = ReservationCommand::Register { current: None, new: todo!() };
@@ -167,7 +171,8 @@ impl ReservationLimits {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReservationCommand {
-    /// Register with action 0, CPTPL unchanged.
+    /// Register with action 0, CPTPL unchanged. The soak's release takes one of the run's own key as the request to
+    /// unregister that key, which `SpdkDisk::unregister_own` sends as a Register with action 1.
     Register { new: Key },
     /// Extended Report, eligible from submission ordinal `not_before`.
     Report { not_before: u64 },
