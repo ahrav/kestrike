@@ -4701,8 +4701,13 @@ impl<'c> Fleet<'c> {
             census: watch.census(),
             demand: out.repair.is_some(),
             tracks: (self.topology.members.iter())
-                .filter(|peer| watch.liveness(peer.host).is_some())
-                .map(|peer| peer.host.get())
+                .filter_map(|peer| {
+                    let dead = matches!(
+                        watch.liveness(peer.host)?,
+                        crate::failover::detect::Liveness::Dead(_)
+                    );
+                    Some((peer.host.get(), dead))
+                })
                 .collect(),
         });
         if !healthy {

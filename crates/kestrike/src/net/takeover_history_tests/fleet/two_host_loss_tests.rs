@@ -7,7 +7,9 @@
 
 use std::collections::BTreeSet;
 
-use super::detector_count_tests::{H0, H1, H2, H3, H4, H5, Played, lose};
+use super::detector_count_tests::{
+    H0, H1, H2, H3, H4, H5, LOGGED, Played, SERVED, lose, placed_on,
+};
 use super::host_tests::taken;
 use super::reconcile::Repair;
 use super::topology::{Knobs, Placing};
@@ -15,20 +17,27 @@ use super::*;
 use crate::failover::standbys::Need;
 use crate::failover::zone_loop::status::Blocker;
 
-const ONE_PARTITION: Knobs = Knobs {
-    pairs: Some(Placing::SMALL_ONE_PARTITION),
-    ..Knobs::OFF
-};
-
-const LOOP: Knobs = Knobs {
-    pairs: Some(Placing::SMALL_LOOP),
-    ..Knobs::OFF
-};
-
 /// The shards the loop named a standby for behind the loss.
 fn repaired(played: &Played) -> BTreeSet<u32> {
     let named = played.report.recon.designations.iter();
     named.filter(|d| d.after_loss).map(|d| d.shard).collect()
+}
+
+/// Each shard the loop named a standby for ahead of the loss, with the standby.
+fn named_ahead(played: &Played) -> Vec<(u32, u64)> {
+    let named = played.report.recon.designations.iter();
+    let named = named.filter(|d| !d.after_loss).map(|d| (d.shard, d.host));
+    let mut named: Vec<_> = named.collect();
+    named.sort_unstable();
+    named
+}
+
+fn hosts_of(pairs: [(usize, usize); 6]) -> Vec<(u64, u64)> {
+    let host = |member: usize| H0 + member as u64;
+    let pairs = pairs.into_iter();
+    pairs
+        .map(|(owner, standby)| (host(owner), host(standby)))
+        .collect()
 }
 
 /// The partition (H0, H1) is lost. H3 then owns three shards in the partition (H2, H3), and H4 and H5, the hosts the
@@ -39,7 +48,7 @@ fn a_lost_partition_of_owners_leaves_the_standbys_of_four_shards_short_of_a_quor
     let played = lose(Config::partition_repair(1), Knobs::OFF, &[0, 1], &[]);
     let report = &played.report;
     assert_eq!(taken(report), [(1, H3), (2, H3), (3, H5)]);
-    assert_eq!(played.unserved(), []);
+    assert_eq!(played.ends(), [SERVED; 6]);
     let quorums: Vec<_> = (played.pairs().into_iter())
         .map(|(owner, standby)| (owner, played.quorum(standby.expect("a standby"), owner)))
         .collect();
@@ -59,7 +68,7 @@ fn h2_s_partition_lost(knobs: Knobs) -> Played {
     let played = lose(Config::partition_repair(1), knobs, &[2, 3], &[]);
     let report = &played.report;
     assert_eq!(taken(report), [(4, H0), (5, H5)]);
-    assert_eq!(played.unserved(), []);
+    assert_eq!(played.ends(), [SERVED; 6]);
     for (owner, standby) in &played.pairs()[..4] {
         assert_eq!(*owner, H0);
         assert!([Some(H4), Some(H5)].contains(standby), "{standby:?}");
@@ -74,7 +83,7 @@ fn h2_s_partition_lost(knobs: Knobs) -> Played {
 
 #[test]
 fn the_lost_partition_of_every_standby_of_one_owner_is_repaired_outside_the_owner_s_partition() {
-    let played = h2_s_partition_lost(ONE_PARTITION);
+    let played = h2_s_partition_lost(placed_on(Placing::SMALL_ONE_PARTITION));
     assert_eq!(repaired(&played), BTreeSet::from([1, 2, 3, 4, 5]));
 }
 
@@ -85,31 +94,47 @@ fn the_same_partition_lost_on_the_standing_pairs_leaves_the_standby_outside_it_i
     assert_eq!(played.pairs()[2], (H0, Some(H5)));
 }
 
+/// s0 and s1 are placed under H3. The loop names the standby of H0's third shard, s2, and takes H2.
 #[test]
-fn the_loop_puts_every_standby_of_one_owner_into_the_partition_that_is_then_lost() {
+fn the_loop_puts_the_last_standby_of_one_owner_into_the_partition_that_is_then_lost() {
     let played = h2_s_partition_lost(Knobs {
         bare: &[2],
         ..Knobs::OFF
     });
-    let first = played.report.recon.designations[0];
-    assert_eq!((first.shard, first.host, first.after_loss), (3, H2, false));
+    assert_eq!(named_ahead(&played), [(3, H2)]);
+    assert_eq!(played.placed(), hosts_of(Placing::SMALL_ONE_PARTITION));
     assert_eq!(repaired(&played), BTreeSet::from([1, 2, 3, 4, 5]));
 }
 
-/// H0 and H3 are lost where the loop's own standbys leave two shards, s1 and s3, with neither host. s0 and s2 go to
-/// their standbys, and each of the two others goes to the fresh host the loop names for it.
-fn h0_and_h3_lost(knobs: Knobs) -> Played {
-    let played = lose(Config::double_loss(1), knobs, &[0, 3], &[]);
+/// H0 and the member `second` are lost, and each survivor counts the two at the most. A lost owner's shard goes to
+/// its standby, or to its host in `fresh` where the loss took both, so the six shards end under `owners`.
+fn all_taken_over(knobs: Knobs, second: usize, fresh: &[(u32, u64)], owners: [u64; 6]) -> Played {
+    let played = lose(Config::double_loss(1), knobs, &[0, second], &[]);
     let report = &played.report;
-    let fresh = report.recon.designations.iter();
-    let fresh = fresh.filter(|d| d.repair == Repair::Need(Need::Fresh));
-    let mut takers: Vec<(u32, u64)> = fresh.map(|d| (d.shard, d.host)).collect();
-    let shards: Vec<u32> = takers.iter().map(|(shard, _)| *shard).collect();
-    assert_eq!(shards, [2, 4]);
-    takers.extend([(1, H2), (3, H4)]);
-    takers.sort_unstable();
-    assert_eq!(taken(report), takers);
-    assert_eq!(played.unserved(), []);
+    let named = report.recon.designations.iter();
+    let named = named.filter(|d| d.repair == Repair::Need(Need::Fresh));
+    let mut named: Vec<(u32, u64)> = named.map(|d| (d.shard, d.host)).collect();
+    named.sort_unstable();
+    assert_eq!(named, fresh);
+    assert_eq!(played.owners(), owners);
+    let lost = |(owner, _): (usize, usize)| [0, second].contains(&owner);
+    let moved: Vec<(u32, u64)> = (1..)
+        .zip(owners)
+        .zip(Placing::SMALL)
+        .filter_map(|(taken, placed)| lost(placed).then_some(taken))
+        .collect();
+    assert_eq!(taken(report), moved);
+    assert_eq!(played.ends(), [SERVED; 6]);
+    played.counts_two_at_most((3, 0, false));
+    played
+}
+
+/// H0 and H3 are lost where the loop's own standbys leave s1 and s3 with neither host. Each survivor stands by for
+/// one shard, so the loop gives s1 to the lowest of them, H1, and s3 to the next, H2, which then stands by for fewer
+/// than H1.
+fn h0_and_h3_lost(knobs: Knobs) -> Played {
+    let played = all_taken_over(knobs, 3, &[(2, H1), (4, H2)], [H2, H1, H4, H2, H2, H4]);
+    let report = &played.report;
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     played
 }
@@ -120,9 +145,11 @@ fn h0_and_h5_lost(knobs: Knobs) -> Played {
     let played = lose(Config::double_loss(1), knobs, &[0, 5], &[]);
     let report = &played.report;
     assert_eq!(taken(report), [(1, H2), (2, H3)]);
+    assert_eq!(played.owners(), [H2, H3, H0, H3, H2, H4]);
     assert_eq!(played.pairs()[2], (H0, Some(H4)));
     let unreachable = Blocker::QuorumUnreachable;
-    assert_eq!(played.unserved(), [(3, Some(unreachable))]);
+    let s2 = (false, Some(unreachable));
+    assert_eq!(played.ends(), [SERVED, SERVED, s2, SERVED, SERVED, SERVED]);
     let mut runs = report.recon.runs.iter();
     assert!(runs.any(|&(shard, blocker, _, to)| (shard, blocker, to) == (3, unreachable, None)));
     assert!(!repaired(&played).contains(&3));
@@ -130,33 +157,32 @@ fn h0_and_h5_lost(knobs: Knobs) -> Played {
     let quorums = [H4, H1, H2, H3].map(|standby| played.quorum(standby, H0));
     assert_eq!(quorums, [1, 2, 2, 2]);
     assert_eq!(played.held_ticks(), 0);
+    played.counts_two_at_most((4, 1, false));
     played
 }
 
+/// On the standing pairs H0 and H5 are both hosts of s2. H2 and H4 stand by for no shard, and H2 alone of the two
+/// keeps two partitions of probers about H0.
 #[test]
-fn two_shards_that_lose_both_hosts_go_to_the_fresh_hosts_the_loop_names() {
-    h0_and_h3_lost(LOOP);
+fn a_shard_that_loses_both_hosts_goes_to_the_fresh_host_the_loop_names() {
+    drop(h0_and_h3_lost(placed_on(Placing::SMALL_LOOP)));
+    all_taken_over(LOGGED, 5, &[(3, H2)], [H3, H3, H2, H3, H2, H4]);
 }
 
 #[test]
 fn a_shard_whose_standby_has_one_partition_of_probers_left_is_not_taken_over() {
-    h0_and_h5_lost(LOOP);
+    h0_and_h5_lost(placed_on(Placing::SMALL_LOOP));
 }
 
 #[test]
 fn the_loop_names_its_table_s_pairs_from_an_empty_census_and_both_losses_end_as_on_the_table() {
     let bare = Knobs {
         bare: &[0, 1, 2, 3, 4, 5],
-        ..Knobs::OFF
+        ..LOGGED
     };
-    let table: Vec<(u32, u64)> = (1..)
-        .zip(Placing::SMALL_LOOP)
-        .map(|(shard, (_, standby))| (shard, H0 + standby as u64))
-        .collect();
+    let standbys = hosts_of(Placing::SMALL_LOOP).into_iter().map(|pair| pair.1);
+    let table: Vec<(u32, u64)> = (1..).zip(standbys).collect();
     for lost in [h0_and_h3_lost as fn(Knobs) -> Played, h0_and_h5_lost] {
-        let played = lost(bare);
-        let named = played.report.recon.designations.iter();
-        let first = named.filter(|d| !d.after_loss).map(|d| (d.shard, d.host));
-        assert_eq!(first.collect::<Vec<_>>(), table);
+        assert_eq!(named_ahead(&lost(bare)), table);
     }
 }

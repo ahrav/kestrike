@@ -38,8 +38,8 @@ pub(crate) struct DetectorRow {
     pub(crate) census: WatchCensus,
     /// Whether the turn returned a repair demand.
     pub(crate) demand: bool,
-    /// The hosts the detector tracks, in member order.
-    pub(crate) tracks: Vec<u64>,
+    /// The hosts the detector tracks, in member order, each with whether it reads dead.
+    pub(crate) tracks: Vec<(u64, bool)>,
 }
 
 /// The rows of a run in turn order, each one a host's first or one that differs from the host's row before it in
@@ -84,6 +84,14 @@ impl Drop for KnobsSet {
         KNOBS.set(Knobs::OFF);
         DETECTOR_LOG.take();
     }
+}
+
+pub(crate) fn refuse_armed(entry: &str) {
+    let knobs = Knobs::now();
+    assert!(
+        knobs == Knobs::OFF,
+        "the topology's knobs are set, and {entry} stands for a run with none: {knobs:?}"
+    );
 }
 
 /// Adds the row `read` returns where the log is on and the host's last row differs from it.

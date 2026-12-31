@@ -2599,6 +2599,7 @@ fn refuse_armed_cases(entry: &str) {
     owners::refuse_armed(entry);
     handoff_faults::refuse_armed(entry);
     handoff_deadline::refuse_armed(entry);
+    topology::refuse_armed(entry);
     let seeded = volumes::SEEDED.get();
     assert!(
         seeded.is_none(),
