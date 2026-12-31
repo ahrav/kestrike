@@ -471,9 +471,9 @@ and again stays below nine tenths of its objects.
   units is free ([RB-route-device](runbooks/failover/RB-route-device.md)).
   Its next format takes a larger `keys_max`. A
   restart reads by the slots as well, in both of its parts: the checkpoint
-  grows with the objects that rest and the delta blocks with `keys_max`, up
-  to 16,387 blocks, whatever the volume's bytes
-  ([How a tenure ends](#how-a-tenure-ends)).
+  grows with the objects that rest and the delta blocks with `keys_max`, up to
+  16,387, 65,539 or 262,147 by the volume's kind, bytes and rate
+  ([The delta region of a volume](#the-delta-region-of-a-volume)).
 
 A workload of more objects than one owner rests under that budget takes a
 larger `engine_bytes` or more owners, whatever the volume size. Neither
@@ -1489,7 +1489,7 @@ places, so its free-slot mark is 7,211, the share of 195 and 7,016 slots. Where
 the same rates lay out a longer delta region
 ([The delta region of a volume](#the-delta-region-of-a-volume)), its units come
 from the payload as well: on 64 GiB 3,463 fewer rest at 300,000 keys, over
-65,539 delta blocks, and 6,724 at 956,874, over 262,147. A plan with no
+65,539 delta blocks, and 6,594 at 956,874, over 262,147. A plan with no
 stated rate keeps what 83,886,080 bytes a second fill in 80 ms, 1,638 units
 and 98 objects, under the same bound of one part in 32. A stated rate
 raises what an owner keeps free with none stated and never lowers it, units and

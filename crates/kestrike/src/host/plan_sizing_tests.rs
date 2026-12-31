@@ -1358,7 +1358,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let (bare, stated) = (of(None), of(RATES));
         (stated.delta_blocks, bare.rest - stated.rest)
     });
-    assert_eq!(less, [(65_539, 3_463), (262_147, 6_724)]);
+    assert_eq!(less, [(65_539, 3_463), (262_147, 6_594)]);
     page.states(&format!(
         "Where the same rates lay out a longer delta region ([The delta region of a volume](#the-delta-region-of-a-volume)), \
          its units come from the payload as well: on 64 GiB {} fewer rest at 300,000 keys, over {} delta blocks, and \
@@ -4039,9 +4039,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ROLL_LEAST_US / 1_000_000
     ));
     page.states(&format!(
-        "the checkpoint grows with the objects that rest and the delta blocks with `keys_max`, up to {} blocks, \
-         whatever the volume's bytes",
-        grouped(delta)
+        "the checkpoint grows with the objects that rest and the delta blocks with `keys_max`, up to {}, {} or {} \
+         by the volume's kind, bytes and rate ([The delta region of a volume](#the-delta-region-of-a-volume))",
+        grouped(delta),
+        grouped(65_539),
+        grouped(262_147)
     ));
     let residents = [4_096_u64, 131_072, 917_504];
     let units = residents.map(|residents| 1 + residents.div_ceil(UNIT_ENTRIES));
