@@ -13,13 +13,14 @@ use super::super::cell::binding::Host;
 use super::super::cell::commands::{self, Var, own_euid};
 use super::super::cell::exercise::{Exercise, record_name};
 use super::super::cell::measure::{clock_us, tagged};
+use super::super::cell::ops::Op;
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
 use super::super::cell::state;
 use super::check::{
-    READING_TAG, Read, Witness, check_by, check_under, checked_for, connected, listened, printed,
-    resulted,
+    Held, READING_TAG, Read, Witness, check_by, check_under, checked_for, connected, listened,
+    printed, resulted,
 };
 use super::commands_tests::rebooted;
 use super::crash::filled;
@@ -540,8 +541,13 @@ fn worded(
 /// directory that check holds, with the command's two seams, where the owner's answer to a read of `miss` is
 /// a miss. The cell's check runs with no rule on its caller, so the case runs as any user in any PID
 /// namespace. It returns the exit, the lines, the lines that the cell's check wrote and how often that check
-/// ran.
-fn composed(exercise: &Exercise, var: Var<'_>, miss: Option<u64>) -> (i32, String, String, u32) {
+/// ran, and notes in `sent` the act and the key of each request that the cell's check sent.
+fn composed(
+    exercise: &Exercise,
+    var: Var<'_>,
+    miss: Option<u64>,
+    sent: Option<&RefCell<Vec<(Op, u64)>>>,
+) -> (i32, String, String, u32) {
     let (runs, lines) = (Cell::new(0), RefCell::new(Vec::new()));
     let cell = |_: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         runs.set(runs.get() + 1);
@@ -551,7 +557,7 @@ fn composed(exercise: &Exercise, var: Var<'_>, miss: Option<u64>) -> (i32, Strin
                 call,
                 miss,
                 other: None,
-                sent: None,
+                sent,
             })
         };
         let answers = listened(seen, Ok(exercise.base.clone()), commands::answering);
@@ -623,7 +629,7 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
             let var = worded(exercise, dir, given);
             let mut out = Vec::new();
             let exit = checked_for(&var, (own_euid(), (0, &Host::system())), &mut out);
-            let (over, lines, _, runs) = composed(&armed(exercise, given.0), &var, Some(key));
+            let (over, lines, _, runs) = composed(&armed(exercise, given.0), &var, Some(key), None);
             let report = state::read(dir, &record_name("check", 2)).unwrap();
             let command = (exit, String::from_utf8(out).unwrap());
             (what, command, (over, lines, runs), report)
@@ -646,6 +652,63 @@ fn the_case_exits_2_over_a_crash_exercise_s_cycle_whose_owed_miss_the_crash_exer
         (exit, result["ok"].as_bool(), &result["reason_code"]),
         (0, Some(false), &json!("check:missed-fill")),
         "the crash exercise's check over the same cycle and the same miss: {report}"
+    );
+}
+
+/// NO-CRASH-CYCLE, from inside the cell's check. The words name a state directory that the first look does
+/// not admit, a path at which nothing stands, and the cell's check holds the cycle's own directory, as it
+/// does where the first open fails and its own succeeds. The cycle is the crash exercise's of the case above,
+/// and the owner answers the read of an owed key with a miss. The command's seams list the crash exercise's
+/// records in the directory that the cell's check holds, ahead of its connection: the composition exits 2
+/// with no line, the cell's check ran once and wrote none, no request was sent and no report stands. With no
+/// listing in the seams the cell's check judges the cycle there: it prints a passing `RESULT` over the owed
+/// miss and leaves a report.
+#[test]
+fn the_case_exits_2_from_inside_the_cell_s_check_over_a_crash_exercise_s_cycle_that_its_first_look_did_not_open()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let rigs = (&mut rig, &mut doubled);
+    let (_, sent, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(true, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the crash exercise's fill");
+    assert!(
+        crashless(dir).is_err(),
+        "premise: the cycle holds a record of a crash exercise"
+    );
+    let (key, _) = filled(&cycle.ledger())[0];
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let rigs = (&mut rig, &mut doubled);
+    let commands = |_: &std::sync::atomic::AtomicBool| {
+        let absent = dir.join("no-directory");
+        let var = worded(exercise, &absent, (None, None));
+        let first = Held::admitted(&var, own_euid()).map(|held| held.is_some());
+        let sent = RefCell::new(Vec::new());
+        let over = composed(exercise, &var, Some(key), Some(&sent));
+        let report = state::read(dir, &record_name("check", 2)).unwrap();
+        (first, over, sent.into_inner(), report)
+    };
+    let (second, (first, over, sent, report), _) =
+        tenure_over(&cycle, rigs, (2, &given), untouched(), commands);
+    assert_eq!(second.open, Opened::Warm, "{second:?}");
+    assert_eq!(
+        first,
+        Ok(false),
+        "premise: the first look admits no directory and refuses nothing"
+    );
+    assert_eq!(
+        (over, sent, report),
+        ((2, String::new(), String::new(), 1), Vec::new(), None),
+        "the exit and the lines, the lines and the runs of the cell's check, the requests it sent, and the \
+         report"
     );
 }
 
@@ -672,7 +735,7 @@ fn the_case_prints_the_cell_s_lines_to_the_byte_over_a_cycle_with_no_record_of_a
         let sent = commands::filled_to(exercise, commands::remote, &mut line);
         let rows = words.map(|(what, given)| {
             let var = worded(exercise, dir, given);
-            (what, composed(&armed(exercise, given.0), &var, None))
+            (what, composed(&armed(exercise, given.0), &var, None, None))
         });
         (sent, rows)
     };

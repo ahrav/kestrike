@@ -23,7 +23,12 @@
 //! - NO-CRASH-CYCLE: The case gives no verdict over a cycle whose state directory holds a record of a crash
 //!   exercise at a start's ordinal ([`crashless`]). Under either arm and with each word of an instant, or
 //!   none, it lists those records through the descriptor of ONE-DIRECTORY ahead of the cell's check, so ahead
-//!   of a refill, of a report and of a line, and exits 2 where one stands and where a listing does not read.
+//!   of the ledger's open, of a refill, of a report and of a line, and exits 2 where one stands and where a
+//!   listing does not read. The cell's check opens its state directory itself, so the seams the command hands
+//!   it list the records once more, through the directory that the cell's own invocation holds and ahead of
+//!   that check's first request ([`Witness::unarmed`]): a directory that the first look could not open or did
+//!   not admit, and that the cell's check then holds, ends the case with 2 as well, behind the ledger's open
+//!   and ahead of a refill, of a report and of a line.
 //!   A directory with no such record passes this rule, which then states nothing of the cycle.
 
 use std::fs::File;
@@ -58,7 +63,8 @@ use super::takeover;
 /// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
 /// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]). A cycle
 /// that holds a record of a crash exercise is that module's as well, and the command exits 2 ahead of the
-/// cell's check where its state directory holds one ([`crashless`]).
+/// cell's check where its state directory holds one ([`crashless`]), and from inside that check, ahead of its
+/// first request, where the directory that the cell's check holds does ([`Witness::unarmed`]).
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
 }
@@ -81,7 +87,8 @@ pub(crate) fn checked_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut i
 
 /// `listened` puts two acts ahead of `listening`, the cell's seam behind a refused open. The cell's check runs that seam
 /// or the one of [`connected`] behind its choice of the open and ahead of its first request and its report. The seam
-/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover ([`Witness::unarmed`]).
+/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover and over a cycle that holds a
+/// record of a crash exercise ([`Witness::unarmed`]).
 pub(crate) fn listened(
     seen: &Witness,
     base: Result<Base, String>,
@@ -136,7 +143,7 @@ struct Seen {
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
-/// the refusal of a cycle that a takeover arms.
+/// the refusal of a cycle that a takeover arms or that holds a record of a crash exercise.
 #[derive(Default)]
 pub(crate) struct Witness {
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
@@ -144,18 +151,22 @@ pub(crate) struct Witness {
 }
 
 impl Witness {
-    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
+    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]), and
+    /// to no record of a crash exercise ([`crashless`]). An
     /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
-    /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
+    /// that open's start stands. The directory is the one that the cell's own invocation holds, so the listing of the
+    /// crash exercise's records reads there what the cell's check judges, also where the first look of
+    /// [`Held::admitted`] opened no directory. A refusal stays here, and [`check_by`] ends with 2 for it.
     ///
     /// # Errors
     ///
-    /// The refusal of `base`, of the listing of the starts and of [`takeover::judges`].
+    /// The refusal of `base`, of the listing of the starts, of [`takeover::judges`] and of [`crashless`].
     fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
         let judged = base.and_then(|base| {
             let start = last_start(&base.state);
             let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
-            takeover::judges(&base, start, None)
+            takeover::judges(&base, start, None)?;
+            crashless(&base.state)
         });
         judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
     }
@@ -203,9 +214,12 @@ impl Witness {
 /// word that ends a gated start there, by the crash's reader, ends no check. Behind that reader it opens the
 /// state directory of `owner` under either arm, with an instant or none, and returns 2, with `cell` not run,
 /// where that directory holds a record of a crash exercise or a listing of those records does not read
-/// ([`crashless`]). A directory that it cannot open is left to `cell`, whose own admission refuses it.
+/// ([`crashless`]). A directory that it cannot open is left to `cell`, whose own admission refuses it; where
+/// `cell` opens and holds one all the same, its seams hold that directory to the same rule ahead of its first
+/// request, and the witness keeps the refusal.
 /// It returns 2 as well, with nothing printed,
-/// where the witness found a cycle that a takeover arms, whatever `cell` returned. Elsewhere it returns the status of
+/// where the witness found a cycle that a takeover arms or that holds a record of a crash exercise, whatever `cell`
+/// returned. Elsewhere it returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
