@@ -4708,6 +4708,34 @@ fn a_second_largest_record_or_an_eighth_prepare_ends_the_deferral_of_a_longer_bo
     }
 }
 
+#[test]
+fn an_eighth_prepare_ends_the_deferral_that_a_fragment_in_each_turn_holds() {
+    for (prepares, expected) in [(4, vec![2, 4]), (3, vec![3]), (0, vec![5])] {
+        scene_of_sixteen_with_room(1, |mut scene| {
+            let object = payload(253_888, 4527);
+            let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let at = request(1, 1);
+            let serial = scene.begin(PEER, at, 6);
+            let from = scene.turn * 100 + DUE_US;
+            turn_at(&mut scene, from);
+            assert_eq!(scene.owner.maintain_passed(), 0, "premise: a call");
+            assert!(
+                !scene.owner.follows_body(),
+                "premise: a body of two windows"
+            );
+            let reached = stages(&mut scene, (from, 5), |scene, us| {
+                inject(scene, stream, &object, us as u32 - 1..us as u32);
+                for _ in 0..prepares {
+                    let shape = prepare(serial, 900, 60_000);
+                    let header = scene.frame(PEER, Kind::PutPrepare, at, 6, shape);
+                    scene.inject(PEER, &header);
+                }
+            });
+            assert_eq!(reached, expected, "{prepares} PREPAREs in each turn");
+        });
+    }
+}
+
 /// A largest body whose first two fragments came with its PREPARE, ahead of the grant, defers the stage as one that a
 /// PUT READY asked for its fragments does. A form that follows only the second reaches the stage in every turn.
 #[test]

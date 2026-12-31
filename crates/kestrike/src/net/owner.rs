@@ -3904,15 +3904,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && recent;
         // A fragment passes a call that is owed as well: a full volume owes one in nearly every turn.
         let behind = self.units_short.saturating_add(self.put.taken_units());
-        let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
+        let few_claims =
+            behind <= self.largest_units && self.maintain_prepares < MAINTAIN_PASS_PREPARES;
+        let fragment = self.leaves_for_fragments() && few_claims;
         let in_time = since_us < MAINTAIN_BODY_US;
         // When `self.put.follows_body()` is true, a fragment defers the stage only while `in_time` holds.
         let few = (ends || fragment)
             && self.maintain_passed < MAINTAIN_PASS_TURNS
             && (in_time || !self.put.follows_body());
         let body = self.checks.threads() > 0
-            && behind <= self.largest_units
-            && self.maintain_prepares < MAINTAIN_PASS_PREPARES
+            && few_claims
             && in_time
             && (self.body_unsent())
                 .is_some_and(|ready_us| now_us.saturating_sub(ready_us) < MAINTAIN_BODY_US);
@@ -3935,7 +3936,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Whether a full volume lets this turn pass: it has no room above its marks ([`Self::room`]) and stands above their line ([`OwnerConfig::need`]), its last call left it nothing else to work for ([`MaintainReport::lets_turns_pass`](crate::storage::MaintainReport::lets_turns_pass)), and fewer than [`MAINTAIN_PASS_PREPARES`] PREPAREs came behind that call. The marks hold the volume's room meanwhile.
     ///
-    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, unless a longer body defers it ([`MAINTAIN_BODY_US`]). An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
+    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, unless a longer body defers it ([`MAINTAIN_BODY_US`], or [`MAINTAIN_PASS_TURNS`] turns that each took a fragment). An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
     fn full_passes(&self) -> bool {
         self.maintain_full && self.maintain_prepares < MAINTAIN_PASS_PREPARES
     }
