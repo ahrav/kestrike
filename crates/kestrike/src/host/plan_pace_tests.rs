@@ -486,19 +486,17 @@ fn an_owner_of_1_532_000_objects_starts_one_pass_for_each_half_of_its_region_at_
     }
 }
 
-#[test]
-fn a_step_from_900_to_3_960_journal_blocks_a_second_beside_a_pass_over_1_532_000_objects_refuses_no_fill()
- {
+fn stepped(table: &'static Table, pass: u64, rate: u64) {
     const LASTS_US: u64 = 4_000_000;
     let steps_us = [18_090_000_u64, 18_290_000, 19_190_000];
     let refused = super::on_threads(steps_us, |at_us| {
-        let load = vec![(0, 900), (at_us, 3_960), (at_us + LASTS_US, 900)];
+        let load: Steps = Vec::leak(vec![(0, 900), (at_us, rate), (at_us + LASTS_US, 900)]);
         let table = Table {
             span_us: at_us + LASTS_US + 2_000_000,
-            ..SLOW
+            ..*table
         };
-        let run = turned(&table, &[(0, 20_000)], Vec::leak(load));
-        let row = format!("a step at {at_us} us");
+        let run = turned(&table, &[(0, 20_000)], load);
+        let row = format!("a step to {rate} at {at_us} us");
         assert_eq!(run.exit, Exit::Stopped, "{row}: {run:?}");
         assert!(
             (run.begun.iter()).any(|(begun_us, left)| {
@@ -507,16 +505,38 @@ fn a_step_from_900_to_3_960_journal_blocks_a_second_beside_a_pass_over_1_532_000
             }),
             "premise, {row}: it falls beside a pass that 900 blocks a second started: {run:?}"
         );
-        whole((&SLOW, 37_367), &run, &row);
+        whole((&table, pass), &run, &row);
         assert_eq!(run.other, 0, "{row}: {run:?}");
+        assert!(
+            run.capacity > 0 || run.blocks >= sum(load, table.span_us) - 16,
+            "premise, {row}: the journal sealed the blocks of the rate: {run:?}"
+        );
         (at_us, run.capacity)
     });
     assert_eq!(
         refused,
         steps_us.map(|at_us| (at_us, 0)),
-        "the fills refused for the journal's room. A pass that leads by what 900 blocks a second let in alone begins \
-         with some 5,500 blocks left, and 3,960 a second fill those in 1.4 s, under the pass's 1.5"
+        "the fills refused for the journal's room under {rate} blocks a second. A pass that leads by what 900 blocks a \
+         second let in alone begins with some 5,500 blocks left, and {rate} a second fill those in {} ms, before it ends",
+        5_500_000 / rate
     );
+}
+
+#[test]
+fn a_step_from_900_to_3_960_journal_blocks_a_second_beside_a_pass_over_1_532_000_objects_refuses_no_fill()
+ {
+    stepped(&SLOW, 37_367, 3_960);
+}
+
+#[test]
+fn a_step_from_900_to_6_000_journal_blocks_a_second_beside_a_pass_over_968_000_objects_refuses_no_fill()
+ {
+    const PAIRED: Table = Table {
+        walk_slots: SLOW.walk_slots,
+        unit_us: SLOW.unit_us,
+        ..WHOLE
+    };
+    stepped(&PAIRED, 23_611, 6_000);
 }
 
 #[test]
@@ -670,7 +690,7 @@ fn a_plan_s_region_line_names_its_region_and_the_blocks_a_second_that_two_passes
     }
     let fits = [
         (crate::bind::DeviceKind::Nvme, 1_437_355),
-        (crate::bind::DeviceKind::Hdd, 1_566_915),
+        (crate::bind::DeviceKind::Hdd, 1_475_426),
     ];
     for (kind, keys_max) in fits {
         let local = super::planned_on(&config(keys_max, 16 << 30), kind).expect("the sizing plans");
@@ -710,7 +730,7 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
     // A region of 262,144 blocks asks 64 GiB, so a volume of 60 GiB takes 65,536 at every count of keys.
     // By hand, one pass: 292,684 units at 15,625 ns and 12,000,000 objects at 840 ns are 14.653 s, and 3,676,157
     // objects 4.489 s. With no rate stated a unit takes 30,518 ns, 19.012 s. On `nvme` 3,000,000 objects take
-    // 73,172 units at 20,480 ns and 4,250 ns each, 14.249 s.
+    // 73,172 units at 20,480 ns and 4,250 ns each, 14.249 s, and on `hdd` as many at 122,071 ns and 840, 11.452 s.
     let rows = [
         (
             DeviceKind::Ebs,
@@ -761,6 +781,23 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
             (65_539, 2_299),
             past(4_800, longest),
         ),
+        (
+            DeviceKind::Hdd,
+            3_000_000,
+            4_369,
+            UNSTATED,
+            (65_539, 2_861),
+            past(5_818, longest),
+        ),
+        (
+            DeviceKind::Hdd,
+            3_000_000,
+            12_800,
+            UNSTATED,
+            (262_147, 11_445),
+            "the volume's block rate asks a region of 262144 blocks, and it holds that region"
+                .to_owned(),
+        ),
     ];
     for (kind, keys, gib, rates, (blocks, carried), rest) in rows {
         let plan = super::planned_on(&config(keys, gib, rates), kind).expect("the sizing plans");
@@ -775,6 +812,21 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
         let plan = super::recorded_on(&config, None, &super::topped(keys, most));
         plan.expect("the record plans").region_line()
     };
+    let standing = {
+        let config = config(3_000_000, 12_800, UNSTATED);
+        let recorded = super::topped(3_000_000, 65_536);
+        let plan = super::recorded_on(&config, Some(DeviceKind::Hdd), &recorded);
+        let plan = plan.expect("the record plans");
+        assert_eq!(
+            plan.layout(),
+            recorded,
+            "a rotating volume keeps its region"
+        );
+        plan.region_line()
+    };
+    let kept = "the volume's block rate asks a region of 262144 blocks, and it holds the shorter one, by its volume \
+                record";
+    assert_eq!(standing, line(65_539, 3_000_000, 2_861, &past(5_818, kept)));
     let shorter = format!("{asks} the shorter one, by its volume record");
     let longer = format!("{asks} a longer one, by its volume record");
     for (keys, most, (blocks, carried), rest) in [

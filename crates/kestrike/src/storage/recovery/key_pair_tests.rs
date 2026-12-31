@@ -150,13 +150,14 @@ fn a_replay_that_ran_ahead_of_unit_0_routes_its_live_entries_under_the_stated_pa
     let records: Vec<Record> = fresh.iter().cloned().map(Record::Insert).collect();
     let units = keyed(BlockWrite::Atomic, checkpoint(5), &entries, writer());
     let mut fed = Fed::with_suffix(units.len(), &records, limits());
-    let replay = fed.decode.work().expect("every suffix block landed");
-    assert!(matches!(replay, Work::Replay(_)));
-    fed.decode.landed(run(replay));
-    assert!(
-        fed.decode.work().is_none(),
-        "the suffix's live entries wait for unit 0"
-    );
+    let mut jobs = 0;
+    while let Some(job) = fed.decode.work() {
+        let replays = matches!(job, Work::Replay(_) | Work::Lists(_));
+        assert!(replays, "the suffix's live entries wait for unit 0");
+        fed.decode.landed(run(job));
+        jobs += 1;
+    }
+    assert_eq!(jobs, 3, "the fold and the two halves of its settle");
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }

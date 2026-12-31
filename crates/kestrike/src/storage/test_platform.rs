@@ -830,7 +830,7 @@ pub(crate) fn plant_checkpoint(
     medium: &mut [u8],
     layout: &crate::failover::records::Layout,
     write: super::device::BlockWrite,
-    checkpoint: super::checkpoint::Checkpoint,
+    (checkpoint, slot): (super::checkpoint::Checkpoint, u32),
     entries: &[super::CaptureEntry],
 ) -> u32 {
     use super::recovery::checkpoint::{Counted, encode_counted};
@@ -845,8 +845,8 @@ pub(crate) fn plant_checkpoint(
     );
     let units = units.expect("the entries encode");
     for (unit, encoded) in (0..).zip(&units) {
-        let at = layout.prefix_unit(0, unit).expect("a unit of slot 0") as usize * super::IO_UNIT;
-        medium[at..at + super::IO_UNIT].copy_from_slice(&encoded[..]);
+        let at = layout.prefix_unit(slot, unit).expect("a unit of the slot") as usize;
+        medium[at * super::IO_UNIT..(at + 1) * super::IO_UNIT].copy_from_slice(&encoded[..]);
     }
     units.len() as u32
 }

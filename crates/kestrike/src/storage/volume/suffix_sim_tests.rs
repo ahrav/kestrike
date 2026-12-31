@@ -5843,6 +5843,43 @@ fn a_delta_write_the_device_refuses_keeps_its_block_and_the_next_stage_resends_i
 }
 
 #[test]
+fn a_journal_block_refused_at_each_try_ends_the_metadata_and_counts_each_try_as_a_failed_write() {
+    use super::super::super::device::{RefusalReason, SubmitRefusal};
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    drop(publish(&storage, &mut dev, &key(1), &[1; 40]).unwrap());
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut budget = WorkBudget::new(1 << 20);
+    let removed = storage.invalidate(&key(1), 4, &mut budget).unwrap();
+    assert!(removed.removed.is_some());
+    let tries = u64::from(dev.volume.metadata.retries) + 1;
+    for _ in 0..tries {
+        dev.control.refuse_next(SubmitRefusal {
+            reason: RefusalReason::InvalidRange,
+            code: None,
+        });
+    }
+    let counts = |dev: &Device<'_, '_>| {
+        let report = dev.volume.report;
+        (
+            report.metadata_refused,
+            report.write_errors,
+            report.metadata_submitted,
+        )
+    };
+    let (refused, failed, sent) = counts(&dev);
+    for _ in 0..64 {
+        tick(&mut dev.volume, &dev.control);
+    }
+    assert_eq!(
+        dev.volume.metadata_outcome(),
+        MetadataOutcome::MetadataFailed
+    );
+    assert_eq!(counts(&dev), (refused + tries, failed + tries, sent));
+}
+
+#[test]
 fn a_delta_write_refused_device_gone_loses_the_volume_and_counts_no_failed_result() {
     use super::super::super::device::{RefusalReason, SubmitRefusal};
     let storage = storage(1);
@@ -8518,17 +8555,21 @@ fn journal_write_charge(price: Option<(u64, u64)>, paired: bool) -> u64 {
 }
 
 #[test]
-fn a_journal_block_beside_a_pressed_pass_that_pairs_its_commands_is_charged_the_part_that_a_unit_is_charged()
- {
+fn a_journal_block_beside_a_pressed_pass_is_charged_the_part_that_a_unit_is_charged() {
     assert_eq!(
         journal_write_charge(None, false),
         4_096,
         "control: beside no pressed pass a block is charged its 4,096 bytes"
     );
     assert_eq!(
-        journal_write_charge(Some((1, 4)), false),
+        journal_write_charge(Some((3, 8)), false),
+        1_536,
+        "beside a pressed pass of one unit command, as on nvme, a block is charged the part of a unit"
+    );
+    assert_eq!(
+        journal_write_charge(Some((122_071, 122_071)), false),
         4_096,
-        "beside a pass whose policy has one pressed rate, as on nvme, a block is charged its bytes"
+        "a pass whose one interval is the paced one, as on hdd, lowers no charge"
     );
     assert_eq!(journal_write_charge(Some((1, 4)), true), 1_024);
     assert_eq!(journal_write_charge(Some((1, 3)), true), 1_366);
@@ -8613,6 +8654,7 @@ fn the_write_past_the_bound_on_open_writes_waits_and_the_journal_s_blocks_persis
             }
         }
         assert_eq!(log_ends(&storage), (first + 3, first), "premise: {most}");
+        let (named, _) = dev.control.named_writes();
         for _ in 0..8 {
             tick(&mut dev.volume, &dev.control);
         }
@@ -8620,6 +8662,12 @@ fn the_write_past_the_bound_on_open_writes_waits_and_the_journal_s_blocks_persis
             (log_ends(&storage), dev.volume.write_room()),
             ((first + 3, first + 3), 0),
             "{most}: (the log's head and durable end, the fills' room) while the device holds the writes"
+        );
+        let lanes = dev.control.named_writes();
+        assert_eq!(
+            lanes,
+            (named, None),
+            "{most}: the journal's writes carry no name"
         );
         drop(dev);
         drop(reservations);
@@ -10045,6 +10093,7 @@ fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_nev
         1,
         "the taken part landed"
     );
+    assert_eq!(dev.volume.report.write_errors, 1);
 }
 
 #[test]

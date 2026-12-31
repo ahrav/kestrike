@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 185 |
+| Revision | 188 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2115,7 +2115,8 @@ What the read does not see:
     read from the namespace another sector size or another capacity than the bind recorded, the record's
     `nvme.sector_size` and `nvme.capacity` lines. A volume that grew behind its bind reads so: the provider enlarged
     it while its controller stood on `vfio-pci`, the record keeps the size the bind read, and each attach under that
-    record refuses with this line. The refusal is the attach's, and the bind stands. Step 4 routes this refused
+    record refuses with this line. An owner that served while its volume grew states it ahead of that refusal:
+    `entries.grown_bytes` of its host report holds the new capacity. The refusal is the attach's, and the bind stands. Step 4 routes this refused
     attach, with its reads of custody and its escalation, also where this item makes no release, and this item
     alone sends it there: the last item of this Deviation routes every other refusal and none that printed
     this line. A release and a new bind put
@@ -2661,7 +2662,8 @@ What the read does not see:
   `kestrike: the refused attach kept the controller attached`, is a custody notice as well, read as the third
   line. An attach that unwound writes a fourth line,
   `kestrike: the attach unwound with its controller's stop unproven; custody stays held until the host is contained`,
-  and it is read as the first: no read showed the controller disabled. Behind each notice of a park the same attempt writes a second line,
+  and it is read as the first: no read showed the controller disabled, and the line does not say whether the
+  attach had reached one. Behind each notice of a park the same attempt writes a second line,
   `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`,
   and that line is a custody notice as well, wherever the owner's lines hold it. A line of a lab build of
   `kestrike-owner` that ends
@@ -3204,13 +3206,12 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   bound: the soak makes at most one take more than the commands the volume held behind the poll, the
   cancelled ones among them. A take spends one of that bound however many completions it takes, and a take
   that takes only completions which end no command spends one and ends none: a completion of no command, one
-  part of a command that the driver's library split at the namespace's optimal I/O boundary, one part of a
-  read or a write that the driver itself split, whose end pushes nothing until the command's last part, and a
-  completion that the library answers by writing its command again, which it does on no controller the
-  shipped driver connects, since that connect asks for no retry. The bound leaves room for one such take, so
-  two of them can end the taking while a read's completion still stands posted at the device, and a
-  namespace that splits commands at its optimal I/O boundary is a sound device that can bring a run there,
-  as is a device of kind `hdd` whose reads or writes the driver splits. The
+  part of a read or a write that the driver itself split, whose end pushes nothing until the command's last
+  part, and a completion that the library answers by writing its command again, which it does on no controller
+  the shipped driver connects, since that connect asks for no retry. The bound leaves room for one such take,
+  so two of them can end the taking while a read's completion still stands posted at the device, and a
+  device of kind `hdd` whose reads or writes the driver splits is a sound device that can bring a run
+  there. The
   judgment reads the clock behind the last take: a read that then has no verdict and has reached its 30
   seconds fails the run `Stalled`. A record that takes two commands ends `Stalled` there where its second
   command still waited for the soak to give it, and so do a read that waited for a free command and a read
@@ -3258,10 +3259,28 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   with it, and with a line that holds those words as well. A `registration:` line with `Capacity`
   names each cause that held: no free external memseg list (escalate) or, in IOMMU mode, a memlock limit below
   the extent (raise it to the extent and run again); where both held, run again only once a list is free as
-  well. `kestrike-soak: registration: Mode` says that the soak's DMA policy and the host's IOMMU and VFIO modes
-  admit no address mode. A cause line and a remedy line follow it in the words that `kestrike-bind` prints behind
-  `Posture`, with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of
-  the no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
+  well. Where the soak's DMA policy and the host's IOMMU and VFIO modes admit no address mode, a run and the
+  acceptance mode that reach that check each end there, with no storage and no arena built and the native
+  environment not started, on a line that names the policy and the posture the host showed. A run has opened
+  its receipt and its `soak-store` by then, so the copy of the store behind each run is owed behind this one as
+  well. On a host with no guest IOMMU and VFIO in no-IOMMU mode, started without `KESTRIKE_ALLOW_NO_IOMMU=1`,
+  the line reads
+  `kestrike-soak: DMA policy: DmaPolicy { allow_no_iommu: false } admits no address mode for DmaObserved { guest_iommu: Some(false), vfio_no_iommu: Some(true), movable: None }`.
+  `allow_no_iommu` reads `true` where the command gives that word. `guest_iommu` says whether the kernel's IOMMU
+  class lists a guest IOMMU unit and `vfio_no_iommu` whether VFIO runs in no-IOMMU mode, each `None` where the
+  host gave no reading. `movable` is `None` on this line whatever the kernel's two settings are, so the line
+  says nothing of the roads on which the kernel moves a huge page, neither that one stands open nor that both
+  are closed: [A host whose kernel can move its huge pages](#a-host-whose-kernel-can-move-its-huge-pages) holds
+  the two settings, which a host of the no-IOMMU allowlist needs closed ahead of a start with the word. A cause
+  line and a remedy line follow the policy's line in the words that `kestrike-bind` prints behind `Posture`,
+  with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of the
+  no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
+  `kestrike-soak: registration: Mode` is the later refusal, behind a posture that passed that check: DPDK chose
+  an address mode that the posture does not take, or the posture changed since the check. The same two lines
+  follow it. This page gives it one act, the one its remedy line ends on, to escalate with the output: a
+  posture that changed between the check and the registration changed under a standing binding, which the rule
+  above forbids, so the page gives no remedy by hand there, and the remedy that the line prints for each listed
+  cause is for a host ahead of its binding. The escalation goes to `{escalation_owner}`.
 - A run names one CPU to the native environment, which takes a CPU below 128 alone. A start that stands on a
   higher CPU takes an allowed one below 128. Where its thread is allowed none, the line
   `kestrike-soak: environment core: this thread runs on CPU <n> and may use no CPU below 128` ends with the act:
@@ -3726,7 +3745,7 @@ The owners draw their queues' rings from one heap, so a process of several owner
 - Where a start's line says that files of earlier starts stay under a directory of the huge page pool and the host is
   too short of pages for the next start, a restart of the host gives them back
   ([what an ended owner leaves](RB-hold-device.md#what-an-ended-owner-leaves-in-the-pool)). Copy nothing into that
-  directory and change no mode there: a later start takes a directory's mode for the word that a proof passed.
+  directory and change no mode there: a lift reads from a directory's mode whether its start took a lock.
 - For one owner of the process that ended on hold, see
   [RB-hold-device](RB-hold-device.md#one-owner-of-several-that-share-a-drive).
 
@@ -3786,8 +3805,14 @@ stay on a host whose owners pin. The kernel moves an unpinned huge page by itsel
   `vm.enable_soft_offline` is 1, its default.
 
 Behind such a move the device can read and write memory of another owner. So the start of an owner, of
-`kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. The line of the refusal holds
-`no IOMMU pins a huge page here`, what stood and the act. A host with a guest IOMMU needs none of this.
+`kestrike-client` and of `kestrike-soak` refuses such a host, ahead of every device. Where the start's policy
+allows a host with no IOMMU, the line of the refusal holds `no IOMMU pins a huge page here`, what stood and the
+act. A start of `kestrike-soak` under that policy over a state directory in which the mark of the boot holds the
+running boot's ID ends ahead of that line, on the line of the mark, which
+[The soak's inputs, refusals and verdict](#the-soaks-inputs-refusals-and-verdict) gives: the soak looks at the
+mark where its first reading of the posture shows no guest IOMMU and VFIO in no-IOMMU mode. Where its policy forbids
+such a host, the start is refused for its policy, and that refusal names no road and no act that closes one,
+whatever the two settings are. A host with a guest IOMMU needs none of this.
 
 A line that says `CmaTotal of /proc/meminfo` or `vm.enable_soft_offline` `gives no reading` shows no open road. The
 start did not read the kernel's own file, and the line names the cause: a mount stands over `/proc/meminfo` or over

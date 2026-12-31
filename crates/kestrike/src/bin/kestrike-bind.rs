@@ -9906,7 +9906,15 @@ mod tests {
         }
         let id = "tests::a_move_that_can_start_no_helper_thread_writes_its_last_line_alone";
         let dir = state_scratch("unhelped-move");
-        drop(kestrike::bind::OwnerLock::acquire(&dir).expect("premise: the directory's lock file"));
+        // The case makes the lock's file and takes no lock. A child that a sibling case starts holds
+        // every open file of this process until it executes, so a lock taken and dropped here could
+        // stand on behind the drop, and the child's move takes this lock.
+        std::os::unix::fs::OpenOptionsExt::mode(
+            std::fs::OpenOptions::new().write(true).create_new(true),
+            0o600,
+        )
+        .open(dir.join(LOCK_NAME))
+        .expect("premise: the directory's lock file");
         std::fs::write(dir.join("mappings.tmp"), b"cut").unwrap();
         let (status, stdout) = child(
             id,
