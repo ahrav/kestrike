@@ -5822,7 +5822,7 @@ fn failed_pass(exercise: &Exercise, other: bool) -> Reused {
     let met: &[u64] = if other { &[first] } else { &[] };
     let record = json!({
         "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 1, "earlier": null,
-        "read": 1, "keys": [first], "exact": u64::from(!other), "other": met, "missed": [],
+        "read": 1, "keys": [first], "exact": u64::from(!other), "other": met, "missed": [], "pass": [0, u64::MAX],
         "ranges": 0, "covered": 0,
     });
     serde_json::from_value(record).unwrap()
@@ -6548,7 +6548,7 @@ fn a_check_behind_a_refused_open_judges_the_cycle_under_the_session_its_adopted_
         let key = first_filled(exercise);
         let hit = json!({
             "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 3,
-            "earlier": 2, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+            "earlier": 2, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [], "pass": [0, u64::MAX],
             "ranges": 0, "covered": 0,
         });
         let hit: Reused = serde_json::from_value(hit).unwrap();
@@ -6774,7 +6774,7 @@ fn a_hit_in_a_reuse_record_at_a_return_that_was_refused_as_superseded_leaves_a_v
     let ([whole, checked], read) = returned(|exercise, key| {
         let hit = json!({
             "form": 1, "run": exercise.base.run, "cycle": exercise.base.cycle, "ordinal": 2,
-            "earlier": 1, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+            "earlier": 1, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [], "pass": [0, u64::MAX],
             "ranges": 0, "covered": 0,
         });
         line(&serde_json::from_value::<Reused>(hit).unwrap())
@@ -7297,7 +7297,7 @@ fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_change
         let planted = places.map(|(ordinal, earlier)| {
             let record = json!({
                 "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": ordinal,
-                "earlier": earlier, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+                "earlier": earlier, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [], "pass": [0, u64::MAX],
                 "ranges": 0, "covered": 0,
             });
             let record: Reused = serde_json::from_value(record).unwrap();
@@ -8448,7 +8448,7 @@ fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_k
     let met = |ordinal: u64, earlier: Option<u64>, key: u64| {
         let record = json!({
             "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "earlier": earlier,
-            "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+            "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [], "pass": [0, u64::MAX],
             "ranges": 0, "covered": 0,
         });
         let record: Reused = serde_json::from_value(record).unwrap();
@@ -9722,7 +9722,7 @@ fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]])
 fn reuse_record(ranges: u64, covered: u64) -> Reused {
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "earlier": 1,
-        "read": 1, "keys": [0], "exact": 1, "other": [], "missed": [],
+        "read": 1, "keys": [0], "exact": 1, "other": [], "missed": [], "pass": [0, u64::MAX],
         "ranges": ranges, "covered": covered,
     });
     serde_json::from_value(record).unwrap()
@@ -11156,7 +11156,7 @@ fn a_reuse_record_of_a_pass_over_200_000_keys_reads_as_published_under_its_exerc
     let pass = |exact: u64, missed: &[u64]| -> Reused {
         let record = json!({
             "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": 2, "earlier": 1,
-            "read": PASS, "keys": keys, "exact": exact, "other": [], "missed": missed,
+            "read": PASS, "keys": keys, "exact": exact, "other": [], "missed": missed, "pass": [0, u64::MAX],
             "ranges": 0, "covered": 0,
         });
         serde_json::from_value(record).unwrap()

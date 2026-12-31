@@ -1469,6 +1469,14 @@ impl Interrupted {
 /// behind a start that was armed with `late` also names the keys whose read the owner answered with an error
 /// and those whose refill it answered with no acknowledgment, and counts in `acked` the refills the owner
 /// acknowledged; the record of every other `reuse` holds none of the three members.
+///
+/// `pass` states where the ledger stood around the pass, as two counts of its rows: the count when the pass
+/// took the ledger's lock, ahead of its first request, and the count behind the last refill that the owner
+/// acknowledged to the pass, which is the refill ahead of the coverage answer that the record states. The
+/// pass appends one row behind each acknowledged refill and holds the ledger's lock from its first count to
+/// its last row, so no other command's row stands between the two, and the rows between them are the pass's
+/// own refills: [`backed`] counts a credited key's row between them alone. A record with no `pass` is one of
+/// an earlier form of this record, and its reader refuses it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reused {
@@ -1484,6 +1492,7 @@ pub(crate) struct Reused {
     pub(crate) missed: Vec<u64>,
     pub(crate) ranges: u64,
     pub(crate) covered: u64,
+    pub(crate) pass: [u64; 2],
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) unanswered: Vec<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1716,7 +1725,10 @@ fn tried(
         };
         let replied = refill(call, book, pattern, (key, version), session)?;
         match &replied {
-            Replied::Acked => tally.acked = tally.acked.map(|acked| acked.saturating_add(1)),
+            Replied::Acked => {
+                tally.acked = tally.acked.map(|acked| acked.saturating_add(1));
+                tally.pass[1] = tally.pass[1].saturating_add(1);
+            }
             Replied::Error | Replied::Refused if late => tally.unacked.push(key),
             replied => return Err(unacked_refill(key, replied)),
         }
@@ -1789,7 +1801,10 @@ pub(crate) fn reuse_in(exercise: Exercise, state: StateDir) -> i32 {
 /// state directory for its record reads, asks and publication, whatever the configured path names later. The
 /// record lists the keys the pass read, in the
 /// order it read them, beside its counts: `check` holds a reuse record to one pass over the ledger's filled
-/// keys by that list, wherever its judgment's lookup of the ledger's name finds it.
+/// keys by that list, wherever its judgment's lookup of the ledger's name finds it. The record states in
+/// `pass` where the ledger stood around the pass: its count of rows as `reusing` read it under the ledger's
+/// lock, and that count behind the last refill that the owner acknowledged. The pass holds that lock to its
+/// end, so the rows between the two are its own, and `check` counts a refill's row between them alone.
 ///
 /// `reuse` runs once behind one start (ONE-ATTEMPT). Behind every refusal that reads the cycle's records, and
 /// ahead of its dial, it reserves its attempt with [`attempted`], under the ledger's lock that its first row is
@@ -1984,6 +1999,7 @@ pub(super) fn reusing_with<C: Call>(
         missed: Vec::new(),
         ranges: interrupted.as_ref().map_or(0, Interrupted::ranges),
         covered: 0,
+        pass: [ledger.lines.len() as u64; 2],
         unanswered: Vec::new(),
         unacked: Vec::new(),
         acked: late.then_some(0),
@@ -2297,7 +2313,10 @@ fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
 
 /// The keys of `credited` whose refill by the pass of `reused` the ledger holds: a fill of the
 /// key at its version, under the session of the record's own start, the session that `opens`, the accepted
-/// opens of the cycle, names for the start of `reused`. [`refill`] appends a fill's row under the session of
+/// opens of the cycle, names for the start of `reused`, and among the rows that the record's `pass` bounds:
+/// from the ledger's count of rows when the pass began up to its count behind the pass's last acknowledged
+/// refill. A row of that session outside those bounds is another command's, a `check` that refilled a key
+/// or a fill's stream, and backs no refill of the pass. [`refill`] appends a fill's row under the session of
 /// its start's open behind each acknowledgment, ahead of the tally's count of it, at the version of the key's
 /// last fill row, so the ledger holds such a row for each refill that a pass had acknowledged. A row counts
 /// only where the key's row ahead of it is a fill at the same version: a fill at another version, and a
@@ -2309,12 +2328,14 @@ fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
 /// the ledger does not tell which of the two is the record's pass's: no key of the record counts, also one
 /// that holds a single row.
 ///
-/// The rule rests on one `reuse` and one `check` behind one start. The reservation of [`attempted`] holds a
-/// start to one `reuse`, so two such rows of one key are a `reuse` and another command that refills, or a
-/// record and rows that no command of this module wrote together. The standing check
-/// appends such a row, for a key that its first read missed: [`judged`] hands [`ruled`] the ledger as it
-/// stood ahead of the rows of the check that it judges, so none of those is read here. A second `check`
-/// behind one that refilled a key reads the earlier check's row as the pass's, which no rule here tells.
+/// The rule rests on one `reuse` behind one start, which the reservation of [`attempted`] holds, and on the
+/// record's `pass`: `reuse` holds the ledger's lock from its first count to its last row, so no other
+/// command's row stands inside the span, and a row of the same session outside it, the row of a `check` that
+/// refilled a key or of a fill's stream, is not read as the pass's. Two such rows of one key inside the span
+/// are rows that no one pass wrote, and no key of the record counts. [`judged`] still hands [`ruled`] the
+/// ledger as it stood ahead of the rows of the check that it judges. The span is held to its own order,
+/// the first count at or below the second ([`written`]), and to nothing else of the ledger: a record that
+/// states a wider span than its pass counts rows of its session inside that span.
 ///
 /// [`unfilled`] and [`earned`] read the count of these keys, and [`ruled`] charges the miss of
 /// a credited key only where the key is one of them.
@@ -2327,12 +2348,14 @@ fn backed(
     let start = reused.ordinal;
     let session =
         (opens.iter()).find_map(|&(ordinal, session)| (ordinal == start).then_some(session));
+    let [began, ended] = reused.pass;
     let mut last: BTreeMap<u64, (Op, u64)> = BTreeMap::new();
     let mut held: BTreeMap<u64, u64> = BTreeMap::new();
-    for line in &ledger.lines {
+    for (at, line) in (0..).zip(&ledger.lines) {
         let refill = last.get(&line.key) == Some(&(Op::Fill, line.version));
         let own = line.op == Op::Fill && Some(line.session) == session;
-        if refill && own && credited.contains(&line.key) {
+        let inside = (began..ended).contains(&at);
+        if refill && own && inside && credited.contains(&line.key) {
             *held.entry(line.key).or_default() += 1;
         }
         last.insert(line.key, (line.op, line.version));
@@ -2487,6 +2510,13 @@ fn unrecorded(interrupted: &Interrupted) -> Option<String> {
 fn written(reused: &Reused, filled: Option<&BTreeSet<u64>>) -> Result<(), String> {
     let (exact, missed, other) = (reused.exact, reused.missed.len(), reused.other.len());
     let (unanswered, unacked) = (reused.unanswered.len(), reused.unacked.len());
+    let [began, ended] = reused.pass;
+    if began > ended {
+        return Err(format!(
+            "the reuse record states a pass that began at {began} rows of the ledger and ended its refills \
+             at {ended}, which no reuse writes"
+        ));
+    }
     if reused.acked.is_none() && (unanswered > 0 || unacked > 0) {
         return Err(format!(
             "the reuse record names {unanswered} reads left unanswered and {unacked} refills left \

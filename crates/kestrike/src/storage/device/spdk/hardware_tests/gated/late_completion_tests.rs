@@ -2835,7 +2835,7 @@ fn reuse_record(keys: std::ops::Range<u64>, unacked: &[u64]) -> Reused {
     let exact = keys.len() as u64;
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "earlier": 1,
-        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0,
+        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0, "pass": [0, u64::MAX],
         "unacked": unacked, "acked": exact - unacked.len() as u64,
     });
     serde_json::from_value(record).unwrap()
@@ -3639,6 +3639,55 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         cut.as_ref().is_err_and(|why| why.contains("cut no refill")) && refused.is_none(),
         "behind streaming an instant that was not reached is no result where no fill missed, as before: \
          {cut:?}"
+    );
+}
+
+/// The pass inside one session. The reuse record of the judged start credits one key, and the ledger holds the
+/// row of that key's refill under the judged start's session. Where the row stands inside the span that the
+/// record's `pass` states, from the ledger's count when the pass began to its count behind the acknowledged
+/// refill, it is the pass's own row and the late cycle passes. Where the same row stands outside the span,
+/// behind the pass as a later `check` that refilled the key leaves it, or ahead of it as a fill's stream
+/// does, the record has no refill of its own: the row of the same session backs nothing, and the cycle is no
+/// result.
+#[test]
+fn a_refill_row_of_the_judged_session_outside_the_pass_backs_no_refill_of_the_reuse_record() {
+    let kept = counted_late(1, 1, false);
+    let cycle = interrupted(
+        Some(asked_record(Some(2), 0, Some(kept))),
+        Some((Form::Settled, 2)),
+    );
+    // Four owed fills of the keys 0 to 3, and behind them the refill of key 0 under the judged session: row 4.
+    let ledger = refilled_rows(0, &[0]);
+    let none = std::collections::BTreeSet::new();
+    let judged = |pass: [u64; 2]| {
+        let mut record = reuse_record(0..1, &[]);
+        record.pass = pass;
+        let passing = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": 0, "result": passing});
+        let (_, verdict) = ruled_behind(&cycle, Some(&record), &ledger, &none, (passing, report));
+        verdict.map(|result| result["ok"].clone())
+    };
+    assert_eq!(
+        judged([4, 5]),
+        Ok(json!(true)),
+        "the row inside the span is the pass's own refill, and the cycle passes as before"
+    );
+    for (pass, what) in [([3, 4], "behind the pass"), ([5, 6], "ahead of the pass")] {
+        let cut = judged(pass);
+        assert!(
+            cut.as_ref().is_err_and(|why| {
+                why.contains("counts 1 refills acknowledged")
+                    && why.contains("holds a fill of 0 of those keys")
+            }),
+            "a row of the judged session that stands {what} backs no refill of the record: {cut:?}"
+        );
+    }
+    let unordered = judged([5, 4]);
+    assert!(
+        unordered
+            .as_ref()
+            .is_err_and(|why| why.contains("which no reuse writes")),
+        "a span whose first count lies above its second is one that no reuse writes: {unordered:?}"
     );
 }
 
@@ -8176,7 +8225,7 @@ fn round_record(
     let mut record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "earlier": earlier,
         "read": keys.len(), "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0,
-        "covered": 0, "unacked": unacked,
+        "covered": 0, "unacked": unacked, "pass": [11, 11 + acked.unwrap_or(exact)],
     });
     if let Some(acked) = acked {
         record["acked"] = acked.into();
@@ -8194,7 +8243,9 @@ fn round_record(
 fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_and_by_the_writes_that_record_holds()
  {
     use super::super::cell::ledger::{Ledger, Line};
-    let cut = round_record((1, None), &[0, 1, 2, 3], (4, Some(3)), &[]);
+    let mut cut = round_record((1, None), &[0, 1, 2, 3], (4, Some(3)), &[]);
+    // The first pass began behind the pattern's four rows and had three refills acknowledged.
+    cut.pass = [4, 7];
     let lined = |rows: &[(u64, u64)]| {
         let lines = (0..).zip(rows).map(|(seq, &(key, session))| Line {
             seq,
@@ -8223,7 +8274,9 @@ fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_a
         [3, 0, 1, 2],
         "premise: the order of the recovery's pass behind the first pass's three refills"
     );
-    let judged = round_record((2, Some(1)), &order, (4, Some(4)), &[]);
+    let mut judged = round_record((2, Some(1)), &order, (4, Some(4)), &[]);
+    // The recovery's pass began behind those seven rows and had each of its four refills acknowledged.
+    judged.pass = [7, 11];
     let recovered = judged.keys.iter().map(|key| (*key, NEXT_SESSION));
     let rows: Vec<(u64, u64)> = first.iter().copied().chain(recovered).collect();
     let ledger = lined(&rows);
