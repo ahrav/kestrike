@@ -15,14 +15,17 @@ open, a predicate that tells a transient answer from a wrong one was not
 taken: the cases' answers differ, and a wait for the locks that a
 provision is to find free needs no reading of its answer.
 
-`Rig::all` lists each directory's lock file by its device and inode and
-holds an open file of it while the listing lives, so no file made behind
-the listing takes those numbers. It left every lock file out, since the
-first lock of a directory makes its own, so a step that removed or
-replaced a lock file that stood still matched the listing it was
-compared with. A comparison across a step that may take a directory's
-first lock leaves out, through `Stood::since`, a lock file of a
-directory where none stood ahead of the step, and no other.
+`Rig::all` holds the entry under the lock's name in each directory by
+its device and inode, its type and mode and its bytes, read with no link
+followed, and keeps a pin of it while the listing lives, so no file made
+behind the listing takes those numbers. It left every lock file out,
+since the first lock of a directory makes its own, so a step that
+removed or replaced a lock file that stood still matched the listing it
+was compared with. A comparison across a step that takes a directory's
+first lock leaves out, through `Stood::since`, the lock file of a
+directory that the step is to lock and in which none stood ahead of it,
+and no other; the files directory, which no step locks, is never among
+them.
 
 Reason: both helpers stand under comparisons that say a provision or a
 reset answered as expected and changed nothing, and each let a wrong
