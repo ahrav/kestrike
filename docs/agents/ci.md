@@ -433,16 +433,11 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 12, 18, 24, 15,
-   18, 24, 24 and 25
-   minutes and write `build-worker.txt`, `build-net.txt`,
+   target directory holds none. The steps have the deadlines that the
+   record below states and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-cell.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. Each deadline is the least whole minute
-   that holds 1.8 times the step's build in the record of 2026-12-30
-   below; the lane's
-   deadlines stand
-   124 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   `build.txt` in the evidence. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -623,9 +618,8 @@ Pull requests and pushes to `main` run, in dependency order:
    three times its run, and that of clippy, 39 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand 124 minutes
-   above the workflow's step of 303, as the paragraph on
-   the sum below states.
+   deadlines stand above the workflow's step, by the minutes that the
+   paragraph on the sum below states.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -726,8 +720,8 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 427 minutes, 124 minutes above the
-   workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
+   `same_features` among them, sum to 435 minutes, 132 minutes above the
+   workflow's 303-minute step. Thirteen Git reads of the lane's commit, each of up
    to 60 seconds, stand outside that sum. The job holds
    323. The workflow's file stays as it is while the workflow is switched
    off. So the workflow's `timeout` stands behind every deadline of the
@@ -751,7 +745,8 @@ Pull requests and pushes to `main` run, in dependency order:
    so does a workflow step that moves without it. Until 2026-12-26 the
    case also held five minutes of margin between the sum and the step;
    it holds none now. When the workflow is switched on again, its step
-   takes the 124 minutes that the sentence states, and five more where
+   takes the minutes that the sentence states and those of the Git reads,
+   and five more where
    the margin is kept, and the job's `timeout-minutes` moves with the
    step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
    holds the job ten minutes above the budgets of its steps. The row
@@ -813,7 +808,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 427 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 435 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -883,7 +878,7 @@ Pull requests and pushes to `main` run, in dependency order:
    of 5.1 GiB resident in its largest process. Its 10 minutes held
    twice that until 2026-12-26; the record of the steps behind the
    suite, at the end of this item, states the step's run in the lane's
-   present frame and its 12 minutes.
+   present frame and its deadline.
 
    The lab step follows the contract case. Its first two commands, the
    steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
@@ -1019,42 +1014,37 @@ Pull requests and pushes to `main` run, in dependency order:
    behind the lab cfg: a record that comes to cite one finds no
    outcome of it there. An artifact in the step's target directory is a lab
    build: it stays on the host that built it, and no release command
-   reads that directory. In a hand run from an empty target directory
-   at two Cargo jobs, in a cgroup with a runner service's four-CPU
-   quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
-   CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 1
-   and 3 minutes. Those two figures and the figures of `fmt`, `check`
-   and `tool`, whose deadlines gave the step its five minutes, are an
-   aarch64 host's, and neither x64 runner class of the lane is
-   measured. The `took` lines of the first `workspace` job on each
-   class are the figures these five deadlines are judged by: a step
-   whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 427 minutes of deadlines.
+   reads that directory. The figures of the lab step below and those
+   of `fmt`, `check` and `tool` are an aarch64 host's, and neither x64
+   runner class of the lane is measured. The `took` lines of the first
+   `workspace` job on each class are the figures these deadlines are
+   judged by: a step whose run there stands under the multiple its
+   deadline is stated to hold is rebalanced inside the lane's 435
+   minutes of deadlines.
 
-   The steps behind the suite have a record in the lane's present
-   frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
-   jobs in a cgroup with a four-CPU quota, a 16 GiB memory maximum and
-   no swap, with the install under a prefix of its own, `contract` took
-   369 s, `lab-clippy` 27 s, `lab-test` 95 s, `lab-doc` 89 s and
-   `lab-owner` 72 s. The figure of `contract` is of a run of the lane,
-   behind its suite and from an empty directory of the contract case.
-   The four others are of one run by hand of the lab step's commands,
-   in the lane's order and from an empty directory of the lab step, on
-   the tree of `main`'s commit `75a27b07c2`, each command outside the
-   lane's `deadline`. In that run by hand the start of the owner binary
-   took under 1 s and each of the three refused builds at most 3 s; in
-   the run of the lane `measure` took 43 s, `lab-clippy` 27 s and
-   `lab-test` 93 s. `lab-doc` names the kernel crate's package, so
-   Cargo compiles that crate's development dependencies and the kernel
-   library again ahead of the cases, 50 units in that run, and
-   `lab-owner` compiles the kernel library once more. `contract` has 12
-   minutes and `lab-doc` 3, each the least whole minute that holds 1.8
-   times the step's run. `lab-owner` has 3 minutes, which hold twice
-   its build and at most three times it. `lab-clippy` and `lab-test`
-   keep 1 and 3 minutes, which hold 2.2 and 1.89 times their runs,
-   `measure` keeps its 2 minutes, and each of the four steps behind
-   `lab-owner` keeps its minute. Until that day `contract` had 10
-   minutes, `lab-doc` 1 and `lab-owner` 2. Two
+   <!-- figures: tool-time -->
+   The steps behind the suite have a record of one run of the lane. On
+   2026-12-31, on an aarch64 host of 32 CPUs, at two Cargo jobs and
+   under no quota, with the install under a prefix of its own,
+   `contract` took 470 s, `lab-clippy` 32 s, `lab-test` 151 s,
+   `lab-doc` 121 s and `lab-owner` 121 s. The run was on `main`'s commit
+   `256ac8b238`, `contract` behind the suite and from an empty directory
+   of the contract case, and the lab step from an empty directory of its
+   own. The start of the owner binary took under 1 s and each of the
+   three refused builds 20 s at most. `lab-doc` names the kernel crate's
+   package, so Cargo compiles that crate's development dependencies and
+   the kernel library again ahead of the cases, and `lab-owner` compiles
+   the kernel library once more. So each of the five steps grows with
+   that library: five days earlier the same steps took 369 s, 27 s,
+   95 s, 89 s and 72 s. `contract` has 15 minutes, `lab-test` 5 and
+   `lab-doc` 4, each the least whole minute that holds 1.8 times the
+   step's run. `lab-owner` has 5 minutes, the least whole minute that
+   holds twice its build. `lab-clippy` keeps its minute, which holds 1.87
+   times its run, `measure` keeps its 2 minutes, and each of the four
+   steps behind `lab-owner` keeps its minute. Until that day `contract`
+   had 12 minutes and `lab-test`, `lab-doc` and `lab-owner` 3 each, and
+   on a second host of that kind the lane ended red at the 3 minutes of
+   `lab-test`, with `contract` at 648 s and `lab-clippy` at 45 s. Two
    cases of `crates/kestrike-tools/tests/rust_lane_text.rs` read the
    sentence of the five figures, the one such sentence of this guide:
    `the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs`

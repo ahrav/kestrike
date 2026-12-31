@@ -1608,13 +1608,11 @@ workspace() {
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
   # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's
-  # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`. From
-  # an empty directory at two Cargo jobs on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step took
-  # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
-  # holds twice that. A run that selects no case exits 0, so the lane
+  # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`.
+  # A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
   # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
-  step contract deadline 12m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
+  step contract deadline 15m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
@@ -1654,13 +1652,8 @@ workspace() {
   # target and build directory in the lane's output.
   # A second line there states the third command's flags, with both encoded forms unset, and the kernel crate's
   # package.
-  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
-  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
+  # `docs/agents/ci.md` lists lane step durations measured on an aarch64 host.
   # Cargo builds the `kestrike` library and its development dependencies before running the `lab-doc` doctests.
-  # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
-  # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
-  # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
-  # is stated to hold is rebalanced inside the lane's sum.
   # The step's commands also carry the lab guard's marker, the one variable `lab_marker` assigns, in their `env`
   # prefix. The kernel crate's lab guard fails a build that received the lab cfg unless the build's environment
   # names the cfg's setter in that variable, and this step is the tree's one setter of both. The marker stands in
@@ -1749,12 +1742,12 @@ workspace() {
     RUSTDOCFLAGS="$lab_flags" "${lab_cargo[@]}")
   echo "lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $LAB_DIR"
   step lab-clippy deadline 1m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
-  step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
+  step lab-test deadline 5m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  step lab-doc deadline 4m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \
@@ -1762,7 +1755,7 @@ workspace() {
   done
   rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
   set -o noclobber
-  step lab-owner deadline 3m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  step lab-owner deadline 5m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
