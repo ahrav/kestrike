@@ -609,7 +609,31 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
         judged();
         std::fs::write(&third, stray).unwrap();
         let stray = judged();
+        // An armed word of the judged start changes nothing: a start behind an interruption arms none.
+        arm(dir, base, 3, Instant::Pass(Stage::WalkDone));
+        assert_eq!(judged(), stray, "start 3 stands behind an interruption");
+        std::fs::remove_file(dir.join(record_name("armed", 3))).unwrap();
         std::fs::remove_file(third).unwrap();
+        // Start 2 stands behind start 1's accepted open, where a tenure arms no hold: a pass that its record
+        // states is refused beside its armed word as well.
+        let open = state::read(dir, &record_name("open", 2)).unwrap().unwrap();
+        let open: Value = serde_json::from_str(open.trim_end()).unwrap();
+        let session = open["session"].as_u64().expect("an accepted open");
+        let mut second = answer.clone();
+        (second.session, second.acked, second.owed) = (session, 0, 0);
+        second.pass = Some(Passing {
+            ahead: Some(named(1, session, 1, 2)),
+            ..pass
+        });
+        let second = line(&second).replacen("\"ordinal\":1,", "\"ordinal\":2,", 1);
+        std::fs::write(dir.join(record_name("instant", 2)), second).unwrap();
+        arm(dir, base, 2, Instant::Pass(Stage::WalkDone));
+        let behind = judged();
+        for kind in ["instant", "armed"] {
+            std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+        }
+        let later = "cell-instant.2 states a pass, and start 2 stands behind start 1";
+        assert!(behind.contains(later), "{behind}");
         arm(dir, base, 1, Instant::Pass(Stage::WalkDone));
         let armed = judged();
         let name = record_name("instant", 1);
@@ -637,6 +661,13 @@ fn an_entry_at_the_loaded_record_s_name_keeps_its_bytes_and_refuses_the_open_and
     std::fs::write(&entry, b"cut").unwrap();
     let refusal = "an owner of start 1 has run: cell-loaded.1".to_owned();
     assert_eq!(Loaded::unwritten(cycle.dir(), 1), Err(refusal));
+    let link = cycle.dir().join(record_name(Loaded::KIND, 2));
+    std::os::unix::fs::symlink("gone", &link).unwrap();
+    assert!(
+        Loaded::unwritten(cycle.dir(), 2).is_err(),
+        "a link to nothing is an entry"
+    );
+    std::fs::remove_file(link).unwrap();
     let arena = shape().arena(TestPlatform::heap(4096));
     let (mut rig, _) = rig(&arena);
     let tenured = tenured_by(&mut rig, &mut Doubled::new(), &cycle.setup, Run::of(1));

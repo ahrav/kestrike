@@ -1749,6 +1749,10 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
     let numbered = |number: u64| format!("\"ask\":{number}");
     let standing = super::super::cell::state::read(&dir, "cell-ask.1").unwrap();
     let standing = standing.unwrap();
+    assert!(
+        !standing.contains("order"),
+        "an ask with no order: {standing}"
+    );
     publish("cell-ask.1", &standing.replace(&numbered(1), &numbered(0)));
     assert_eq!(
         ask(&dir, &base, 1),
@@ -2555,6 +2559,10 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
             (removes, 0, 0, false, [None; 3], "the act is sent"),
             (removes, 0, 1, false, bare, "a take of no resident"),
         ],
+        vec![
+            (removes, 0, 0, false, [None; 3], "unread: the act is sent"),
+            (removes, 0, 1, true, bare, "a take behind an unread turn"),
+        ],
     ];
     for rows in tenures {
         let mut pass = Pass::new(PassStage::PublishSubmitted);
@@ -2584,6 +2592,61 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
             assert_eq!(stated, removal, "{what}");
         }
     }
+}
+
+/// The owner's record reads a removal's place against the persisted prefix of its turn, which the journal's head
+/// lies past while a sealed block waits for its write.
+#[test]
+fn the_record_states_a_removal_persisted_against_the_prefix_and_not_the_journal_s_head() {
+    use crate::storage::recovery::delta::Cause;
+    use crate::storage::recovery::delta_tests::{remove, wide};
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened).ok(), Some(true));
+    let instant = Some(Instant::Pass(PassStage::PublishSubmitted));
+    let park = Box::new(|| panic!("a hold of the pass parks no owner"));
+    let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let now = Cell::new(0);
+    let turn = |held_invalidations: usize| {
+        now.set(now.get() + ASK_PERIOD_US);
+        let flight = Some(Request {
+            op: Op::Invalidate,
+            key: 3,
+            version: 1,
+            class: 0,
+        });
+        let acts = Counts {
+            taken: 1,
+            acked: 0,
+            flight,
+        };
+        turned(|| Turn {
+            now_us: now.get(),
+            dir: &dir,
+            publish: &publish,
+            ..still(&storage, acts, held_invalidations)
+        });
+    };
+    turn(0);
+    let sealed = storage.with_suffix(|log| {
+        let removed = remove(&wide(0, 0, 1), Cause::Invalidate);
+        (log.append(1, &removed).is_ok(), log.seal_cut())
+    });
+    assert_eq!(sealed.ok().map(|(appended, _)| appended), Some(true));
+    let number = ask(&dir, &base, 1).unwrap();
+    turn(1);
+    let record = Record::read(&dir, &base, 1).unwrap().expect("an answer");
+    assert_eq!(record.ask, Some(number));
+    assert!(record.journal.persisted < record.journal.head, "{record:?}");
+    let removal = record.pass.and_then(|pass| pass.removal);
+    let persisted = removal.map(|removal| removal.persisted);
+    assert_eq!(
+        persisted,
+        Some(false),
+        "the removal's block is not written: {record:?}"
+    );
 }
 
 #[test]

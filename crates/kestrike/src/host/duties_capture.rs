@@ -2769,8 +2769,11 @@ mod held_tests {
                             assert!(stands, "the pass at {at:?}");
                             // The warm record names the checkpoint of another session.
                             assert!(read.is_some() && !NAMED.get(), "{read:?}");
-                            // The drop arrives once, ahead of further held turns.
-                            capture.dropped |= held.get() == 0;
+                            // A turn whose adopted completion moved the pass takes that mark, held or not.
+                            assert!(!capture.landed, "the mark stood over a held turn");
+                            capture.landed = held.get() == 0;
+                            // The drop arrives once, behind that turn and ahead of further held turns.
+                            capture.dropped |= held.get() == 1;
                             held.set(held.get() + 1);
                             HOLDS.set(held.get() <= HELD_TURNS);
                         } else if !HOLDS.get() && ended.get().is_none() {
