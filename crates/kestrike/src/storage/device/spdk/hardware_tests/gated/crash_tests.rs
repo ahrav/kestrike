@@ -28,10 +28,10 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
-    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
-    unreached, watched,
+    Handed, Interrupted, JUDGED, Lacking, Lines, Look, MARKED, NO_IDENTITY, NODE_LATE, Noted,
+    Relay, Reused, STOOD, Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking,
+    filled, filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled,
+    settled, streamed, unreached, watched,
 };
 use super::hold::Arming;
 use super::instant_tests::heard;
@@ -12221,13 +12221,26 @@ fn a_call_that_ends_with_no_acknowledgment_closes_the_fill_s_word_ahead_of_the_f
     }
 }
 
-/// `last_turn` gives the watcher of start 1 under `SESSION` one turn that is its last, with a whole request written
-/// and ask 1 published. It returns what the watcher returned, what it wrote and whether it left `word` open.
+/// `last_turn` gives the watcher of start 1 under `SESSION`, which relays `instant` in `lines`, one turn that is its
+/// last, with a whole request written
+/// and ask 1 published, beside an owner whose end reads as not ended. It returns what the watcher returned, what it
+/// wrote and whether it left `word` open.
 fn last_turn(
     cycle: &Cycle,
-    instant: Instant,
+    (instant, lines): (Instant, Lines),
     word: &std::sync::OnceLock<Word>,
     (limit, now): (Option<u64>, Shared<'_>),
+) -> (Result<bool, String>, String, bool) {
+    looked_turn(cycle, (instant, lines), word, (limit, now), &|| Ok(false))
+}
+
+/// `looked_turn` is [`last_turn`] with `ended` as the watcher's look at its owner's end.
+fn looked_turn(
+    cycle: &Cycle,
+    (instant, lines): (Instant, Lines),
+    word: &std::sync::OnceLock<Word>,
+    (limit, now): (Option<u64>, Shared<'_>),
+    ended: Look<'_>,
 ) -> (Result<bool, String>, String, bool) {
     let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
     let mut out = Vec::new();
@@ -12236,8 +12249,8 @@ fn last_turn(
         (instant, Some(SESSION), cycle.exercise.keys),
         (&asked, &raised),
         (&raised, word),
-        (&Mutex::new(limit), now),
-        &mut out,
+        (&Mutex::new(limit), now, ended),
+        (lines, &mut out),
     );
     let open = word.get().is_none();
     (relayed, String::from_utf8(out).unwrap(), open)
@@ -12263,14 +12276,14 @@ fn a_watcher_that_finds_no_record_leaves_the_fill_s_word_open_and_one_that_relay
  {
     let cycle = Cycle::new();
     let (instant, word) = (Instant::PayloadWrite, std::sync::OnceLock::new());
-    let turn = || last_turn(&cycle, instant, &word, (None, &clock_us));
+    let turn = || last_turn(&cycle, (instant, Lines::Both), &word, (None, &clock_us));
     assert_eq!(turn(), (Ok(false), String::new(), true), "no record stands");
     let (name, record) = (record_name("instant", 1), fitting(instant, &[]));
     state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
     let (relayed, out, open) = turn();
     assert_eq!((relayed, open), (Ok(true), false), "the record stands");
     assert!(
-        out.ends_with(&format!("\nINSTANT {}\n", instant.word())),
+        out.ends_with("\nINSTANT payload-write-outstanding\n"),
         "{out}"
     );
     assert!(
@@ -12305,7 +12318,8 @@ fn a_watcher_relays_a_record_read_a_microsecond_inside_the_limit_of_the_fill_s_w
                 reading
             };
             let word = std::sync::OnceLock::new();
-            let (relayed, out, open) = last_turn(&cycle, instant, &word, (Some(LIMIT), &now));
+            let of = (instant, Lines::Both);
+            let (relayed, out, open) = last_turn(&cycle, of, &word, (Some(LIMIT), &now));
             assert_eq!(
                 (relayed, out.is_empty(), open, entry.exists()),
                 (Ok(relays), !relays, !relays, false),
@@ -12363,7 +12377,8 @@ fn a_watcher_refuses_a_record_that_fits_its_fill_and_that_no_owner_writes_and_re
             "premise: the reader admits the record"
         );
         let word = std::sync::OnceLock::new();
-        let (relayed, out, open) = last_turn(&cycle, instant, &word, (None, &clock_us));
+        let of = (instant, Lines::Both);
+        let (relayed, out, open) = last_turn(&cycle, of, &word, (None, &clock_us));
         let row = format!("{instant:?}, {acked} acts, {flies:?}, {ranges:?}: {relayed:?}: {out}");
         assert_eq!(out.contains("INSTANT"), refusal.is_none(), "{row}");
         assert_eq!(
@@ -14653,6 +14668,50 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
     );
 }
 
+/// A connection whose first call is refused with a stated status, and whose later calls are acknowledged.
+struct RefusedOnce(Option<&'static str>, bool);
+
+impl Call for RefusedOnce {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        self.0 = (!std::mem::replace(&mut self.1, true)).then_some("503 at admission");
+        let replied = match self.0 {
+            Some(_) => Replied::Refused,
+            None => Replied::Acked,
+        };
+        Ok(Reply {
+            session: SESSION,
+            replied,
+        })
+    }
+
+    fn refused_as(&self) -> Option<&str> {
+        self.0
+    }
+}
+
+/// The relay hands on the status that the owner's refusal of an act stated, as the fill's own connection does, and
+/// states none behind the next reply that is no refusal.
+#[test]
+fn the_relay_hands_on_the_status_of_a_refused_act_and_none_behind_the_next_reply() {
+    let cycle = Cycle::new();
+    let noted = Noted::connected(RefusedOnce(None, false), cycle.acts.clone(), SESSION);
+    let mut relay = Relay::over(&noted);
+    assert_eq!(relay.refused_as(), None, "ahead of the first call");
+    let fill = || Request {
+        op: Op::Fill,
+        key: 0,
+        version: 1,
+        class: 0,
+    };
+    let refused = relay.call(fill()).unwrap();
+    assert_eq!(refused.replied, Replied::Refused);
+    assert_eq!(relay.refused_as(), Some("503 at admission"));
+    let acked = relay.call(fill()).unwrap();
+    assert_eq!(acked.replied, Replied::Acked);
+    assert_eq!(relay.refused_as(), None, "behind an acknowledgment");
+}
+
 mod ceiling;
 mod pass;
 mod point;
+mod power;

@@ -142,9 +142,10 @@ fn each_committed_workload_s_dry_warm_charge_stays_within_the_engine_budget() {
         }
     }
     let served = ("io2-served".to_owned(), 890_000, Ok(21_709));
+    let segments = ("power-segments".to_owned(), 600_000, Ok(14_636));
     assert_eq!(
         apart,
-        [served],
-        "the kinds that no command of the cell runs"
+        [served, segments],
+        "the kinds that no measure command of the cell attaches"
     );
 }

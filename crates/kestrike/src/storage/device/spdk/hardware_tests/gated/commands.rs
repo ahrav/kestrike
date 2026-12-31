@@ -26,11 +26,13 @@ use super::super::cell::measure::{
     Ahead, Left, Reads, Steps, Stopped, Unlocated, Untenured, clock_us, kernel_node,
 };
 use super::super::cell::ops::Op;
-use super::super::cell::owner::{Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape};
+use super::super::cell::owner::{
+    CHUNK_LEN, Cpus, ENGINE_BUDGET, OpenRecord, Opened, Refused, Shape,
+};
 use super::super::cell::rules::Composition;
 use super::super::cell::said::Deferred;
 use super::super::cell::tools::sha256_of;
-use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_name};
+use super::super::cell::units::{Hold, Systemd, Units, named as shown, prefix, unit_name};
 pub(crate) use super::authority::demanded;
 use super::clock::{self, Provider};
 use super::endings;
@@ -64,6 +66,7 @@ pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::gate
 
 /// `Cased` is the binder of the gated cases with what its start was given of the cycle's crash, of the endings
 /// record, of the capture ceiling and of a takeover's form, which the start hands its owner's unit.
+/// Every other call it hands to the binder it wraps, the read of a hold among them.
 pub(crate) struct Cased<B = Binder>(pub(crate) B, pub(crate) Given);
 
 pub(crate) trait Cast: Owner {
@@ -81,7 +84,8 @@ pub(crate) fn ebs(binder: Binder, _: Option<&str>) -> Result<Box<dyn Owner>, Str
 /// `Worded` is the owner object of a gated start: the gated cases' binder, [`Cased`], with what the start's
 /// words arm of the writes record and, for a start that finds its cycle's writes record, what the reading
 /// ahead of its bind takes. Its bind step makes that reading first, the words it hands the owner's unit and
-/// the names that unit reads are the binder's with the writes record's two, and every other call passes to
+/// the names that unit reads are the binder's with the writes record's two, and it reads by itself the hold its
+/// start waits for. Every other call passes to
 /// the binder unchanged. The owner's own command takes the binder alone and reads its words in
 /// [`owner_under`].
 pub(crate) struct Worded<B = Binder>(
@@ -142,11 +146,14 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
     interrupted start's instant from its cell-armed.<ordinal> record under either arm";
 
 /// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
-/// on the network-disk kind.
+/// on the network-disk kind. Beside a writes record that stands it holds the command's variable to the one that
+/// armed the record's hold: the header and the arming line's mode come from one read of the record
+/// ([`hold::armed_with`]).
 ///
 /// # Errors
 ///
-/// As [`named`], [`instant::refused`] with the reason of [`hold::armed`], and [`super::ceiling::apart`].
+/// As [`named`], [`instant::refused`] with the reason of [`hold::armed_with`], a writes record whose arming line
+/// is not whole among them, and [`super::ceiling::apart`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
     let (pointed, instant) = (
@@ -165,11 +172,7 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
         ));
     }
     let refused = |why: String| unarmed(point.is_some(), &why);
-    let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
-    let pointing = match armed {
-        hold::Armed::Later(..) => hold::pointing(dir).map_err(refused)?,
-        _ => None,
-    };
+    let (armed, pointing) = hold::armed_with(point.or(state), dir, scope).map_err(refused)?;
     if pointing.is_some_and(|pointing| pointing != point.is_some()) {
         let (own, other) = match point {
             None => (instants::POINT, instant::INSTANT),
@@ -366,6 +369,10 @@ impl<B: Cast> Owner for Cased<B> {
         Owner::recorded_serial(&self.0)
     }
 
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Owner::hold(&self.0, at)
+    }
+
     fn release_within(
         &self,
         lock: OwnerLock,
@@ -510,6 +517,33 @@ impl<B: Cast> Owner for Worded<B> {
         names
     }
 
+    /// The hold that the start of the cycle's first tenure under `activation-write` or `root-slot-write` waits
+    /// for in the place of its open record: the owner issues that write ahead of its open and parks there. The
+    /// hold stands where [`super::point::synced`] takes the trip record as confirmed, as this start's, by its
+    /// run, cycle, ordinal, state and start record, and as on stable storage. Every other start waits for its
+    /// open record alone: one behind the recorded tenure reads [`hold::Armed::Later`], and a state of a fill is
+    /// held behind the open.
+    ///
+    /// # Errors
+    ///
+    /// As [`super::point::synced`]: a confirmed trip record of another run, cycle, start or state, or of
+    /// another start record than the one that stands at `ordinal`, and a failed sync of the state directory.
+    fn hold(
+        &self,
+        (dir, base, ordinal): (&Path, &Base, u64),
+    ) -> Result<Hold<&'static str>, String> {
+        let hold::Armed::First(state) = self.1 else {
+            return Ok(Hold::Unarmed);
+        };
+        if !state.opens() {
+            return Ok(Hold::Unarmed);
+        }
+        Ok(match super::point::synced(dir, (base, ordinal), state)? {
+            Some(_) => Hold::Standing(state.name()),
+            None => Hold::Awaited,
+        })
+    }
+
     #[cfg(test)]
     fn stated_volume(&self) -> Option<String> {
         Owner::stated_volume(&self.0)
@@ -613,10 +647,12 @@ pub(crate) fn counted(pattern: &super::super::cell::pattern::Pattern) -> Pattern
     }
 }
 
-/// `carried` returns the tenure's pattern and its workload's PUT width once the sizing and the storage carry both and
-/// the tenure's arena holds the storage's fills: the workload's acts, beside `streaming` the stream's refills and
-/// beside `late` one round of `reuse`, as `crash` counts them, and the concurrency that the workload's admitted
-/// bytes state. The exercise's shape keeps its own concurrency, and the sizing reads the width beside it. The
+/// `carried` returns the tenure's pattern and its PUT width once the sizing and the storage carry both and the
+/// tenure's arena holds the storage's fills. The pattern is the workload's acts and, beside `streaming`, the
+/// stream's refills and, beside `late`, one round of `reuse`, as `crash` counts them. The width is the PUTs in
+/// flight that the sizing plans ([`sizing::puts_in_flight`]) for the count of PUTs that the directory's cut
+/// record states where one stands, and otherwise for the concurrency that the workload's admitted bytes
+/// state. The exercise's shape keeps its own concurrency, and the sizing reads the width beside it. The
 /// tenure places the arena of that shape's pool plan ([`arena`]), whose receive-write buffers follow no width, so
 /// [`fills_held`] refuses here, on the plan, a width that the tenure's own check would refuse behind its bind.
 /// For a start that was given a takeover's form it sizes the shape that [`takeover::shortened`] returns, and
@@ -627,6 +663,27 @@ pub(crate) fn carried(
     crash: &Given,
     cpus: Option<Cpus>,
 ) -> Result<(Pattern, u32), String> {
+    let ((pattern, puts, _), _) = carrying(exercise, workload_sha256, crash, cpus)?;
+    Ok((pattern, puts))
+}
+
+/// `carrying` returns the pattern and the PUT width of [`carried`], along with the shape used to size both. It
+/// reads the workload's admitted bytes and holds them to `workload_sha256`, the digest of the bytes the command
+/// read first. The shape is the exercise's under the selected device kind's record ([`sizing::kinded`]), cut as
+/// [`takeover::shortened`] cuts it for a start that was given a takeover's form, and under the cut record
+/// ([`super::cut::shaped`]). Beside the pattern and the width it returns whether that shaping took a cut record:
+/// the owner, whose arming read the record first, holds its sizing to that first reading ([`served`]).
+///
+/// # Errors
+///
+/// The workload's admission, a digest that changed behind its first read, the refusals of the exercise's shape,
+/// of the kind's record, of the takeover's cut and of the cut record, and the sizing's refusals.
+fn carrying(
+    exercise: &Exercise,
+    workload_sha256: &str,
+    crash: &Given,
+    cpus: Option<Cpus>,
+) -> Result<((Pattern, u32, bool), Shape), String> {
     exercise.supported_under(Composition::Cache { named: None })?;
     let workload = commands::admitted_workload(exercise)?;
     if sha256_of(&workload) != workload_sha256 {
@@ -680,7 +737,7 @@ pub(crate) fn carried(
             Reader::name("WORKLOAD")
         )
     })?;
-    Ok((pattern, puts))
+    Ok(((pattern, puts, cut.is_some()), shape))
 }
 
 fn owner_command(var: Var<'_>) -> i32 {
@@ -950,6 +1007,18 @@ pub(super) fn earlier(
 ///
 /// Beside `late` the watch keeps the counts of the tenure's late terminals, and `late` with no timeout exits 2
 /// here as it does at the owner's entry, so no tenure that was given `late` runs uncounted.
+///
+/// For a first tenure armed at a segment state, `served` calls [`segmented`] on the shape the cut record
+/// determines. If `segmented` returns an error, `served` exits with status 2 before the watch and the armed record.
+///
+/// The owner sizes and serves under one reading of the cut record. Its arming reads `cell-cut` first, and where
+/// that read found a record the thread's arming supplies the served shape and the sizing. Where it found none,
+/// each later shaping reads the record anew: `served` exits 2 ahead of the watch, the armed record and every
+/// custody step where one of them finds a record ([`late_cut`]), so no owner sizes its width under a cut that it
+/// did not arm.
+///
+/// An owner that is refused behind its arming of a cut record that asks for a ring leaves
+/// `cell-cut-ring.<ordinal>`, which the arming made: a second owner of that ordinal is refused at that name.
 pub(crate) fn served(
     exercise: &Exercise,
     (ordinal, loaded, shape): (u64, (&str, &str), &Shape),
@@ -960,7 +1029,7 @@ pub(crate) fn served(
 ) -> i32 {
     let state = &exercise.base.state;
     let named = (exercise.base.run.clone(), exercise.base.cycle);
-    let _cut = match super::cut::armed_in(state, ordinal, &named) {
+    let cut = match super::cut::armed_in(state, ordinal, &named) {
         Ok(cut) => cut,
         Err(why) => return usage(&why),
     };
@@ -968,14 +1037,21 @@ pub(crate) fn served(
         .and_then(|kinded| takeover::shortened(kinded, crash.takeover))
         .and_then(|kinded| super::cut::shaped(state, kinded));
     let kinded = match kinded {
+        Ok((_, Some(_))) if cut.is_none() => return usage(&late_cut()),
         Ok((kinded, _)) => kinded,
         Err(why) => return usage(&why),
     };
     let shape = &kinded;
-    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {
-        Ok(pattern) => pattern,
+    let pattern = match carrying(exercise, loaded.1, crash, shape.cpus) {
+        Ok(((pattern, puts, late), _)) if cut.is_some() || !late => (pattern, puts),
+        Ok(_) => return usage(&late_cut()),
         Err(why) => return usage(&why),
     };
+    if let hold::Armed::First(Instant::SegmentWrite | Instant::SegmentLanded) = armed
+        && let Err(why) = segmented(shape)
+    {
+        return usage(&why);
+    }
     let (base, of) = (&exercise.base, (ordinal, exercise.keys));
     if let Err(why) = super::pass::Loaded::unwritten(&base.state, ordinal) {
         return usage(&why);
@@ -1041,6 +1117,15 @@ pub(crate) fn served(
     });
     drop(watching);
     exit
+}
+
+/// The refusal of an owner whose arming read no cut record and whose later shaping read one.
+fn late_cut() -> String {
+    format!(
+        "{} came to stand behind this owner's first read of it, which found none: a cut record is laid ahead \
+         of the start, and this owner takes no tenure under one it did not arm",
+        super::cut::ARMING
+    )
 }
 
 /// A `Road` gives the gated tenure its adapter and judges the tenure's end. The tenure calls `adapter` once
@@ -1906,7 +1991,8 @@ pub(super) fn hosted_over<U>(
 /// is given, where [`Given::recording`] refuses the endings record's word or the capture ceiling's, where
 /// [`Given::taking`] refuses the takeover's, where [`untimed_hold`] refuses the timeout beside a word or a point
 /// that arms the writes record or beside a takeover's form, where [`arms`] refuses what the words arm and where
-/// [`ahead_of_launch`] refuses the workload, the crash or a form that is not the cycle's. The start observes the
+/// [`ahead_of_launch`] refuses the workload, the crash or a form that is not the cycle's. It exits 2 there too
+/// where [`reached`] refuses a segment state that the workload cannot reach. The start observes the
 /// instant's variable once ([`instant::observed`]) and routes that one value: the crash's reader takes it
 /// through [`instant::crash_words`], so a state of the write path names no crash to it, and a word neither
 /// reader takes ends the start with that reader's line and the writes record's text beside it
@@ -1972,7 +2058,11 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         &kind,
         units,
         |exercise, held, manifest, units, binder, workload_sha256| {
-            if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
+            let shape = match ahead_of_launch(exercise, workload_sha256, &crash) {
+                Ok(shape) => shape,
+                Err(why) => return usage(&why),
+            };
+            if let Err(why) = reached(var, &shape) {
                 return usage(&why);
             }
             let base = &exercise.base;
@@ -2031,6 +2121,7 @@ pub(super) fn untimed_hold(var: Var<'_>, crash: &Given) -> Result<(), String> {
 }
 
 /// `ahead_of_launch` is the start's own refusal of its workload and of `crash` ahead of its launch.
+/// `ahead_of_launch` returns the shape that [`carried`] sized, which the start passes to [`reached`].
 ///
 /// # Errors
 ///
@@ -2046,10 +2137,62 @@ pub(super) fn ahead_of_launch(
     exercise: &Exercise,
     workload_sha256: &str,
     crash: &Given,
-) -> Result<(), String> {
-    carried(exercise, workload_sha256, crash, None)?;
+) -> Result<Shape, String> {
+    let (_, shape) = carrying(exercise, workload_sha256, crash, None)?;
     takeover::next(&exercise.base, crash.takeover)?;
-    instants::same_stream(&exercise.base.state, &exercise.base, crash)
+    instants::same_stream(&exercise.base.state, &exercise.base, crash)?;
+    Ok(shape)
+}
+
+/// `reached` refuses a start whose workload cannot reach the named segment state.
+/// The two segment states hold the tenure's first payload write as a later segment of a fill's record.
+/// The writer splits the encoded record into write commands no larger than the tenure's buffer.
+/// A segment state requires each class's encoded record to exceed the tenure's buffer size.
+/// It also needs each class's payload to fit in one extent.
+/// If one write command holds the entire record, the segment's name misidentifies that command as a later write.
+/// `reached` accepts all other starts: a differently named state, a crash's point, the control arm, or a start
+/// without an instant.
+/// `reached` uses the buffer size from the shape returned by [`ahead_of_launch`] as the tenure's write-command
+/// limit.
+///
+/// # Errors
+///
+/// `reached` propagates errors from [`named`] and [`segmented`].
+pub(super) fn reached(var: Var<'_>, shape: &Shape) -> Result<(), String> {
+    match named(var)? {
+        Some(Instant::SegmentWrite | Instant::SegmentLanded) => segmented(shape),
+        _ => Ok(()),
+    }
+}
+
+/// `segmented` requires each class's encoded record to exceed the buffer size of `shape` and each class's
+/// payload to fit in one extent.
+/// The start calls `segmented` on the shape it sized. The first tenure's owner calls `segmented` on the shape it
+/// serves.
+///
+/// # Errors
+///
+/// For the first class outside the bound it returns [`instant::refused`] with that class's payload and record,
+/// the buffer size in bytes and the extent's payload capacity.
+pub(super) fn segmented(shape: &Shape) -> Result<(), String> {
+    let (buffer, extent) = (
+        shape.values().buffer_bytes as usize,
+        crate::storage::EXTENT_PAYLOAD as usize,
+    );
+    let encoded = |payload: usize| {
+        let header = crate::storage::record::header_bytes(payload as u64, u64::from(CHUNK_LEN));
+        payload.saturating_add(header as usize)
+    };
+    let mut payloads = shape.classes.iter().map(|class| class.staged());
+    match payloads.find(|&payload| encoded(payload) <= buffer || payload > extent) {
+        None => Ok(()),
+        Some(payload) => Err(instant::refused(&format!(
+            "a class of the workload gives a payload of {payload} bytes and, with its header, a record of \
+             {} bytes, and a segment state needs each class's record above the buffer's {buffer} bytes and \
+             its payload at most {extent}: a fill of more than one write command in one extent",
+            encoded(payload)
+        ))),
+    }
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that

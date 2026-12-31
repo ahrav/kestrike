@@ -49,9 +49,9 @@ use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
 };
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    Awaited, Hold, OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited_by,
+    beside_refused, cased_words, digest_formed, ended, loaded_another, none_above, prefix,
+    ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -311,6 +311,18 @@ pub(crate) trait Owner: Steps {
     #[cfg(test)]
     fn stated_volume(&self) -> Option<String> {
         None
+    }
+
+    /// `hold` reads, for a start of this owner at `(dir, base, ordinal)`, the hold that its words arm ahead
+    /// of the owner's open. The provided body arms none: the start waits for its open record alone. An owner
+    /// that wraps another and hands on its words hands on this call too, or its start never reads the hold
+    /// those words arm.
+    ///
+    /// # Errors
+    ///
+    /// The reason, where a record of a hold stands that is not this start's.
+    fn hold(&self, _: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Ok(Hold::Unarmed)
     }
 
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
@@ -2443,16 +2455,42 @@ pub(crate) fn prelaunch<T>(
     Err(why)
 }
 
-type OpenResult = Result<Option<(Opening, String)>, String>;
+type OpenResult = Result<Awaited<&'static str>, String>;
 
-pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<(), Option<String>> {
+/// How a start that did not fail left its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Begun {
+    /// A warm or cold open stands, and its `OPEN` line is printed.
+    Open,
+    /// The confirmed record of the hold that the start's words armed stood, and its `INSTANT` line is printed.
+    Held,
+}
+
+/// The exit of a start that read its owner's hold and left the unit as it is: no open stands, which exit 0
+/// states, and the
+/// start did not fail.
+pub(crate) const HELD_EXIT: i32 = 3;
+
+/// `opened_by` writes the line of what a start's wait found to `out`: `OPEN` with the open record's line, or
+/// `INSTANT` with the word of the hold whose record the wait read, in the form of [`super::holds::watched`]'s line.
+///
+/// # Errors
+///
+/// `None` behind the printed line of a refused open. The reason, where the wait failed, where the unit ended
+/// with no open record and where `out` did not take the line.
+pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<Begun, Option<String>> {
+    let unwritten = |error: std::io::Error| Some(format!("standard output: {:?}", error.kind()));
     match opened {
-        Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
-            Ok(()) if opening.open != Opened::Refused => Ok(()),
+        Ok(Awaited::Open(Some((opening, line)))) => match tagged(out, "OPEN", line.trim_end()) {
+            Ok(()) if opening.open != Opened::Refused => Ok(Begun::Open),
             Ok(()) => Err(None),
-            Err(error) => Err(Some(format!("standard output: {:?}", error.kind()))),
+            Err(error) => Err(unwritten(error)),
         },
-        Ok(None) => Err(Some("the unit ended with no open record".to_owned())),
+        Ok(Awaited::Open(None)) => Err(Some("the unit ended with no open record".to_owned())),
+        Ok(Awaited::Hold(word)) => match tagged(out, "INSTANT", word) {
+            Ok(()) => Ok(Begun::Held),
+            Err(error) => Err(unwritten(error)),
+        },
         Err(error) => Err(Some(error)),
     }
 }
@@ -2699,9 +2737,11 @@ pub(crate) fn launched(
     exit_told(unopened)
 }
 
-pub(crate) fn exit_told(unopened: Result<(), Vec<String>>) -> i32 {
-    let Err(reasons) = unopened else {
-        return 0;
+pub(crate) fn exit_told(unopened: Result<Begun, Vec<String>>) -> i32 {
+    let reasons = match unopened {
+        Ok(Begun::Open) => return 0,
+        Ok(Begun::Held) => return HELD_EXIT,
+        Err(reasons) => reasons,
     };
     for why in reasons {
         told(format_args!("{why}"));
@@ -2716,7 +2756,7 @@ pub(crate) fn submit_bound(
     admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-) -> Result<(), Vec<String>> {
+) -> Result<Begun, Vec<String>> {
     let limit_s = given.0.limit_s;
     let write_open = |opened| {
         let clock = &mut || clock();
@@ -2730,16 +2770,18 @@ pub(crate) fn submit_bound(
 }
 
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record. The unit unsets each name that start owns or the kind reads and the launch leaves unset.
+/// record, or for the hold that `binder` reads where the start's words arm one ahead of the open
+/// ([`Owner::hold`]). The unit unsets each name that start owns or the kind reads and the launch leaves unset.
+/// Behind a hold that stands it returns with the unit as it is: it sends no stop and calls no `release`.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
     (base, ordinal, executable, workload_sha256): (&Base, u64, &str, &str),
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-    write_open: impl FnOnce(OpenResult) -> Result<(), Option<String>>,
+    write_open: impl FnOnce(OpenResult) -> Result<Begun, Option<String>>,
     release: impl FnOnce(u64) -> bool,
-) -> Result<(), Vec<String>> {
+) -> Result<Begun, Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal, workload_sha256);
     let image = super::tools::built()
@@ -2774,10 +2816,13 @@ pub(crate) fn submitted(
         .and_then(|()| units.deadline())
         .and_then(|limit| {
             let clock: Clock<'_> = (&mut || clock(), limit);
-            awaited((dir, base, ordinal), workload_sha256, units, clock)
+            let (at, pause) = ((dir, base, ordinal), &mut std::thread::sleep);
+            let hold = &mut || binder.hold(at);
+            awaited_by(at, workload_sha256, units, clock, pause, hold)
         });
-    let Err(unopened) = write_open(opened) else {
-        return Ok(());
+    let unopened = match write_open(opened) {
+        Ok(begun) => return Ok(begun),
+        Err(unopened) => unopened,
     };
     // The unit's environment states the path `var` holds, where `base.state` may spell a held descriptor, and
     // the launch's two variables, which tell this start's unit from one of another launch under that path.
@@ -3252,10 +3297,33 @@ pub(crate) fn fill_as<C: Call>(
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
+    // The admission, the gated relay and the plain fill each read the arm's word: one reading serves the three.
+    let var: Var<'_> = &once_each(var, vec![Reader::name(ARM)]);
     commanded(var, (owner, caller), |exercise| {
         let mut out = super::holds::Lined(exercise.base.limit_s);
-        super::holds::filled(var, (&exercise, owner), connect, (&mut out, &mut clock_us))
+        filled_on(var, (&exercise, owner), connect, &mut out)
     })
+}
+
+/// `filled_on` is the fill of an admitted command on `out`. In the test build's head form it first asks the
+/// gated relay, which answers with the exit of a fill behind a gated owner's hold at a state of a fill, or
+/// hands a connection back that asks again as the plain fill connects. Every other fill is
+/// [`super::holds::filled`].
+pub(crate) fn filled_on<C: Call>(
+    var: Var<'_>,
+    (exercise, owner): (&Exercise, u32),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    out: &mut (impl Write + Send),
+) -> i32 {
+    #[cfg(test)]
+    super::binding::head_form! {
+        let fill = (exercise, owner);
+        let connect = match super::super::gated::crash::held_fill(var, fill, connect, out) {
+            Ok(exit) => return exit,
+            Err(connect) => connect,
+        };
+    }
+    super::holds::filled(var, (exercise, owner), connect, (out, &mut clock_us))
 }
 
 pub(crate) fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {

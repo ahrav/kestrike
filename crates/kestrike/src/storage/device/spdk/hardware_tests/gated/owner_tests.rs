@@ -828,6 +828,7 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
         ("reading_tests.rs", include_str!("reading_tests.rs")),
         ("crash_tests.rs", include_str!("crash_tests.rs")),
         ("crash_tests/point.rs", include_str!("crash_tests/point.rs")),
+        ("crash_tests/power.rs", include_str!("crash_tests/power.rs")),
         ("instants_tests.rs", include_str!("instants_tests.rs")),
     ];
     for (name, text) in files {
@@ -837,11 +838,13 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
-        // The turns' clock ends its closure, also behind a hook of the run's own.
-        let clocks = "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| ";
-        let ticks = (runs[0].split_once(clocks))
-            .and_then(|(_, ticks)| ticks.split_once(",\n            "))
-            .map(|(ticks, _)| ticks.trim_end_matches(['}', ' ', '\n']));
+        // The turns' clock ends its closure, also behind a hook of the run's own, at any indentation.
+        let words: Vec<&str> = runs[0].split_whitespace().collect();
+        let words = words.join(" ");
+        let clocks = "serving_clock: &Paced::open, ticks_ns: &|| ";
+        let ticks = (words.split_once(clocks))
+            .and_then(|(_, ticks)| ticks.split_once(", "))
+            .map(|(ticks, _)| ticks.trim_end_matches(['}', ' ']));
         let paced = ticks.is_some_and(|ticks| ticks.ends_with("turns.read()"));
         assert!(paced, "{name}: {}", runs[0]);
     }

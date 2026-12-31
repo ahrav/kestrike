@@ -2315,3 +2315,195 @@ fn a_socket_s_removal_leaves_every_entry_that_takes_its_name_behind_the_first_ch
     let server = Server::bind(scratch.path(), Desk::new("run", 4, 9));
     assert!(server.is_ok(), "a stale socket is replaced");
 }
+
+/// The look a remote hands out at its peer's end reads as not ended beside a peer that holds its socket, also
+/// while a reply waits unread, and it reads no byte: the remote's own read then takes that reply whole. Once the
+/// peer closed its socket the look reads as ended.
+#[test]
+fn a_remote_s_look_at_its_peer_s_end_reads_no_byte_of_a_reply_and_reads_ended_once_the_peer_left() {
+    let scratch = state_scratch();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let (tell, told_so) = std::sync::mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed(&listener);
+        reader.read_line(&mut String::new()).unwrap();
+        let acked = format!("{}\n", told(0, 9, "acked"));
+        (&stream).write_all(acked.as_bytes()).unwrap();
+        tell.send(()).unwrap();
+        gone.recv().unwrap();
+        drop((stream, reader));
+        tell.send(()).unwrap();
+    });
+    let mut remote = remote(scratch.path());
+    let look = remote.ending().expect("a connected remote's look");
+    assert_eq!(look(), Ok(false), "a peer that holds its socket");
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    told_so.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(look(), Ok(false), "a reply that waits unread is no end");
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(ended, [(0, Outcome::Acked)], "the look read no byte");
+    go.send(()).unwrap();
+    told_so.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!(look(), Ok(true), "the peer closed its socket");
+    peer.join().unwrap();
+}
+
+/// A peer that wrote its reply and then closed its socket reads as ended while that reply waits unread, and the
+/// look reads no byte of it: the remote's own read then takes the reply whole. A look that took queued bytes for
+/// a peer that stands would read this peer as not ended, and one that read them would cost the remote its reply.
+#[test]
+fn a_remote_s_look_reads_ended_for_a_peer_that_closed_behind_a_reply_still_queued_and_leaves_the_reply_whole()
+ {
+    let scratch = state_scratch();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, mut reader) = probed(&listener);
+        reader.read_line(&mut String::new()).unwrap();
+        let acked = format!("{}\n", told(0, 9, "acked"));
+        (&stream).write_all(acked.as_bytes()).unwrap();
+    });
+    let mut remote = remote(scratch.path());
+    let look = remote.ending().expect("a connected remote's look");
+    assert_eq!(remote.start(0, asked(Op::Fill, 1, 1)), None);
+    peer.join().unwrap();
+    assert_eq!(look(), Ok(true), "the peer closed behind its reply");
+    let mut ended = Vec::new();
+    remote.step(&mut ended);
+    assert_eq!(
+        ended,
+        [(0, Outcome::Acked)],
+        "the look read no byte of the reply"
+    );
+}
+
+/// Runs `body` under a soft limit of `soft` open files and returns its value behind the restored limit, also
+/// where `body` unwinds. The limit is the process's, so a caller runs in a one-case child. The cell's files
+/// build over the start commit as well, which holds nothing of the soak cases, so the helper stands here and
+/// not with theirs.
+fn under_open_files<R>(soft: libc::rlim_t, body: impl FnOnce() -> R) -> R {
+    let mut kept = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `kept` is writable storage for one `rlimit`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, kept.as_mut_ptr()) };
+    assert_eq!(read, 0);
+    // SAFETY: `getrlimit` returned 0, so it filled `kept`.
+    let kept = unsafe { kept.assume_init() };
+    let low = libc::rlimit {
+        rlim_cur: soft,
+        ..kept
+    };
+    // SAFETY: `low` is one initialized `rlimit`.
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const low) },
+        0
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+    // SAFETY: `kept` is one initialized `rlimit`.
+    assert_eq!(
+        unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const kept) },
+        0
+    );
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+/// The soft limit of open files as the process reads it.
+fn open_files() -> libc::rlim_t {
+    let mut limit = std::mem::MaybeUninit::<libc::rlimit>::zeroed();
+    // SAFETY: `limit` is writable storage for one `rlimit`.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, limit.as_mut_ptr()) };
+    assert_eq!(read, 0);
+    // SAFETY: `getrlimit` returned 0, so it filled `limit`.
+    unsafe { limit.assume_init() }.rlim_cur
+}
+
+/// A peer that answers the session check and holds its socket until `go` is sent or dropped.
+fn holding_peer(
+    listener: UnixListener,
+) -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>) {
+    let (go, gone) = std::sync::mpsc::channel::<()>();
+    let peer = std::thread::spawn(move || {
+        let held = probed(&listener);
+        let _ = gone.recv();
+        drop(held);
+    });
+    (go, peer)
+}
+
+/// A remote whose descriptor cannot be copied still hands out a look, and the look fails with the copy's error
+/// each time it is asked: a connection with no look would read as one whose peer has not ended. Under a soft
+/// limit of 3 open files the system refuses the copy, which asks for a descriptor at 3 or above. The remote
+/// connects first, the case opens no descriptor under the lowered limit, and the peer holds its socket
+/// throughout.
+#[test]
+fn a_remote_whose_descriptor_cannot_be_copied_hands_out_a_look_that_fails_with_the_copy_s_words() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::channel_tests::",
+        "a_remote_whose_descriptor_cannot_be_copied_hands_out_a_look_that_fails_with_the_copy_s_words",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+        let scratch = state_scratch();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let (go, peer) = holding_peer(listener);
+        let remote = remote(scratch.path());
+        let (limit, look) = under_open_files(3, || (open_files(), remote.ending()));
+        assert_eq!(limit, 3, "premise: the soft limit stood at 3");
+        let look = look.expect("a remote whose descriptor was not copied hands out a look");
+        let uncopied = Err("the connection's descriptor was not copied: InvalidInput".to_owned());
+        assert_eq!(look(), uncopied);
+        assert_eq!(look(), uncopied, "the look fails each time it is asked");
+        drop(go);
+        peer.join().unwrap();
+    });
+}
+
+/// A look whose poll fails gives the poll's error: read as `false`, it would say that the peer has not ended.
+/// Under a soft limit of 0 open files the system refuses a poll of one entry. The look is taken first and the
+/// case opens no descriptor under the lowered limit. Asked again behind the restored limit, beside the peer
+/// that holds its socket, the same look reads as not ended.
+#[test]
+fn a_look_whose_poll_fails_fails_with_the_poll_s_words_and_reads_not_ended_once_the_poll_works() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::channel_tests::",
+        "a_look_whose_poll_fails_fails_with_the_poll_s_words_and_reads_not_ended_once_the_poll_works",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+        let scratch = state_scratch();
+        let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+        let (go, peer) = holding_peer(listener);
+        let remote = remote(scratch.path());
+        let look = remote.ending().expect("a connected remote's look");
+        let (limit, unpolled) = under_open_files(0, || (open_files(), look()));
+        assert_eq!(limit, 0, "premise: the soft limit stood at 0");
+        let failed = Err("the poll of the connection: InvalidInput".to_owned());
+        assert_eq!(unpolled, failed);
+        assert_eq!(
+            look(),
+            Ok(false),
+            "a peer that holds its socket, once the poll works"
+        );
+        drop(go);
+        peer.join().unwrap();
+    });
+}
+
+/// The look of a remote whose call ended its stream reads as ended: the remote closed that connection itself,
+/// so no peer stands behind it. A remote that gave no look there would read as one whose peer has not ended.
+#[test]
+fn a_remote_whose_call_ended_its_stream_hands_out_a_look_that_reads_ended() {
+    let scratch = state_scratch();
+    let listener = UnixListener::bind(scratch.path().join(SOCKET)).unwrap();
+    let peer = std::thread::spawn(move || drop(probed(&listener)));
+    let mut remote = remote(scratch.path());
+    peer.join().unwrap();
+    let ended = remote.call(asked(Op::Fill, 1, 1));
+    assert_eq!(
+        ended,
+        Err("the channel ended".to_owned()),
+        "premise: the call ended the remote's stream"
+    );
+    let look = remote
+        .ending()
+        .expect("a remote with no stream hands out a look");
+    assert_eq!(look(), Ok(true));
+}
