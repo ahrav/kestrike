@@ -319,3 +319,27 @@ fn a_saturated_page_row_counts_in_the_scope_of_its_activation_and_behind_its_bou
         }
     }
 }
+
+/// A load that refused or dropped its cut converted no entry, so it omitted none for a saturated page, also where the
+/// pages of all its members are saturated and where the tenure served behind the drop.
+#[test]
+fn a_load_that_gave_its_cut_up_omitted_no_member() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    type Rows = fn(&mut Script);
+    let cases: [(&str, Rows); 2] = [
+        ("refused", |s| s.load_refused(RECOVERED, (T1, CUT), 20)),
+        ("dropped", |s| {
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+            s.lookup(K, MISSING, None);
+        }),
+    ];
+    for (what, rows) in cases {
+        let mut s = Script::new();
+        let [first, _] = captured(&mut s);
+        saturated(&mut s, K);
+        saturated(&mut s, J);
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        rows(&mut s);
+        assert_lost(&s.finish(), lost, first, what);
+    }
+}
