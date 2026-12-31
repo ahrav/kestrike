@@ -122,9 +122,10 @@
 //! process's name, where an admission judges it; an entry that stands at the process's name refuses the
 //! removal; the comparison at the process's name is one lookup, and the unlink and the return each take that
 //! name by another, so the removal rests on no other writer moving or replacing the entry at its process's
-//! name between them, or mounting a file over it there: the look sees the loss of the file's last link ahead
-//! of its read of the link count, and neither a replacement behind that read nor the loss of the name of a
-//! file that another link holds. Where a writer moves the removal's own file away from the process's name
+//! name between them, or mounting a file over it there. The look of this module's removal reads the file's
+//! link count, which the cell's look does not: it sees the loss of the file's last link ahead of that read,
+//! and neither a replacement behind it nor the loss of the name of a file that another link holds. Where a
+//! writer moves the removal's own file away from the process's name
 //! ahead of that look, the look answers that the name links nothing, and one arm of `removed` gives that
 //! answer the refusal it gives another file at the name. No unlink follows. Where the file is back ahead of
 //! the return, the return brings it to the mark's name, and the removal refuses as displaced over the very
