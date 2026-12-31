@@ -2,7 +2,7 @@
 //! store.
 //!
 //! Each trace under `coverage_replay_fixtures` is one run of the coverage family, its recipe as the unchanged
-//! `quint/coverage.qnt` takes it from a start with every page unfenced: fifteen traces of 215 steps. The replay
+//! `quint/coverage.qnt` takes it from a start with every page unfenced: seventeen traces of 249 steps. The replay
 //! drives every step and compares the client and the store with the trace's state at the initial state and after
 //! each step.
 //!
@@ -1215,7 +1215,7 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
     Ok((replay.at, replay.taken))
 }
 
-/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 215
+/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 249
 /// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
 /// the model as [`TAKEN`] counts them, eleven of the thirteen alternatives of its `step` among them, and the model's text
 /// holds each definition of [`TRANSCRIBED`].

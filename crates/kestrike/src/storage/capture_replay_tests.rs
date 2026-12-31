@@ -121,10 +121,6 @@ const STEPS: [(&str, usize); 4] = [
     ("overflow", 10),
     ("visited", 11),
 ];
-/// The names of the choices of [`STEP`], in its order.
-const CHOICES: [&str; 9] = [
-    "bind", "publish", "start", "remove", "release", "scan", "complete", "crash", "load",
-];
 const MODEL: &[u8] = include_bytes!("../../../../quint/capture.qnt");
 /// The model's `step`, whose nine choices the replay drives, with the draws of their arguments.
 const STEP: &str = "  action step = {
@@ -730,7 +726,7 @@ fn committed_capture_traces_replay() {
     );
     assert_eq!(
         taken,
-        BTreeSet::from(CHOICES),
+        BTreeSet::from_iter(replay_trace::choices(STEP)),
         "the traces take each choice of the model's step"
     );
     let steps: usize = steps.iter().map(|(_, steps)| steps).sum();
