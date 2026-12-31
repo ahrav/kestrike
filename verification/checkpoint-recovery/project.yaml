@@ -36,8 +36,8 @@ frozen_paths:
   - crates/kestrike/src/failover/planned/machine_tests.rs
   - crates/kestrike/src/failover/records.rs
   - crates/kestrike/src/failover/restart.rs
+  - crates/kestrike/src/failover/tenure_replay_fixtures/
   - crates/kestrike/src/failover/tenure_replay_tests.rs
-  - crates/kestrike/src/host/duties_step_tests.rs
   - crates/kestrike/src/host/duties_transfer_target_tests.rs
   - crates/kestrike/src/host/duties_transfer_tests.rs
   - crates/kestrike/src/net/owner.rs
@@ -52,11 +52,13 @@ frozen_paths:
   - crates/kestrike/src/net/takeover_history_tests/store_fault.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs
   - crates/kestrike/src/storage/cache/coverage.rs
+  - crates/kestrike/src/storage/capture_replay_fixtures/
   - crates/kestrike/src/storage/capture_replay_tests.rs
   - crates/kestrike/src/storage/checkpoint.rs
   - crates/kestrike/src/storage/device/pool.rs
   - crates/kestrike/src/storage/device/table_tests.rs
   - crates/kestrike/src/storage/hit_tests.rs
+  - crates/kestrike/src/storage/marklog_replay_fixtures/
   - crates/kestrike/src/storage/marklog_replay_tests.rs
   - crates/kestrike/src/storage/publication.rs
   - crates/kestrike/src/storage/publication_tests.rs
@@ -70,6 +72,7 @@ frozen_paths:
   - crates/kestrike/src/storage/recovery/delta_tests.rs
   - crates/kestrike/src/storage/recovery/suffix.rs
   - crates/kestrike/src/storage/release.rs
+  - crates/kestrike/src/storage/saturation_tests.rs
   - crates/kestrike/src/storage/store/client.rs
   - crates/kestrike/src/storage/store/watermark.rs
   - crates/kestrike/src/storage/store_crash_tests.rs
@@ -84,6 +87,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/warm_tests.rs
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_tests.rs
+  - crates/kestrike/src/storage/writable.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage/write_right_interval_tests.rs
   - scripts/rust-lane.sh
