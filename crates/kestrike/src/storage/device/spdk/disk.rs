@@ -209,9 +209,9 @@ pub enum SpdkAttachError {
     ReservationLimits,
     /// The lock's directory holds no well-formed mappings file.
     Mappings,
-    /// The mappings file was written on another instance or during another boot, or the host shows no instance and
-    /// boot to hold it to: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table
-    /// cannot be read or fails its check.
+    /// The mappings file names another instance or another boot, or the host shows no instance and boot to hold
+    /// it to: an ID's file cannot be read, a mount covers its lookup, or the thread's mount table cannot be read
+    /// or fails its check.
     Stale,
     /// An earlier attach in this process connected to the recorded address.
     AlreadyAttached,
