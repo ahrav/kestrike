@@ -54,7 +54,9 @@ The fixture owner's start, its owner, and fill and check behind a fixture owner'
                              the state of a fill at which the owner stands still. Another word exits 2, the
                              empty word and a word of the gated owner's lists included. Under
                              KESTRIKE_CELL_ARM=control nobody holds: the word is held to the six and arms
-                             nothing. Behind a gated owner's open record fill and check leave the word unread
+                             nothing. Behind a gated owner's open record check leaves the word unread, and
+                             fill reads it in the test build for a state of the gated owner's fill alone,
+                             which hardware_tests/gated/guide.md states
 The owner of a cycle's first start under a word holds one fill: the pattern's first fill behind an invalidation
 whose class stages the most bytes of the workload's classes, or the pattern's first fill behind an invalidation
 where it holds none of that class. The owner reads the workload again for that act and exits 2 ahead of its
@@ -333,6 +335,10 @@ impl Owner for Worded {
     #[cfg(test)]
     fn stated_volume(&self) -> Option<String> {
         self.0.stated_volume()
+    }
+
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<super::units::Hold<&'static str>, String> {
+        self.0.hold(at)
     }
 
     fn release_under(

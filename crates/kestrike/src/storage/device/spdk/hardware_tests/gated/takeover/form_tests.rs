@@ -592,7 +592,7 @@ fn a_start_of_another_form_is_refused_ahead_of_its_launch_and_its_owner_ahead_of
                 lays(base, "tenure", 1, &tenure_record(base, 1));
                 lays(base, "open", 1, &accepted(base));
                 let digest = sha256_of(custody::WORKLOAD);
-                let ahead = ahead_of_launch(&exercise, &digest, &given(second));
+                let ahead = ahead_of_launch(&exercise, &digest, &given(second)).map(|_| ());
                 cycle.started(2);
                 if first == second {
                     assert_eq!(ahead, Ok(()));
@@ -868,7 +868,7 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
     };
     let sized = "let(shape,cut)=super::cut::shaped(&base.state,\
                  takeover::shortened(sizing::kinded(shape)?,crash.takeover)?,)?;";
-    assert_eq!(body("pub(crate) fn carried(").matches(sized).count(), 1);
+    assert_eq!(body("\nfn carrying(").matches(sized).count(), 1);
     let served = body("pub(crate) fn served(");
     let kinded = "letkinded=sizing::kinded(shape.clone())\
                   .and_then(|kinded|takeover::shortened(kinded,crash.takeover))\
@@ -876,7 +876,7 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
     let lent = "letlent=crash.takeover.map_or(0,|_|takeover::EXTENTSasu32);\
                 letbuffers=planned.pool(PoolKind::ReceiveWrite).count;\
                 fills_held(buffers.saturating_sub(lent),&storage)";
-    assert_eq!(body("pub(crate) fn carried(").matches(lent).count(), 1);
+    assert_eq!(body("\nfn carrying(").matches(lent).count(), 1);
     let handed = ["letshape=&kinded;", "(shape,pattern),"];
     assert_eq!(served.matches(kinded).count(), 1);
     assert_eq!(handed.map(|held| served.matches(held).count()), [1; 2]);
