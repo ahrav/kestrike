@@ -10895,23 +10895,26 @@ enum Samples {
     Kept,
     /// The running incarnation's own.
     Running,
-    /// None: every gauge of the report is unavailable.
+    /// None: it hands in the unavailable sample.
     Nothing,
 }
 
 /// A restart that holds at a refused attach, ahead of its bump, holds a recovery slot, and a caller that keeps the
 /// volume's recovery status goes on reporting that slot. The test writes the record of the standby's takeover
 /// behind the held run, so the host's next incarnation reads no role and waits in its caller's park, which marks
-/// no attempt. One report is sealed over each status that the host's agent takes: the held run's `Starting`, the
-/// next run's `Starting` with the label `held`, and the wait's `Standby`. The caller that keeps the status reports
-/// 1 of 1 recovery slots in all three, and the standby census refuses this host for want of headroom. The caller
-/// that samples the running incarnation reports 0 of 1 from the second on, and the census admits it. The caller
-/// with no status reports no gauge, which the census refuses as well.
+/// no attempt. Three statuses reach the host's agent: the held run's `Starting`, the next run's `Starting` with the
+/// label `held`, and the wait's `Standby`. The test seals one report over each, with the recovery status that the
+/// run behind it gave back, so a slot held and released inside the wait is not seen. The caller that keeps the
+/// status reports 1 of 1 recovery slots in all three, and the standby census refuses this host for want of headroom.
+/// The caller that samples the running incarnation reports 0 of 1 from the second on, and the census gives this host
+/// the slot. The third caller hands in the unavailable sample itself, which the census refuses as well.
 #[test]
 fn a_hold_short_of_the_bump_keeps_its_recovery_slot_in_the_reports_of_a_caller_that_keeps_the_status()
  {
     use crate::failover::report::{Barrier, Gauge, Headroom, HeadroomInputs, Health, RecordedRole};
-    use crate::failover::standbys::{Attach, Census, Population, Refusal as Unadmitted, Zone};
+    use crate::failover::standbys::{
+        Attach, Census, Entry, Population, Refusal as Unadmitted, Zone,
+    };
     use crate::host::agent::HostSample;
 
     let known = |used| Gauge::known(used, 1);
@@ -11015,6 +11018,7 @@ fn a_hold_short_of_the_bump_keeps_its_recovery_slot_in_the_reports_of_a_caller_t
             second.status, waited,
             "{samples:?}: the wait marks no attempt"
         );
+        assert_eq!(second.status.barrier(world.pair()), Barrier::Settled);
         let [labelled, waiting] = took[..] else {
             panic!("{samples:?}: the park took {took:?}");
         };
@@ -11056,14 +11060,22 @@ fn a_hold_short_of_the_bump_keeps_its_recovery_slot_in_the_reports_of_a_caller_t
             |_| None,
             |_| false,
         );
-        answers.push(admitted.map(|census| census.is_some()));
+        answers.push(admitted.map(|census| census.and_then(|census| census.slot(shard))));
     }
     let expected = [[held; 3], [held, free, free], [Gauge::Unavailable; 3]];
     assert_eq!(gauges, expected, "the recovery gauge of each report");
     let refused = Err(Unadmitted::Headroom);
+    let slot = Entry {
+        target: Target {
+            generation: ShardGeneration::new(3).unwrap(),
+            owner: c_host(),
+            attempts: 5,
+        },
+        host: inputs().holder().host,
+    };
     assert_eq!(
         answers,
-        [refused, Ok(true), refused],
-        "whether the census takes this host for the standby of the shard it held"
+        [refused, Ok(Some(slot)), refused],
+        "the slot that the census gives this host for the shard it held"
     );
 }

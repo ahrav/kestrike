@@ -152,10 +152,10 @@ fn deliver(out: &Outputs, link: &Link) -> usize {
 
 pub(super) struct Standby {
     pub(super) agent: Agent,
-    link: &'static Link,
+    pub(super) link: &'static Link,
     now: Cell<u64>,
     pub(super) inbound: RefCell<Vec<Vec<u8>>>,
-    pub(super) nominations: Cell<usize>,
+    nominations: Cell<usize>,
     /// The probers' DEAD reading of a suspect.
     pub(super) reading: Reading,
     /// The failure kinds C's detector read of A after each turn, in order.

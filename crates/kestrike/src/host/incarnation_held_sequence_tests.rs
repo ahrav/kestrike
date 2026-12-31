@@ -1,16 +1,22 @@
-//! Runs of one volume's owner in sequence, each started with the label of the last exit, behind the supervisor's
-//! backoff and beside the agent of its host. A case can give the named standby's agent too, which turns behind each
-//! turn of the owner's, over its heartbeats and over the answers of two probers.
+//! Runs of one volume's owner in sequence, each started with the label of the last exit and beside the agent of its
+//! host. The fixture works the schedule of the starts from the product's own backoff
+//! ([`Policy::backoff_us`]); the supervisor's core does not run here. A case can give the named standby's agent too,
+//! which turns behind each turn of the owner's, over its heartbeats. The fixture answers that agent's open probe
+//! round for two probers.
 //!
 //! Limits of the cases with a standby:
 //!
 //! - A nomination is a message of the standby's agent. No case runs the takeover it would start.
 //! - A case whose restart parks runs past the first nomination, to the end of the park.
-//! - The two probers answer every request with a declared failure.
+//! - The two answers are both a declared failure and arrive in one turn. No probe packet is sent and no quorum is
+//!   delayed.
+//! - The two agents read two placement maps of one directory version. The owner's puts every host in one partition;
+//!   the standby's gives each prober a partition of its own.
 //! - No case shows the order in which a deployed host starts its processes, a real loop over the owner's lock, or
 //!   the program that writes the host-local record.
 
 use super::*;
+use crate::failover::detect::host::Revalidated;
 use crate::failover::detect::tests::DECLARED;
 use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
 use crate::failover::report::{HeldShape, HostState, Members, RecoveryCheck, VolumeEntry};
@@ -41,11 +47,13 @@ struct Watcher {
     records: [ShardRecord; 1],
     now: u64,
     reports: Vec<Sealed>,
+    /// Each status the owner's agent took, by the time of its turn.
+    took: Vec<(u64, Phase)>,
     unhealthy_at: Option<u64>,
     /// C, the named standby, whose agent turns behind each turn of the owner's where a case gives one.
     standby: Option<Standby>,
-    /// The time of the first turn in which C's agent nominated it.
-    nominated_at: Option<u64>,
+    /// The first nomination that C's agent sent, by the time of its turn.
+    nominated: Option<(u64, Revalidated)>,
 }
 
 impl Watcher {
@@ -66,13 +74,16 @@ impl Watcher {
             records: [shard_now(&world.store)],
             now: 0,
             reports: Vec::new(),
+            took: Vec::new(),
             unhealthy_at: None,
             standby: None,
-            nominated_at: None,
+            nominated: None,
         }
     }
 
     fn turn(&mut self, statuses: &[Status]) {
+        let taken = statuses.iter().map(|status| (self.now, status.phase));
+        self.took.extend(taken);
         let records = self.records;
         let synced = Synced {
             records: &records,
@@ -93,8 +104,8 @@ impl Watcher {
         if let Some(standby) = &mut self.standby {
             (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
             standby.turn(self.now);
-            if standby.nominations.get() > 0 {
-                self.nominated_at.get_or_insert(self.now);
+            if let Some(witness) = standby.link.inbox.nomination() {
+                self.nominated.get_or_insert((self.now, witness));
             }
         }
         if let Some(report) = out.report {
@@ -219,6 +230,17 @@ fn faults() -> Vec<Fault> {
 /// The calls of one view period of a park, each one status period. A park ends behind its second period, at 90 s.
 const PERIOD_CALLS: u32 = 45;
 
+/// What a run left.
+struct End {
+    open: Opening,
+    /// How the run's park ended, where it parked.
+    left: Option<Exit>,
+    /// The run's [`Ran::events`].
+    events: Vec<&'static str>,
+    /// The watcher's time as the run returned.
+    at_us: u64,
+}
+
 struct Sequence {
     watcher: Rc<RefCell<Watcher>>,
     link: &'static Link,
@@ -231,8 +253,8 @@ struct Sequence {
     moves: bool,
     /// What each run reads in place of its host-local record.
     refusal: Option<Local>,
-    /// What the last run opened, and how its park ended where it parked.
-    end: Option<(Opening, Option<Exit>)>,
+    /// The last run's end.
+    end: Option<End>,
 }
 
 impl Sequence {
@@ -307,7 +329,12 @@ impl Sequence {
             assert_eq!(part.check, Some(fault.check), "run {}", self.runs);
         }
         self.recovery = ran.status;
-        self.end = Some((ending.open, ending.left));
+        self.end = Some(End {
+            open: ending.open,
+            left: ending.left,
+            events: ran.events,
+            at_us: self.watcher.borrow().now,
+        });
         self.label = Some(Label::from(&ending.exit));
         let last: Vec<Status> = link.status.take().into_iter().collect();
         let mut watcher = self.watcher.borrow_mut();
@@ -650,7 +677,8 @@ fn refusing(refusal: Local) -> fresh_tests::Records {
 /// given, beside the agent of C, the named standby.
 fn beside_its_standby(refusal: Option<Local>) -> (World, Sequence) {
     let world = warm();
-    named(&world, true);
+    let record = shard_now(&world.store);
+    assert_eq!(record.standby, Some(c_host()), "premise: the warm world");
     let mut sequence = Sequence::over(&world, SECOND_US);
     sequence.refusal = refusal;
     let mut standby = Standby::new(&world.store);
@@ -668,24 +696,34 @@ fn assert_untouched(world: &World) {
     );
 }
 
+/// C's agent sent its first nomination at `at_us`, for this shard's tenure `read`, and it had not expired then.
+fn assert_nominated(watcher: &Watcher, at_us: u64, read: Target) {
+    let (at, witness) = watcher.nominated.expect("C's agent nominates C");
+    assert_eq!((at, witness.shard, witness.target), (at_us, shard(), read));
+    assert!(witness.until_us > at, "{witness:?} sent at {at}");
+}
+
 /// A restart that reads its host-local record unreadable ends `Rerun(Records)`: it neither parks, bumps the shard
-/// record nor issues a reservation command, and the supervisor starts it again. No start serves, so the host reads
-/// healthy until the first start that comes more than one restart grace behind the first. That is the eleventh, at
-/// 63 s; the tenth comes at 55 s.
+/// record nor issues a reservation command, so its caller can start it again. The case starts it eleven times on the
+/// schedule of the product's backoff. No start serves, so the host reads healthy until the first start that comes
+/// more than one restart grace behind the first. That is the eleventh, at 63 s; the tenth comes at 55 s.
+/// `under_the_supervisor_s_backoff_the_bit_turns_at_the_first_start_more_than_one_grace_behind_the_first` drives the
+/// supervisor's core over the same schedule.
 ///
-/// C's agent nominates it at 63.5 s. The first heartbeat that reports the host unhealthy is of the step behind that
+/// C's agent nominates C at 63.5 s. The first heartbeat that reports the host unhealthy is of the step behind that
 /// start, at 63.1 s. The windows that close at 63.2, 63.3 and 63.4 s hold such heartbeats alone, which makes the
 /// failure declared at the last. The answers to that window's probe arrive in the next step, from two partitions.
 #[test]
 fn a_restart_whose_local_record_is_unreadable_reruns_and_its_standby_is_nominated_past_the_grace() {
     let (world, mut sequence) = beside_its_standby(Some(Local::Unreadable));
+    let read = Target::of(&shard_now(&world.store));
     let mut starts = Vec::new();
     for at in 0..11 {
         starts.push(sequence.watcher.borrow().now);
         let exit = sequence.run(&world, None, 0);
-        let (_, left) = sequence.end.take().expect("the run's end");
+        let end = sequence.end.take().expect("the run's end");
         assert_eq!(
-            (exit, left),
+            (exit, end.left),
             (Exit::Rerun(Rerun::Records), None),
             "start {at} reruns with no park"
         );
@@ -695,24 +733,29 @@ fn a_restart_whose_local_record_is_unreadable_reruns_and_its_standby_is_nominate
     let expected = [0, 1, 3, 7, 15, 23, 31, 39, 47, 55, 63].map(|at| at * SECOND_US);
     assert_eq!(starts, expected, "the backoffs of 1, 2, 4 and then 8 s");
     assert_eq!(watcher.unhealthy_at, Some(63_000_000));
-    assert_eq!(watcher.nominated_at, Some(63_500_000));
+    assert_nominated(&watcher, 63_500_000, read);
 }
 
-/// One restart refused by `refusal` that ends with `exit` at the tenure it read, and parks to its stop. It bumps
-/// nothing, issues no reservation command, and publishes nothing behind the `Starting` status that the agent takes at
-/// 0. The host therefore reads unhealthy at the first step past the restart grace, 60.1 s. The heartbeat of that step
-/// reports it, the windows that close at 60.2, 60.3 and 60.4 s make the failure declared, and C's agent nominates
-/// it in the step that brings the probers' answers, 60.5 s.
+/// One restart refused by `refusal` that ends with `exit` at the tenure it read, and parks to its stop at 90 s. It
+/// bumps nothing, issues no reservation command, and publishes nothing behind the `Starting` status that the agent
+/// takes at 0. The host therefore reads unhealthy at the first step past the restart grace, 60.1 s. The heartbeat of
+/// that step reports it, the windows that close at 60.2, 60.3 and 60.4 s make the failure declared, and C's agent
+/// nominates C in the step that brings the probers' answers, 60.5 s.
 fn parks_silent(refusal: Local, exit: impl Fn(Target) -> Exit) {
     let (world, mut sequence) = beside_its_standby(Some(refusal));
     let read = Target::of(&shard_now(&world.store));
     let ended = sequence.run(&world, None, 0);
-    let (_, left) = sequence.end.take().expect("the run's end");
-    assert_eq!((ended, left), (exit(read), Some(Exit::Stopped)));
+    let end = sequence.end.take().expect("the run's end");
+    assert_eq!((ended, end.left), (exit(read), Some(Exit::Stopped)));
     assert_untouched(&world);
     let watcher = sequence.done();
+    assert_eq!(
+        (&watcher.took[..], end.at_us),
+        (&[(0, Phase::Starting)][..], 90_000_000),
+        "one status at 0, none behind it, and a park to its stop"
+    );
     assert_eq!(watcher.unhealthy_at, Some(60_100_000));
-    assert_eq!(watcher.nominated_at, Some(60_500_000));
+    assert_nominated(&watcher, 60_500_000, read);
 }
 
 /// The cases' control that the scene can nominate a standby: an absent record parks the restart as refused.
@@ -731,22 +774,25 @@ fn a_restart_whose_local_record_is_retained_parks_silent_and_its_standby_is_nomi
 }
 
 /// The cases' control that the record and the two agents serve: with no refusal the same restart bumps to attempt 5,
-/// opens warm at epoch 10 and serves to its stop. In the second behind it the host reads healthy, and C's agent
-/// nominates nobody, although both probers would answer it with a failure.
+/// opens warm at epoch 10 and turns its serving loop between the report of its open and its stop. In the second
+/// behind it the host reads healthy, and C's agent nominates nobody, although the fixture would answer its probes
+/// with a failure.
 #[test]
 fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() {
     let (world, mut sequence) = beside_its_standby(None);
     let exit = sequence.run(&world, None, 0);
-    let (open, left) = sequence.end.take().expect("the run's end");
-    let Opening::Warm(_, epoch) = open else {
-        panic!("the open ended {open:?}");
+    let mut end = sequence.end.take().expect("the run's end");
+    let Opening::Warm(_, epoch) = end.open else {
+        panic!("the open ended {:?}", end.open);
     };
-    assert_eq!((exit, left, epoch.get()), (Exit::Stopped, None, 10));
+    assert_eq!((exit, end.left, epoch.get()), (Exit::Stopped, None, 10));
+    end.events.dedup();
+    assert_eq!(end.events, ["told", "turn", "stop", "lane"]);
     assert_eq!(shard_now(&world.store).attempts, 5);
     assert_eq!(
         commands(&world.registry)[..3],
         ["report", "preempt", "report"]
     );
     let watcher = sequence.done();
-    assert_eq!((watcher.unhealthy_at, watcher.nominated_at), (None, None));
+    assert_eq!((watcher.unhealthy_at, watcher.nominated), (None, None));
 }
