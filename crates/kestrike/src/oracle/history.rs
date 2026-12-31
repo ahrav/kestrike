@@ -4,8 +4,9 @@
 //! holding at most one resolved result and resolving an `Unknown` result
 //! only as `Published` or `Failed`, each upload begin declaring `Pending`
 //! exactly when its attempt has no result, and each abandoned attempt
-//! holding an `Unknown` result, and each publication on a key an
-//! invalidation names by interval carrying a version. Ordering across rows is
+//! holding an `Unknown` result, each publication on a key an
+//! invalidation names by interval carrying a version, and no load of a cut
+//! both committed and refused or dropped. Ordering across rows is
 //! the checkers' judgment, not an admission rule.
 
 use std::collections::HashSet;
@@ -14,6 +15,7 @@ use super::attempt::{contradictory_result, misstated_cut};
 use super::bounds::HISTORY_BOUND;
 use super::coverage::unversioned_under_range;
 use super::ids::Ordinal;
+use super::retention::contradictory_load;
 use super::row::{Field, Row};
 use super::tenure::Ordinals;
 use super::verdict::{Inconclusive, Verdict};
@@ -142,6 +144,12 @@ pub(crate) fn admit_rows(rows: &[Row]) -> Result<(), Inconclusive> {
         return Err(Inconclusive::Malformed {
             op,
             field: Field::Version,
+        });
+    }
+    if let Some(op) = contradictory_load(rows) {
+        return Err(Inconclusive::Malformed {
+            op,
+            field: Field::Cut,
         });
     }
     Ok(())

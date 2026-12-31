@@ -6,6 +6,7 @@
 //! up. The account counts such a member as omitted where it is unserved and
 //! recorded damage does not excuse it. The row accounts for no other member.
 
+use super::action::ActionKind;
 use super::checker::check;
 use super::evidence::{DurableFact, Evidence, Qualified};
 use super::golden::*;
@@ -14,10 +15,11 @@ use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
+use super::row::Field;
 use super::rules::{Rule, without};
 use super::script::Script;
 use super::tenure_golden::{CUT, T1, T2};
-use super::verdict::{RuleText, Verdict, Violation};
+use super::verdict::{Inconclusive, RuleText, Verdict, Violation};
 
 /// The payload unit of `(K, A)`.
 const PAYLOAD: u32 = 10;
@@ -351,9 +353,7 @@ fn a_saturated_page_row_takes_no_hypothesis_of_a_restart_that_activated_nothing(
 }
 
 /// A load that refused or dropped its cut never committed, so it omitted none for a saturated page, also where the
-/// pages of all its members are saturated and where the tenure served behind the drop. Both histories hold a row of
-/// the load's end as well. No load of the takeover world makes such a history: the arms guard against a recorder that
-/// writes both rows of one load.
+/// pages of all its members are saturated and where the tenure served behind the drop.
 #[test]
 fn a_load_that_gave_its_cut_up_omitted_no_member() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
@@ -371,7 +371,6 @@ fn a_load_that_gave_its_cut_up_omitted_no_member() {
         saturated(&mut s, K);
         saturated(&mut s, J);
         s.activate(RECOVERED, Some(T1), Some(CUT));
-        s.load_ended(RECOVERED, (T1, CUT));
         rows(&mut s);
         assert_lost(&s.finish(), lost, first, what);
     }
@@ -469,6 +468,38 @@ fn a_drop_or_a_refusal_of_another_hypothesis_tells_nothing_of_the_load() {
     s.load_refused(B_OR_MISS, (T1, CUT), 20);
     let both = vec![(K, A), (J, C)];
     assert_eq!(accounts(&s.finish()), [(T1, 2, 0, both)]);
+}
+
+/// The verdict on a history that admission refuses for `field` of its one row of `kind`.
+fn refused(history: &History, kind: ActionKind, field: Field) -> Verdict {
+    let row = history.rows().iter().find(|row| row.kind == kind);
+    let op = row.expect("a row of the kind").op;
+    Verdict::Inconclusive(Inconclusive::Malformed { op, field })
+}
+
+/// No load both commits and gives its cut up, so a history that says both of one tenure, cut and hypothesis is refused
+/// at the row of the refusal or the drop and is not judged. Judged, a drop would release the tenure from both members.
+#[test]
+fn a_history_of_a_load_that_committed_and_gave_its_cut_up_is_refused() {
+    type Rows = fn(&mut Script);
+    let cases: [(ActionKind, Rows); 2] = [
+        (ActionKind::Dropped, |s| {
+            s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+        }),
+        (ActionKind::LoadRefused, |s| {
+            s.load_refused(RECOVERED, (T1, CUT), 20);
+        }),
+    ];
+    for (kind, rows) in cases {
+        let mut s = Script::new();
+        activated_on_saturated_pages(&mut s);
+        s.load_ended(RECOVERED, (T1, CUT));
+        rows(&mut s);
+        let history = s.finish();
+        let expected = refused(&history, kind, Field::Cut);
+        assert_eq!(check(&history), expected);
+        assert_eq!(preserved(&history), Err(expected));
+    }
 }
 
 /// A page row counts as a use of the cut under the hypothesis of the row that activated its tenure alone. `T1` drops

@@ -832,6 +832,23 @@ pub(super) fn omitted(
     holds(Rule::SaturatedPage) && saturated && converted && !given_up && !resident
 }
 
+/// The operation of the first informative refusal or drop of a cut by a
+/// tenure whose load of that cut an informative `Loaded` row, in the same
+/// scope, says committed. No load does both, so a history that holds both is
+/// a fault of its recorder.
+pub(super) fn contradictory_load(rows: &[Row]) -> Option<OpId> {
+    let load = |row: &Row| (row.tenure, row.cut, row.evidence.scope());
+    let informative = |row: &&Row| row.records_event();
+    let committed = |given_up: &&Row| {
+        (rows.iter().filter(informative))
+            .any(|row| row.kind == ActionKind::Loaded && load(row) == load(given_up))
+    };
+    (rows.iter().filter(informative))
+        .filter(|row| matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped))
+        .find(committed)
+        .map(|row| row.op)
+}
+
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
 pub(super) fn captured_in<'r>(
     rows: &[&'r Row],
