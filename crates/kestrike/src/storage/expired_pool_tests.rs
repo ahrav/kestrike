@@ -829,3 +829,72 @@ fn a_trial_of_bursts() {
         }
     }
 }
+
+/// Reads of uniformly drawn keys of the last `RESIDENTS` that were laid come between the fills, so the queue's hand meets members that were read since it passed.
+#[test]
+fn a_trial_of_reads() {
+    for multiple in [4usize, 6] {
+        for (every, life) in [(0usize, 0u64), (2_000, 1), (400, 4), (50, 1), (1, 40)] {
+            for reads in [0usize, 1, 4, 19] {
+                for burst in [1usize, 2, 4, 8] {
+                    let storage = marked_volume(20_000, RESIDENTS, IO_UNIT as u32, 1);
+                    let steps = storage.maintain_steps(multiple);
+                    let mut now = SECOND_NS;
+                    storage.platform.ticks(&[Some(now)]);
+                    for n in 0..RESIDENTS {
+                        lay(&storage, n, 100, u64::MAX);
+                    }
+                    let mut reader = storage.register().unwrap();
+                    let mut laid = RESIDENTS;
+                    let mut draw = 0x9E37_79B9_7F4A_7C15u64;
+                    let (mut refused, mut visited, mut least_free, mut calls_short, mut hits, mut none) = (0u64, 0u64, usize::MAX, 0u64, 0u64, 0u64);
+                    let mut most = 0usize;
+                    let calls = 24_000 / burst;
+                    for _ in 0..calls {
+                        for _ in 0..burst {
+                            // 5,332,545 ns a fill, as the author's case of 64 lifetimes has it, so 40 s hold 7,501 fills.
+                            now += 5_332_545;
+                            storage.platform.ticks(&[Some(now)]);
+                            let life = if every == 1 { 10 + (laid % 64) as u64 } else { life };
+                            let deadline = if every != 0 && laid % every == 0 { now + life * SECOND_NS } else { u64::MAX };
+                            match storage.reserve(Some(0), Some(100), &mut work()) {
+                                Ok(mut claim) => {
+                                    claim.mark_written();
+                                    let Ok(completed) = claim.complete(numbered(laid), deadline, &mut work()) else {
+                                        panic!("completes");
+                                    };
+                                    completed.publish(TRIES, &mut work()).expect("published");
+                                }
+                                Err(_) => refused += 1,
+                            }
+                            laid += 1;
+                            for _ in 0..reads {
+                                draw = draw.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                                let key = laid - 1 - (draw >> 33) as usize % RESIDENTS;
+                                if let Ok(lease) = reader.lookup(&numbered(key), RETRIES, &mut work()) {
+                                    hits += 1;
+                                    drop(lease);
+                                }
+                            }
+                        }
+                        let Ok(Maintained::Open(report)) = storage.maintain(&mut WorkBudget::new(steps)) else {
+                            panic!("open");
+                        };
+                        visited += report.expiry.visited as u64;
+                        let gone = report.evicted + report.expired;
+                        most = most.max(gone);
+                        none += u64::from(gone == 0);
+                        let domain = storage.domain_report().unwrap();
+                        least_free = least_free.min(domain.free_slots);
+                        calls_short += u64::from(domain.short());
+                    }
+                    let totals = storage.maintain_totals();
+                    println!(
+                        "READS x{multiple} every {every} reads {reads} burst {burst}: refused {refused} evicted {} expired {} least free {least_free} most gone {most} calls {calls} with none gone {none} left short {calls_short} visits {} hits {hits}",
+                        totals.evicted, totals.expired, visited / calls as u64
+                    );
+                }
+            }
+        }
+    }
+}
