@@ -12,6 +12,7 @@ use super::{
 use crate::failover::planned::ExitKind;
 use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, StatedLimits};
 use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
+use crate::failover::restart::tests::own;
 use crate::failover::takeover::tests::{c_host, rewrite_volume};
 use crate::host::fallback::reach_tests::Host;
 use crate::host::fallback::tests::owner;
@@ -30,7 +31,7 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{
     CaptureEntry, ExtentLocator, LoadCause, LoadRefusal, MetadataOutcome, Quiesced, Readiness,
-    Storage, WorkBudget,
+    ReservationCommand, Storage, WorkBudget,
 };
 
 /// The storage a target restarts over.
@@ -130,8 +131,8 @@ struct Placement {
 /// the owner's own state, and behind it the exit the duties returned. A turn on which the storage refuses a fill's
 /// begin or reservation is counted, and the key stays pending for the tenure's next fill turn, where the tenure
 /// reaches one. A tenure that neither settles nor is refused runs into the stage's round bound, whose panic `serve`
-/// contains: the tenure ends with a rerun for a turn that unwound, the function returns its readings, and the case
-/// fails at a premise of [`assert_placed`], which holds the tenure's end to a stop.
+/// contains; the stage then asserts that its rounds stayed below that bound, and the case fails there, ahead of any
+/// reading of this function.
 fn placement_tenure(keys: &[u8]) -> Placement {
     let mut held = warm_objects();
     held.extend(keys.iter().map(|&n| (n, content(n, n))));
@@ -402,13 +403,20 @@ fn drained(left: &Requested, before: Option<NamedCheckpoint>, held: &Held) -> Ve
 }
 
 /// Asserts that the target's first restart, whose reservation commands the table logged from the command `from` on,
-/// issued the lineage preempt, which names the owner's registration. A self preempt names the target's own and does
-/// not pass.
+/// took its reservation by one preempt: the lineage preempt of the owner's key. A self preempt names the target's own
+/// key and does not pass, alone or behind the lineage preempt.
 fn assert_lineage(left: &Requested, from: usize) {
-    let issued = commands(&left.registry).split_off(from);
-    assert!(
-        issued.contains(&"lineage"),
-        "premise: the target's first restart issued the lineage preempt: {issued:?}"
+    let table = left.registry.borrow();
+    let preempts = (table.log[from..].iter()).filter_map(|command| match command {
+        ReservationCommand::PreemptLineage(preempt) => Some(("lineage", preempt.preempted())),
+        ReservationCommand::PreemptAndAbort(alone) => Some(("self", alone.pair().key)),
+        ReservationCommand::PreemptEnded(ended) => Some(("ended", ended.ended())),
+        _ => None,
+    });
+    assert_eq!(
+        preempts.collect::<Vec<_>>(),
+        [("lineage", own().key)],
+        "premise: the preempts of the target's first restart, each with the key it names"
     );
 }
 
