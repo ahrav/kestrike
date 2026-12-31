@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use super::{Lane, carries, led_by, numbered, removed, scanned};
 use crate::pre_push_checks::push::signal;
 use crate::process_support::Stat;
-use crate::restart::{Start, bounded, started_again, waitable};
+use crate::restart::{Start, bounded, executable, started_again, waitable};
 
 /// A child the case holds unreaped. Its drop kills and reaps the child, so a case that fails an
 /// assertion leaves no sleeper running.
@@ -560,4 +560,133 @@ fn the_stand_in_cargo_s_watch_records_the_watched_names_and_no_value_of_its_envi
         let holds = bytes.windows(VALUE.len()).any(|window| window == VALUE);
         assert!(!holds, "{} holds the value", path.display());
     }
+}
+
+/// `over_a_mount` is the body of a case that mounts, in a started test process. It puts each
+/// stand-in of `planted` in the lane's `bin/`, first on its `PATH`, runs a lane through
+/// [`Lane::over_mount`], reads it through [`Lane::mount_kept`] and prints the line of a body that
+/// ran.
+fn over_a_mount(name: &str, planted: &[(&str, &str)]) {
+    let lane = Lane::new();
+    for (program, text) in planted {
+        executable(&lane.bin().join(program), text);
+    }
+    let command = lane.lane(lane.dir(), Path::new("lane.sh"), &[]);
+    let step = lane.run(lane.over_mount(&command, "held"));
+    if lane.mount_kept(&step, "evidence", "held", &lane.path("held")) {
+        println!("body ran {name}");
+    }
+}
+
+/// `not_run` starts the test executable again for the case `name` of this module alone, with the
+/// start that `variable` names: once with `KESTRIKE_REQUIRE_BODY` taken out of its environment and
+/// once with it set. It requires that the first process passes its one case, writes `said` on
+/// standard error and prints no `body ran` line, and that the second fails its case with `failed`
+/// on standard error and prints no such line either.
+fn not_run(variable: &str, name: &str, said: &str, failed: &str) {
+    super::tool::warmed();
+    let case = crate::case_id(module_path!(), name);
+    let read = |required: bool| {
+        let mut command =
+            Command::new(std::env::current_exe().expect("the test executable is known"));
+        command.args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
+        if required {
+            command.env("KESTRIKE_REQUIRE_BODY", "1");
+        } else {
+            command.env_remove("KESTRIKE_REQUIRE_BODY");
+        }
+        let start = Start::of(&mut command, variable);
+        let output = bounded(command, Duration::from_secs(120));
+        assert!(start.taken(), "the started process claims its start");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (
+            output.status.code(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    };
+    let (code, stdout, stderr) = read(false);
+    assert!(
+        code == Some(0)
+            && stdout.contains("test result: ok. 1 passed")
+            && !stdout.contains("body ran")
+            && stderr.contains(said),
+        "without the variable: {code:?}: {stdout}{stderr}"
+    );
+    let (code, stdout, stderr) = read(true);
+    assert!(
+        code == Some(101) && !stdout.contains("body ran") && stderr.contains(failed),
+        "with the variable: {code:?}: {stdout}{stderr}"
+    );
+}
+
+/// `UNMADE` names the environment variable for the directory of the process that runs a lane over
+/// a mount where the `unshare` of the lane's `PATH` makes no namespace.
+const UNMADE: &str = "KESTRIKE_TOOLS_RUST_LANE_NO_NAMESPACE";
+
+/// Where `unshare` cannot make a user namespace it ends at 1 ahead of the lane, and 1 is also the
+/// lane's own exit ahead of a removal over a mount. A stand-in `unshare` that ends at 1, first on
+/// the lane's `PATH`, is such a host on every host. A case that runs a lane through
+/// [`Lane::over_mount`] and reads it through [`Lane::mount_kept`] then says that it did not run,
+/// reads no file of the lane and passes without the line of its body, and under
+/// `KESTRIKE_REQUIRE_BODY` it fails with a message that names the namespace. Each reading is one
+/// start of the test executable, whose environment lacks the variable or holds it.
+#[test]
+fn a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace() {
+    const NAME: &str = "a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace";
+    if started_again(UNMADE).is_some() {
+        return over_a_mount(NAME, &[("unshare", "#!/bin/sh\nexit 1\n")]);
+    }
+    let unmade = "`unshare` makes no user and mount namespace here: ";
+    not_run(
+        UNMADE,
+        NAME,
+        &format!("not run: {unmade}"),
+        &format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {unmade}"),
+    );
+}
+
+/// `REFUSED` names the environment variable for the directory of the process that runs a lane over
+/// a mount where `unshare` makes the namespace and every `mount` is refused.
+const REFUSED: &str = "KESTRIKE_TOOLS_RUST_LANE_NO_MOUNT";
+
+/// The `unshare` of a host that refuses every `mount`: it ends at 1 where its words leave the
+/// propagation of the mount tree to it, which it would change by a `mount` of its own, and starts
+/// its program where they keep the propagation.
+const KEEPS: &str = r#"#!/bin/sh
+kept=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --propagation) [ "$2" != unchanged ] || kept=1; shift 2 ;;
+    --*) shift ;;
+    *) break ;;
+  esac
+done
+[ -n "$kept" ] || exit 1
+exec "$@"
+"#;
+
+/// A host can make the namespace and refuse every `mount` in it, as the hold of the workspace
+/// lane does. `unshare` then ends at 1 where it changes the propagation of the mount tree, makes
+/// the namespace where its words keep the propagation, and the case's own `mount` fails, which
+/// ends the run at 77. The stand-ins [`KEEPS`] and a `mount` that ends at 1 are such a host on
+/// every host. There the probe of [`Lane::mount_kept`] passes, since it carries the words of
+/// [`Lane::over_mount`], and the case keeps the line of a refused mount: it does not say that
+/// the host makes no namespace. Under `KESTRIKE_REQUIRE_BODY` it fails with the premise of that
+/// line and the run that ended at 77.
+#[test]
+fn a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the_namespace() {
+    const NAME: &str =
+        "a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the_namespace";
+    if started_again(REFUSED).is_some() {
+        let mount = "#!/bin/sh\nexit 1\n";
+        return over_a_mount(NAME, &[("unshare", KEEPS), ("mount", mount)]);
+    }
+    let refused = "no mount in a user namespace here: Run { code: Some(77), ";
+    not_run(
+        REFUSED,
+        NAME,
+        &format!("not run: {refused}"),
+        &format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {refused}"),
+    );
 }

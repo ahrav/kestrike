@@ -3230,13 +3230,13 @@ fn a_campaign_under_the_first_versions_is_retained_and_not_rejudged() {
 /// reason on the id.
 ///
 /// The read and the parse of the registered target stand ahead of that return as well. A record
-/// that repeats a member of 6 MiB of U+007F parses in requests under the limit, and the printed
-/// form of that member would take one above it: under the limit the campaign reads `inconclusive`
-/// with the one reason of a record off its form. That rejects a reader that words the repeated
-/// member it then drops, which ends the process there. A record padded so that its parse asks for
-/// one reservation above the limit returns the marked refusal and no receipt under the limit, and
-/// with room, where it holds a fourth member, the reason of a record off its form. That rejects a
-/// failed reservation of the parse read as a record off its form.
+/// that repeats a member of U+007F, three eighths of the limit long, parses in requests under the
+/// limit, and the printed form of that member would take one above it: under the limit the campaign
+/// reads `inconclusive` with the one reason of a record off its form. That rejects a reader that
+/// words the repeated member it then drops, which ends the process there. A record padded so that
+/// its parse asks for one reservation above the limit returns the marked refusal and no receipt
+/// under the limit, and with room, where it holds a fourth member, the reason of a record off its
+/// form. That rejects a failed reservation of the parse read as a record off its form.
 #[test]
 fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
     let twice = |policy: &mut Value| {
@@ -3376,12 +3376,15 @@ fn a_retained_campaign_keeps_the_target_in_the_id_of_its_own_policy_version() {
             "{arm}"
         );
     };
-    let member = "\u{7f}".repeat(6 << 20);
+    let member = "\u{7f}".repeat(UNFIT_LIMIT * 3 / 8);
     let repeating = serving(format!(r#"{{"{member}": 0, "{member}": 0}}"#).into_bytes());
     let found = limited(UNFIT_LIMIT, || {
         campaign.report_value(&later, &log, &value, manifest(), repeating)
     });
-    withheld(found, "a repeated member of 6 MiB under the limit");
+    withheld(
+        found,
+        "a repeated member of three eighths of the limit, under the limit",
+    );
     let record = padded_object(
         r#"{"class": "warm-takeover", "field": "rto", "stratum": "all"}"#,
         "pad",
