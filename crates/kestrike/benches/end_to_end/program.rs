@@ -59,7 +59,8 @@
 //!
 //! The exit status is 0 where the samples file closed, and under `load` also where the driver
 //! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
-//! that is not written whole and for a run's sentence that the error stream does not take
+//! that is not written whole, for a stop of the client whose release a stage held, and for a
+//! run's sentence that the error stream does not take
 //! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input,
 //! of a child that was not made, of the write signals where the system does not set them
 //! ignored, or of a start that was refused and not contained. Among the
@@ -82,7 +83,11 @@
 //!
 //! The program stops the client it started, in ordinary code and inside one guard. Behind the
 //! run it writes the run's lines and its sentence, then calls the runtime's stop and reads
-//! whether the stop's report holds a release. Where it holds one, the exit status is the run's.
+//! whether the stop's report holds a release. Where it holds one that ran to its end, the exit
+//! status is the run's. Where it holds one that a stage held, the program writes one sentence
+//! more, `the hosted client's stop held its release at the stage ` and the stage in the
+//! library's name for it, with no cause, and the exit status is the run's or 1, whichever is
+//! higher: the stages from that one on did not run, and the process ends.
 //! Where it holds none, the stop returned on a containment's notice, as where the port's stop
 //! stays unproven: no release is known to have run, and the program says so on the error
 //! stream and parks for good, so the process stays, with every line of the run written, until
@@ -521,13 +526,27 @@ const CONTAINED_STOP: &str = "the hosted client's stop returned on a containment
                               release is known to have run, and the process stays until the host \
                               or the device is confirmed contained from outside";
 
+/// The sentence of a stop whose report holds a release that a stage held, ahead of the stage.
+const HELD_STOP: &str = "the hosted client's stop held its release at the stage ";
+
+/// The sentence of a stop whose report holds a release that a stage held: [`HELD_STOP`] and
+/// that stage in the library's name for it, with no cause. `None` for every other report.
+pub(super) fn held_at(report: &StopReport) -> Option<String> {
+    match &report.release {
+        Some(Err(held)) => Some(format!("{HELD_STOP}{:?}", held.stage)),
+        Some(Ok(_)) | None => None,
+    }
+}
+
 /// A CONTAINED CLIENT KEEPS ITS PROCESS: what the program does behind `client`, the refusal of
 /// its client's start, or the report of its client's stop beside the status the run left. A
 /// start that was contained and a stop's report that holds no release keep the process, each
-/// behind its sentence; every other refusal of a start ends at status 2, and a report that
-/// holds a release, whole or held at a stage, ends at the run's status, whatever outcome it
-/// states. Each refusal of a start is named, with no arm for the rest, so a new one does not
-/// compile until it is classed here.
+/// behind its sentence; every other refusal of a start ends at status 2. A report that holds
+/// a release ends the process, whatever outcome it states: at the run's status where the
+/// release ran to its end, and at that status or at 1, whichever is higher, where a stage
+/// held it, so no release that left a stage undone ends at status 0. Each refusal of a start
+/// is named, with no arm for the rest, so a new one does not compile until it is classed
+/// here.
 pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
     match client {
         Err(StartError::Contained { .. }) => Behind::Stays(CONTAINED_START),
@@ -535,10 +554,18 @@ pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
         Ok((StopReport { release: None, .. }, _)) => Behind::Stays(CONTAINED_STOP),
         Ok((
             StopReport {
-                release: Some(_), ..
+                release: Some(Ok(_)),
+                ..
             },
             status,
         )) => Behind::Ends(status),
+        Ok((
+            StopReport {
+                release: Some(Err(_)),
+                ..
+            },
+            status,
+        )) => Behind::Ends(status.max(1)),
     }
 }
 
@@ -587,8 +614,9 @@ impl Running for Runtime {
 /// writes its lines on `out`, and the client's stop. Each sentence goes to `err`.
 ///
 /// Returns what the program does next, and stays nowhere itself: the process's end at the
-/// answer's status or at the run's, and the stay behind a start that was contained or a stop
-/// whose report holds no release, as [`behind`] decides it.
+/// answer's status or at the run's, or at 1 or above behind the sentence of a stop that held
+/// its release, which [`held_at`] gives, and the stay behind a start that was contained or a
+/// stop whose report holds no release, as [`behind`] decides it.
 pub(super) fn run<R: Running>(
     args: &[OsString],
     answer: impl FnOnce(&str, Option<&str>, &[Format]) -> u8,
@@ -622,10 +650,16 @@ pub(super) fn run<R: Running>(
         }
     };
     // The run's lines and its sentence are written ahead of the stop: behind a stop that
-    // returns no release the program writes its one sentence more and stays.
+    // returns no release the program writes its one sentence more and stays, and behind one
+    // that held its release it writes the sentence of that stage and ends.
     let ended = ran(running.handle(), &order, children, out);
     let status = closed(ended, err);
-    behind(Ok((&running.stop(), status)))
+    let report = running.stop();
+    let status = match held_at(&report) {
+        Some(said) => closed((status, Some(said)), err),
+        None => status,
+    };
+    behind(Ok((&report, status)))
 }
 
 /// The program: reads its words and hands them to [`run`] with the library's version answer,

@@ -37,7 +37,8 @@ use super::page_tests::{
 };
 use super::plan::Plan;
 use super::program::{
-    Behind, Order, Unstarted, behind, closed, entered, order, ran, run, sentence, started,
+    Behind, Order, Running, Unstarted, behind, closed, entered, held_at, order, ran, run, sentence,
+    started,
 };
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
@@ -722,17 +723,23 @@ fn a_sentence_the_error_stream_does_not_take_leaves_no_status_0() {
 /// A CONTAINED CLIENT KEEPS ITS PROCESS, by rows written out here. Of a start's refusals, a
 /// refused configuration, a second start and a refused stage each end at status 2, and a
 /// contained start keeps the process, whether it names a held stage or none. Of a stop's
-/// reports, one that holds a release ends at the status the run left, 0 or 1: a release that
-/// ran to its end, one held behind the registration's undo, where the port's stop is proven,
-/// and one held at the undo itself, which shows no such stop and reads `Contained`. A report
+/// reports, one whose release ran to its end ends at the status the run left, 0 or 1. One
+/// whose release a stage held ends the process as well, at that status or at 1, whichever is
+/// higher: at 1 behind a run that left 0 or 1 and at 2 behind one that left 2. The rows hold
+/// a release held behind the registration's undo, where the port's stop is proven, and one
+/// held at the undo itself, which shows no such stop and reads `Contained`. The sentence of
+/// each names its held stage in the library's word for it and nothing else of the report,
+/// and no other report has a sentence here. A report
 /// that holds no release keeps the process at either status. Each stay carries its sentence,
 /// which gives the reason in the runtime's words: no release is known to have run, and the
 /// process stays until the host or the device is confirmed contained from outside.
 ///
 /// The plant is the program as it stood ahead of the runtime's notice: it reads no member of a
 /// report and no kind of a refusal, so the run's status follows every stop and status 2 every
-/// refused start. It differs from the rows at the four that stay and at no other, so a program
-/// that dropped the stop's report unread, or took a contained start for a refused one, fails.
+/// refused start. It differs from the rows at the four that stay, at the held release of a
+/// run that left 0 and at no other, so a program that dropped the stop's report unread, took
+/// a contained start for a refused one or ended a held release at a run's status 0 fails,
+/// and so does one that ended every held release at 1, by the row of a run that left 2.
 #[test]
 fn a_contained_start_and_a_stop_that_returns_no_release_keep_the_process() {
     use Behind::{Ends, Stays};
@@ -792,8 +799,14 @@ fn a_contained_start_and_a_stop_that_returns_no_release_keep_the_process() {
     let stops = [
         (Outcome::Stopped, Some(Ok(whole.clone())), 0, Ends(0)),
         (Outcome::Stopped, Some(Ok(whole)), 1, Ends(1)),
-        (Outcome::Stopped, Some(Err(behind_the_undo)), 0, Ends(0)),
-        (Outcome::Contained, Some(Err(at_the_undo)), 1, Ends(1)),
+        (Outcome::Stopped, Some(Err(behind_the_undo)), 0, Ends(1)),
+        (
+            Outcome::Contained,
+            Some(Err(at_the_undo.clone())),
+            1,
+            Ends(1),
+        ),
+        (Outcome::Contained, Some(Err(at_the_undo)), 2, Ends(2)),
         (Outcome::Contained, None, 0, Stays(STOP)),
         (Outcome::Contained, None, 1, Stays(STOP)),
     ];
@@ -816,7 +829,79 @@ fn a_contained_start_and_a_stop_that_returns_no_release_keep_the_process() {
     };
     let planted = decided(unread);
     let differs = (0..rows.len()).filter(|&row| planted[row] != *rows[row]);
-    assert_eq!(differs.collect::<Vec<usize>>(), [3, 4, 9, 10]);
+    assert_eq!(differs.collect::<Vec<usize>>(), [3, 4, 7, 10, 11]);
+    // The sentence of each report: of a held release alone, with its stage.
+    let said: Vec<Option<String>> = stops.iter().map(|(report, ..)| held_at(report)).collect();
+    let at = |stage: &str| {
+        Some(format!(
+            "the hosted client's stop held its release at the stage {stage}"
+        ))
+    };
+    let undo = at("Undo");
+    let sentences = [
+        None,
+        None,
+        at("EnvironmentFinish"),
+        undo.clone(),
+        undo,
+        None,
+        None,
+    ];
+    assert_eq!(said, sentences);
+}
+
+/// A client whose stop holds its release at the environment's finish, behind a proven stop of
+/// its port.
+struct Holding(Double);
+
+impl Running for Holding {
+    type Handle = Double;
+
+    fn handle(&self) -> Double {
+        self.0.clone()
+    }
+
+    fn stop(self) -> StopReport {
+        self.0.0.borrow_mut().stopped = true;
+        let held = Held {
+            stage: ReleaseStage::EnvironmentFinish,
+            cause: Cause::Registered(1),
+            ran: vec![ReleaseStage::PortBack, ReleaseStage::PortStop],
+        };
+        StopReport {
+            outcome: Outcome::Stopped,
+            release: Some(Err(held)),
+        }
+    }
+}
+
+/// A stop that held its release is said once and ends the program at status 1: the body runs
+/// the fixture's tape to a closed samples file, at the run's status 0 with no sentence, over
+/// a client whose stop then holds its release. The error stream holds the one sentence of
+/// that stage, under the program's name, and the lines of the run end with the file's digest
+/// as behind any run that closed. A body that ended at the run's status ends this one at 0,
+/// and one that said nothing leaves the error stream empty.
+#[test]
+fn a_stop_that_held_its_release_is_said_once_and_ends_at_status_1() {
+    let dir = scratch("held");
+    let (words, _) = worded(&dir, "measure", "held");
+    let double = serving(&[Some(true)]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        |_| Ok(Holding(double.clone())),
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(ended, Behind::Ends(1));
+    assert!(double.0.borrow().stopped, "the client is stopped");
+    let said = "kestrike-end-to-end: the hosted client's stop held its release at the stage \
+                EnvironmentFinish\n";
+    assert_eq!(String::from_utf8(err).as_deref(), Ok(said));
+    let printed = String::from_utf8(out).expect("the lines are text");
+    assert!(printed.contains("\nsamples_sha256 "), "{printed}");
 }
 
 /// NO KEY IN A CORE FILE: the program's entry sets the core limit ahead of its read of the
