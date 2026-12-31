@@ -415,23 +415,30 @@ fn a_withdrawal_on_an_entry_at_another_tenure_is_no_handling_of_a_transfer() {
 
 #[test]
 fn a_refusal_on_an_entry_at_another_tenure_is_no_refusal_of_a_transfer() {
-    let mut world = World::new();
-    let mut gate = gate();
-    let command = handoff(&world, 1, 7);
-    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
-    let refused = VolumeEntry {
-        tenure: tenure(&action, 0, 1),
-        exit: exit(action.id, ExitStatus::Restarting(Restart::TransferRefused)),
-        ..world.entries[&action.shard.0]
-    };
-    world.departed.push((action.host, refused));
-    world.later(20);
-    tick(&mut gate, &mut world, Vec::new());
-    world.departed.clear();
-    world.later(20);
-    world.complete(&action);
-    tick(&mut gate, &mut world, Vec::new());
-    assert_eq!(gate.unreleased().count(), 0);
+    let rows = BESIDE.map(|at| (at, (0, None)));
+    let admitted = ((0, 0), (1, Some(Reason::Takeover)));
+    for (at @ (generations, attempts), completed) in rows.into_iter().chain([admitted]) {
+        let mut world = World::new();
+        let mut gate = gate();
+        let command = handoff(&world, 1, 7);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        let refused = VolumeEntry {
+            tenure: tenure(&action, generations, attempts),
+            exit: exit(action.id, ExitStatus::Restarting(Restart::TransferRefused)),
+            ..world.entries[&action.shard.0]
+        };
+        world.departed.push((action.host, refused));
+        world.later(20);
+        tick(&mut gate, &mut world, Vec::new());
+        let reported = (gate.unreleased().count(), gate.halt());
+        assert_eq!(reported, (1, None), "{at:?}");
+        world.departed.clear();
+        world.later(20);
+        world.complete(&action);
+        tick(&mut gate, &mut world, Vec::new());
+        let read = (gate.unreleased().count(), gate.halt());
+        assert_eq!(read, completed, "{at:?}");
+    }
 }
 
 #[test]

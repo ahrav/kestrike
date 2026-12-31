@@ -3087,23 +3087,30 @@ fn an_owner_s_entry_of_another_shard_naming_the_operation_stops_no_resend() {
 
 #[test]
 fn an_owner_s_entry_of_the_shard_at_another_tenure_naming_the_operation_stops_no_resend() {
-    let sent = requests_beside(|zone| {
-        let record = zone.record();
-        zone.sibling = Some(VolumeEntry {
-            exit: Some(Exit {
-                operation: ExitOperation::new([7; 16]).unwrap(),
-                status: ExitStatus::Exited,
-            }),
-            volume_state: Some(VolumeState::Retired),
-            ..entry(
-                volume(2).as_str(),
-                1,
-                record.generation.get(),
-                record.attempts - 1,
-            )
+    let rows = [
+        ("one attempt below", 0, 1, 2),
+        ("one generation below", 1, 0, 2),
+        ("the admitted tenure", 0, 0, 1),
+    ];
+    for (name, generations, attempts, copies) in rows {
+        let sent = requests_beside(|zone| {
+            let record = zone.record();
+            zone.sibling = Some(VolumeEntry {
+                exit: Some(Exit {
+                    operation: ExitOperation::new([7; 16]).unwrap(),
+                    status: ExitStatus::Exited,
+                }),
+                volume_state: Some(VolumeState::Retired),
+                ..entry(
+                    volume(2).as_str(),
+                    1,
+                    record.generation.get() - generations,
+                    record.attempts - attempts,
+                )
+            });
         });
-    });
-    assert_eq!(sent, (2, vec![Ok(())]));
+        assert_eq!(sent, (copies, vec![Ok(())]), "{name}");
+    }
 }
 
 #[test]
