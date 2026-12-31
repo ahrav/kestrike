@@ -432,13 +432,15 @@ impl<'s, 'e, H: Holding, E: Send> Turns<'s, 'e, H, E> {
                 let quiet_us = now.saturating_sub(owner.seen.1);
                 if pulse.served.load(Ordering::Acquire) && quiet_us >= RESTART_GRACE_US {
                     self.ranges[at].stop.store(true, Ordering::Release);
-                    if now.saturating_sub(*owner.asked_us.get_or_insert(now)) >= DRAIN_BOUND_US {
-                        if self.over.is_none() {
-                            self.over = Some(Over::Silent(at));
-                            self.holder.silent(at);
-                        }
-                        self.holder.close(now);
+                    owner.asked_us.get_or_insert(now);
+                }
+                let past = |asked_us: u64| now.saturating_sub(asked_us) >= DRAIN_BOUND_US;
+                if owner.asked_us.is_some_and(past) {
+                    if self.over.is_none() {
+                        self.over = Some(Over::Silent(at));
+                        self.holder.silent(at);
                     }
+                    self.holder.close(now);
                 }
                 owner.running = Some(running);
                 None

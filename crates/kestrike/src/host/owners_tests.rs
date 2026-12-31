@@ -209,6 +209,8 @@ enum Way {
     Unwound,
     Left,
     Silent,
+    Late,
+    Waking,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -283,6 +285,16 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
                 stop.load(Ordering::Acquire)
             }),
             Way::Silent => stage.until(owner, |_| closes()),
+            Way::Late | Way::Waking => {
+                stage.until(owner, |_| stop.load(Ordering::Acquire));
+                pulse.status(&served);
+                if part.way == Way::Late {
+                    stage.until(owner, |_| {
+                        pulse.status(&served);
+                        closes()
+                    });
+                }
+            }
             Way::Lost | Way::Left => {}
             Way::Unwound => resume_unwind(Box::new("an incarnation")),
         }
@@ -655,6 +667,54 @@ fn silence(way: Way) {
 fn a_served_owner_silent_for_the_restart_grace_is_asked_to_stop_and_the_drive_closes_a_bound_later()
 {
     silence(Way::Silent);
+}
+
+#[test]
+fn a_silent_owner_that_publishes_again_behind_its_stop_word_and_runs_on_still_meets_the_drain_bound()
+ {
+    silence(Way::Late);
+}
+
+#[test]
+fn a_silent_owner_that_ends_inside_the_drain_bound_starts_again_and_the_drive_stays_open() {
+    let stage = Stage::default();
+    let mut asked = None;
+    let mut script = || {
+        if asked.is_none() && stage.words[0].load(Ordering::Acquire) {
+            asked = Some(stage.now());
+        }
+        if asked.is_some_and(|asked| stage.now() >= asked + 2 * DRAIN_BOUND_US) {
+            stage.stop.store(true, Ordering::Release);
+        }
+    };
+    let body = |start: Start<'_, Seat<'_>, u64>| {
+        let first = start.owner == 0 && stage.count(began(0)) == 0;
+        let part = match first {
+            true => Part {
+                way: Way::Waking,
+                clean_us: Some(DRAIN_BOUND_US / 2),
+                ..PLANNED
+            },
+            false => PLANNED,
+        };
+        frame(&stage, start, part)
+    };
+    assert_eq!(ran(&stage, 2, &mut script, &body), Over::Requested);
+    let asked = asked.expect("premise: the silent owner was asked to stop");
+    let lines = stage.lines.lock().unwrap().clone();
+    let cleaned = stage.times(|line| *line == Line::Cleaned(0));
+    assert!(
+        cleaned[0] >= asked + DRAIN_BOUND_US / 2 && cleaned[0] < asked + DRAIN_BOUND_US,
+        "premise: its thread ended inside the bound: {lines:?}"
+    );
+    assert_eq!(
+        (stage.count(began(0)), stage.count(began(1))),
+        (2, 1),
+        "{lines:?}"
+    );
+    assert_eq!(stage.count(|line| *line == Line::Silent(0)), 0, "{lines:?}");
+    let closed = lines[place(&lines, Line::Closed, "open")].0;
+    assert!(closed >= asked + 2 * DRAIN_BOUND_US, "{lines:?}");
 }
 
 #[test]
