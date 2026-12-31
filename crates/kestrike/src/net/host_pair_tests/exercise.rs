@@ -370,8 +370,12 @@
 //! that start is refused, by what the hold-device runbook asks. No time and no rate taken on that host
 //! between a case's end and that restoration is counted.
 //!
-//! - `KESTRIKE_OWNER_BINARY` is the path of the lab build of the owner program, which the workspace
-//!   lane's step `lab-owner` makes on the host. It names the program that issues the words. The process
+//! - `KESTRIKE_OWNER_BINARY` is the path of a lab build of the owner program that the host made for
+//!   itself: the command of the workspace lane's step `lab-owner`, run on the host with the host's
+//!   instance named as the host that builds it (BUILT-HERE, `host/built_here.rs`) beside the step's
+//!   flags and a setter's name. The build that the lane's own step makes names no host, and its `run`
+//!   ends at status 2 on every host.
+//!   The word names the program that issues the words. The process
 //!   that serves is the executable of the unit's `ExecStart`, which must be the same build; the case
 //!   does not compare the two.
 //! - `KESTRIKE_OWNER_CONFIG` is the owner's configuration, the file its supervisor's unit reads.

@@ -8,7 +8,8 @@
 //!
 //! - `nominate --config FILE`: it loads the configuration through the admission the lab's other words
 //!   pass, reads the host's verified assignment from the state directory under no lock
-//!   (`lab_unlocked_assignment`) and builds the standby gate from its qualification, opens the
+//!   (`lab_unlocked_assignment`), asks the host whether this build is its own (BUILT-HERE) and builds
+//!   the standby gate from the assignment's qualification, opens the
 //!   configuration's table, and runs the nomination of its own host for the volume the assignment names,
 //!   with the configuration's lookup of an owner host's instance (`Config::instance`), by which the
 //!   nomination names the pair's other host: the host the shard's record names owner. The nomination
@@ -24,6 +25,11 @@
 //!   the tag's verification. The read is sound with no lock since the tag holds the assignment's bytes to
 //!   the host key read beside them, `init` alone writes the two files, under the owner lock and each only
 //!   where absent, and `reset` keeps both; a read that meets an `init` between its two files is refused.
+//! - BUILT-HERE: the gate's qualification takes the host's answer that this program was built on it
+//!   (`BuiltHere::ask`), as the lab's words `run` and `abandon` give theirs. The word asks behind the
+//!   assignment's read and ahead of the gate. A build that names another instance or none, and a host
+//!   that shows no instance, end it at status 1 with the answer's line, with no table opened and nothing
+//!   written.
 //! - OWN-HOST-ALONE: the standby the word nominates is the configuration's own host under the assignment's
 //!   instance, which must be the instance the configuration lists for its own host. The word is given
 //!   no other host to name.
@@ -38,7 +44,8 @@
 //! - PREMISE-AHEAD: the word writes the premise of a lab takeover, what it is no evidence for and the two
 //!   limits of a lab pair's standby ([`PREMISE`]) to standard error on each run that reaches the
 //!   nomination, ahead of the nomination's first write. A run that ends ahead of it writes none of the
-//!   three lines: at status 2, on an assignment that cannot be read or is not this host's, and on a
+//!   three lines: at status 2, on an assignment that cannot be read or is not this host's, on a build
+//!   that is not this host's, and on a
 //!   table that does not open. Its usage text holds the same
 //!   words.
 //! - LIMIT-AHEAD: the word writes the limit of a lab nomination's fence ([`LIMIT`]) and what starts the

@@ -2788,6 +2788,57 @@ fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open()
     }
 }
 
+/// BUILT-HERE: with a configuration and a signed assignment that agree, on the assignment's own host,
+/// `nominate` ends at status 1 with the answer's one line where the host did not build the program. The
+/// case's host shows the binder's reader no instance, so `BuiltHere::ask` refuses it whatever instance the
+/// build named. No table is opened, none of the three premise lines is written, nothing is reported and
+/// no entry of either directory changes. A word that stated that it opens no device, or that asked behind
+/// the table's open, opens the table here.
+#[test]
+fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_table_s_open() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-built", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let before = snapshot([&files, &state]);
+    let opens = table.opens();
+    // The host's trees are no `sysfs` mount, so the binder's reader takes no instance from them.
+    let (host, trees) = identity_host(Some((INSTANCE, BOOT)));
+    let words = ["nominate", "--config", config].map(OsString::from);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = Nominate {
+        store: &opened,
+        identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+        built: &|| BuiltHere::ask(&host),
+        running: &|_| false,
+        pause: &|_| panic!("a nomination that is refused waits for nothing"),
+        out: &mut out,
+        err: &mut err,
+    }
+    .invoked(&words);
+    let said = String::from_utf8(err).expect("the line is text");
+    assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{said}");
+    assert!(
+        said.starts_with("kestrike-owner: nominate: this lab build names "),
+        "{said}"
+    );
+    let act = "and the running host shows no instance: build it on the host that runs it\n";
+    assert!(said.ends_with(act) && said.lines().count() == 1, "{said}");
+    assert_eq!(table.opens(), opens, "no table is opened");
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::remove_dir_all(trees).expect("the host's trees");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// A standard error that takes `self.0` writes whole and refuses each write behind them, and whose flush
 /// fails where `self.1` is set, as a closed pipe's and a full disk's do.
 struct Closing(usize, bool);
