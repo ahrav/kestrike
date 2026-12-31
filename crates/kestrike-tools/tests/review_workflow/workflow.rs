@@ -14,6 +14,8 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -145,6 +147,27 @@ pub const FRAME: [&str; 86] = [
 pub fn root() -> PathBuf {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     kestrike_tools::paths::resolve(&top).expect("the repository's top directory resolves")
+}
+
+/// `regular` returns the bytes of the regular file at `path`. It follows no link at that path, so a
+/// file that a run or a checkout put elsewhere behind a link is no file here.
+///
+/// # Errors
+///
+/// No entry stands at `path`, a link does, with a target or without, or another entry that is no
+/// regular file, or a read fails.
+pub fn regular(path: &Path) -> io::Result<Vec<u8>> {
+    let mut open = fs::OpenOptions::new();
+    // A FIFO at the path would hold an open that waits for its writer.
+    open.read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let mut file = open.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// # Panics
@@ -307,10 +330,14 @@ pub struct Workflow {
 impl Workflow {
     /// # Panics
     ///
-    /// The workflow cannot be read, or [`Self::of`] panics on its text.
+    /// The workflow cannot be read as [`regular`] reads it, is no UTF-8, or [`Self::of`] panics on its
+    /// text.
     pub fn read() -> Self {
-        Self::of(read(
-            &root().join(".github/workflows/claude-code-review.yml"),
+        let path = root().join(".github/workflows/claude-code-review.yml");
+        let bytes = regular(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let text = String::from_utf8(bytes);
+        Self::of(newlines(
+            text.unwrap_or_else(|error| panic!("{}: {error}", path.display())),
         ))
     }
 

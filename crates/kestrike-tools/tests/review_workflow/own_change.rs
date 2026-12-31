@@ -20,9 +20,9 @@ use crate::pre_push_checks::repository::Repository;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
-use super::children::{LIMIT, first, on_path};
-use super::workflow::{BASE_REF, REPO, STABLE, Workflow, only};
-use super::{LAUNCH, LAUNCHED, Tree, directory, shell_text, write};
+use super::children::{LIMIT, bash, first, on_path};
+use super::workflow::{BASE_REF, REPO, STABLE, Workflow, only, regular};
+use super::{LAUNCH, LAUNCHED, Tree, directory, panic_of, shell_text, write};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
 /// `$HISTORY` names: for `api repos/<repository>/git/ref/heads/<name> --jq .object.sha` the commit of
@@ -44,9 +44,10 @@ case \"$2\" in\n\
   *) refused \"$@\" ;;\n\
 esac\n";
 
-/// The `rustup` stand-in prints each of its arguments on a line of its own, so the file that the
-/// format step writes from its output holds what the step handed to rustfmt.
-const RUSTUP: &str = "#!/bin/sh\nprintf '%s\\n' \"$@\"\n";
+/// The `rustup` stand-in prints the count of its arguments and each of them on a line of its own, so the
+/// file that the format step writes from its output holds what the step handed to rustfmt, and an
+/// argument that holds a line feed counts as one.
+const RUSTUP: &str = "#!/bin/sh\nprintf '%s\\n' \"$#\" \"$@\"\n";
 
 /// The first line of the diff step.
 const DIFF_STEP: &str = "      - name: Diff of the reviewed commits";
@@ -89,6 +90,9 @@ const ACCENTED: &str = "caf\u{e9}.txt";
 /// A name with a line feed, which git writes in its quoted form, on one line.
 const BROKEN: &str = "line\nfeed.txt";
 
+/// A Rust file's name with a line feed.
+const BROKEN_RUST: &str = "line\nfeed.rs";
+
 /// The names of the diff's three files in the review directory.
 const DIFFS: [&str; 3] = ["pr.diffstat", "pr.files", "pr.diff"];
 
@@ -127,8 +131,8 @@ struct History {
     /// the gitlink [`VENDOR`]: the merge base of the format step's case.
     rust_base: String,
     /// A head above `rust_base` that changes `lib.rs`, renames `old.rs` to `new.rs`, adds `run.rs`
-    /// with the execute bit, adds the symbolic link `link.rs`, turns [`SWAPPED`] into a gitlink and
-    /// moves the gitlink [`VENDOR`].
+    /// with the execute bit, adds [`BROKEN_RUST`], adds the symbolic link `link.rs`, turns [`SWAPPED`]
+    /// into a gitlink and moves the gitlink [`VENDOR`].
     rust_head: String,
 }
 
@@ -186,6 +190,7 @@ fn history(root: &Path) -> History {
     let mapping = mapped(&[MODULE, VENDOR, SWAPPED]);
     let rust_head = repository.commit(&[
         ("lib.rs", "fn lib() {\n}\n"),
+        (BROKEN_RUST, "fn broken() {}\n"),
         (".gitmodules", mapping.as_str()),
     ]);
     repository.git(&["checkout", "-q", BASE_REF]);
@@ -211,11 +216,12 @@ struct Review(Tree);
 impl Review {
     /// `held` reads the file `name` of the review directory as it is written, with no line ending
     /// changed: the format step's read of `merge-base` drops the line feeds at its end and passes the
-    /// rest on to git, a carriage return among it.
+    /// rest on to git, a carriage return among it. The file stands in that directory itself: a link
+    /// there is refused.
     fn held(&self, name: &str) -> String {
         let path = self.path(name);
-        let text = std::fs::read_to_string(&path);
-        text.unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        let bytes = regular(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        String::from_utf8(bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
     /// The review directory, which the diff step makes ahead of its writes.
@@ -317,7 +323,7 @@ fn shell(scratch: &Tree, repository: &Repository, path: OsString, body: &str) ->
     });
     let script = scratch.path().join("step.sh");
     write(&script, body);
-    let mut command = Command::new("bash");
+    let mut command = bash(&path);
     command
         .arg("-e")
         .arg(script)
@@ -361,29 +367,30 @@ fn stepped(root: &Path, history: &History, head: &str) -> (Review, Output) {
 }
 
 /// `formatted` checks the head of the format step's case out with [`checked_out`], fetches the
-/// case's merge base one commit deep and writes its id to the review directory's `merge-base`, as
+/// case's merge base one commit deep and writes `merge_base` to the review directory's `merge-base`, as
 /// the diff step does ahead of the format step. It then runs the committed body of the format step
-/// through [`shell`] with the step's variables and the `rustup` stand-in first on `PATH`, and
-/// returns the review directory with what the child left.
+/// through [`shell`] with `head` as the reviewed head and `rustup` as the program of that name first on
+/// `PATH`, and returns the review directory with what the child left.
 ///
 /// # Panics
 ///
 /// `formatted` panics where the checkout or the fetch cannot be made.
-fn formatted(root: &Path, history: &History) -> (Review, Output) {
+fn formatted(
+    root: &Path,
+    history: &History,
+    merge_base: &str,
+    head: &str,
+    rustup: &str,
+) -> (Review, Output) {
     let repository = &history.repository;
-    let (scratch, path) = checked_out(root, repository, &history.rust_head, "rustup", RUSTUP);
+    let (scratch, path) = checked_out(root, repository, &history.rust_head, "rustup", rustup);
     let fetch = ["fetch", "-q", "--depth=1", "origin", &history.rust_base];
     repository.run(&scratch.path().join("checkout"), &fetch, &[]);
     let review = scratch.path().join("review");
     directory(&review);
-    write(
-        &review.join("merge-base"),
-        &format!("{}\n", history.rust_base),
-    );
+    write(&review.join("merge-base"), &format!("{merge_base}\n"));
     let mut command = shell(&scratch, repository, path, &committed_body(FORMAT_STEP));
-    command
-        .env("GITHUB_SHA_HEAD", &history.rust_head)
-        .env("STABLE", STABLE);
+    command.env("GITHUB_SHA_HEAD", head).env("STABLE", STABLE);
     let run = bounded(command, LIMIT);
     (Review(scratch), run)
 }
@@ -548,8 +555,9 @@ fn moved_gitlink(root: &Path, history: &History) -> PathBuf {
 
 /// git shortens a path in the stat to the columns it gives a name, so the stat names no file whole
 /// that it shortened. The list holds one path a line, none shortened: the case reads the name from
-/// the list file, holds the stat's path to be `...` and a proper end of that name, and then holds
-/// the name and the patch's name to the committed path.
+/// the list file, holds the stat's path to be `...` and a proper end of that name, which is not empty,
+/// and then holds the name and the patch's name to the committed path. A stat of names three columns
+/// wide keeps no end of a name.
 #[test]
 fn a_path_that_the_stat_shortens_stands_whole_in_the_list() {
     let root = scratch_root();
@@ -565,7 +573,7 @@ fn a_path_that_the_stat_shortens_stands_whole_in_the_list() {
     let kept = shortened.strip_prefix("...");
     let kept = kept.unwrap_or_else(|| panic!("git shortens the stat's path: {shortened:?}"));
     assert!(
-        kept.len() < name.len() && name.ends_with(kept),
+        !kept.is_empty() && kept.len() < name.len() && name.ends_with(kept),
         "the stat's path {shortened:?} is the end of the list's name {name:?} and no more"
     );
     assert_eq!(name, LONG, "the list's name is the committed path, whole");
@@ -638,10 +646,12 @@ fn the_list_holds_both_names_of_a_renamed_file_and_a_quoted_name_as_the_patch_wr
 /// rustfmt follows a symbolic link and answers a directory with an error, so the format step's
 /// list holds the regular files among the changed paths whose names end in `.rs`, by each entry's
 /// mode at the head. The head of the case changes one Rust file, renames one, adds one with the
-/// execute bit, adds a symbolic link named as a Rust file, turns a Rust file into a gitlink and
-/// moves a gitlink named as a Rust file. The committed body of the format step ends at status 0,
-/// its list holds the three regular files, the renamed one under the name the head gives it, and
-/// the `rustup` stand-in's record shows that rustfmt's arguments end with `--` and those files. A
+/// execute bit, adds one whose name holds a line feed, adds a symbolic link named as a Rust file, turns
+/// a Rust file into a gitlink and moves a gitlink named as a Rust file. The committed body of the
+/// format step ends at status 0, its list holds the four regular files in the byte order of their
+/// names, the renamed one under the name the head gives it, and the `rustup` stand-in's record shows
+/// that rustfmt's arguments end with `--` and those files, eleven arguments in all: a body that cuts a
+/// name at its line feed hands over twelve. A
 /// diff that detects renames writes the renamed file as one entry of two paths, of which the filter
 /// prints the name the file left and passes over the entry behind it, and a filter that takes the
 /// mode 100644 alone leaves the executable file out. The case first holds git's own summary of the
@@ -671,21 +681,82 @@ fn the_format_steps_list_holds_the_regular_rust_files_of_the_head_alone() {
         " rename old.rs => new.rs (100%)\n create mode 100755 run.rs\n",
         "git's summary of the file that the head renames and of the one it adds with the execute bit"
     );
-    let (review, run) = formatted(root, &history);
+    let (review, run) = formatted(root, &history, base, head, RUSTUP);
     let failure = String::from_utf8_lossy(&run.stderr);
     assert_eq!(run.status.code(), Some(0), "{failure}");
     assert_eq!(
         review.held("changed-rust-files"),
-        "lib.rs\0new.rs\0run.rs\0",
+        "lib.rs\0line\nfeed.rs\0new.rs\0run.rs\0",
         "the list of the changed Rust files, each name behind a NUL"
     );
     let handed = format!(
-        "run\n{STABLE}\nrustfmt\n--check\n--edition\n2024\n--\nlib.rs\nnew.rs\nrun.rs\n\n\
-         rustfmt exit status: 0\n"
+        "11\nrun\n{STABLE}\nrustfmt\n--check\n--edition\n2024\n--\nlib.rs\nline\nfeed.rs\nnew.rs\n\
+         run.rs\n\nrustfmt exit status: 0\n"
     );
     assert_eq!(
         review.held("rustfmt.txt"),
         handed,
         "the arguments the step handed to the pinned toolchain's rustfmt, and the status line"
     );
+}
+
+/// A head that is the merge base changes no Rust file. The step ends at status 0 with an empty list and
+/// starts no rustfmt, so no `rustfmt.txt` tells the review of a check. A body that asks whether the
+/// list exists, and not whether it holds a name, starts rustfmt with no file.
+#[test]
+fn a_head_with_no_changed_rust_file_leaves_an_empty_list_and_no_check() {
+    let root = scratch_root();
+    let history = history(root);
+    let head = history.rust_head.as_str();
+    let (review, run) = formatted(root, &history, head, head, RUSTUP);
+    let failure = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{failure}");
+    assert_eq!(review.held("changed-rust-files"), "");
+    assert_eq!(
+        super::names(&review.directory()),
+        ["changed-rust-files", "merge-base"]
+    );
+}
+
+/// A failed format check is a finding of the review and no failure of the job: the step ends at status
+/// 0, and the last line of `rustfmt.txt` holds the status of `xargs`, which is 123 where a command that
+/// it started ended with a status from 1 to 125. A body that loses the status reports a passed check.
+#[test]
+fn a_failed_format_check_leaves_its_status_on_the_last_line() {
+    let root = scratch_root();
+    let history = history(root);
+    let (base, head) = (history.rust_base.as_str(), history.rust_head.as_str());
+    let failing = format!("{RUSTUP}exit 1\n");
+    let (review, run) = formatted(root, &history, base, head, &failing);
+    let failure = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{failure}");
+    let checked = review.held("rustfmt.txt");
+    assert_eq!(checked.lines().last(), Some("rustfmt exit status: 123"));
+}
+
+/// The list's `git diff` stands left of a pipe, so under `errexit` alone its failure passes, the list is
+/// empty and the step ends at 0 as if the head changed no Rust file. The body sets `pipefail` itself.
+/// The head's id here names no object.
+#[test]
+fn a_failed_diff_ends_the_format_step_with_no_check() {
+    let root = scratch_root();
+    let history = history(root);
+    let absent = "3333333333333333333333333333333333333333";
+    let (review, run) = formatted(root, &history, &history.rust_base, absent, RUSTUP);
+    assert_ne!(run.status.code(), Some(0), "{run:?}");
+    let made = super::names(&review.directory());
+    assert!(!made.iter().any(|name| name == "rustfmt.txt"), "{made:?}");
+}
+
+/// The step writes its files into the review directory itself, so a file that a case finds there behind
+/// a link is none that the step wrote.
+#[test]
+fn a_file_of_the_review_directory_behind_a_link_is_refused() {
+    let review = Review(Tree::new());
+    directory(&review.directory());
+    write(&review.0.path().join("elsewhere"), "a patch\n");
+    std::os::unix::fs::symlink("../elsewhere", review.path("pr.diff")).expect("the link is made");
+    let refused = panic_of(|| review.held("pr.diff"));
+    let refused = refused.expect("a file behind a link is refused");
+    assert!(refused.contains("review/pr.diff: "), "{refused}");
 }

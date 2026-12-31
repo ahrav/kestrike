@@ -19,7 +19,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::scratch_support::{executable_on, scratch_root};
 
-use super::workflow::{BASE_REF, HEAD_SHA, REPO, STABLE, read};
+use super::workflow::{BASE_REF, HEAD_SHA, REPO, STABLE, read, regular};
 use super::{Tree, directory, write};
 
 /// The longest run of a child, on the monotonic clock.
@@ -38,7 +38,8 @@ pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 /// arguments joined with spaces. It answers a call of four arguments, `api <endpoint> --jq <filter>`,
 /// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
 /// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and
-/// `HEAD_SHA` with the filter `.merge_base_commit.sha`. For any other arguments it names them on
+/// `HEAD_SHA`, and for that of `BASE_TIP` and `MERGE_BASE`, a head that the tip holds, with the filter
+/// `.merge_base_commit.sha`. For any other arguments it names them on
 /// standard error and exits 1, and it exits 1 where the write of its answer fails. Where `$GH_FAILS`
 /// is set and not empty, it counts the lines of `$GH_CALLS` and exits 1 where that count fails;
 /// where `$GH_FAILS` is the count, the call has printed its answer and exits 1, so a body that
@@ -52,7 +53,7 @@ fn gh() -> String {
          case \"$2\" in\n\
          'repos/{REPO}/git/ref/heads/{BASE_REF}')\n\
          [ \"$4\" = .object.sha ] || refused \"$@\"; printf '%s\\n' {BASE_TIP} || exit 1 ;;\n\
-         'repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA}')\n\
+         'repos/{REPO}/compare/{BASE_TIP}...{HEAD_SHA}' | 'repos/{REPO}/compare/{BASE_TIP}...{MERGE_BASE}')\n\
          [ \"$4\" = .merge_base_commit.sha ] || refused \"$@\"; printf '%s\\n' {MERGE_BASE} || exit 1 ;;\n\
          *) refused \"$@\" ;;\n\
          esac\n\
@@ -232,7 +233,8 @@ pub fn calls(record: &[u8]) -> Vec<Call> {
 }
 
 pub struct Transcript {
-    pub record: Result<Vec<u8>, String>,
+    /// The `git` stand-in's record, or `None` where no entry stands at its path.
+    pub record: Option<Vec<u8>>,
     pub started: usize,
     /// The lines the `gh` stand-in appended to its record, one for each of its starts, in their order.
     pub requests: Vec<String>,
@@ -242,13 +244,14 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// `complete` returns the calls of the `git` stand-in's record. An absent record holds no call.
+    ///
     /// # Panics
     ///
-    /// `complete` panics where the record could not be read, where [`calls`] panics, or where the count
-    /// of records differs from the count of starts.
+    /// `complete` panics where [`calls`] panics or where the count of records differs from the count of
+    /// starts, as it does for a record of a call beside no start.
     pub fn complete(&self) -> Vec<Call> {
-        let record = self.record.as_ref();
-        let calls = calls(record.unwrap_or_else(|error| panic!("{error}")));
+        let calls = calls(self.record.as_deref().unwrap_or_default());
         assert_eq!(
             calls.len(),
             self.started,
@@ -266,13 +269,17 @@ pub fn on_path(binaries: &Path) -> OsString {
     ahead_of(binaries, &path)
 }
 
-/// `ahead_of` returns the `PATH` that holds `binaries` and then each entry of `caller`, a `PATH`.
+/// `ahead_of` returns the `PATH` that holds `binaries` and then each entry of `caller`, a `PATH`. A
+/// relative or an empty entry of `caller` names a directory by the test process's working directory, so
+/// it stands here as that absolute path: a child would read it by its own, the scratch directory.
 ///
 /// # Panics
 ///
 /// `binaries` holds a `:`, which would cut it into two entries of `PATH`.
 pub fn ahead_of(binaries: &Path, caller: &OsStr) -> OsString {
-    let entries = std::iter::once(binaries.to_path_buf()).chain(std::env::split_paths(caller));
+    let own = std::env::current_dir().expect("the test process has a working directory");
+    let caller = std::env::split_paths(caller).map(|entry| own.join(entry));
+    let entries = std::iter::once(binaries.to_path_buf()).chain(caller);
     std::env::join_paths(entries)
         .unwrap_or_else(|error| panic!("{} stands on no PATH: {error}", binaries.display()))
 }
@@ -286,10 +293,14 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
     assert_eq!(found, binaries.join(name), "{name} on the child's PATH");
 }
 
+/// `bash` returns a command that starts the first `bash` on `path` by its resolved path, so no lookup of
+/// the child's own chooses it.
+pub fn bash(path: &OsStr) -> Command {
+    Command::new(executable_on("bash", path))
+}
+
 /// `fetch` runs `body` as [`step_under`] does in a scratch tree, with the three entries of the diff
-/// step's `env`: `GH_TOKEN` as `token`, `BASE_REF` and `HEAD_SHA`, set to one pull request. A record of
-/// `git` that was never created reads as the error of its read, a missing file of starts as no start,
-/// and a missing record of `gh` as no request.
+/// step's `env`: `GH_TOKEN` as `token`, `BASE_REF` and `HEAD_SHA`, set to one pull request.
 pub fn fetch(body: &str, token: &str) -> (Run, Transcript) {
     fetch_under(scratch_root(), body, token)
 }
@@ -327,6 +338,13 @@ pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
 /// The script is the file `step.sh` of the scratch tree, which is also the body's working directory, so
 /// a relative lookup in the body can find the script itself. The runner's file is a temporary one that
 /// holds the step's commands; its name and its place are no part of what these cases show.
+///
+/// An absent record of `gh` reads as no request and an absent file of starts as no start.
+///
+/// # Panics
+///
+/// `step_under` panics where [`recorded`] does on one of the three files that the stand-ins write, the
+/// record of `gh` is no UTF-8, or the file of starts holds another byte than `x`.
 fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript) {
     let scratch = Tree::under(root);
     let root = scratch.path();
@@ -343,7 +361,7 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
     let asked = root.join("gh-calls");
     let script = root.join("step.sh");
     write(&script, body);
-    let mut command = Command::new("bash");
+    let mut command = bash(&path);
     command
         .arg("-e")
         .arg(&script)
@@ -359,26 +377,34 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
         .env("GIT_CALLS", &record)
         .env("GIT_INFO", &info);
     let run = decoded(bounded(command, LIMIT));
-    let requests = match fs::read_to_string(&asked) {
-        Ok(lines) => lines.lines().map(str::to_owned).collect(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => panic!("{}: {error}", asked.display()),
-    };
-    let recorded = fs::read(&record);
-    let recorded = recorded.map_err(|error| format!("{}: {error}", record.display()));
-    let marks = root.join("git-calls.started");
-    let started = match fs::read(&marks) {
-        Ok(marks) => marks.len(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => panic!("{}: {error}", marks.display()),
-    };
+    let requests = String::from_utf8(recorded(&asked).unwrap_or_default());
+    let requests = requests.expect("the record of `gh` is UTF-8");
+    let marks = recorded(&root.join("git-calls.started")).unwrap_or_default();
+    assert!(
+        marks.iter().all(|&mark| mark == b'x'),
+        "the file of starts holds one `x` for each: {marks:?}"
+    );
     let transcript = Transcript {
-        record: recorded,
-        started,
-        requests,
+        record: recorded(&record),
+        started: marks.len(),
+        requests: requests.lines().map(str::to_owned).collect(),
         tree: root.to_path_buf(),
     };
     (run, transcript)
+}
+
+/// `recorded` reads the file at `path` as [`regular`] does, and returns `None` where no entry stands
+/// there. A link with no target is an entry.
+///
+/// # Panics
+///
+/// `recorded` panics where [`regular`] fails otherwise.
+fn recorded(path: &Path) -> Option<Vec<u8>> {
+    match regular(path) {
+        Ok(bytes) => Some(bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: {error}", path.display()),
+    }
 }
 
 /// The step's `PATH` names two directories in which the case still finds `bash`, so a harness that let a
@@ -428,7 +454,7 @@ pub fn classed(body: &str, execution: Execution) -> (Run, String) {
     write(&summary, "");
     let step = root.join("step.sh");
     write(&step, body);
-    let mut command = Command::new("bash");
+    let mut command = bash(&path);
     command
         .arg("-e")
         .arg(&step)
@@ -516,7 +542,7 @@ pub fn render_from(tree: &Tree, script: &str, fail: bool, caller: &OsStr) -> Run
     let binaries = root.join("bin");
     let path = ahead_of(&binaries, caller);
     first(&binaries, &path, "python3");
-    let mut command = Command::new("bash");
+    let mut command = bash(&path);
     command
         .args(["-c", script])
         .current_dir(root)

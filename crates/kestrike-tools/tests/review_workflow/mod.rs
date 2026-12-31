@@ -655,6 +655,99 @@ fn keys(step: &str) -> Vec<String> {
     keys.map(str::to_owned).collect()
 }
 
+/// `entry` holds that one whole line of `step` is `text` at the indentation of an entry of the step's
+/// `env` or `with`. A comment line that quotes an entry holds its text and is no such line.
+///
+/// # Panics
+///
+/// No line of `step` is that line, trailing white space ignored, or several are.
+fn entry(step: &str, text: &str) {
+    workflow::only(&workflow::lines(step), &format!("          {text}"));
+}
+
+/// The workflow's own reader reports a changed frame ahead of any check of an entry, so these step
+/// lines are written by hand: the live entry holds another value, and the committed one stands on a
+/// comment line above it, behind the entry's indentation and bare.
+#[test]
+fn an_entry_on_a_comment_line_beside_a_live_one_of_another_value_is_refused() {
+    let committed = format!("HEAD_SHA: {HEAD_SHA_EXPR}");
+    let step = |lines: &str| format!("      - name: Step\n        env:\n{lines}        run: |\n");
+    let live = "          HEAD_SHA: ${{ github.sha }}\n";
+    entry(&step(&format!("          {committed}\n")), &committed);
+    for noted in ["          # ", "# "] {
+        let step = step(&format!("{noted}{committed}\n{live}"));
+        assert!(step.contains(&committed));
+        let read = std::panic::catch_unwind(|| entry(&step, &committed));
+        assert!(read.is_err(), "{step}");
+    }
+}
+
+/// `conditions` returns each `if` among the keys of the steps that `lines` hold, the whole line of the
+/// key, behind the first line of its step. GitHub reads a quoted key as the name it spells.
+fn conditions(lines: &[String]) -> Vec<(&str, &str)> {
+    let condition = compiled(r#"\A(?:      - |        )["']?if["']? *:"#);
+    let mut first = "";
+    let mut found = Vec::new();
+    for line in lines.iter().map(|line| workflow::rstrip(line)) {
+        if line.starts_with("      - ") {
+            first = line;
+        }
+        if condition.is_match(line) {
+            found.push((first, line));
+        }
+    }
+    found
+}
+
+/// A step-level `if` decides whether its step runs, and one that reads `always()` runs its step behind
+/// a failed one. Four steps of the job hold one, each the committed line.
+#[test]
+fn the_jobs_steps_hold_the_four_committed_conditions_and_no_other() {
+    let limited = "        if: steps.class.outputs.rate_limited == 'true'";
+    assert_eq!(
+        conditions(Workflow::read().job()),
+        [
+            (
+                "      - name: Class of a failed model call",
+                "        if: steps.review.outcome == 'failure'"
+            ),
+            (
+                "      - name: Review comments behind the first run",
+                limited
+            ),
+            (
+                "      - uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10",
+                limited
+            ),
+            (
+                "      - name: Failed review without a second run",
+                "        if: steps.review.outcome == 'failure' && steps.fallback.outcome == 'skipped'"
+            ),
+        ]
+    );
+}
+
+/// The lines are written by hand, since the workflow's reader reports a changed frame first. A key
+/// behind the step's first line, a quoted key and a step that opens with its `if` each count; a comment
+/// line, a key of another name and a line of a body do not.
+#[test]
+fn a_steps_condition_is_read_in_each_spelling_of_its_key_and_nowhere_else() {
+    let lines = workflow::lines(
+        "      - name: One\n        if: always()\n        run: |\n          if: x\n      \
+         - name: Two\n        # if: always()\n        \"if\": always()\n        ifs: x\n      \
+         - if: always()\n        name: Three\n",
+    );
+    assert_eq!(
+        conditions(&lines),
+        [
+            ("      - name: One", "        if: always()"),
+            ("      - name: Two", "        \"if\": always()"),
+            ("      - if: always()", "      - if: always()"),
+        ]
+    );
+}
+
+const EXACT_BASE_BODY: &str = "9c2e553e6dd0b49d8fd3398993fb0d054345bde8f83f9d4a794d56497b7eb335";
 const DIFF_BODY: &str = "e11fa6a26ba025ccaf653140563c24ada301ea2aff3e8d3410d5e1e578e2d72c";
 const COMMENTS_BODY: &str = "00a5c8062076c2e242a448e72e1d7ab3a74ed9e994981d9d030b74b9ac6ba7bf";
 const FORMAT_BODY: &str = "81020d41601259886783ec0971a7f725ddd2d9152e3e310b82347d12414e00b9";
@@ -671,6 +764,7 @@ fn each_run_body_has_the_digest_the_case_holds() {
 
 fn held_bodies(workflow: &Workflow) {
     let steps = [
+        (EXACT_BASE, EXACT_BASE_BODY),
         ("Diff of the reviewed commits", DIFF_BODY),
         ("Existing review comments", COMMENTS_BODY),
         ("Rust format check", FORMAT_BODY),
@@ -726,8 +820,8 @@ fn diff_is_generated_by_the_workflow_from_the_base_tip_and_the_event_head() {
 
 fn generated_diff(workflow: &Workflow) {
     let step = workflow.step_named("Diff of the reviewed commits");
-    assert!(step.contains(&format!("BASE_REF: {BASE_REF_EXPR}")));
-    assert!(step.contains(&format!("HEAD_SHA: {HEAD_SHA_EXPR}")));
+    entry(&step, &format!("BASE_REF: {BASE_REF_EXPR}"));
+    entry(&step, &format!("HEAD_SHA: {HEAD_SHA_EXPR}"));
     let body = commands(&step);
     // A line of the body that starts with `#` can stand inside a quoted text that the shell expands.
     // The place of the first read, the counts of the reads and of the diffs and the search for each
@@ -1237,37 +1331,80 @@ fn ended(first: &str, body: &str) -> End {
     left(children::fetch(&format!("{first}\n{body}"), "token"))
 }
 
-/// `left` returns what a run left. A run that started no `git` call has no record of one: the arm of no
-/// start returns no call and reads no record.
+/// `left` returns what a run left. A run that started no `git` call needs no record of one, and a record
+/// that stands beside no start holds no call.
 ///
 /// # Panics
 ///
-/// `left` panics on a run with a start where [`children::Transcript::complete`] does: the record cannot
-/// be read, is malformed, or holds another count of calls than the starts.
+/// `left` panics where [`children::Transcript::complete`] does: the record is malformed or holds another
+/// count of calls than the starts.
 #[cfg(target_os = "linux")]
 fn left((run, transcript): (Run, children::Transcript)) -> End {
-    let git = match transcript.started {
-        0 => Vec::new(),
-        _ => recorded(&transcript.complete()),
-    };
     End {
         code: run.code,
+        git: recorded(&transcript.complete()),
         requests: transcript.requests,
-        git,
         stdout: run.stdout,
         stderr: run.stderr,
     }
 }
 
-/// A failed read of the tip, a failed compare, a failed fetch and a failed lookup of git's info
-/// directory each end the step with the failed call's status, before a review is posted. Each row
-/// has a stand-in fail one call of the committed body behind its answer or its record, so that
-/// call's status alone ends the body: the code host gets no further request, `git` starts no
-/// further call, and the body's line for the log stands only where both ids were read. The lookup
-/// prints its path ahead of its failure, so the row of the lookup holds only where the body ends on
-/// the lookup's status and not on a missing path: no `diff` call follows it. In the last run the
-/// tip's read passes over its status with `|| true`; that body goes on to every diff and exits 0,
-/// so the first row's expectations fail on a body that swallows the status of the read.
+/// `panic_of` returns the message of the panic that ends `run`, and `None` where `run` returns.
+#[cfg(target_os = "linux")]
+fn panic_of<T>(run: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<String> {
+    let payload = std::panic::catch_unwind(run).err()?;
+    let said = payload.downcast_ref::<String>().cloned();
+    said.or_else(|| {
+        payload
+            .downcast_ref::<&str>()
+            .map(|said| (*said).to_owned())
+    })
+}
+
+/// Each body changes a file of the stand-ins' records behind the calls that it makes, and the harness
+/// refuses the run by what it reads there. A marker of starts that is cut or removed behind a call
+/// leaves a record of a call beside no start. A marker or a record behind a link is refused where the
+/// link has a target, which a read that follows it would take, and where it has none: such a link at the
+/// record of `gh` is no run without a request, and one at the marker is no run without a start.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_that_a_body_cut_removed_or_put_behind_a_link_is_refused() {
+    let behind = |name: &str| format!("mv -- \"{name}\" kept\nln -s kept \"{name}\"");
+    let (asked, marks) = ("$GH_CALLS", "$GIT_CALLS.started");
+    let unanswered = "gh api none 2> /dev/null || :\n";
+    let rows = [
+        (format!("git one\n: > \"{marks}\""), "one record for each"),
+        (format!("git one\nrm -- \"{marks}\""), "one record for each"),
+        (
+            format!("git one\nrm -- \"{marks}\"\nln -s absent \"{marks}\""),
+            "git-calls.started: ",
+        ),
+        (
+            format!("git one\nprintf y >> \"{marks}\""),
+            "one `x` for each",
+        ),
+        (format!("git one\n{}", behind(marks)), "git-calls.started: "),
+        (format!("git one\n{}", behind("$GIT_CALLS")), "git-calls: "),
+        (format!("{unanswered}{}", behind(asked)), "gh-calls: "),
+        (format!("ln -s absent \"{asked}\""), "gh-calls: "),
+    ];
+    for (body, said) in rows {
+        let refused = panic_of(|| left(children::fetch(&body, "token")));
+        let refused = refused.unwrap_or_else(|| panic!("a run of {body:?} was taken"));
+        assert!(refused.contains(said), "{body:?}: {refused}");
+    }
+}
+
+/// Each failed call ends the diff step ahead of a review: a failed read of the tip, a failed compare, a
+/// failed fetch, a failed lookup of git's info directory and a failed diff. Each row has a stand-in
+/// fail one call of the committed body behind its answer or its record, so that call's status alone
+/// ends the body: the code host gets no further request, `git` starts no further call, and the body's
+/// line for the log stands only where both ids were read. The lookup prints its path ahead of its
+/// failure, so the row of the lookup holds only where the body ends on the lookup's status and not on a
+/// missing path: no `diff` call follows it. The row of the diff ends the body at the stat, the first of
+/// the three. In the last run the tip's read passes over its status with `|| true`; that body goes on
+/// to every diff and exits 0, so the first row's expectations fail on a body that swallows the status
+/// of the read.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step() {
@@ -1290,6 +1427,12 @@ fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step(
             "export GIT_FAILS=rev-parse",
             both.clone(),
             calls[..2].to_vec(),
+            logged.clone(),
+        ),
+        (
+            "export GIT_FAILS=diff",
+            both.clone(),
+            calls[..3].to_vec(),
             logged.clone(),
         ),
     ];
@@ -1316,6 +1459,29 @@ fn a_failed_read_of_the_tip_a_failed_compare_fetch_or_lookup_ends_the_diff_step(
         ran_on,
         "a body that passes over the status of the tip's read runs on to every diff"
     );
+}
+
+/// The base branch's tip holds this head, so the code host names the head itself as the merge base. The
+/// body ends there with the status 1 and its sentence behind both requests and ahead of any `git` call.
+/// The case on real git holds that nothing is written on standard error beside the sentence, which a
+/// fetch that runs quietly ahead of the end passes; the stand-in records that fetch.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_head_that_the_tip_holds_ends_the_diff_step_ahead_of_any_git_call() {
+    use children::{BASE_TIP, MERGE_BASE};
+    let [tip, compare] = diff_requests();
+    let contained = End {
+        code: Some(1),
+        requests: vec![tip, compare.replace(HEAD_SHA, MERGE_BASE)],
+        git: Vec::new(),
+        stdout: format!("base tip {BASE_TIP}, merge base {MERGE_BASE}\n"),
+        stderr:
+            "the base branch's tip holds the head, so the merge base is the head and the run has \
+                 no change to review\n"
+                .to_owned(),
+    };
+    let body = diff_body(&Workflow::read());
+    assert_eq!(ended(&format!("HEAD_SHA={MERGE_BASE}"), &body), contained);
 }
 
 /// The exit rules of the `gh` and `git` stand-ins, each row on a call that its rule alone decides,
@@ -1746,20 +1912,23 @@ fn the_compare_of_the_base_branchs_name_is_the_jobs_first_step() {
 
 /// GitHub writes an expression's value into a body's text ahead of the shell, so a branch's name
 /// in the body would be program text. The step's `env` hands the shell the base branch's name and
-/// the default branch's name of the event, each as one whole line of the step: a comment line
-/// that holds an entry's text is no such line. [`commands`] refuses a body that holds an
-/// expression.
+/// the default branch's name of the event, and nothing else: between the step's `env:` and its `run: |`
+/// stand those two entries alone, since a further one can be a variable that Bash acts on, as
+/// `SHELLOPTS` with `noexec` is. [`commands`] refuses a body that holds an expression.
 #[test]
 fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_expression() {
     let step = Workflow::read().step_named(EXACT_BASE);
     let lines = workflow::lines(&step);
-    let default = "${{ github.event.repository.default_branch }}";
-    for entry in [
-        format!("          BASE_BRANCH: {BASE_REF_EXPR}"),
-        format!("          DEFAULT_BRANCH: {default}"),
-    ] {
-        workflow::only(&lines, &entry);
-    }
+    let env = workflow::only(&lines, "        env:") + 1;
+    let run = workflow::only(&lines, "        run: |");
+    assert_eq!(
+        lines[env..run],
+        [
+            format!("          BASE_BRANCH: {BASE_REF_EXPR}"),
+            "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}".to_owned(),
+        ],
+        "the first step's `env`, each line whole"
+    );
     commands(&step);
 }
 
@@ -1887,10 +2056,13 @@ fn the_git_stand_in_keeps_concurrent_records_whole() {
 /// the environment and a missing `od` at the encoding of its arguments. In the third pair of rows
 /// `od` is a program that removes itself and then runs the `od` that the body finds on its own
 /// `PATH`, so the stand-in first misses it at the encoding of the configuration and ends there as
-/// well. In the last row the same `PATH` holds every program: the second call passes and the record
-/// holds both calls, so no row fails by that `PATH` alone. The shell's line on the missing program
-/// names the stand-in by its path, which is the scratch tree's and can hold a byte outside UTF-8, so
-/// the body drops that call's standard error.
+/// well. In the last two rows the same `PATH` holds every program: the second call passes and the record
+/// holds both calls, so no row fails by that `PATH` alone. In the first of the two `od` is the program of
+/// the third pair without its removal, and the body finds `od` under a directory whose name holds an
+/// apostrophe: the program reaches it through a link, so no text of a script quotes that name, and the
+/// third pair ends by the removal and not by a program that cannot run. The shell's line on the missing
+/// program names the stand-in by its path, which is the scratch tree's and can hold a byte outside
+/// UTF-8, so the body drops that call's standard error.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
@@ -1901,10 +2073,20 @@ fn the_git_stand_in_refuses_a_call_whose_environment_it_cannot_read() {
 /// `root` and returns the tree of each row.
 #[cfg(target_os = "linux")]
 fn unread_environment_under(root: &Path) -> Vec<PathBuf> {
-    let once = concat!(
-        r#"printf '%s\n' '#!/bin/sh' 'rm -- "$0"' "exec '$(command -v od)' \"\$@\"" > tools/od"#,
-        "\nchmod +x tools/od\n"
+    let wrapped = |removal: &str| {
+        format!(
+            "mkdir behind\nln -s \"$(command -v od)\" behind/od\n\
+             printf '%s\\n' '#!/bin/sh' '{removal}' 'exec \"${{0%/tools/od}}/behind/od\" \"$@\"' > tools/od\n\
+             chmod +x tools/od\n"
+        )
+    };
+    let once = wrapped("rm -- \"$0\"");
+    let quoted = format!(
+        "mkdir \"it's\"\nln -s \"$(command -v od)\" \"it's/od\"\n\
+         PATH=\"${{PATH%%:*}}:$PWD/it's:${{PATH#*:}}\"\n{}",
+        wrapped(":")
     );
+    let (once, quoted) = (once.as_str(), quoted.as_str());
     let rows = [
         ("grep", "", "", 1, false),
         ("grep", "", " || true", 0, false),
@@ -1912,6 +2094,7 @@ fn unread_environment_under(root: &Path) -> Vec<PathBuf> {
         ("od", "", " || true", 0, false),
         ("od", once, "", 1, false),
         ("od", once, " || true", 0, false),
+        ("od", quoted, "", 0, true),
         ("", "", "", 0, true),
     ];
     let mut trees = Vec::new();
@@ -1978,6 +2161,43 @@ fn a_stand_in_directory_that_holds_a_colon_stands_on_no_path() {
     let path = children::on_path(Path::new("/scratch/ab/bin"));
     let first = std::env::split_paths(&path).next();
     assert_eq!(first.as_deref(), Some(Path::new("/scratch/ab/bin")));
+}
+
+/// A relative and an empty entry of a caller's `PATH` name directories by the caller's own working
+/// directory. The child of a case runs in a scratch directory, so the entries reach it absolute.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_relative_entry_of_the_callers_path_keeps_the_directory_it_names() {
+    let own = std::env::current_dir().expect("the test process has a working directory");
+    let path = children::ahead_of(Path::new("/scratch/bin"), ":tools:/usr/bin".as_ref());
+    let entries: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    let held = [
+        "/scratch/bin".into(),
+        own.clone(),
+        own.join("tools"),
+        "/usr/bin".into(),
+    ];
+    assert_eq!(entries, held);
+}
+
+/// The render's working directory holds programs named `bash` and `planted`, and the caller's `PATH`
+/// opens with an empty entry. A child that looked that entry up itself would be the planted `bash`, or
+/// would find `planted`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_child_finds_no_program_in_its_scratch_directory_by_an_entry_of_the_callers_path() {
+    use children::{Claim, render_from, tree};
+    let scratch = tree(Claim::Plain);
+    for name in ["bash", "planted"] {
+        let program = "#!/bin/sh\necho planted\n";
+        crate::restart::executable(&scratch.path().join(name), program);
+    }
+    let own = std::env::var_os("PATH").expect("the test process has a PATH");
+    let mut caller = std::ffi::OsString::from(":");
+    caller.push(own);
+    let script = "command -v planted || echo none";
+    let done = render_from(&scratch, script, false, &caller);
+    assert_eq!((done.code, done.stdout.as_str()), (Some(0), "none\n"));
 }
 
 /// `outside_utf8` makes under `own` a directory of mode 0700 whose name holds a byte outside UTF-8 and
@@ -2056,7 +2276,7 @@ fn listed_comments(workflow: &Workflow) {
     assert!(body.contains(
         r#"gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" | jq "$trusted""#
     ));
-    assert!(step.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
+    entry(&step, "PR_NUMBER: ${{ github.event.pull_request.number }}");
     assert!(body.contains(
         r#"trusted='[.[][] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR")))]'"#
     ));
@@ -2394,8 +2614,8 @@ fn posted_summary(workflow: &Workflow) {
     let [review, fallback] = workflow.actions();
     assert!(review.contains("id: review") && fallback.contains("id: fallback"));
     let post = workflow.step_named("Post review summary");
-    assert!(post.contains(SUMMARY_OUTPUT));
-    assert!(post.contains("PR_NUMBER: ${{ github.event.pull_request.number }}"));
+    entry(&post, SUMMARY_OUTPUT);
+    entry(&post, "PR_NUMBER: ${{ github.event.pull_request.number }}");
     let body = commands(&post);
     let refused = r#"if grep -qF -- "\$GH_TOKEN" "\$RUNNER_TEMP/review-summary\.md"; then"#;
     assert!(compiled(refused).is_match(&body), "{body}");
@@ -2722,8 +2942,8 @@ fn prompt_overrides_review_policy_posting_bans() {
 fn checkout_matches_reviewed_head_commit() {
     let workflow = Workflow::read();
     let checkout = workflow.step("actions/checkout@");
-    assert!(checkout.contains(&format!("ref: {HEAD_SHA_EXPR}")));
-    assert!(checkout.contains("persist-credentials: false"));
+    entry(&checkout, &format!("ref: {HEAD_SHA_EXPR}"));
+    entry(&checkout, "persist-credentials: false");
     assert!(workflow.prompt.contains(&format!("head commit {HEAD_SHA}")));
 }
 
