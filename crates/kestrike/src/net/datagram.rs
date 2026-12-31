@@ -152,8 +152,10 @@ pub enum DatagramError {
     /// none, and it takes nothing of a later call until its recovery ran, which a later
     /// [`reclaim`](Datagrams::reclaim) runs. The caller keeps every datagram it offered, none of which failed,
     /// and can offer them again behind that reclaim: the answer states custody and promises no later send. An
-    /// owner keeps the work that is still eligible for a retry it admits. The engine's client offers none again:
-    /// it records the answer as an input-output error and goes on. Only a send returns it.
+    /// owner keeps the work that is still eligible for a retry it admits. The engine's client keeps a HELLO or a
+    /// CONFIRM so refused pending and spends no bootstrap send on it, where a send that [`Failed`](Self::Failed)
+    /// spends one; it offers no request frame so refused again and records that answer as an input-output
+    /// error. Only a send returns it.
     RecoveryDue,
 }
 

@@ -1507,6 +1507,8 @@ struct Limits {
     fail_next: Cell<bool>,
     /// When set, the calls that still succeed or refuse before one call fails before taking anything.
     fail_after: Cell<Option<usize>>,
+    /// When set, the calls the end still answers under the limits above before its recovery is due: it then answers each send [`DatagramError::RecoveryDue`], taking nothing, until its next reclaim, which runs the recovery.
+    due_after: Cell<Option<usize>>,
     /// The lengths of the datagrams each call was given, a failed or refused call included.
     offered: RefCell<Vec<Vec<usize>>>,
 }
@@ -1549,6 +1551,9 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     }
 
     fn reclaim(&mut self) {
+        if self.limits.due_after.get() == Some(0) {
+            self.limits.due_after.set(None);
+        }
         self.end.reclaim();
     }
 
@@ -1559,6 +1564,11 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         let lengths = batch.iter().map(Outgoing::len).collect();
         self.limits.offered.borrow_mut().push(lengths);
+        match self.limits.due_after.get() {
+            Some(0) => return Err(DatagramError::RecoveryDue),
+            Some(calls) => self.limits.due_after.set(Some(calls - 1)),
+            None => {}
+        }
         let scripted = match self.limits.fail_after.get() {
             Some(0) => {
                 self.limits.fail_after.set(None);
@@ -1722,6 +1732,79 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     assert_eq!(client.transport().rx_drawn(), drawn);
     let (mut again, _) = Throttled::new(client.transport().end.rejoin());
     rx_drawn_stands(&mut again, &pool, drawn);
+}
+
+/// A HELLO that the transport refuses as recovery due was not taken and did not fail: its poll reports a refused send and no failure, the HELLO stays pending with no bootstrap send spent, and the next poll, ahead of the retry time, offers it again, where the transport takes it and the session opens. A send that the transport fails with `EIO` is another answer: its poll reports that error number, and the opening spends one send on it.
+///
+/// The case rejects a client that reads the refusal as a failed send: its poll reports `EIO`, the HELLO counts as sent and lost, and the next poll offers none.
+#[test]
+fn a_hello_refused_as_recovery_due_stays_pending_and_spends_no_bootstrap_send() {
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 61, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![]);
+    let (transport, limits) = Throttled::new(client_end);
+    let mut client = client(&pool, &releases, transport);
+    client.session(0);
+    limits.due_after.set(Some(0));
+    let report = client.poll(0);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, true, None),
+        "the transport took nothing of the HELLO and failed nothing"
+    );
+    assert_eq!(
+        client.bootstrap_sent(),
+        0,
+        "the refusal spends no bootstrap send"
+    );
+    assert_eq!(
+        client.next_deadline_us(),
+        Some(CONFIG.bootstrap_retry_us),
+        "the refused HELLO waits one bootstrap retry at the latest"
+    );
+    assert_eq!(net.borrow().pending(1), 0, "nothing left for the owner");
+    // The refused poll's reclaim ran the recovery.
+    let report = client.poll(100);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (1, false, None),
+        "the next poll offers the pending HELLO, and the transport takes it"
+    );
+    assert_eq!(client.bootstrap_sent(), 1);
+    let offered = limits.offered.borrow().clone();
+    assert_eq!(
+        (offered.len(), offered[0].len(), &offered[0]),
+        (2, 1, &offered[1]),
+        "each poll offered the one datagram"
+    );
+    let taken = net.borrow().peek(1).expect("a datagram toward the owner");
+    assert_eq!(kind_request_sequence(&taken).0, Kind::Hello);
+    let turn = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        2,
+        1_000,
+        active,
+    );
+    assert_eq!(client.state(), SessionState::Active);
+
+    let now = turn * 100;
+    client.session(now);
+    limits.fail_next.set(true);
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, Some(Some(libc::EIO))),
+        "a send the transport failed reports its error number"
+    );
+    assert_eq!(
+        client.bootstrap_sent(),
+        1,
+        "the failed HELLO spends one bootstrap send"
+    );
 }
 
 /// Steady-state get, poll, take, cancel, finish and lease release allocate nothing on the client; the simulated link keeps its own allocations out of the count, so only the client's paths are measured.

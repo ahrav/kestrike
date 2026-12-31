@@ -240,7 +240,7 @@ pub struct PollReport {
     pub dropped: u32,
     /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold.
     pub unrouted: u32,
-    /// The transport refused a send, which stays due for the next poll.
+    /// The transport refused a send, which stays due for the next poll. A HELLO or a CONFIRM that the transport refused as recovery due ([`DatagramError::RecoveryDue`]) reads so: the transport took nothing of it and failed nothing.
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
@@ -1324,6 +1324,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 &step.caps.body(),
             );
             sent.record(report);
+            // A frame of which the transport took nothing, by `Ok(0)` or by a refusal as recovery due, stays pending and spends no bootstrap send.
             if sent == Sent::Blocked {
                 *refused_retry_us = Some(now_us.saturating_add(config.bootstrap_retry_us));
                 return None;
@@ -2051,7 +2052,7 @@ enum Taken {
     Data(Admitted, Option<Wanted>),
 }
 
-/// The error number a transport failure carries, if any. A send that met a transport whose recovery is due reads as the input-output error the client's callers count for it.
+/// The error number a transport failure carries, if any. A send of request frames that met a transport whose recovery is due reads as the input-output error the client's callers count for it; [`transmit`] reads that answer as a refusal, ahead of this function.
 fn code_of(error: DatagramError) -> Option<i32> {
     match error {
         DatagramError::Failed { code } => code,
@@ -2309,7 +2310,7 @@ fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header
     Taken::Accepted
 }
 
-/// Encodes `header` with `body`, tags it under the owner's key for `endpoint`, and sends it through `transport`.
+/// Encodes `header` with `body`, tags it under the owner's key for `endpoint`, and sends it through `transport`. A transport that refuses the frame as recovery due ([`DatagramError::RecoveryDue`]) took nothing of the call, as one that returns `Ok(0)`, so both answers read [`Sent::Blocked`]; a call the transport failed reads [`Sent::Failed`] with its error number.
 fn transmit<'a, D: Datagrams<'a>>(
     crc: Crc32c,
     ring: &KeyRing,
@@ -2328,7 +2329,7 @@ fn transmit<'a, D: Datagrams<'a>>(
         payload: [Payload::Inline(body), Payload::EMPTY],
     };
     match transport.send(&[datagram]) {
-        Ok(0) => Sent::Blocked,
+        Ok(0) | Err(DatagramError::RecoveryDue) => Sent::Blocked,
         Ok(_) => Sent::Taken,
         Err(error) => Sent::Failed(code_of(error)),
     }
@@ -2341,7 +2342,7 @@ fn transmit<'a, D: Datagrams<'a>>(
 enum Sent {
     /// The transport took the frame.
     Taken,
-    /// The transport call returned `Ok(0)`.
+    /// The transport took nothing of the call and failed nothing: the call returned `Ok(0)`, or the transport refused [`transmit`]'s frame as recovery due.
     Blocked,
     /// A frame failed to encode or tag, or the transport failed a call, with the error number when it had one.
     Failed(Option<i32>),
