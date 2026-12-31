@@ -80,6 +80,17 @@ bytes, `check:2` for a hit at an invalidated version, with the keys in `other`
 and `invalidated`. Where the record that says whether the cycle is one behind
 `late` is refused, it holds them to neither rule and says so once.
 
+**Three places for a planned handoff.** The gated owner asks `gated/handoff/`
+at three places of a tenure whether a planned handoff runs on it: where its
+duties are built, in each serving turn and where its serving closes. Each
+answer is the one for an owner without a handoff, and no command arms one.
+
+Reason: `gated/owner.rs` is one of the files that judge a device run, and a
+recorded run counts only while those files keep their bytes. With the places in
+the tree, the change that brings the handoff leaves `gated/owner.rs` as it is,
+and the runs made before that change keep counting. If that change does not
+land, `gated/handoff/` and its four calls are removed.
+
 What a reader sees: a cycle that passed on a coverage or a refill count with no
 row, or with an acknowledged invalidation that left no row, now prints no
 `RESULT`. Both counts are lower bounds and name no extent. In the form
