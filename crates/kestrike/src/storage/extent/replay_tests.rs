@@ -30,6 +30,11 @@ use crate::replay_trace::{self, Trace, fixtures, n, step_line};
 const MODEL: &[u8] = include_bytes!("../../../../../quint/extent.qnt");
 /// The model's `step`, whose two choices the replay drives.
 const STEP: &str = "  action step = any {someReserve, someRelease}";
+/// The call of each action that `step` names, behind the action's name.
+const WRAPPED: [(&str, &str); 2] = [
+    ("someReserve", "    reserve(n)"),
+    ("someRelease", "    release(start, len)"),
+];
 const STATE: &str = "extentCase::extent::st";
 /// The model's volume, in units.
 const UNITS: u64 = 8;
@@ -303,7 +308,12 @@ fn committed_extent_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init` and both choices of the model's `step`, each a wrapper that draws its action's arguments.
-    assert_eq!(step_line(std::str::from_utf8(MODEL).unwrap(), STEP), Ok(()));
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        let held = replay_trace::wrapped_choice(model, wrapped);
+        assert_eq!(held, Ok(()), "{wrapped:?}");
+    }
     assert_eq!(
         reached,
         BTreeSet::from(
@@ -326,6 +336,13 @@ fn committed_extent_traces_replay_and_reach_every_step_choice() {
 #[test]
 fn negative_control_an_extent_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the call of an action of `step` in a comment or in another action
+/// alone, or holds it twice in that action, is refused.
+#[test]
+fn negative_control_an_extent_model_whose_wrapped_call_is_a_comment_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 #[test]

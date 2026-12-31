@@ -308,20 +308,23 @@ fn items(text: &str, mut from: usize) -> (Vec<Range<usize>>, usize) {
     panic!("premise: the choice closes: {text}")
 }
 
-/// The names of the actions that `step` chooses among. `step` holds one choice.
-///
-/// # Panics
-///
-/// `choices` panics where one name stands twice, since a step of that name would then stand for two
-/// choices.
-pub(crate) fn choices(step: &str) -> BTreeSet<&str> {
-    let (items, _) = items(step, opened_choices(step)[0]);
-    let mut names = BTreeSet::new();
-    for item in items {
-        let name = step[item].trim().split('(').next().unwrap();
-        assert!(names.insert(name), "`step` names {name} twice");
-    }
-    names
+/// The names of the actions that `step` chooses among. It returns `None` where one name stands twice,
+/// since a step of that name would then stand for two choices, and where `step` holds anything but
+/// draws of arguments ahead of its one choice, or anything behind it: under a condition the names
+/// would no longer be all that `step` can do.
+pub(crate) fn choices(step: &str) -> Option<BTreeSet<&str>> {
+    let from = *opened_choices(step).first()?;
+    let (items, close) = items(step, from);
+    let mut ahead = step[..from].lines().map(str::trim_start);
+    let alone = ahead.next() == Some("action step = {")
+        && ahead.next_back() == Some("any {")
+        && ahead.all(|line| line.starts_with("nondet "))
+        && step[close..].split_whitespace().eq(["}", "}"]);
+    let names: Vec<&str> = (items.into_iter())
+        .filter_map(|item| step[item].trim().split('(').next())
+        .collect();
+    let once: BTreeSet<&str> = names.iter().copied().collect();
+    (alone && once.len() == names.len()).then_some(once)
 }
 
 /// `model` with `live` in the place of the text at `span`.
@@ -359,6 +362,11 @@ fn commented(text: &str) -> String {
     text.lines().map(|line| format!("//{line}\n")).collect()
 }
 
+/// The lines of `text` in one block comment.
+fn blocked(text: &str) -> String {
+    format!("/*\n{text}\n*/\n")
+}
+
 /// `refuses_a_changed_wrapper` is the control of a replay's [`wrapped_choice`]. For each action and
 /// its lines in `wrapped` it asserts that `wrapped_choice` refuses these texts of `model`:
 ///
@@ -373,11 +381,12 @@ fn commented(text: &str) -> String {
 ///
 /// It asserts that `wrapped_choice` takes the text with a line comment that names the mark of a
 /// block ahead of the lines, and the text with another action of the same body. Each stands for
-/// `model` and for `model` below a comment that holds the lines.
+/// `model` and for `model` below a block comment that holds the lines, so an edit of the first equal
+/// text would leave the live lines as they are.
 pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) {
     let model = std::str::from_utf8(model).unwrap();
     for &(action, choice) in wrapped {
-        for model in [model.to_owned(), commented(choice) + model] {
+        for model in [model.to_owned(), blocked(choice) + model] {
             let (opened, span) = wrapped_span(&model, (action, choice))
                 .unwrap_or_else(|| panic!("premise: {action} holds {choice}"));
             let with = |live: &str| replaced(&model, &span, live);
@@ -394,7 +403,7 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
             let changed = changed.map(|live| ("another choice", with(&live)));
             for (what, text) in changed.chain([
                 ("line comments", with(&(commented(choice) + "    init"))),
-                ("a block", with(&format!("/*\n{choice}\n*/\n    init"))),
+                ("a block", with(&(blocked(choice) + "    init"))),
                 ("twice", with(&format!("{choice}\n{choice}"))),
                 ("an inner choice", with(&nested)),
                 (
@@ -443,18 +452,20 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
 /// It asserts that `step_line` takes the text that keeps `step` below such a copy, below a
 /// declaration whose longer name begins or ends with those words, below a line comment that names
 /// the mark of a block, and ahead of a declaration of each kind. Each stands for `step` as `model`
-/// holds it and with a comment inside the declaration.
+/// holds it and with a comment inside the declaration, in `model` and in `model` below a block
+/// comment that holds the declaration, so an edit of the first equal text would leave the live one as
+/// it is.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
     assert!(
         model.contains("\n  action init = ") && !step.contains("init"),
         "premise: the model defines `init`, which its step does not choose"
     );
-    let block = format!("/*\n{step}\n*/\n");
-    let copies = [String::new(), commented(step), block];
+    let copies = [String::new(), commented(step), blocked(step)];
     let noted = step.replacen("action step ", "action step/* its choices */", 1);
     let held = |model: &str| step_span(model, step).expect("premise: the model holds `step`");
-    for declared in [step, &noted] {
+    let models = [model.to_owned(), blocked(step) + model];
+    for (model, declared) in (models.iter()).flat_map(|model| [(model, step), (model, &*noted)]) {
         let model = replaced(model, &held(model), declared);
         let span = held(&model);
         let checked = |live: &str| step_line(&replaced(&model, &span, live), step);
@@ -477,7 +488,7 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
         refused(&declared.replacen("any {", "an/**/y {", 1));
         refused(&format!("  action step = init\n{declared}"));
         refused(&format!("  action /**/step = init\n{declared}"));
-        let second = format!("module second {{\n{declared}\n  val other = true\n}}\n");
+        let second = format!("\nmodule second {{\n{declared}\n  val other = true\n}}\n");
         let moved = replaced(&model, &span, "  val other = true") + &second;
         assert_eq!(step_line(&moved, step), Err(OTHER_CHOICES), "{second}");
         for copy in &copies {

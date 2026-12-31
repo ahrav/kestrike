@@ -466,7 +466,7 @@ fn negative_control_a_pool_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
-/// A text of the model that keeps the choices under `some` in a comment or in another action alone, or holds them twice, is refused.
+/// A text of the model that keeps the choices under `some` in a comment or in another action alone, or holds them twice in `some`, is refused.
 #[test]
 fn negative_control_a_pool_model_whose_choices_under_some_are_a_comment_is_refused() {
     replay_trace::refuses_a_changed_wrapper(MODEL, &[SOME]);

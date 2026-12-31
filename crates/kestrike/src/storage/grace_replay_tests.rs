@@ -301,14 +301,22 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 
 /// The line of the model's `step`: the eleven choices that `committed_grace_traces_replay_against_the_grace_words` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {somePin, someObserve, someUnpin, remove, retire, elsewhere, begin, visit, complete, release, reuse}";
+/// The call of each action that `step` names and that draws a reader, behind the action's name.
+const WRAPPED: [(&str, &str); 3] = [
+    ("somePin", "    pin(r)"),
+    ("someObserve", "    observe(r)"),
+    ("someUnpin", "    unpin(r)"),
+];
 
 /// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
 #[test]
 fn committed_grace_traces_replay_against_the_grace_words() {
-    assert_eq!(
-        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
-        Ok(())
-    );
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        let held = replay_trace::wrapped_choice(model, wrapped);
+        assert_eq!(held, Ok(()), "{wrapped:?}");
+    }
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -621,4 +629,10 @@ fn negative_control_a_negative_release_stamp_fails_at_its_step() {
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the call of an action of `step` in a comment or in another action alone, or holds it twice in that action, is refused.
+#[test]
+fn negative_control_a_model_text_whose_wrapped_call_is_a_comment_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }

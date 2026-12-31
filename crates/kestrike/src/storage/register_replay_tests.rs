@@ -26,6 +26,14 @@ const MODEL: &[u8] = include_bytes!("../../../../quint/register.qnt");
 /// The two lines of the model's `step`: the eight choices that `committed_register_traces_replay_against_a_live_storage` lists with their outcomes. The lines name the actions and no outcome.
 const STEP: &str = "  action step = any {register, registerRacingClose, someInterval, someLeak, someIntervalRacingClose, someDrop, someForget,
     close}";
+/// The call of each action that `step` names and that draws a record, behind the action's name.
+const WRAPPED: [(&str, &str); 5] = [
+    ("someInterval", "    interval(r)"),
+    ("someLeak", "    leak(r)"),
+    ("someIntervalRacingClose", "    intervalRacingClose(r)"),
+    ("someDrop", "    drop(r)"),
+    ("someForget", "    forget(r)"),
+];
 const STATE: &str = "registerCase::register::st";
 /// The model's registration records.
 const RECORDS: usize = 2;
@@ -239,10 +247,12 @@ const _: () = assert!(ERA_FIRST == 1);
 /// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` lines the list is written for.
 #[test]
 fn committed_register_traces_replay_against_a_live_storage() {
-    assert_eq!(
-        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
-        Ok(())
-    );
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        let held = replay_trace::wrapped_choice(model, wrapped);
+        assert_eq!(held, Ok(()), "{wrapped:?}");
+    }
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -341,6 +351,12 @@ fn negative_control_a_relabelled_register_state_fails_the_replay_at_its_state() 
 #[test]
 fn negative_control_a_register_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the call of an action of `step` in a comment or in another action alone, or holds it twice in that action, is refused.
+#[test]
+fn negative_control_a_register_model_whose_wrapped_call_is_a_comment_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 /// A trace that names another model text is refused before any state replays.

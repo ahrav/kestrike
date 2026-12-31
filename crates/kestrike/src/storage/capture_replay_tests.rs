@@ -725,7 +725,7 @@ fn committed_capture_traces_replay() {
         Ok(())
     );
     assert_eq!(
-        taken,
+        Some(taken),
         replay_trace::choices(STEP),
         "the traces take each choice of the model's step"
     );
@@ -762,6 +762,22 @@ pub(super) fn empty() -> Value {
 #[test]
 fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A declaration that puts a condition ahead of its choices, that goes on behind them or that names one twice
+/// gives no names, so a change of both the model and [`STEP`] to such a form fails the replay.
+#[test]
+fn negative_control_a_capture_step_of_another_shape_names_no_choices() {
+    for (from, to) in [
+        ("    any {", "    if (st.crashed) crash else any {"),
+        ("    any {", "    st.crashed,\n    any {"),
+        ("load}", "load}.then(crash)"),
+        ("load}", "load,crash}"),
+    ] {
+        let step = STEP.replacen(from, to, 1);
+        assert_ne!(step, STEP);
+        assert_eq!(replay_trace::choices(&step), None, "{step}");
+    }
 }
 
 /// A driver that makes no call for a `scan` or for a `release` disagrees at the first state that step
