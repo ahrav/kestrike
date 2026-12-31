@@ -883,6 +883,20 @@ fn a_line_that_passes_the_bound_once_decoded_is_a_fault_ahead_of_its_copy() {
     assert_eq!(found(&spool), ["Killed"]);
 }
 
+/// `/dev/full` returns `ENOSPC` on every nonempty write. The marker fits in the buffer, so the flush
+/// reports `ENOSPC`. [`Markers::take`] propagates the flush error as a marker-write fault.
+#[test]
+fn a_marker_that_a_full_disk_has_no_room_for_is_a_fault() {
+    let mut full = File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full opens");
+    assert_eq!(
+        fault(Markers::within(8, &mut full).take(b"Killed\n")),
+        "cannot write the marker lines: No space left on device (os error 28)"
+    );
+}
+
 /// The function that writes a stream's standard-error section returns the fault of a line that the
 /// reader of the markers cannot take, so the tool ends at it and hands the judge no text that lacks a
 /// marker of that line. The case gives [`section`] a file of three bytes that are each no UTF-8 text and
