@@ -53,7 +53,7 @@ device acceptance serves its kind, as the file store's client did.
 reaches the file store of several owners, and a word that retires or
 abandons a range's volume there is not part of this change.
 
-This narrows three entries of [Decisions](../DECISIONS.md) and replaces
+This narrows four entries of [Decisions](../DECISIONS.md) and replaces
 none.
 
 - The entry of 2026-12-26 that opens "The device table accepts the kind
@@ -77,3 +77,12 @@ none.
   client's watermark log in the state directory. That directory's owner
   lock holds two such commands, or a command and an owner, apart on one
   host, as the entry says.
+- The entry of 2026-12-29 that opens "The key `clock` of an owner's
+  configuration names the clock that a lab owner reads, `segment` or
+  `fixture`" says of a change of that word over a kept volume "the wipe
+  of the volume and the `reset` are the rule for it". For one owner the
+  rule is a whole new cycle: the volume wiped, the table's records of the
+  volume emptied, and the seed behind the reset. A `reset` empties no
+  record of the table, so behind a wipe and a `reset` alone a shard that
+  has served is refused at its next start. For several owners of one
+  drive the two acts stand, since the `reset` empties their file store.
