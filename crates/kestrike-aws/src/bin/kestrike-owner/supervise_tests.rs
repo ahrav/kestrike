@@ -37,7 +37,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::child;
 use kestrike::bind::supervise::{
-    Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
+    Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
 use kestrike::bind::{DeviceKind, LOCK_NAME, Mappings, NvmeBinding, OwnerLock};
 use kestrike::failover::records::VolumeId;
@@ -238,7 +238,8 @@ fn a_refused_command_line_or_configuration_ends_both_words_with_status_2_ahead_o
     let (files, state, config) = lab_host("supervise-refused", None);
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
                  kestrike-owner launch --config FILE\n       \
-                 kestrike-owner page --config FILE --run NAME --at open|close\n";
+                 kestrike-owner page --config FILE --run NAME --at open|close\n       \
+                 kestrike-owner ends --config FILE\n";
     let absent = files.join("absent.conf");
     let absent = absent.to_str().expect("a path of text");
     let config = config.to_str().expect("a path of text");
@@ -1039,7 +1040,8 @@ fn launched() {
     assert_eq!(answered_over(&unwritable, &files, &line), (Some(1), said));
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
                  kestrike-owner launch --config FILE\n       \
-                 kestrike-owner page --config FILE --run NAME --at open|close\n";
+                 kestrike-owner page --config FILE --run NAME --at open|close\n       \
+                 kestrike-owner ends --config FILE\n";
     for form in [
         &["launch"][..],
         &["launch", "--config"],
@@ -2946,7 +2948,8 @@ fn paged() {
 
     let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
                  kestrike-owner launch --config FILE\n       \
-                 kestrike-owner page --config FILE --run NAME --at open|close\n";
+                 kestrike-owner page --config FILE --run NAME --at open|close\n       \
+                 kestrike-owner ends --config FILE\n";
     for form in [
         &["page"][..],
         &["page", "--config", config],
@@ -3065,4 +3068,525 @@ fn ranged() {
 #[test]
 fn the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name() {
     child::run_through(alone, RANGES_CASE, Duration::from_secs(60), ranged);
+}
+
+/// The case whose child answers `ends` through the module's entry over the two record files the case writes.
+const ENDS_CASE: &str = "supervise_tests::ends_prints_every_end_of_the_record_in_its_order_with_the_cause_its_child_stated_and_then_the_newest_open_line";
+/// The case whose child answers `ends` on a standard output that takes a part of its lines.
+const ENDS_PART_CASE: &str = "supervise_tests::ends_names_standard_output_and_ends_with_status_1_where_that_stream_takes_a_part_of_its_lines";
+
+/// Each entry of `dir` by its name, its mode, its modification time and, for a regular file, its bytes, in
+/// the order of the names.
+fn standing(dir: &Path) -> Vec<(OsString, u32, std::time::SystemTime, Vec<u8>)> {
+    use std::os::unix::fs::MetadataExt;
+    let entry = |entry: io::Result<std::fs::DirEntry>| {
+        let path = entry.expect("an entry").path();
+        let meta = std::fs::symlink_metadata(&path).expect("the entry's metadata");
+        let bytes = match meta.is_file() {
+            true => std::fs::read(&path).expect("the file's bytes"),
+            false => Vec::new(),
+        };
+        let name = path.file_name().expect("the entry's name").to_owned();
+        let modified = meta.modified().expect("its modification time");
+        (name, meta.mode(), modified, bytes)
+    };
+    let read = std::fs::read_dir(dir).expect("the directory");
+    let mut entries: Vec<_> = read.map(entry).collect();
+    entries.sort();
+    entries
+}
+
+/// `ends` over the two record files the case writes, in a child that reads its own two streams, beside a
+/// holder of the supervisor's lock. Behind each answer the state directory holds the same names, and each
+/// entry its bytes, its mode and its modification time, as ahead of it.
+///
+/// The word ends with status 0, nothing on standard error and, on standard output, each end of the record
+/// in the record's order and then the open file's line:
+///
+/// - a record of two boots, the earlier with the greater incarnation and time: an exit by status 0 with the
+///   cause `Exit::Stopped`, a death by signal 9 with no cause and the label `none`, and a fault with its
+///   text, then the refused open's line of a later child that has no end; a word that sorted by time or by
+///   incarnation would print the first end last, and one that read the newest end alone would print one;
+/// - the same record as a build before the `cause` line wrote it: each end as it stands;
+/// - an end with no `start` line ahead of it, with its cause;
+/// - one incarnation and one time in two boots, of which the later end alone has a `cause` line: the
+///   earlier end stands alone, where a word that joined a cause to an end by their numbers would print the
+///   text behind both;
+/// - a `cause` line that a write cut, at the record's end and closed by the next line's carriage return and
+///   line feed: the end alone;
+/// - an `end` line that a write cut, closed so and at the record's end: no end;
+/// - a line of a kind the word does not read, and an end under a label outside the table: that end, under
+///   its word;
+/// - a `start` line alone, and an empty record: the open's line alone;
+/// - a line of another kind that is longer than an end's line can be: the ends on both sides of it;
+/// - an end and its cause ahead of more than 16 MiB of other lines and a later end: both ends, where a
+///   word that read the record's last 16 MiB would print the later one alone;
+/// - an open file whose line is 4,096 bytes long: that line.
+///
+/// The word ends with status 1 and one line on standard error that names the supervisor's record and the
+/// byte at which the refused line begins, with the ends ahead of that line on standard output: at a whole
+/// `end` line with a word behind its label, the form that states the text on the end's own line, with a
+/// label outside the labels' form or longer than an end's line can be; at a whole `cause` line at the
+/// record's first byte, under another incarnation, time or volume than the `end` line ahead of it, behind
+/// a `start` line, behind a part of a line, behind another `cause` line, with no text, or with a time that
+/// does not read. It ends with status 1 and the open's error, with nothing on standard output, where no
+/// record stands, which it does not make, and where a link stands at the record's name; with the open
+/// file's line where no open file stands or the file does not hold one whole open line: no byte, the
+/// tag with a volume and an incarnation and nothing behind them, a line with no line feed, two lines,
+/// another tag, an incarnation of zero, the fields in another order, or a line longer than 4,096 bytes. A
+/// command line of another form ends with status 2 and the usage, and one whose configuration does not
+/// load with status 2 and the word's line. On a standard output opened for reading alone, and on the full
+/// device, the word ends with status 1 and the line that names the stream.
+fn ended() {
+    one_case_child();
+    let (files, state, config) = lab_host("ends", None);
+    let config = config.to_str().expect("a path of text");
+    let line = ["ends", "--config", config];
+    let held = std::fs::File::open(&state).expect("the state directory");
+    held.lock().expect("the supervisor's lock");
+    let (record, open) = (state.join(RECORD_NAME), state.join(OPEN_NAME));
+    let end = |incarnation: u64, at_us: u64, wait: &str, label: &str| {
+        format!(
+            "end volume={VOLUME} incarnation={incarnation} at_us={at_us} {wait} label={label}\n"
+        )
+    };
+    let cause = |incarnation: u64, at_us: u64, text: &str| {
+        format!("cause volume={VOLUME} incarnation={incarnation} at_us={at_us} text={text}\n")
+    };
+    let other = |kind: &str, incarnation: u64, at_us: u64, own: &str| {
+        format!("{kind} volume={VOLUME} incarnation={incarnation} at_us={at_us} {own}\n")
+    };
+    let start = |incarnation: u64, at_us: u64, pid: u32| {
+        let own = format!("pid={pid} started=9 executable-sha256=unread command=owner run");
+        other("start", incarnation, at_us, &own)
+    };
+    // An end as the word prints it: its line of the record, with the text behind it where it has one.
+    let shown = |end: &str, cause: Option<&str>| {
+        let end = end.strip_suffix('\n').expect("a whole line");
+        match cause {
+            Some(text) => format!("{end} cause={text}\n"),
+            None => format!("{end}\n"),
+        }
+    };
+    let laid = |name: &Path, bytes: Option<&[u8]>| match bytes {
+        Some(bytes) => std::fs::write(name, bytes).expect("the file"),
+        None => match std::fs::remove_file(name) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
+            _ => {}
+        },
+    };
+    // The word's answer over a record and an open file of these bytes, each absent where it has none.
+    let answered = |row: &str, bytes: Option<&[u8]>, opened: Option<&[u8]>| {
+        laid(&record, bytes);
+        laid(&open, opened);
+        let stood = standing(&state);
+        let answer = answered_into_files(&files, &line);
+        let stands = standing(&state) == stood;
+        assert!(stands, "{row}: the state directory stands as it stood");
+        answer
+    };
+    let refused = format!(
+        "open volume={VOLUME} incarnation=1120 refused restart::Check::Local local=Unreadable\n"
+    );
+    let fault = "Exit::Fault duties: the holder names another volume than the bump committed";
+    let (killed, faulted) = (
+        end(7, 120, "signal=9", "none"),
+        end(8, 150, "exit=6", "fault"),
+    );
+    let boots = |causes: bool| {
+        let cause = |incarnation, at_us, text| match causes {
+            true => cause(incarnation, at_us, text),
+            false => String::new(),
+        };
+        [
+            start(9000, 900_000, 31),
+            end(9000, 910_000, "exit=0", "stopped"),
+            cause(9000, 910_000, "Exit::Stopped"),
+            start(7, 100, 41),
+            other("status", 7, 105, "phase=Serving"),
+            other("counts", 7, 119, "reports_late=none"),
+            killed.clone(),
+            start(8, 130, 42),
+            other("line", 8, 140, "text=a line of another tag"),
+            faulted.clone(),
+            cause(8, 150, fault),
+            start(1120, 1130, 43),
+        ]
+        .concat()
+    };
+    let stated = format!(
+        "end volume={VOLUME} incarnation=9000 at_us=910000 exit=0 label=stopped cause=Exit::Stopped\n\
+         end volume={VOLUME} incarnation=7 at_us=120 signal=9 label=none\n\
+         end volume={VOLUME} incarnation=8 at_us=150 exit=6 label=fault cause={fault}\n"
+    );
+    let unstated = format!(
+        "end volume={VOLUME} incarnation=9000 at_us=910000 exit=0 label=stopped\n\
+         end volume={VOLUME} incarnation=7 at_us=120 signal=9 label=none\n\
+         end volume={VOLUME} incarnation=8 at_us=150 exit=6 label=fault\n"
+    );
+    let held_text = "Exit::Held recovery=Target { generation: ShardGeneration(1), owner: Host(7), attempts: 4 }";
+    let part = format!("cause volume={VOLUME} incarnation=8 at_us=150 text=Exit::Fau");
+    let cut = format!("end volume={VOLUME} incarnation=8 at_us=150 exit=6 lab");
+    let halted = end(8, 150, "exit=0", "halted");
+    let long = other("line", 8, 140, &format!("text={}", "x".repeat(9000)));
+    let rows: Vec<(&str, String, String)> = vec![
+        ("two boots and a later refused open", boots(true), stated),
+        (
+            "a record of a build before the cause line",
+            boots(false),
+            unstated,
+        ),
+        (
+            "an end with no start ahead of it",
+            [end(7, 120, "exit=4", "held"), cause(7, 120, held_text)].concat(),
+            shown(&end(7, 120, "exit=4", "held"), Some(held_text)),
+        ),
+        (
+            "one incarnation and one time in two boots",
+            [
+                killed.clone(),
+                start(7, 100, 41),
+                end(7, 120, "exit=6", "fault"),
+                cause(7, 120, "Exit::Fault of the later boot"),
+            ]
+            .concat(),
+            [
+                shown(&killed, None),
+                shown(
+                    &end(7, 120, "exit=6", "fault"),
+                    Some("Exit::Fault of the later boot"),
+                ),
+            ]
+            .concat(),
+        ),
+        (
+            "a cause that a write cut at the record's end",
+            format!("{faulted}{part}"),
+            shown(&faulted, None),
+        ),
+        (
+            "a cut cause that the next line closed",
+            format!("{faulted}{part}\r\n{}", start(1120, 1130, 43)),
+            shown(&faulted, None),
+        ),
+        (
+            "an end that a write cut",
+            format!(
+                "{}{cut}\r\n{}{cut}el=fault",
+                start(8, 130, 42),
+                start(1120, 1130, 43)
+            ),
+            String::new(),
+        ),
+        (
+            "a line of another kind and a label outside the table",
+            [other("later", 8, 149, "word=1"), halted.clone()].concat(),
+            shown(&halted, None),
+        ),
+        ("a start alone", start(7, 100, 41), String::new()),
+        ("an empty record", String::new(), String::new()),
+        (
+            "a line longer than an end's",
+            [killed.clone(), long, faulted.clone()].concat(),
+            [shown(&killed, None), shown(&faulted, None)].concat(),
+        ),
+    ];
+    for (row, bytes, ends) in &rows {
+        let answer = answered(row, Some(bytes.as_bytes()), Some(refused.as_bytes()));
+        let printed = format!("{ends}{refused}");
+        assert_eq!(answer, (Some(0), printed, String::new()), "{row}");
+    }
+    // More than 16 MiB of lines between an end with its cause and a later end.
+    let filler = other("line", 8, 140, &format!("text={}", "y".repeat(4000)));
+    let ahead = [
+        end(7, 120, "exit=6", "fault"),
+        cause(7, 120, "Exit::Fault ahead"),
+    ]
+    .concat();
+    let later = end(8, 99_000, "exit=0", "stopped");
+    let far = [ahead.as_str(), filler.repeat(4400).as_str(), later.as_str()].concat();
+    assert!(
+        far.len() > (1 << 24) + ahead.len() + later.len(),
+        "{}",
+        far.len()
+    );
+    let answer = answered(
+        "sixteen mebibytes",
+        Some(far.as_bytes()),
+        Some(refused.as_bytes()),
+    );
+    let both = [
+        shown(&end(7, 120, "exit=6", "fault"), Some("Exit::Fault ahead")),
+        shown(&later, None),
+        refused.clone(),
+    ]
+    .concat();
+    assert_eq!(answer, (Some(0), both, String::new()));
+    // The open file's longest line.
+    let head = format!("open volume={VOLUME} incarnation=1120 refused ");
+    let longest = format!("{head}{}\n", "c".repeat(4096 - head.len()));
+    let answer = answered(
+        "the longest open line",
+        Some(killed.as_bytes()),
+        Some(longest.as_bytes()),
+    );
+    let printed = format!("{}{longest}", shown(&killed, None));
+    assert_eq!(answer, (Some(0), printed, String::new()));
+
+    let unwritten = "does not read as the record's writer writes one";
+    let an_end = format!("is an `end` line and {unwritten}");
+    let a_cause = format!("is a `cause` line and {unwritten}");
+    let unplaced = "is a `cause` line directly behind no `end` line of its volume, its incarnation and its \
+                    time";
+    let stopped = "Exit::Stopped";
+    let behind_a_start = [faulted.clone(), start(9, 160, 44)].concat();
+    let behind_a_part = format!("{faulted}{part}\r\n");
+    let once = [faulted.clone(), cause(8, 150, "Exit::Fault once")].concat();
+    let refusals: Vec<(&str, String, String, String, &str)> = vec![
+        (
+            "the text on the end's own line",
+            killed.clone(),
+            format!("{} cause=Exit::Fault one line\n", faulted.trim_end()),
+            shown(&killed, None),
+            an_end.as_str(),
+        ),
+        (
+            "a label outside the form",
+            String::new(),
+            end(8, 150, "exit=6", "Fault"),
+            String::new(),
+            an_end.as_str(),
+        ),
+        (
+            "an end longer than an end's line",
+            String::new(),
+            end(8, 150, "exit=0", &"a".repeat(9000)),
+            String::new(),
+            an_end.as_str(),
+        ),
+        (
+            "a cause at the first byte",
+            String::new(),
+            cause(7, 120, stopped),
+            String::new(),
+            unplaced,
+        ),
+        (
+            "another incarnation",
+            faulted.clone(),
+            cause(7, 150, stopped),
+            shown(&faulted, None),
+            unplaced,
+        ),
+        (
+            "another time",
+            faulted.clone(),
+            cause(8, 151, stopped),
+            shown(&faulted, None),
+            unplaced,
+        ),
+        (
+            "another volume",
+            faulted.clone(),
+            format!("cause volume=vol-0fedcba9876543210 incarnation=8 at_us=150 text={stopped}\n"),
+            shown(&faulted, None),
+            unplaced,
+        ),
+        (
+            "behind a start",
+            behind_a_start,
+            cause(8, 150, stopped),
+            shown(&faulted, None),
+            unplaced,
+        ),
+        (
+            "behind a part of a line",
+            behind_a_part,
+            cause(8, 150, stopped),
+            shown(&faulted, None),
+            unplaced,
+        ),
+        (
+            "a second cause",
+            once,
+            cause(8, 150, "Exit::Fault twice"),
+            shown(&faulted, Some("Exit::Fault once")),
+            unplaced,
+        ),
+        (
+            "no text",
+            faulted.clone(),
+            format!("cause volume={VOLUME} incarnation=8 at_us=150 text=\n"),
+            shown(&faulted, None),
+            a_cause.as_str(),
+        ),
+        (
+            "a time that does not read",
+            faulted.clone(),
+            format!("cause volume={VOLUME} incarnation=8 at_us=x text={stopped}\n"),
+            shown(&faulted, None),
+            a_cause.as_str(),
+        ),
+    ];
+    for (row, ahead, refused_line, printed, what) in &refusals {
+        let bytes = format!("{ahead}{refused_line}{}", start(1120, 1130, 43));
+        let answer = answered(row, Some(bytes.as_bytes()), Some(refused.as_bytes()));
+        let said = format!(
+            "kestrike-owner: ends: the supervisor's record: its line at byte {} {what}\n",
+            ahead.len()
+        );
+        assert_eq!(answer, (Some(1), printed.clone(), said), "{row}");
+    }
+
+    let absent = io::Error::from_raw_os_error(libc::ENOENT);
+    let unread = format!("kestrike-owner: ends: the supervisor's record: {absent}\n");
+    let answer = answered("no record", None, Some(refused.as_bytes()));
+    assert_eq!(answer, (Some(1), String::new(), unread));
+    let aside = files.join("aside");
+    std::fs::write(&aside, boots(true)).expect("a record beside the state directory");
+    std::os::unix::fs::symlink(&aside, &record).expect("a link at the record's name");
+    let stood = standing(&state);
+    let looped = io::Error::from_raw_os_error(libc::ELOOP);
+    let linked = format!("kestrike-owner: ends: the supervisor's record: {looped}\n");
+    assert_eq!(
+        answered_into_files(&files, &line),
+        (Some(1), String::new(), linked)
+    );
+    assert!(standing(&state) == stood, "a link at the record's name");
+    std::fs::remove_file(&record).expect("the link's removal");
+    let unopened = format!("kestrike-owner: ends: the open file: {absent}\n");
+    let answer = answered("no open file", Some(boots(true).as_bytes()), None);
+    assert_eq!(answer, (Some(1), String::new(), unopened));
+    let unformed = [
+        String::new(),
+        format!("open volume={VOLUME} incarnation=1120\n"),
+        format!("open volume={VOLUME} incarnation=1120 \n"),
+        format!("open volume={VOLUME} incarnation=1120 refused x"),
+        format!("{refused}{refused}"),
+        format!("opened volume={VOLUME} incarnation=1120 refused x\n"),
+        format!("open volume={VOLUME} incarnation=0 refused x\n"),
+        format!("open incarnation=1120 volume={VOLUME} refused x\n"),
+        format!("{head}{}\n", "c".repeat(4097 - head.len())),
+    ];
+    let unheld = "kestrike-owner: ends: the open file: it does not hold one whole open line\n";
+    for bytes in &unformed {
+        let answer = answered(
+            "an open file",
+            Some(boots(true).as_bytes()),
+            Some(bytes.as_bytes()),
+        );
+        assert_eq!(
+            answer,
+            (Some(1), String::new(), unheld.to_owned()),
+            "{bytes:?}"
+        );
+    }
+
+    laid(&record, Some(boots(true).as_bytes()));
+    laid(&open, Some(refused.as_bytes()));
+    let stood = standing(&state);
+    let unwritable = std::fs::File::open(config).expect("a descriptor opened for reading alone");
+    let closed = io::Error::from_raw_os_error(libc::EBADF);
+    let said = format!("kestrike-owner: ends: standard output: {closed}\n");
+    assert_eq!(answered_over(&unwritable, &files, &line), (Some(1), said));
+    let mut full = std::fs::OpenOptions::new();
+    let full = full.write(true).open("/dev/full").expect("the full device");
+    let spent = io::Error::from_raw_os_error(libc::ENOSPC);
+    let said = format!("kestrike-owner: ends: standard output: {spent}\n");
+    assert_eq!(answered_over(&full, &files, &line), (Some(1), said));
+    let usage = "usage: kestrike-owner supervise --config FILE\n       kestrike-owner status --config FILE\n       \
+                 kestrike-owner launch --config FILE\n       \
+                 kestrike-owner page --config FILE --run NAME --at open|close\n       \
+                 kestrike-owner ends --config FILE\n";
+    for form in [
+        &["ends"][..],
+        &["ends", "--config"],
+        &["ends", "--state", config],
+        &["ends", "--config", config, "more"],
+    ] {
+        let refused = (Some(2), String::new(), usage.to_owned());
+        assert_eq!(answered_into_files(&files, form), refused, "{form:?}");
+    }
+    let unloaded = "kestrike-owner: ends: the configuration is refused: File(Relative)\n";
+    assert_eq!(
+        answered_into_files(&files, &["ends", "--config", "relative.conf"]),
+        (Some(2), String::new(), unloaded.to_owned())
+    );
+    assert!(
+        standing(&state) == stood,
+        "the refused streams and command lines"
+    );
+    let names: Vec<OsString> = stood.into_iter().map(|(name, ..)| name).collect();
+    assert_eq!(names, ["mappings", OPEN_NAME, RECORD_NAME]);
+    drop(held);
+    removed([files, state]);
+}
+
+/// `ends` prints every end of the supervisor's record in the record's order, each as its `end` line holds
+/// it with the cause its child stated where the record holds one directly behind it, and then the newest
+/// open line; it refuses a record or an open file that it cannot read as their writer writes them, by name
+/// ([`ended`]). At a head whose entry knows no such word the entry answers nothing and the case fails at
+/// its first answer. A word that sorted the ends, read the record's end alone, asked a start for each end,
+/// joined a cause by its numbers alone or across another line, took an open file with nothing behind its
+/// incarnation, made an absent record, or left a refused write unsaid fails at that row. The child's
+/// deadline runs from its start.
+#[test]
+fn ends_prints_every_end_of_the_record_in_its_order_with_the_cause_its_child_stated_and_then_the_newest_open_line()
+ {
+    let deadline = Duration::from_secs(120);
+    child::run_through(alone, ENDS_CASE, deadline, ended);
+}
+
+/// `ends` on a standard output that takes a part of its lines, in a child that runs this case alone: a
+/// regular file whose size limit leaves room for the first 40 bytes the word writes, with the write
+/// signals ignored as the binary's entry sets them and standard error a pipe of the child's own. The word
+/// ends with status 1 and the line that names standard output, the file holds those 40 bytes behind its
+/// own first line, and the two record files stand as they stood. A word that left its write unchecked
+/// would end with status 0 over a standard output that holds a part of the first end.
+fn parted() {
+    let (files, state, config) = lab_host("ends-part", None);
+    let config = config.to_str().expect("a path of text");
+    let ends = format!(
+        "end volume={VOLUME} incarnation=7 at_us=120 signal=9 label=none\n\
+         end volume={VOLUME} incarnation=8 at_us=150 exit=6 label=fault\n"
+    );
+    let opened = format!("open volume={VOLUME} incarnation=8 refused Exit::Stopped\n");
+    std::fs::write(state.join(RECORD_NAME), &ends).expect("the record");
+    std::fs::write(state.join(OPEN_NAME), &opened).expect("the open file");
+    let stood = standing(&state);
+    let (path, file, size) = file_at_its_limit("ends");
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid place for the call to fill.
+    let read = unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit) };
+    assert_eq!(read, 0, "the file size limit is read");
+    limit.rlim_cur = size + 40;
+    // SAFETY: `limit` is a valid limit for the call to read, and the call sets the soft limit of this
+    // one-case child alone.
+    let set = unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limit) };
+    assert_eq!(set, 0, "the soft file size limit is set");
+    kestrike::native::ignore_write_signals().expect("the signals' dispositions");
+    let (said, saying) = io::pipe().expect("a pipe");
+    let answer = {
+        let _out = swapped(file.as_fd(), io::stdout().as_fd());
+        let _err = swapped(saying.as_fd(), io::stderr().as_fd());
+        invoked(&words(&["ends", "--config", config]))
+    };
+    drop(saying);
+    let large = io::Error::from_raw_os_error(libc::EFBIG);
+    let named = format!("kestrike-owner: ends: standard output: {large}\n");
+    assert_eq!((answer, heard(said)), (Some(1), named));
+    let took = std::fs::read_to_string(&path).expect("the file's bytes");
+    let part = format!("the file's first line\n{}", &ends[..40]);
+    assert_eq!(took, part);
+    assert!(standing(&state) == stood, "the two record files");
+    std::fs::remove_file(&path).expect("the case's file is removed");
+    removed([files, state]);
+}
+
+#[test]
+fn ends_names_standard_output_and_ends_with_status_1_where_that_stream_takes_a_part_of_its_lines() {
+    child::run_through(alone, ENDS_PART_CASE, Duration::from_secs(60), parted);
 }

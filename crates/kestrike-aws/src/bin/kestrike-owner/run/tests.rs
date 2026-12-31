@@ -75,8 +75,8 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
-    tell_passes,
+    Counted, Last, Lines, Under, caused, kept_panic, kept_places, offered, panicked, quiet_panics,
+    tell, tell_passes,
 };
 use super::relayed::relayed;
 use super::start::{
@@ -3066,6 +3066,168 @@ fn a_line_that_standard_error_alone_refuses_takes_the_unwritten_status_and_is_na
     }
 }
 
+/// The cause of a run's exit is the last line its standard output takes: the tag of a cause's line and the
+/// text that the exit's cause prints, with each line feed and carriage return of a fault's text as a space,
+/// behind the open's line that the handoff took first. Standard error keeps the run's last line as it was,
+/// with the exit as its debug form and the park's end, and the status is the exit's. Each row states both
+/// lines by hand: a stop, a fault with a text of its own, a fault whose text holds a line feed and a
+/// carriage return, a deposed end, a planned rerun, and a refusal that parked and left its park stopped. A
+/// run that states the cause on standard error alone leaves standard output with the open's line, and one
+/// that prints the exit's debug form states `Fault("...")` where the cause's text is owed.
+#[test]
+fn the_cause_of_a_run_s_exit_is_the_last_line_of_its_standard_output_as_the_exit_s_cause_prints_it()
+{
+    let parked = Exit::Refused(Refusal::Restart(Check::Unheld));
+    let rows: [(Exit, Option<Exit>, u8, &str, &str); 6] = [
+        (
+            Exit::Stopped,
+            None,
+            0,
+            "cause Exit::Stopped\n",
+            "ended stopped: Stopped\n",
+        ),
+        (
+            Exit::Fault(
+                "duties: the holder names another volume than the bump committed".to_owned(),
+            ),
+            None,
+            6,
+            "cause Exit::Fault duties: the holder names another volume than the bump committed\n",
+            "ended fault: Fault(\"duties: the holder names another volume than the bump committed\")\n",
+        ),
+        (
+            Exit::Fault("the device\nleft\rtwice".to_owned()),
+            None,
+            6,
+            "cause Exit::Fault the device left twice\n",
+            "ended fault: Fault(\"the device\\nleft\\rtwice\")\n",
+        ),
+        (
+            Exit::Deposed,
+            None,
+            5,
+            "cause Exit::Deposed\n",
+            "ended deposed: Deposed\n",
+        ),
+        (
+            Exit::Rerun(Rerun::Planned),
+            None,
+            11,
+            "cause Exit::Rerun rerun=Planned\n",
+            "ended rerun: Rerun(Planned)\n",
+        ),
+        (
+            parked,
+            Some(Exit::Stopped),
+            0,
+            "cause Exit::Refused refusal=Restart(Unheld)\n",
+            "ended refused: Refused(Restart(Unheld)); its park ended Stopped\n",
+        ),
+    ];
+    for (exit, left, status, stated, said) in rows {
+        let (out, err) = (Kept::default(), Kept::default());
+        let lines = patient(out.clone(), err.clone()).expect("the handoffs");
+        let open = "open volume=vol-0123456789abcdef0 incarnation=3 opened-cold tenure=1.1\n";
+        let took = (&lines.out).write(open.as_bytes());
+        assert_eq!(took.ok(), Some(open.len()), "the handoff takes the line");
+        caused(&lines.out, &exit);
+        let (end, line) = closed(Outcome::Ended {
+            exit,
+            left,
+            cycle: Cycle::Whole,
+            install: None,
+            late: None,
+        });
+        assert_eq!(finished(end, line, lines), status, "{stated}");
+        assert_eq!(out.text(), format!("{open}{stated}"));
+        assert_eq!(err.text(), format!("kestrike-owner: run: {said}"));
+    }
+}
+
+/// A sink of standard output that says when its first write began and goes on only once standard error's
+/// sink holds a line, so a case knows that the drain thread holds a line while the handoff's queue stands
+/// as the case filled it.
+struct Entered {
+    out: Kept,
+    watched: Kept,
+    began: std::sync::mpsc::Sender<()>,
+}
+
+impl Write for Entered {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let _ = self.began.send(());
+        let waiting = Instant::now();
+        while self.watched.text().is_empty() {
+            if waiting.elapsed() > WAIT {
+                return Err(io::Error::other("standard error's sink took no line"));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.out.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A cause that standard output's handoff refuses is offered once and lost, and the run ends with the
+/// status of a line that was not written whole. The drain thread holds the first open's line in a write
+/// that stands until the run's last line is written, and sixteen more fill the handoff's queue, so the
+/// offer of the cause finds no room. Behind the end standard output holds the seventeen lines and no line
+/// under the cause's tag, and standard error's tally line counts one refused line of standard output. An
+/// offer that is made again behind a refusal counts two.
+#[test]
+fn a_cause_that_standard_output_s_handoff_refuses_is_offered_once_and_the_run_ends_unwritten() {
+    let (out, err) = (Kept::default(), Kept::default());
+    let (began, begun) = std::sync::mpsc::channel();
+    let held = Entered {
+        out: out.clone(),
+        watched: err.clone(),
+        began,
+    };
+    let lines = patient(held, err.clone()).expect("the handoffs");
+    let open =
+        |nth: usize| format!("open volume=vol-0123456789abcdef0 incarnation={nth} refused x\n");
+    let took = (&lines.out).write(open(1).as_bytes());
+    assert_eq!(
+        took.ok(),
+        Some(open(1).len()),
+        "the handoff takes the first line"
+    );
+    begun
+        .recv_timeout(WAIT)
+        .expect("the drain thread's first write began");
+    for nth in 2..=17 {
+        let took = (&lines.out).write(open(nth).as_bytes());
+        assert_eq!(
+            took.ok(),
+            Some(open(nth).len()),
+            "the queue takes line {nth}"
+        );
+    }
+    let fault = Exit::Fault("a fault with no room for its line".to_owned());
+    caused(&lines.out, &fault);
+    let (end, line) = closed(Outcome::Ended {
+        exit: fault,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: None,
+    });
+    assert_eq!(finished(end, line, lines), 8);
+    let opens: String = (1..=17).map(open).collect();
+    assert_eq!(out.text(), opens);
+    let written = err.text();
+    let said: Vec<&str> = written.lines().collect();
+    let unwritten = "kestrike-owner: run: a line was not written whole: standard output Tally { taken: \
+                     17, refused: 1, written: 17, failed: 0 }, standard error ";
+    assert_eq!(said.len(), 2, "{written}");
+    let ended = "kestrike-owner: run: ended fault: Fault(\"a fault with no room for its line\")";
+    assert_eq!(said[0], ended);
+    assert!(said[1].starts_with(unwritten), "{written}");
+}
+
 /// The report of a child whose handoffs stand and whose standard output's handoff refused a line.
 const ARMED: &str = "armed";
 /// The case whose child's standard output is a pipe nobody reads.
@@ -3336,9 +3498,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-/// It prints the same line for `format-set` with a word behind it. The line names thirteen of the fourteen lab words
+/// It prints the same line for `format-set` with a word behind it. The line names fourteen of the fifteen lab words
 /// and not `format-set`.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them\n";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, page and ends, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -3379,8 +3541,8 @@ fn full_device() -> std::fs::File {
 /// the lab line and the lab build's refusal. For `reset` with no further word it is the same status and,
 /// behind the lab line, the lab module's usage and no refusal: the status alone does not tell a word that
 /// its module answered from a command line the entry refused. Every lab word but `format-set` takes a
-/// configuration. For each of nine of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
-/// `status`, `launch`, `page` and `run`, in its full
+/// configuration. For each of ten of the lab words, `init`, `reset`, `retire`, `abandon`, `supervise`,
+/// `status`, `launch`, `page`, `ends` and `run`, in its full
 /// form over a configuration that a relative path names, which the loader refuses ahead of any open, it is
 /// again that status and, behind the lab line, the word's own line on the refused configuration and no
 /// other: the entry hands the word's module the whole command line. The form of `run` is sent once more
@@ -3434,7 +3596,7 @@ fn unanswered() {
         "--at",
         "open",
     ];
-    let forms: [(&[&str], &str); 10] = [
+    let forms: [(&[&str], &str); 11] = [
         (&["init", "--config", "relative.conf"], unloaded),
         (&["reset", "--config", "relative.conf"], unloaded),
         (&retire, unloaded),
@@ -3443,6 +3605,7 @@ fn unanswered() {
         (&["status", "--config", "relative.conf"], unloaded),
         (&["launch", "--config", "relative.conf"], unloaded),
         (&paged, unloaded),
+        (&["ends", "--config", "relative.conf"], unloaded),
         (&run, unloaded),
         (
             &relayed,

@@ -50,8 +50,8 @@ use super::record::{Record, emptied_in_place, label_form, reset_files};
 use super::report::REPORT_NAME;
 use super::shell::{DRAIN, LEFT, OFFERS, PLANT, Plant, reading, taken};
 use super::{
-    EndLabel, Exited, Failed, IMAGE_WAIT, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program,
-    RECORD_NAME, Stopped, Supervision, Unkilled, Waited, newest, recorded, supervise, word,
+    EndLabel, Exited, Failed, Finished, IMAGE_WAIT, KILL_NAME, LABELS, OPEN_NAME, POLICY, Program,
+    RECORD_NAME, Stopped, Supervision, Unkilled, Waited, newest, read, recorded, supervise, word,
 };
 use crate::exact_child;
 use crate::failover::assignment::AuthenticatedAssignment;
@@ -129,7 +129,10 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
 /// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
-/// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
+/// the child's output streams, for 90 s and writes its process ID to the file `keeper`. `p=<name>` writes
+/// the bytes of the file `print-<name>`, which the case laid out, to the child's standard output, and `o`
+/// starts a process that keeps the child's standard output, and the status pipe's write end with it, for
+/// 90 s and writes its process ID to the file `keeper`. A list whose child
 /// the case stops opens with `t`, so the stop finds the trap.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
@@ -170,6 +173,8 @@ case $act in
         i) idle ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
         s) kill -KILL $$ ;;
+        p=*) cat "$dir/print-${step#p=}" ;;
+        o) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" 2> /dev/null & ;;
       esac
     done ;;
 esac
@@ -1711,6 +1716,228 @@ fn a_held_incarnation_s_refused_open_line_stands_in_the_open_file_until_the_next
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
+        },
+    );
+}
+
+/// The text a child prints under the cause's tag stands in the record directly behind that child's `end`
+/// line, on a line of the kind `cause` under that `end` line's volume, incarnation and time, and each `end`
+/// line reads as it does for a child that printed no such text. Five children: one prints `Exit::Stopped`
+/// and exits 0; one is killed by signal 9 and printed nothing; one prints a fault's text and exits 6; one
+/// prints a refused open's line alone and exits 4; and the last is stopped. The record holds a `cause` line
+/// behind the first and the third end alone, each with the text its own child printed, so the killed
+/// child's end states its signal, the label `none` and no text. The open file holds the fourth child's
+/// refused line. The reader of the record takes the bytes through the third child's `cause` line as it took
+/// a record before that kind: its newest end is the fault's, with that end's incarnation, time, wait and
+/// label.
+///
+/// A shell that kept a child's text for the next child's end, or that named a label for a death by signal,
+/// fails at the record's lines. One that wrote the text behind the label on the `end` line itself fails
+/// there too, and under it the reader returns the killed child's end as the newest, since it passes over an
+/// `end` line with a word behind its label.
+#[test]
+fn a_child_s_stated_cause_stands_directly_behind_its_own_end_line_and_behind_no_other_child_s() {
+    exact_child::run(
+        "bind::supervise::tests::a_child_s_stated_cause_stands_directly_behind_its_own_end_line_and_behind_no_other_child_s",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-cause");
+            let fault =
+                "Exit::Fault duties: the holder names another volume than the bump committed";
+            fs::write(stage.dir.join("print-stopped"), "cause Exit::Stopped\n").unwrap();
+            fs::write(stage.dir.join("print-fault"), format!("cause {fault}\n")).unwrap();
+            let acts = ["p=stopped,b,x=0", "b,s", "p=fault,b,x=6", "held", "t,b,i"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                until("the fifth start", || stage.starts().get(4).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let (record, starts) = (stage.record(), stage.starts());
+            let at_us = |line: &str| field(line, "at_us=").parse::<u64>().unwrap();
+            // The record through the third child's end, as a reader of a build before the `cause` line
+            // takes it: the lines ahead of the fourth child's `start` line.
+            let of = |kind: &str, began: &Began| {
+                let head = format!("{kind} volume=vol-0a incarnation={} ", began.incarnation);
+                let at = record.iter().position(|line| line.starts_with(&head));
+                at.unwrap_or_else(|| panic!("{head}: {record:#?}"))
+            };
+            let through: String = record[..of("start", &starts[3])]
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect();
+            let faulted = Finished {
+                volume: VolumeId::new("vol-0a").unwrap(),
+                incarnation: run_of(&starts[2]),
+                at_us: at_us(&record[of("end", &starts[2])]),
+                waited: Waited::Exit(6),
+                label: EndLabel::Known(Some(Ended::Fault)),
+            };
+            assert_eq!(read(through.as_bytes()).end, Some(faulted));
+            let told = [
+                "start 1".to_owned(),
+                "counts 1 reports_late=none".to_owned(),
+                "end 1 exit=0 label=stopped".to_owned(),
+                "cause 1 text=Exit::Stopped".to_owned(),
+                "start 2".to_owned(),
+                "counts 2 reports_late=none".to_owned(),
+                "end 2 signal=9 label=none".to_owned(),
+                "start 3".to_owned(),
+                "counts 3 reports_late=none".to_owned(),
+                "end 3 exit=6 label=fault".to_owned(),
+                format!("cause 3 text={fault}"),
+                "start 4".to_owned(),
+                "counts 4 reports_late=none".to_owned(),
+                "end 4 exit=4 label=held".to_owned(),
+                "start 5".to_owned(),
+                "counts 5 reports_late=none".to_owned(),
+                "end 5 exit=0 label=stopped".to_owned(),
+            ];
+            assert_eq!(stage.told(), told);
+            // By hand: a `cause` line is its `end` line's three fields under the kind `cause`, and the text.
+            let head = |line: &str| {
+                let fields: Vec<&str> = line.split(' ').skip(1).take(3).collect();
+                fields.join(" ")
+            };
+            let stopped = format!("cause {} text=Exit::Stopped", head(&record[2]));
+            assert_eq!(record[3], stopped);
+            assert_eq!(
+                record[10],
+                format!("cause {} text={fault}", head(&record[9]))
+            );
+            let third = format!(
+                "end volume=vol-0a incarnation={} at_us={} exit=6 label=fault",
+                starts[2].incarnation,
+                at_us(&record[9])
+            );
+            assert_eq!(record[9], third);
+            let opened = fs::read_to_string(stage.state.join(OPEN_NAME)).unwrap();
+            let refused = format!(
+                "open volume=vol-0a incarnation={} refused LoadRefusal::Unreadable unread_units=1\n",
+                starts[3].incarnation
+            );
+            assert_eq!(opened, refused);
+        },
+    );
+}
+
+/// A line under the cause's tag is a child's whole text only where it is shorter than the bound of a line's
+/// take, 4,096 bytes: a line of that length may be a longer one that was cut there. Six children exit 6.
+/// The first prints a tagged line of 4,095 bytes, and its `cause` line holds the 4,089 bytes behind the
+/// tag. The second prints one of 4,096 bytes and the third one of 5,000: each has no `cause` line, and its
+/// line stands in the record as every other line does, the third cut at the bound. The fourth prints a
+/// whole tagged line and then one of 4,096 bytes, which leaves no text; the fifth prints two whole tagged
+/// lines, and its `cause` line holds the second; the sixth prints a whole one and then the tag with nothing
+/// behind it, which leaves no text. A shell that took the first 4,096 bytes of a line for a whole text
+/// fails at the second child's lines, and one that kept an earlier text behind a later tagged line at the
+/// fourth's.
+#[test]
+fn a_cause_line_at_the_bound_of_a_line_s_take_states_no_whole_text_and_a_shorter_one_does() {
+    exact_child::run(
+        "bind::supervise::tests::a_cause_line_at_the_bound_of_a_line_s_take_states_no_whole_text_and_a_shorter_one_does",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-cause-bound");
+            // A line under the tag of `bytes` bytes, without its line feed.
+            let tagged = |bytes: usize, letter: &str| format!("cause {}", letter.repeat(bytes - 6));
+            let print = |name: &str, line: &str| {
+                fs::write(stage.dir.join(format!("print-{name}")), format!("{line}\n")).unwrap();
+            };
+            print("whole", &tagged(4095, "w"));
+            print("bound", &tagged(4096, "b"));
+            print("long", &tagged(5000, "l"));
+            print("first", "cause Exit::Fault first");
+            print("last", "cause Exit::Fault last");
+            print("bare", "cause ");
+            let acts = [
+                "p=whole,b,x=6",
+                "p=bound,b,x=6",
+                "p=long,b,x=6",
+                "p=first,p=bound,b,x=6",
+                "p=first,p=last,b,x=6",
+                "p=first,p=bare,b,x=6",
+                "t,b,i",
+            ];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                until("the seventh start", || stage.starts().get(6).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let faulted = |nth: usize| {
+                [
+                    format!("counts {nth} reports_late=none"),
+                    format!("end {nth} exit=6 label=fault"),
+                ]
+            };
+            let mut told = vec!["start 1".to_owned()];
+            told.extend(faulted(1));
+            told.push(format!("cause 1 text={}", "w".repeat(4089)));
+            told.extend([
+                "start 2".to_owned(),
+                format!("line 2 text={}", tagged(4096, "b")),
+            ]);
+            told.extend(faulted(2));
+            told.extend([
+                "start 3".to_owned(),
+                format!("line 3 text={}", tagged(4096, "l")),
+            ]);
+            told.extend(faulted(3));
+            told.extend([
+                "start 4".to_owned(),
+                format!("line 4 text={}", tagged(4096, "b")),
+            ]);
+            told.extend(faulted(4));
+            told.push("start 5".to_owned());
+            told.extend(faulted(5));
+            told.push("cause 5 text=Exit::Fault last".to_owned());
+            told.extend(["start 6".to_owned(), "line 6 text=cause ".to_owned()]);
+            told.extend(faulted(6));
+            told.extend([
+                "start 7".to_owned(),
+                "counts 7 reports_late=none".to_owned(),
+                "end 7 exit=0 label=stopped".to_owned(),
+            ]);
+            assert_eq!(stage.told(), told);
+        },
+    );
+}
+
+/// The shell records a child's text only where it read that child's standard output to its end. The first
+/// child starts a process that keeps its standard output for 90 s, prints a whole tagged line and exits 6:
+/// behind its end the stream still stands open, so a later line could stand unread, and the record holds
+/// its `end` line with no `cause` line. The second child prints nothing and exits 8, the status of a run
+/// whose line was not written whole: its `end` line stands alone under the label `none`. Each wait is
+/// recorded as it was read. A shell that recorded what it held behind a stream it had not read to its end
+/// fails at the first child's lines.
+#[test]
+fn a_cause_is_recorded_only_where_the_child_s_standard_output_was_read_to_its_end() {
+    exact_child::run(
+        "bind::supervise::tests::a_cause_is_recorded_only_where_the_child_s_standard_output_was_read_to_its_end",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-cause-open");
+            fs::write(stage.dir.join("print-fault"), "cause Exit::Fault kept\n").unwrap();
+            let acts = ["o,p=fault,b,x=6", "b,x=8", "t,b,i"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                until("the third start", || stage.starts().get(2).cloned());
+                let keeper = until("the keeping process", || {
+                    stage.text("keeper").trim().parse::<u32>().ok()
+                });
+                kill(keeper);
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let told = [
+                "start 1",
+                "counts 1 reports_late=none",
+                "end 1 exit=6 label=fault",
+                "start 2",
+                "counts 2 reports_late=none",
+                "end 2 exit=8 label=none",
+                "start 3",
+                "counts 3 reports_late=none",
+                "end 3 exit=0 label=stopped",
+            ];
+            assert_eq!(stage.told(), told);
         },
     );
 }
