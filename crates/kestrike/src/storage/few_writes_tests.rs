@@ -60,6 +60,15 @@ fn storage_over(read_ahead: u8, units: usize) -> Storage<TestPlatform> {
 }
 
 fn storage_shaped(read_ahead: u8, units: usize, write_join: u32) -> Storage<TestPlatform> {
+    storage_admitting(EXTENT_PAYLOAD as usize, read_ahead, units, write_join)
+}
+
+fn storage_admitting(
+    body_cap: usize,
+    read_ahead: u8,
+    units: usize,
+    write_join: u32,
+) -> Storage<TestPlatform> {
     let mut volume = super::test_volume(units * IO_UNIT, SLOTS);
     (volume.read_ops, volume.read_commands) = (8, 8);
     volume.read_ahead = read_ahead;
@@ -68,7 +77,7 @@ fn storage_shaped(read_ahead: u8, units: usize, write_join: u32) -> Storage<Test
     let config = StorageConfig {
         engine_budget: 1 << 27,
         lease_limit: 2 * SLOTS,
-        body_cap: EXTENT_PAYLOAD as usize,
+        body_cap,
         metadata_cap: Some(0),
         volume,
         ..storage_config(SLOTS)
@@ -599,6 +608,26 @@ fn thirty_four_bodies_that_all_stand_unpublished_each_go_in_eight() {
 }
 
 const ONE: [(u64, u32); 1] = [(0, 241_664)];
+
+/// A read holds the commands of the largest object that its host admits beyond the first. Two extents of four commands each
+/// hold seven, as one extent of eight does, on a volume whose rates afford four: each body of one extent leaves in four,
+/// beside no other write and on a volume that has stood full.
+#[test]
+fn a_volume_that_admits_two_extents_and_affords_each_four_commands_takes_a_body_in_four() {
+    for full in [false, true] {
+        let two = EXTENT_PAYLOAD as usize + 1_000;
+        let (storage, arena) = (storage_admitting(two, FAST, 720, 262_144), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(52);
+        let open = small_writes_open(&storage, &mut dev, if full { 2..50 } else { 2..2 });
+        turns(&mut dev, 0, FULL_FROM_US);
+        let body = Body::whole(&storage, &arena, &mut dev, 1);
+        assert_eq!(body.spans(&storage, &dev.control), FOUR, "full: {full}");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "full: {full}");
+        drop(open);
+    }
+}
 
 /// Of 52 places, one in thirteen is four. A volume whose rates afford eight counts as full with so many free or fewer, and
 /// one whose rates afford four keeps its commands.
