@@ -1324,8 +1324,8 @@ gate runs each known case that reads such a file from outside the file's
 own top directory: the [whole-tree scans](#whole-tree-scans) and the
 readers beside them. A reader in the file's own top directory may wait
 for the full gate, since the author runs that directory's tests on the
-reviewed head. Check that result as for any change. A landing needs no
-further search for readers. When a case is found that the table lacks,
+reviewed head. Check that result as for any change. Repeat the check
+for readers at the reserved tree. When a case is found that the table lacks,
 add it, and use the full gate first for the files it reads until then.
 
 Always use the full gate first for
@@ -1491,8 +1491,19 @@ input lists in data files too.
 | `crates/kestrike/tests/support/file_size_limit.rs` | The service tests of `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
 | `crates/kestrike/tests/support/store_check.rs` | The store record tests of `kestrike-aws` |
 | `index/sequence.rs`, `storage/credit.rs`, `storage/credit_steps.rs`, `storage/grace.rs`, `storage/word.rs`, `storage/fill.rs` and `storage/row.rs` under `crates/kestrike/src/` | The GenMC kernels in `verification/genmc/packages/kernels/src/` |
+| `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`, `samples.rs`, `steady.rs` and `tape.rs` under `crates/kestrike-tools/src/tools/measure_drive/` | The cases of `kestrike-end-to-end` |
+| `measure/fio.rs` and `tools/measure_judge.rs` under `crates/kestrike-tools/src/` | The io2 characterization tests of `kestrike` |
+| `rule.rs` and `tree.rs` under `crates/kestrike-tools/src/tools/no_python/` | The index check of `no-python` |
+| `crates/spdk-sys/native/cpu.c` | The command line tests of `kestrike-reconciler` |
+| `crates/spdk-sys/src/cpu_tests/hwcap.c` | The AArch64 load tests of `kestrike-c` |
+| `crates/campaign-supervisor/testdata/retire-dispose.args` | The retirement tests of `sim-host` |
+| The storage and failover files that `verification/verus/src/lib.rs` includes by path | The Verus package outside the workspace |
 | `tools/hardware_lane.rs` under `crates/kestrike-tools/src/` | `campaign-supervisor`: hardware usage |
 | `tools/native_install/cleared.rs`, `tools/native_install/prefix.rs`, `tools/native_install/reader.rs` and `measure/sha256.rs` under `crates/kestrike-tools/src/` | `spdk-sys` build and selection |
+
+The Verus inputs already take the full gate as storage or failover files.
+Require `bash scripts/tool.sh judge-verus reconcile` at landing. It checks
+the trust inventory. The proofs stay in the [scheduled and manual tier](#scheduled-and-manual-tier).
 
 The workspace does not build the GenMC package. When a batch changes
 any file in the GenMC row, run `bash scripts/rust-lane.sh genmc pr` once
