@@ -1013,6 +1013,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         self.pair_due(volume).is_some()
     }
 
+    pub(crate) fn place(&self) -> Option<(u64, u32)> {
+        let (locator, units) = (self.reservation.locator(), self.object.units());
+        let whole = self.object.geometry.extents() == 1 && locator.len_units() == units;
+        whole.then(|| (locator.start_unit(), units))
+    }
+
     pub(crate) fn holds_places<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
         let staging = (self.staging.as_ref()).filter(|_| volume.serves(self.storage));
         staging.is_some_and(|staging| volume.holds_places(staging.set))
