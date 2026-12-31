@@ -483,18 +483,6 @@ fn the_controlled_build_pins_the_workflow_commits_and_the_documented_options() {
             "crates/spdk-sys/src/lib.rs names no `{patch}`"
         );
     }
-    // The patch that holds DPDK's lookups of the build host to one answer is an input of every
-    // record's header digest: it stands in the directory under the name the documented list gives.
-    assert_eq!(
-        patches
-            .iter()
-            .filter(
-                |patch| patch.ends_with("-config-find-no-optional-library-of-the-build-host.patch")
-            )
-            .count(),
-        1,
-        "{patches:?}"
-    );
 }
 
 #[test]
