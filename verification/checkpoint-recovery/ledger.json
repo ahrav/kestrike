@@ -35,7 +35,7 @@
         "expect": "a cancelled read's buffer stays quarantined until its terminal"
       },
       "oracle": "Record exact-token-terminal-returns-buffer-once of verification/obligations.json, whose invariant reads: \"a stale token frees nothing and is counted; cancel quarantines and only the terminal event frees; each token pairs with its own buffer\". The expected counts, offsets and statuses are the ones each test states for the completions it scripts.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-cancelled-command-keeps-custody",
@@ -71,7 +71,7 @@
         "expect": "at the deadline"
       },
       "oracle": "Record cancelled-command-keeps-custody-native of verification/obligations.json, whose invariant reads: \"At timeout and after two later rounds with the command held, one read record is live and one buffer is quarantined, a second read at timeout cannot get the operation slot, and after release and four rounds the record and quarantine are gone without a second Done\". The expected custody at each sample is the value the test states for the hold and the release it scripts.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-closed-release-recovers-intact",
@@ -110,7 +110,7 @@
         "expect": "the successor's read of the entry is complete with its published bytes"
       },
       "oracle": "Record return-under-closed-admission-recovers-intact of verification/obligations.json, whose invariant reads: \"the successor's load ends open with every unit of the named checkpoint read, its read of the entry is complete with the published bytes and its read of the bystander is complete with the bystander's own, so neither read delivers a byte of another key\". The expected bytes are the ones the fixture's fills published, and the slot states and unit counts are values the tests state for the history they script.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-ended-fill-keeps-its-accepted-writes",
@@ -145,7 +145,7 @@
         "expect": "the fill drains its writes"
       },
       "oracle": "Record fill-end-disposes-then-departs-under-revocation-and-loss of verification/obligations.json, whose invariant reads: \"an ended fill keeps each accepted write until its terminal or the proven stop, a revoked attempt publishes Superseded and its late terminal leaves a live successor's record exact, and a lost volume refuses later BEGINs while the ended fill keeps its accepted write\". The expected census counts, replies and records are the ones each test states for the frames, holds and faults it scripts.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-held-write-extent-refuses-reservation",
@@ -181,7 +181,7 @@
         "expect": "the slot counts one right while the held command is outstanding"
       },
       "oracle": "Record held-write-extent-refuses-reservation of verification/obligations.json, whose invariant reads: \"While the held command is outstanding the slot counts one right at two readings, ahead of the abort and after the abort, the service and the reservations, of which the first is taken behind the sibling's failed terminal in the first two cases and with all three commands outstanding in the third and fourth; the write set outlives its fill, service returns nothing and holds the slot, and the reservations take every free unit but the clean reserve and share no unit with the fill's extent, so the storage refuses the next one for want of units with the fill's nine units held\". The expected count is the one right the tests state for the command they hold, and the extents compared are the locators the reservations returned and the fills' extents as device byte ranges.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-late-terminal-leaves-recovery-unchanged",
@@ -216,7 +216,7 @@
         "expect": "a write terminal after a withdrawal counts as failed, not as written"
       },
       "oracle": "Record a-late-terminal-counts-publishes-and-delivers-nothing of verification/obligations.json, whose invariant reads: \"the device delivers the write's success terminal, which leaves writes_done unchanged and raises writes_failed by one, publication refuses as Closed and the key stays missing, and no command stays pending\". The expected counts, the refusal Closed and the answer Missing are values the test states, and its run with no event, which counts the write as written and publishes the fill, is the judgment's counterpart.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-stale-attempt-on-reused-extent-serves-no-byte",
@@ -252,7 +252,7 @@
         "expect": "behind the landing a read of fill B's object delivered a byte that is not fill B's"
       },
       "oracle": "Record stale-attempt-on-a-reused-extent-serves-no-byte of verification/obligations.json, whose invariant reads: \"the new owner's read through its lease and the keyed read of its key, a fresh lookup and the read of the object it finds, each end in the header's identity refusal, HeaderMismatch::Key under another key and HeaderMismatch::Allocation naming both allocations under the ended fill's key, with no byte delivered; and the neighbour reads its own bytes\". The expected refusals and the count of zero delivered bytes are values the tests state, and the landed bytes are the attempt the simulated device recorded when the held command executed.",
-      "status": "open"
+      "status": "credited"
     },
     {
       "id": "d-write-right-holds-its-extent",
@@ -288,7 +288,7 @@
         "expect": "held to the last terminal"
       },
       "oracle": "Record abandoned-fill-held-until-terminal-native of verification/obligations.json, whose invariant reads: \"In both abort paths the slot counts one right after the payload completions and after service with the header write held, every reservation that the storage granted in the loop is disjoint from the saved extent, and after the header is released and the volume settles the right and set counts are zero and service frees the slot\". The expected counts are the ones the tests state for the holds and releases they script, and the extent is the locator saved before the fill's first receive.",
-      "status": "open"
+      "status": "credited"
     }
   ],
   "excluded": [
