@@ -2050,8 +2050,30 @@ fn the_part_count_refuses_an_empty_slice() {
     fired_on_parts("attach-failed", &[]);
 }
 
+/// Fails unless the catalog's obligation record states `clause` word for word.
+fn recorded(clause: &str) {
+    use crate::net::terminal_tests::{OBLIGATIONS, record};
+    let record = record(
+        &OBLIGATIONS,
+        "alarm-catalog-controls-and-reference-evaluator",
+    );
+    let invariant = record["invariant"].as_str().unwrap();
+    assert!(invariant.contains(clause), "the record lacks: {clause}");
+}
+
+/// The ids of the rows that `keep` holds, in the catalog's order, as the obligation record lists ids.
+fn listed(catalog: &Value, keep: impl Fn(&Value) -> bool) -> String {
+    let rows = catalog["rows"].as_array().unwrap().iter();
+    let ids: Vec<&str> = (rows.filter(|row| keep(row)))
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    let (last, ahead) = ids.split_last().unwrap();
+    format!("{} and {last}", ahead.join(", "))
+}
+
 /// The shipped catalog validates against the pinned contracts: every route is in `routes`, each row has one control
-/// and one clean twin, every registered history is used once, and the catalog pins both contracts' digests.
+/// and one clean twin, every registered history is used once, and the catalog pins both contracts' digests. The
+/// catalog's obligation record names each row that states a saturated value, and the value.
 #[test]
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
@@ -2059,6 +2081,11 @@ fn the_shipped_catalog_validates() {
     assert_eq!(catalog["rows"].as_array().unwrap().len(), 108);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
+    let at = |most: u64| listed(&catalog, |row| row["condition"]["saturated"] == most);
+    let (byte, wide) = (at(254), at(4_294_967_294));
+    recorded(&format!(
+        "as saturated, 254 in {byte} and 4294967294 in {wide}, and no other row states one"
+    ));
 }
 
 /// `budget-lsn`, `budget-attempts` and `budget-generation` share one row form parameterized by `id`, `signal`,
@@ -2085,28 +2112,20 @@ fn the_lsn_budget_row_holds_its_siblings_form() {
 
 /// The rows that page are a chosen subset of the protocol events whose numbers are all derived, the other such rows
 /// shipping at `ticket`, and `owner-report-stale`, whose one threshold stands on the basis `owner`. The catalog's
-/// obligation record names each by its id in one clause of its `invariant`, and the rows of the shipped catalog that
-/// page are exactly the ones named there. A row demoted to `ticket` or promoted to `page` fails here until the record
-/// follows, as does a record that leaves out a paging row or counts rows in place of naming them. No paging row
-/// breaches on missing data: each reads `missing = quiet`, and its control with the signal unavailable in every
-/// record raises nothing.
+/// obligation record names each by its id in one clause. A row demoted to `ticket` or promoted to `page` fails here
+/// until the record follows, as does a record that leaves out a paging row or counts rows in place of naming them.
+/// No paging row breaches on missing data: each reads `missing = quiet`, and its control with the signal unavailable
+/// in every record raises nothing.
 /// An unavailable signal reads null. A label field of a zero-based table reads that table's first label for an
 /// unavailable value. A planted paging row matching that label therefore fires on missing data.
 #[test]
 fn the_paging_rows_are_the_listed_ones_and_none_pages_on_missing_data() {
-    use crate::net::terminal_tests::{OBLIGATIONS, record};
-    let id = "alarm-catalog-controls-and-reference-evaluator";
-    let invariant = record(&OBLIGATIONS, id)["invariant"].as_str().unwrap();
-    let (_, clause) = invariant.split_once("the rows that page are ").unwrap();
-    let (named, _) = clause.split_once(", each reads missing = quiet").unwrap();
-    let (named, last) = named.rsplit_once(" and ").unwrap();
     let catalog = catalog();
+    let paging = listed(&catalog, |row| row["severity"] == "page");
+    recorded(&format!(
+        "the rows that page are {paging}, each reads missing = quiet"
+    ));
     let rows = catalog["rows"].as_array().unwrap();
-    let paging: BTreeSet<&str> = (rows.iter())
-        .filter(|row| row["severity"] == "page")
-        .map(|row| row["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(paging, named.split(", ").chain([last]).collect());
     for row in rows.iter().filter(|row| row["severity"] == "page") {
         let id = row["id"].as_str().unwrap();
         assert_eq!(row["missing"], "quiet", "{id}");
