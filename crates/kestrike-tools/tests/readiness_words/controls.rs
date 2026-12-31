@@ -2179,9 +2179,13 @@ fn the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit
         table.extend_from_slice(close.as_bytes());
         table
     };
-    let at_limit = Tree::new();
-    at_limit.write("tables/long.json", &padded(16 << 20));
-    assert_eq!(at_limit.walk(Kind::Forms), NONE);
+    for length in [1 << 10, 16 << 20] {
+        let tree = Tree::new();
+        let at = tree.write("tables/long.json", &padded(length));
+        assert_eq!(tree.walk(Kind::Forms), NONE);
+        let read = at.metadata().expect("the table's length reads").len();
+        eprintln!("walked a table of {read} bytes");
+    }
     let tree = Tree::new();
     tree.write("tables/long.json", &padded((16 << 20) + 1));
     alone(
@@ -2209,36 +2213,50 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
 }
 
 /// The document control, the sparse control and the table control each run alone in a child whose soft
-/// file size limit of 16 MiB is below the file it makes, and fail by name with the limit and the file's
-/// length. [`Tree::write`] is the one holder of the check for the document control and the table
-/// control, and the sparse control holds its own ahead of `set_len`. A control whose file meets no
-/// check ends its child by `SIGXFSZ`, as the table control does where the check stands in the document
-/// control's body in place of [`Tree::write`], and the document control and the table control do so too
-/// under a check that is a byte short. The table control writes its file at the limit first, so a check
-/// that refuses a length equal to the limit fails that write, with the other length.
+/// file size limit of 16 MiB is below the longest file it makes, and fail by name: the message of the
+/// child's panic holds the limit and that file's length. A control whose longest file meets no check
+/// ends its child by `SIGXFSZ`. The table control's child first writes and walks a table of 1,024 bytes
+/// and one of 16 MiB, so its row fails where the check refuses either, as it does where [`Tree::write`]
+/// holds the longest table's length against the limit at each write.
 #[test]
 fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
-    for (name, needed) in [
+    let rows: [(&str, &str, &[&str]); 3] = [
         (
             "a_word_row_refuses_a_document_one_byte_over_sixteen_mib",
             "16777217 bytes",
+            &[],
         ),
         (
             "a_file_far_over_the_limit_is_refused_from_its_first_bytes",
             "1099511627776 bytes",
+            &[],
         ),
         (
             "the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit",
             "16777217 bytes",
+            &[
+                "walked a table of 1024 bytes",
+                "walked a table of 16777216 bytes",
+            ],
         ),
-    ] {
+    ];
+    for (name, needed, walked) in rows {
         let case = crate::case_id(module_path!(), name);
         let (status, shown) = case_alone(&case, 16 << 20);
         assert_eq!(status.code(), Some(101), "{case}: {status}: {shown}");
+        // A panic names its place, which holds the checkout's path, on one line and its message on the next.
+        let mut lines = shown.lines();
+        let ahead: Vec<&str> = lines
+            .by_ref()
+            .take_while(|line| !line.contains(" panicked at "))
+            .filter(|line| line.starts_with("walked "))
+            .collect();
+        let message = lines.next().unwrap_or_default();
         // Behind a space, a length does not match the end of a longer one.
         for figure in ["limit of 16777216 bytes", &format!(" {needed}")] {
-            assert!(shown.contains(figure), "{case}: no {figure:?}: {shown}");
+            assert!(message.contains(figure), "{case}: no {figure:?}: {shown}");
         }
+        assert_eq!(ahead, walked, "{case}: {shown}");
     }
 }
 
