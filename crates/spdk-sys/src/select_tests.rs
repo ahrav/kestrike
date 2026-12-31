@@ -6107,7 +6107,11 @@ fn copied_headers(
 #[cfg(not(spdk_sys_asan))]
 impl Warm {
     pub(crate) fn new(case: &str) -> Self {
-        let tree = Tree::new(case);
+        Self::over(Tree::new(case))
+    }
+
+    /// The fixture over `tree`, a directory that holds nothing yet.
+    fn over(tree: Tree) -> Self {
         let root = &tree.0;
         for (name, home) in homes() {
             for kept in ["git", "registry"] {
@@ -6743,6 +6747,26 @@ fn the_copy_of_an_install_refuses_a_loop_an_output_in_its_source_and_an_entry_th
         "{} stands",
         root.display()
     );
+}
+
+/// `pkg-config` splits its search path at each colon, so below a directory whose name ends in one
+/// the rest of the metadata directory's path is an absolute path of its own, and the package
+/// files that a warm case builds from would come from a directory outside the judged tree. The
+/// fixture refuses such a tree by the path of its metadata directory.
+#[cfg(not(spdk_sys_asan))]
+#[test]
+fn a_warm_tree_whose_path_holds_a_colon_is_refused() {
+    let tree = Tree::new("warm-colon");
+    let below = tree.0.join("a:").join("warm");
+    std::fs::create_dir_all(&below).unwrap();
+    let made = std::panic::catch_unwind(|| drop(Warm::over(Tree(below.clone()))));
+    let refusal = made.expect_err("the fixture took a tree below a directory named `a:`");
+    let refusal = refusal.downcast_ref::<String>().unwrap();
+    let opening = std::format!(
+        "{} cannot stand in SPDK_PKG_CONFIG_PATH",
+        below.join("pkgconfig").display()
+    );
+    assert!(refusal.starts_with(&opening), "{refusal}");
 }
 
 #[cfg(not(spdk_sys_asan))]
