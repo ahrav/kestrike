@@ -18,13 +18,13 @@ use super::agent::RESTART_GRACE_US;
 use super::config::Config;
 use super::owner_body::{Owner, body};
 use super::owners::{self, Ending, Holding, Over, Owners, Ran, WAITED_US};
-use super::plan::{Plan, Refused};
+use super::plan::{Plan, Refused, range_entry};
 use super::time_namespace;
 use crate::bind::{
     BootMark, BudgetsRefusal, Held as HeldFiles, HeldRanges, HeldStart, Host, NvmeBinding,
     OWNER_PROCESSORS, OwnerBudgets, OwnerLock, Seat, Seating,
 };
-use crate::failover::records::{Layout, delta_blocks};
+use crate::failover::records::{Layout, VolumeId, delta_blocks};
 use crate::failover::report::Ended;
 use crate::native::{
     ArenaRegistration, Dataplane, DeviceStopped, DmaObserved, RegistrationError, Retained,
@@ -89,6 +89,24 @@ pub fn road(config: &Config, recovery: CpuSet, mapped: &NvmeBinding) -> Result<R
         });
     }
     Ok(Road::Ranges(Several { owners }))
+}
+
+/// # Errors
+///
+/// `volumes` returns [`Refused`] if `range_entry` fails for any owner or `VolumeId::new` rejects the resulting
+/// range name.
+pub fn volumes(config: &Config, mapped: &NvmeBinding) -> Result<Vec<VolumeId>, Refused> {
+    if config.owners == super::config::OWNERS {
+        return Ok(Vec::new());
+    }
+    let named = |owner| {
+        let entry = range_entry(Some(mapped), config.owners, owner)?;
+        VolumeId::new(&entry.volume).ok_or_else(|| Refused {
+            keys: &["owners"],
+            refusal: format!("the range `{}` is no volume's name", entry.volume),
+        })
+    };
+    (0..config.owners).map(named).collect()
 }
 
 /// If `serves_kind(mapped.kind, mapped.pci)` returns `false`, the run stops before taking a lock or opening the
@@ -394,7 +412,7 @@ pub fn stays(owner: usize, owners: usize, lost: bool, ground: Ground) -> String 
 }
 pub fn unstarted(owner: usize, by: usize) -> String {
     format!(
-        "owner {owner} ended and starts no more: the port of owner {by} is not proven stopped, its driver gave \
+        "owner {owner} starts no more: the port of owner {by} is not proven stopped, its driver gave \
          its rings back to the memory every port of this process takes its own from, and no owner of this \
          process starts again"
     )
@@ -451,13 +469,24 @@ pub fn unwritten(owner: usize) -> String {
     )
 }
 
-pub fn silent(owner: usize) -> String {
+fn quiet(owner: usize) -> String {
     format!(
-        "owner {owner} said no status for {} s and did not end within {} s of its stop: the drive closes, and \
-         every owner of this process stops with it",
+        "owner {owner} said no status for {} s and did not end within {} s of its stop",
         RESTART_GRACE_US / 1_000_000,
         DRAIN_BOUND_US / 1_000_000
     )
+}
+
+pub fn silent(owner: usize) -> String {
+    format!(
+        "{}: the drive closes, and every owner of this process stops with it",
+        quiet(owner)
+    )
+}
+
+/// The cause that a process's end line states where the loop closed the drive for the silence of `owner`.
+pub fn silenced(owner: usize) -> String {
+    format!("{}, so the drive closed", quiet(owner))
 }
 
 pub fn waited(owner: usize, seconds: u64) -> String {
@@ -580,6 +609,7 @@ where
         holder,
         ranges,
         policy,
+        ended,
         time,
         stop,
         now_us,
@@ -620,6 +650,7 @@ where
         },
         ranges,
         policy,
+        ended,
         time,
         stop,
         now_us: &mut clock,

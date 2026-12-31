@@ -444,8 +444,8 @@ impl Hosts {
             },
             wall_us: now,
             host: HostSample::UNAVAILABLE,
-            unread: None,
-            attempts: None,
+            unread: &[],
+            attempts: &[],
         };
         let out = node.agent.turn(now, inputs);
         let view = node.agent.watch().placement();

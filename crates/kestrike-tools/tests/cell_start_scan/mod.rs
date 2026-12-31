@@ -143,6 +143,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
 }
 
 const CREDITED: &[&str] = &[
+    "arrival_tests.rs a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers run crate::exact_child",
     "binding/held_log_tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log_tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/held_log_tests.rs the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_buffer_on_a_refused_write run crate::exact_child",
