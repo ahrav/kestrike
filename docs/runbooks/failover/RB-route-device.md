@@ -405,7 +405,9 @@ The row is silent for:
   `ReportCounts` in `storage/volume/authority.rs`) is the one sign of it. The report carries it as
   `entries.reports_late`, which no row reads: compare two reports of one tenure.
 
-Four tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
+Further rows, each a ticket, can read the same event beside the page. Once the window ends,
+`serving-window-closed` tickets the tenure ahead of the page, in both forms of the stall: it reads the refusal
+that the entry carries behind the window's end. Where the reconciler reads host reports, `shard-recovering`
 counts the shard in class `recovering`, by zone and with no shard named
 ([RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `owner-stalled` tickets the tenure once six of its
 reports show no rise of its completed reads, as it does for an idle owner; step T1 of

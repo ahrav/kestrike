@@ -537,12 +537,13 @@ fn a_read_sent_once_a_stalled_device_answers_again_is_served_under_the_same_tenu
     }
 }
 
-/// The status at the row's number is the last one of the shorter stall, and no row that reads these entries has
-/// fired through it, in both forms of the stall. The next status, one status period behind the number, fires the
-/// row, and the row fires no second time through the rest of the stall and behind it. Of the other such rows
-/// one fires, in the silent stall alone: `command-unanswered`, once and ahead of the page, since that stall leaves
-/// the tenure's commands with no answer for longer than 30 s and a failing one ends each. The suffix row stays
-/// silent: the tenure serves nothing, so its suffix log holds no block that could wait. A planted row with the comparison
+/// The status at the row's number is the last one of the shorter stall. Through it the page's row has not fired,
+/// in both forms of the stall. Of the other rows that read these entries two have: `serving-window-closed`, in
+/// both forms, since the window ended ahead of the number, and `command-unanswered` as well in the silent one,
+/// since that stall leaves the tenure's commands with no answer for longer than 30 s and a failing one ends
+/// each. The next status, one status period behind the number, fires the page's row, and nothing more fires
+/// through the rest of the stall and behind it. The suffix row stays silent: the tenure serves nothing, so its
+/// suffix log holds no block that could wait. A planted row with the comparison
 /// turned, which reads a Report at the number as stale where the shipped row reads one above it, fires at the
 /// status the shorter stall ends on.
 #[test]
