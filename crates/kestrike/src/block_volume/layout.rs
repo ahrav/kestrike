@@ -44,7 +44,7 @@ impl MemberLayout {
     ///
     /// `Bounds` for an empty volume, no calls, fewer than four entries per call or a map deeper than four directory levels. `Extent` if the image cannot fit in a device range with a signed 64-bit end offset. A size that fits does not admit a device, a roster or a protocol implementation.
     pub fn new(blocks: u64, calls: u64, log: u64, step: Step) -> Result<Self, LayoutError> {
-        if blocks == 0 || calls == 0 || calls > log / 4 {
+        if calls == 0 || calls > log / 4 {
             return Err(LayoutError::Bounds);
         }
         let (pages, levels) = map_pages(blocks).ok_or(LayoutError::Bounds)?;
@@ -98,14 +98,18 @@ fn sizes(blocks: u64, calls: u64, log: u64, pages: u64, levels: u64) -> Option<[
     ])
 }
 
-/// A leaf names 204 blocks; each directory names 128 children.
-fn map_pages(blocks: u64) -> Option<(u64, u64)> {
-    let mut level = blocks.div_ceil(204);
+pub(super) const LEAF: usize = 204;
+pub(super) const RADIX_BITS: u8 = 7;
+pub(super) const MAX_LEVEL: u8 = 4;
+
+/// The page count and directory depth of the booked map, independent of the current volume size.
+pub(super) fn map_pages(blocks: u64) -> Option<(u64, u64)> {
+    let mut level = blocks.div_ceil(LEAF as u64);
     let (mut pages, mut directories) = (level, 0);
     while level > 1 {
-        level = level.div_ceil(128);
+        level = level.div_ceil(1 << RADIX_BITS);
         pages += level;
         directories += 1;
     }
-    (directories <= 4).then_some((pages, directories))
+    (blocks != 0 && directories <= u64::from(MAX_LEVEL)).then_some((pages, directories))
 }

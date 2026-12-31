@@ -1,0 +1,188 @@
+//! Leaf images and paths are checked independently of the head that selects them.
+
+use super::tree::Tree;
+use super::{Error, Mapping, Op, Page, PageChange, PageId, Pages, Place, Refused, Stored};
+use crate::block_volume::format::close;
+use crate::storage::Crc32c;
+
+pub(super) struct Kept(pub(super) Vec<Page>);
+
+impl Pages for Kept {
+    type Fault = PageId;
+
+    fn write_page(&mut self, page: &Page) -> Result<PageId, PageId> {
+        self.0.push(*page);
+        Ok(PageId::new(self.0.len() as u64).unwrap())
+    }
+
+    fn read_page(&mut self, id: PageId, page: &mut Page) -> Result<(), PageId> {
+        *page = *self.0.get(id.get() as usize - 1).ok_or(id)?;
+        Ok(())
+    }
+}
+
+pub(super) fn entry(view: u64, marks: u64) -> Mapping {
+    Mapping {
+        stored: Stored {
+            place: Place(114_688 | marks),
+            word: 0x8f04_c11c,
+        },
+        birth: Op(2),
+        view,
+    }
+}
+
+const LEAVES: [(&Page, u64, u64); 4] = [
+    (include_bytes!("fixtures/leaf.img"), 0, 0),
+    (include_bytes!("fixtures/leaf-marked.img"), 0, 1 << 63),
+    (include_bytes!("fixtures/leaf-view.img"), 5, 0),
+    (include_bytes!("fixtures/leaf-view-high.img"), 67_108_869, 0),
+];
+
+#[test]
+fn complete_leaf_images_keep_the_place_marks_and_all_view_bits() {
+    let tree = Tree::new(3).unwrap();
+    for (image, view, marks) in LEAVES {
+        let value = Some(entry(view, marks));
+        let mut pages = Kept(vec![*image]);
+        let mut read = [value; 3];
+        tree.read(&mut pages, PageId::new(1), 0, &mut read).unwrap();
+        assert_eq!(
+            read,
+            [value, None, None],
+            "the fixture's marks and view belong to its mapped block"
+        );
+        let (root, changes) = tree.replace(&mut pages, None, 0, &[value]).unwrap();
+        assert_eq!(root, PageId::new(2));
+        assert_eq!(
+            changes.as_slice(),
+            &[PageChange {
+                old: None,
+                new: root
+            }]
+        );
+        assert_eq!(pages.0[1], *image);
+    }
+}
+
+#[test]
+fn a_nonzero_entry_with_no_birth_is_damage_not_a_hole() {
+    let mut page = *LEAVES[3].0;
+    page[24] = 0;
+    close(Crc32c::detect(), &mut page);
+    let mut pages = Kept(vec![page]);
+    assert_eq!(
+        Tree::new(3)
+            .unwrap()
+            .read(&mut pages, PageId::new(1), 0, &mut [None]),
+        Err(Error::Corrupt)
+    );
+}
+
+#[test]
+fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
+    let tree = Tree::new(26_128).unwrap();
+    let mut pages = Kept(Vec::new());
+    let values = [Some(entry(5, 1 << 62)); 32];
+    let (root, added) = tree.replace(&mut pages, None, 26_096, &values).unwrap();
+    assert_eq!(root, PageId::new(5));
+    let children_first: [PageChange; 5] = std::array::from_fn(|i| PageChange {
+        old: None,
+        new: PageId::new(i as u64 + 1),
+    });
+    assert_eq!(added.as_slice(), &children_first);
+    let newer = Some(entry(6, 1 << 63));
+    let (next, changed) = tree.replace(&mut pages, root, 26_112, &[newer]).unwrap();
+    assert_eq!(
+        changed.as_slice(),
+        &[(3, 6), (4, 7), (5, 8)].map(|(old, new)| PageChange {
+            old: PageId::new(old),
+            new: PageId::new(new)
+        })
+    );
+    // The span touches two leaves and changes the left one alone.
+    let (left, _) = tree
+        .replace(&mut pages, root, 26_111, &[None, values[0]])
+        .unwrap();
+    for (top, want) in [
+        (root, [values[0]; 2]),
+        (next, [values[0], newer]),
+        (left, [None, values[0]]),
+    ] {
+        let mut pair = [None; 2];
+        tree.read(&mut pages, top, 26_111, &mut pair).unwrap();
+        assert_eq!(pair, want);
+    }
+    // Page two is the left directory, needed by both roots. A seal alone cannot distinguish the wrong kind or first block.
+    let saved = pages.0[1];
+    for (at, reseal) in [(0, true), (4, true), (4095, false)] {
+        pages.0[1][at] ^= 1;
+        if reseal {
+            close(Crc32c::detect(), &mut pages.0[1]);
+        }
+        assert_eq!(
+            tree.read(&mut pages, next, 26_111, &mut [None]),
+            Err(Error::Corrupt),
+            "wrong directory field at byte {at}"
+        );
+        assert_eq!(tree.read(&mut pages, next, 26_112, &mut [None]), Ok(()));
+        pages.0[1] = saved;
+    }
+}
+
+#[test]
+fn an_unrepresentable_entry_writes_neither_leaf_of_the_span() {
+    let tree = Tree::new(409).unwrap();
+    let mut pages = Kept(Vec::new());
+    let good = entry((1 << 36) - 1, 3 << 62);
+    for bad in [
+        Mapping {
+            birth: Op(0),
+            ..good
+        },
+        Mapping {
+            birth: Op(1 << 54),
+            ..good
+        },
+        entry(1 << 36, 0),
+        Mapping {
+            stored: Stored {
+                place: Place(512),
+                ..good.stored
+            },
+            ..good
+        },
+        Mapping {
+            stored: Stored {
+                place: Place(1 << 48),
+                ..good.stored
+            },
+            ..good
+        },
+    ] {
+        assert_eq!(
+            tree.replace(&mut pages, None, 203, &[Some(good), Some(bad)]),
+            Err(Error::Refused(Refused::Entry))
+        );
+    }
+    for (first, n) in [(0, 0), (204, 206), (409, 1), (u64::MAX, 2)] {
+        let rows = vec![Some(good); n];
+        assert_eq!(
+            tree.replace(&mut pages, None, first, &rows),
+            Err(Error::Refused(Refused::Span))
+        );
+    }
+    assert!(pages.0.is_empty());
+    let edge = Mapping {
+        birth: Op((1 << 54) - 1),
+        stored: Stored {
+            place: Place((3 << 62) | ((1 << 48) - 4096)),
+            ..good.stored
+        },
+        ..good
+    };
+    let (root, _) = tree.replace(&mut pages, None, 408, &[Some(edge)]).unwrap();
+    let mut read = [None];
+    tree.read(&mut pages, root, 408, &mut read).unwrap();
+    assert_eq!(read, [Some(edge)]);
+}
