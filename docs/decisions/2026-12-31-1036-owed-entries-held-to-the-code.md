@@ -28,7 +28,7 @@ opening words in [Decisions](../DECISIONS.md):
 - 2026-12-25, "The steps' case of `crates/kestrike-tools/tests/rust_lane_deadline.rs`"
 - 2026-12-19, "The raw wire's rate parts of a hit run held exchanges"
 - 2026-12-28, "Step 1 of `docs/runbooks/failover/RB-bind-volume.md` states the form of the volume's ID"
-- 2026-12-27, "The kernel's overflow user ID is read only from a file that stands on procfs."
+- 2026-12-27, "The kernel's overflow user ID is read only from a file that stands on procfs"
 - 2026-12-27, "A capture reads the host's IPv6 links, routes and rules from the tool's JSON"
 - 2026-12-28, "A settled listing run compares an output that is one array of the tool's JSON"
 - 2026-12-28, "The IPv6 half of the three classes that `kestrike-bind` prints"
