@@ -1702,6 +1702,16 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     let failing = cell.freed(|cell| cell.stepped(word, idle(), unattempted));
     ended(failing, 1, "an attempt that did not stand");
     assert!(cell.device() == pristine, "no write without its attempt");
+    let refusing = &crate::storage::recovery::checkpoint::CHUNKS_REFUSED;
+    refusing.set(true);
+    let failing = cell.freed(|cell| cell.stepped(word, idle(), over_the_rig));
+    refusing.set(false);
+    ended(
+        failing,
+        1,
+        "a decode of the slot that is refused its memory",
+    );
+    assert!(!attempt.exists() && cell.device() == pristine);
     cell.rig.stop_refuses = true;
     let uncertified = Word::JournalUncertified;
     let unproven = cell.freed(|cell| cell.stepped(uncertified, idle(), over_the_rig));

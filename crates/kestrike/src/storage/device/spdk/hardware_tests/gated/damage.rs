@@ -743,20 +743,19 @@ impl Reading<'_> {
         Some(())
     }
 
-    /// The step's target for `word`, and `None` for the word `none`.
+    /// The step's target for `word` in the slot of `load` and the suffixes of `image`, and `None` for the word `none`.
     ///
     /// # Errors
     ///
     /// The reason states what the slot or the suffix holds: one that reads damaged already, or no target.
-    fn chosen(&self, image: &Image, word: Word) -> Result<Option<Chosen>, String> {
-        let load = self.loaded(&image.units)?;
+    fn chosen(&self, image: &Image, load: &SlotLoad, word: Word) -> Result<Option<Chosen>, String> {
         if load.damage.is_some() || load.verdict.is_err() {
             return Err(format!(
                 "the slot loads as {:?} with {:?}",
                 load.verdict, load.damage
             ));
         }
-        let mut names = self.kept(&load);
+        let mut names = self.kept(load);
         let walks = image
             .journals
             .iter()
@@ -769,7 +768,7 @@ impl Reading<'_> {
         }
         match word {
             Word::None => Ok(None),
-            Word::CheckpointUnit => self.of_slot(&self.placed(&load)?, &walks).map(Some),
+            Word::CheckpointUnit => self.of_slot(&self.placed(load)?, &walks).map(Some),
             Word::JournalCertified | Word::JournalUncertified => {
                 let newest = image.journals.last().zip(walks.last());
                 let (journal, walk) = newest.ok_or("the shard record names no suffix")?;
@@ -867,8 +866,8 @@ impl Reading<'_> {
 /// end past the metadata prefix ([`Stored::slot`]), a root pair that no cold open writes over
 /// ([`Stored::resettable`]), a slot that reads damaged already, a journal that states no whole history ([`Walk`])
 /// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver that did not start, a command that
-/// failed, an attempt that did not stand, a read behind the write that shows another damage than the word's, and a
-/// stop that is not proven.
+/// failed, a decode of the slot that did not end, an attempt that did not stand, a read behind the write that shows
+/// another damage than the word's, and a stop that is not proven.
 pub(super) fn struck<'a, R: CellRig<'a>>(
     rig: &mut R,
     stored: &Stored,
@@ -917,7 +916,10 @@ fn strike<'a, R: CellRig<'a>>(
         units: checkpoint.units,
         damage: None,
     };
-    let Some(chosen) = reading.chosen(&image, word).map_err(Unstruck::Refused)? else {
+    // A decode that did not end tells nothing of a target, so it is no refusal.
+    let load = reading.loaded(&image.units).map_err(Unstruck::Failed)?;
+    let chosen = reading.chosen(&image, &load, word);
+    let Some(chosen) = chosen.map_err(Unstruck::Refused)? else {
         return Ok(found);
     };
     let missing = || failed(format!("{:?} is no whole unit of the read", chosen.target));
