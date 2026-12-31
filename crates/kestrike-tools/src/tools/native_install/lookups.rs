@@ -11,7 +11,8 @@
 //!   present and reads none of its contents, so a header that is found counts as held whatever
 //!   its own text does, as the configuration counts it;
 //! - a LIBRARY: the compiler links a program of no statement with `-lLIBRARY` into FILE, as
-//!   `cc.find_library` does;
+//!   `cc.find_library` does. FILE is an output: the link writes it in the place of a file that
+//!   stands under that name, so a caller names a path of a scratch directory;
 //! - a PACKAGE: `pkg-config --exists PACKAGE`.
 //!
 //! Each probe starts under the variables of [`KEPT`] alone, as the word `cleared` starts
