@@ -172,6 +172,10 @@ const NINE_PAGES: [&str; 3] = [
 ];
 /// [`POOLS`] for a start of two owners: under the words' one request slot each owner's client asks 32 fetch boxes, and the load holds the two together to the receive pool's count less the reserve of 2, so the pool holds 66.
 const POOLS_OF_TWO: [&str; 3] = [POOLS[0], "packet-receive:66x16384", POOLS[2]];
+/// The receive pool's count and the reserve that [`words`] state: the 34 buffers of [`POOLS`], of which `--reserve` keeps 2. The scripted stages of a start of those words hold what they are given to this pair. It is written here as numbers and not read from the start's words, which the code under test reads: a reader that loses one of the two words gives the stages another pair than this one.
+const SIZES: (u32, u32) = (34, 2);
+/// [`SIZES`] for the words of [`start_of_two`]: the 66 buffers of [`POOLS_OF_TWO`], of which `--reserve` keeps 2.
+const SIZES_OF_TWO: (u32, u32) = (66, 2);
 const UNIT_BUDGET: (&str, &str) = ("--engine-bytes", "67108864");
 
 /// A mappings' directory of a case's own: a fresh entry of the checked
@@ -423,6 +427,8 @@ struct Scene {
     movable: bool,
     /// The mount table the scripted host shows the start: `Some(Some(text))` writes `text` as its table, and `Some(None)` removes the table.
     table: Option<Option<String>>,
+    /// The receive pool's count and the reserve the scripted stages are to be given, where the case's words state another pair than [`SIZES`]: [`SIZES_OF_TWO`] for a start of two owners.
+    sized: Option<(u32, u32)>,
 }
 
 impl Scene {
@@ -567,8 +573,8 @@ fn run_scene(
     };
     let prepare = {
         let scene = Arc::clone(&scene);
-        // The scripted stages hold the receive ring's bound and the reserve to what they are given: the words' own.
-        let sizes = (start.config().receive, start.reserve);
+        // The scripted stages hold the receive ring's bound and the reserve they are given to the pair the case's fixture states, `SIZES` where the scene names none.
+        let sizes = scene.sized.unwrap_or(SIZES);
         move |process: &Process| {
             process.script.sized.set(Some(sizes));
             process.script.fail.set(fail);
@@ -2574,7 +2580,14 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     // Two owners, of which the fixture's inventory records a next hop for the first alone: the refusal names the second peer's address, and not the first's.
     let state = scratch("start-fail-standby");
     let (kind, start) = start_of_two("start-fail", &state, ROUTED, STANDBY);
-    let shown = run_in(kind, &start, &held(&state), (None, None), &counts, true);
+    let scene = Arc::new(Scene {
+        sized: Some(SIZES_OF_TWO),
+        ..Scene::default()
+    });
+    let (directory, inventory) = (held(&state), mappings(false));
+    let start = (kind, &start);
+    let none = (None, None);
+    let shown = run_scene(&scene, start, &directory, &inventory, none, &counts, true);
     assert!(shown.ok && !shown.reported, "{:?}", shown.said);
     let end = record(&state, "end");
     let facts = ["failed", "ok"].map(|key| value(&end, key));
@@ -3097,6 +3110,13 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         refused.map_err(|refused| format!("{refused:?}"))
     };
     let boxed = || Err("Boxes".to_owned());
+    // A row that reads `Boxes` is turned away ahead of the budget's check, the load's last, and shows nothing of the budget. The same record with each client's boxes alone lowered to its one fetch window, where they fit, is judged to that check's end: no part of the start's sum reads the boxes, so the lowered record charges what the row's own does.
+    let lowered = |mut hosted: super::hosted::Config| {
+        for client in &mut hosted.clients {
+            client.fetch.boxes = client.fetch.window;
+        }
+        loaded(hosted)
+    };
     for stated in [
         "bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and",
         "receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes",
@@ -3123,12 +3143,16 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         let hosted = words.hosted(&credential());
         assert_eq!(hosted.clients.len(), 2, "a client for each owner");
         let boxes: u32 = hosted.clients.iter().map(|client| client.fetch.boxes).sum();
-        (loaded(hosted), boxes)
+        (loaded(hosted.clone()), lowered(hosted), boxes)
     };
     assert_eq!(
         [2, 6, 7].map(of_two),
-        [(Ok(()), 128), (Ok(()), 384), (boxed(), 448)],
-        "the unit's budget holds both clients, and the load takes their boxes to 6 slots"
+        [
+            (Ok(()), Ok(()), 128),
+            (Ok(()), Ok(()), 384),
+            (boxed(), Ok(()), 448)
+        ],
+        "the unit's budget holds both clients to 7 slots, and the load takes their boxes to 6 slots"
     );
     for stated in [
         "`--pool read-response:16x16384` in the place of the unit's eight, which the ten",
@@ -3169,12 +3193,13 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     assert_eq!([2_048, 3_592].map(ring), [1_024; 2]);
     assert_eq!([4_096, 6_664].map(ring), [2_048; 2]);
     let kept = |slots: u32, receive: u32| {
-        loaded(sized((slots, start.reserve), receive, start.budget).hosted(&credential()))
+        let hosted = sized((slots, start.reserve), receive, start.budget).hosted(&credential());
+        (loaded(hosted.clone()), lowered(hosted))
     };
     assert_eq!(
         [kept(45, 2_040), kept(45, 2_039), kept(46, 2_047)],
-        [Ok(()), boxed(), boxed()],
-        "45 slots are the most of a pool whose ring stays at 512, and the unit's budget holds them"
+        [(Ok(()), Ok(())), (boxed(), Ok(())), (boxed(), Ok(()))],
+        "45 slots are the most of a pool whose ring stays at 512, and the unit's budget holds each of the three rows"
     );
     let batch = client.batch;
     assert!(
@@ -7013,6 +7038,11 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
 /// words with `changed` among them, whatever its counts read, and the
 /// start's lines for the error stream.
 fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
+    failed_over(None, changed)
+}
+
+/// [`failed_with`] over a scripted port that reports `ring` as its effective receive ring, where the case names one.
+fn failed_over(ring: Option<u16>, changed: &[(&str, &str)]) -> (String, Vec<String>) {
     let state = scratch("funded");
     let (kind, start) = start_with("serve", &state, ROUTED, changed);
     let given = Given {
@@ -7025,7 +7055,10 @@ fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
     };
     let read = reader(|| free(10));
     let (_bound, lock) = Bound::locked();
-    let prepare = |_: &Process| Hooks::default();
+    let prepare = move |process: &Process| {
+        process.script.ring.set(ring);
+        Hooks::default()
+    };
     let ran = hosted_started(given, lock, prepare, &read, |_, _| Ok(()));
     let ran = ran.expect("the start returned its release");
     let failed = value(&record(&state, "end"), "failed");
@@ -7036,6 +7069,34 @@ fn failed_with(changed: &[(&str, &str)]) -> (String, Vec<String>) {
 /// [`failed_with`] for `budget` as the words' engine budget.
 fn failed_under(budget: usize) -> (String, Vec<String>) {
     failed_with(&[("--engine-bytes", &budget.to_string())])
+}
+
+/// A start that a stage of the runtime's own refuses reads that stage in
+/// its end record, by its written name: `Driver`, for a refusal the
+/// program's words reach. The words' reserve of 2 holds the client's
+/// batch, which the program holds under the reserve, and the load judges
+/// the reserve against no ring, which only a started port states. The
+/// scripted port reports a receive ring of 16, the ring a port asks over
+/// the words' 34 receive buffers. So the engine client refuses its receive
+/// pool inside the request driver's build, behind the bring-up's stages:
+/// the reserve of 2 lies below that ring plus the client's batch of 2, and
+/// the refusal's line holds the three values.
+///
+/// The case rejects an end record that names another stage for the
+/// driver's, as the memory stage ahead of it, and one that reads
+/// `unstarted` behind stages that completed.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_reserve_lies_below_its_port_s_ring_and_batch_reads_driver_in_its_end_record() {
+    let asked = crate::native::ena::rx_ring_for(34, u16::MAX);
+    assert_eq!(asked, 16, "premise: the ring a port asks over 34 buffers");
+    let (failed, said) = failed_over(Some(16), &[]);
+    assert_eq!(failed, "Driver", "{said:?}");
+    let pool = |line: &String| line.contains("reserve: 2, ring: 16, batch: 2");
+    assert!(said.iter().any(pool), "{said:?}");
 }
 
 /// The words' budget holds the program's own client behind the stages:

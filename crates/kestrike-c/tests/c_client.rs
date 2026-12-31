@@ -937,12 +937,17 @@ mod program {
     /// socket are gone behind it, where an entry `requests` that is no
     /// socket refuses the start and stays with them. The reload host reads
     /// the number through both its loads and asks no stop. The line with one
-    /// word's value changed reads the header's number for that word's
-    /// member, the budget's being the last check a start makes of its
-    /// record: each of the nine reaches its own member, and the whole
-    /// line's record passes every check. The slots' two rows are a count of
-    /// zero, which no client's caps take, and 14 slots, whose 448 fetch
-    /// boxes are more than the 424 receive buffers the reserve leaves. Where a service is up, the hosted
+    /// word's value changed reads the header's number for the member that
+    /// value fails, the budget's being the last check a start makes of its
+    /// record, and the whole line's record passes every check. Of the nine
+    /// rows that fail, eight fail the member their word states, a count of
+    /// zero slots among them, which no client's caps take; the ninth, 14
+    /// slots, passes the slots' own member and fails the client's fetch
+    /// boxes, which the program derives from the slots: 448 boxes are more
+    /// than the 424 receive buffers the reserve leaves. A tenth row holds
+    /// the other side of that bound: the 416 boxes of 13 slots fit the 424,
+    /// so that record passes every check as well and reads the mappings'
+    /// number. Where a service is up, the hosted
     /// program's by its lock or this program's by its own, the start is
     /// refused with every entry as it stood, and so it is with a lock's
     /// entry that is open to others or has a second name, with a state
@@ -995,6 +1000,7 @@ mod program {
             ("--batch", "0", 112),
             ("--reserve", "1024", 113),
             ("--slots", "0", 114),
+            ("--slots", "13", 109),
             ("--slots", "14", 126),
             ("--engine-bytes", "0", 123),
             ("--shard", "0", 124),

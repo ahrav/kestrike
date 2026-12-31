@@ -1618,6 +1618,12 @@ impl EnaPort<'_> {
         self
     }
 
+    /// Gives the port `ring` as its effective receive ring, which a started port reports from its configuration. A detached port's ring is otherwise zero.
+    pub(crate) fn ringed(mut self, ring: u16) -> Self {
+        self.report.rx_ring = ring;
+        self
+    }
+
     /// What the port keeps of its allowance names' lookups, for a case to seed and to read.
     pub(crate) fn allowance_lookups(&self) -> &Cell<[Lookup; ALLOWANCES.len()]> {
         &self.allowance_ids

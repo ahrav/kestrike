@@ -4,6 +4,7 @@
 
 use std::convert::Infallible;
 use std::fs::Permissions;
+use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -47,7 +48,7 @@ use crate::bind::fixture::Live;
 use crate::bind::{Mappings, OwnerLock};
 use crate::native::burst_tests::Containment;
 use crate::native::mock::{self, Counted, MockPort};
-use crate::native::{Link, RecoveryStage, RecoveryWatch};
+use crate::native::{BurstError, Link, PortError, RecoveryStage, RecoveryWatch, WireError};
 use crate::net::driver::table::Table;
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, linked_under, scenario};
@@ -58,11 +59,12 @@ use crate::net::rules::Message;
 use crate::net::{
     ClientConfigField, ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig,
     EndpointConfigError, EntropyError, FRAGMENT_LEN, FetchCore, FetchCoreError, KeyRing, Kind,
-    Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, Releases, SessionObserved,
-    SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
+    Outgoing, PacketLease, PacketPool, PacketPoolError, Payload, PeerId, Received, Releases,
+    SessionObserved, SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{
-    Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec,
+    ArenaFailure, Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, InitError, OsCode,
+    PoolKind, PoolSpec,
 };
 
 mod boot_mark;
@@ -1844,9 +1846,11 @@ fn budget_s_refusal(cause: &Failure) -> Option<EngineBudgetExceeded> {
     }
 }
 
-/// The end record's word for a refused stage is the stage's written name, for each stage a start can name: `Thread`, `Memory` and `Driver` of the runtime's own, and each of the bring-up's sixteen by its own name, with no stage of the runtime's around it. The words are written here, one beside each stage. With the whole held at load no short budget of a start reaches the memory stage, and with the clients' fetch boxes held to the receive pool at load the program's words give no refusal of the driver's stage, so the case hands the program's own naming a refusal of each stage as the body gives it, the driver's with an engine client's refusal of an upload retry interval of zero, for which the program has no word.
+/// The end record's word for a refused stage is the stage's written name, for each stage a start can name and under a cause that stage's refusal can hold: `Thread` for a thread the operating system refused, `Memory` for a budget its body's charge passes, `Driver` for an engine client's refusal of its build, and each of the bring-up's stages by its own name, with no stage of the runtime's around it, under the bring-up's own error of that stage. The thread's stage has a second word: a refusal of the bring-up that names none of its stages, an unreadable core or a value its own check refuses, reached no stage and reads `unstarted`. The words are written here, one beside each stage. The caller's two stages lease no device in a hosted start, whose caller's error is `Infallible`, so no cause of theirs exists: the case holds their written names under a registration's refusal, which no start gives them.
 ///
-/// The case rejects a naming that writes another stage's word for a stage, as `Memory` for the driver's; one that writes a stage of the bring-up under the runtime's name for it, as `Dataplane(View)`; and one that reads a stage of the runtime's own as no stage, `unstarted`.
+/// The case hands the program's own naming each refusal as a value and starts nothing. With the whole held at load no short budget of a start reaches the memory stage. The program's words can reach the driver's stage: a `--reserve` that holds the client's batch and lies below the started port's receive ring plus that batch passes the load, and the engine client refuses it there. The program's case `a_start_whose_reserve_lies_below_its_port_s_ring_and_batch_reads_driver_in_its_end_record` holds that word from a start, over a scripted port that reports a ring. Here the driver's stage gets an engine client's refusal of an upload retry interval of zero, for which the program has no word.
+///
+/// The case rejects a naming that writes another stage's word for a stage, as `Memory` for the driver's or for a refused thread; one that writes a stage of the bring-up under the runtime's name for it, as `Dataplane(View)`; one that reads a stage of the runtime's own as no stage, `unstarted`; and one that reads a refusal the bring-up made ahead of its first stage as the thread's stage.
 #[test]
 fn a_refused_stage_reads_its_written_name_as_the_end_record_s_word() {
     let exceeded = EngineBudgetExceeded {
@@ -1862,7 +1866,57 @@ fn a_refused_stage_reads_its_written_name_as_the_end_record_s_word() {
     let interval = Failure::Driver(DriverError::Client(interval));
     assert_eq!(word(Stage::Driver, interval), "Driver");
     assert_eq!(word(Stage::Memory, Failure::Budget(exceeded)), "Memory");
-    assert_eq!(word(Stage::Thread, Failure::Budget(exceeded)), "Thread");
+    let unspawned = Failure::Spawn(std::io::ErrorKind::WouldBlock);
+    assert_eq!(word(Stage::Thread, unspawned), "Thread");
+    // The thread's second word: the bring-up's refusals that name none of its stages.
+    let core = bringup::StartError::Core;
+    let value = bringup::StartError::Value(bringup::ValueError::Descriptors);
+    for stageless in [core, value] {
+        assert_eq!(stageless.stage(), None, "premise: {stageless:?}");
+        let named = word(Stage::Thread, Failure::Dataplane(stageless));
+        assert_eq!(named, "unstarted");
+    }
+    let refused = |step| RegistrationError {
+        step,
+        code: None,
+        page: None,
+        retained: false,
+    };
+    // The bring-up's own error of a stage, the one its scripted stages give for it; none for the caller's two.
+    let own = |stage: bringup::Stage| -> Option<bringup::StartError<Infallible>> {
+        Some(match stage {
+            bringup::Stage::Arena => bringup::StartError::Arena(ArenaFailure {
+                error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
+                retained: None,
+            }),
+            bringup::Stage::Environment => {
+                bringup::StartError::Environment(EnvError::Init(-libc::ENOMEM))
+            }
+            bringup::Stage::Registration => {
+                bringup::StartError::Registration(refused(RegistrationStep::Mode))
+            }
+            bringup::Stage::PortAttach => bringup::StartError::PortAttach(DataplaneError::NoEni),
+            bringup::Stage::Map => bringup::StartError::Map(refused(RegistrationStep::Map)),
+            bringup::Stage::Verify => {
+                bringup::StartError::Verify(refused(RegistrationStep::Verify))
+            }
+            bringup::Stage::View => bringup::StartError::View(PacketPoolError::Reserve),
+            bringup::Stage::HeaderPool => {
+                bringup::StartError::HeaderPool(MempoolError::Native(libc::ENOMEM))
+            }
+            bringup::Stage::PayloadPool => bringup::StartError::PayloadPool(MempoolError::Count),
+            bringup::Stage::ReceivePool => bringup::StartError::ReceivePool(MempoolError::Kind),
+            bringup::Stage::PortStart => {
+                bringup::StartError::PortStart(DataplaneError::Port(PortError::NotReady))
+            }
+            bringup::Stage::Stations => {
+                bringup::StartError::Stations(DataplaneError::Peer(Ipv4Addr::UNSPECIFIED))
+            }
+            bringup::Stage::Wire => bringup::StartError::Wire(WireError::Ports),
+            bringup::Stage::Burst => bringup::StartError::Burst(BurstError::Batch),
+            bringup::Stage::CallerAttach | bringup::Stage::CallerCheck => return None,
+        })
+    };
     let written = [
         "Arena",
         "Environment",
@@ -1881,10 +1935,20 @@ fn a_refused_stage_reads_its_written_name_as_the_end_record_s_word() {
         "Wire",
         "Burst",
     ];
+    let mut caused = 0;
     for (stage, written) in bringup_tests::UP.into_iter().zip(written) {
-        let named = word(Stage::Dataplane(stage), Failure::Budget(exceeded));
+        let cause = match own(stage) {
+            Some(cause) => {
+                assert_eq!(cause.stage(), Some(stage), "premise: {cause:?}");
+                caused += 1;
+                cause
+            }
+            None => bringup::StartError::Registration(refused(RegistrationStep::Mode)),
+        };
+        let named = word(Stage::Dataplane(stage), Failure::Dataplane(cause));
         assert_eq!(named, written, "{stage:?}");
     }
+    assert_eq!(caused, 14, "each stage but the caller's two has a cause");
 }
 
 /// Starts `config` over the scripted stages with its limit at its own public sum, and holds the budget's use where the start returns to that sum. The budget's own count is the reference: each constructor of the start debits it, apart from the sum's composition. A start that a stage refuses because its charge passes the sum, by the budget's own refusal with the sum as its limit, panics with words of its own, which the negative controls expect; every other refusal, a refused thread among them, panics with other words, so a control passes only where the sum was short of what the start charges.
