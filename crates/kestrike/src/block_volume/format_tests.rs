@@ -11,7 +11,7 @@ use crate::storage::Crc32c;
 /// One step of 4 KiB laid from its table by one program and sealed by a second one.
 const PAGE: [u8; 4096] = *include_bytes!("fixtures/super-key.img");
 
-/// The offsets are those of the page's table: the lineage at byte 16, the twin at 32 and the length of the image, 77 steps, at 48. The digest of a key ends at byte 376, and only zeros stand between it and the seal.
+/// The offsets are those of the page's table: the lineage at byte 16, the twin at 32 and the length of the place, 77 steps here, at 48. In this page the digest of the key ends at byte 376, and only zeros stand between it and the seal.
 #[test]
 fn a_laid_page_is_read_and_written_at_the_offsets_of_its_table() {
     assert_eq!(Lineage::from_metadata(&PAGE), Some(images::LINEAGE));
