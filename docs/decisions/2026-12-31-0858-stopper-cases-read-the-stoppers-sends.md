@@ -13,7 +13,7 @@ outlasted the stop wait, the deadline passed ahead of the stand-in's readiness o
 signal, and SIGKILL cut lines that were still owed.
 
 Each case now holds its limit to the failure it detects, and no limit to the host's pace but
-the one named at the end. The cases read each SIGTERM and the command's SIGKILL where the
+those named at the end. The cases read each SIGTERM and the command's SIGKILL where the
 stopper sends them. A seccomp listener reports each `pidfd_send_signal` of the thread that
 runs the stopper. `reporting` of `crates/kestrike-tools/tests/process_support/mod.rs` is
 `answering` with an answer that also takes the reported call's six argument words, and
@@ -48,7 +48,9 @@ What replaced the fixed pauses:
   later than one stop wait behind the report of the first SIGTERM. A later SIGTERM that moved
   the due instant fails the second bound. SIGKILL must go no sooner than due, and less than
   one stop wait behind the later of the due instant and the last SIGTERM's send, which the
-  listener may have held past the due instant.
+  listener may have held past the due instant. In two cases whose first SIGTERM answers an
+  instant the case knows, the deadline in one and the case's own first signal in the other,
+  that SIGTERM must be reported less than one stop wait behind that instant.
 - **A count is read behind the last event that can add to it.** The count of SIGTERMs is the
   listener's record, read once the run has returned. The stand-in's file must hold a line for
   each SIGTERM, or for each but the last, which SIGKILL can cut.
@@ -60,19 +62,31 @@ What replaced the fixed pauses:
   clock of an hour. The case reads the clock's start against an instant ahead of that command
   and against the instant at which it saw a file that the command writes ahead of its pause,
   so a clock that started at the command's end fails. The case then sets the shared deadline
-  close ahead, four times as far off as the first command took, and requires that the second
-  command neither moves it nor outlives it: the stopper ends the command at that deadline, or
-  starts none where the deadline passed first.
+  close ahead: four times as far off as the first command took, no nearer than one second and
+  no farther than five, which the second command's pause of a minute outlasts. It requires
+  that the second command neither moves that deadline nor outlives it: the stopper ends the
+  command by one SIGTERM, no sooner than the deadline and less than five seconds behind it,
+  or starts none where the deadline passed first. A second command that ends by itself fails
+  the case.
 
 The stand-ins stay shells. A pause of a stand-in's own loop that fails now ends the script
 with exit 3, so a stand-in that cannot pause fails its case where it spun before.
 
 What the cases leave open:
 
-- One bound still holds the host: SIGKILL goes less than one stop wait behind its due
-  instant. A host that keeps the stopper's thread and the listener's off the processor for a
-  whole stop wait fails it. The bound stays because a stopper that sends SIGKILL a stop wait
-  late would pass without it.
+- Three bounds still hold the host, each to no more than it holds the stopper: SIGKILL goes
+  less than one stop wait behind its due instant; the first SIGTERM is reported less than
+  one stop wait behind its cause, in two cases that know the cause's instant; and the second
+  of two commands gets its SIGTERM less than five seconds behind the deadline both share. A
+  host that keeps the stopper's thread and the listener's off the processor for that long
+  fails the case. The bounds stay because a stopper that sends SIGKILL a stop wait late, or
+  that looks at its command too seldom, would pass without them.
+- The case of the deadline's SIGTERM to the command alone knows its first SIGTERM's cause as
+  well and does not bound it from above. Its stop wait is 0.4 seconds, and a loaded host took
+  longer than that to run the stopper's thread and the listener's under a correct stopper.
+  The two cases that hold the bound have stop waits of 1.2 and 1.5 seconds.
+- What still passes: a SIGKILL, and a first SIGTERM, late by less than one stop wait, and a
+  SIGTERM to the second of two commands late by less than five seconds.
 - A wait of the listener's thread ends after 20 seconds and the listener after 30, as the
   cases' other waits end after 30. Behind either the case fails.
 - A host that refuses the filter fails the case where the listener is installed.

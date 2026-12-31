@@ -154,7 +154,8 @@ fn written(bench: &Bench, sigterms: usize) -> bool {
 /// SIGTERM that moved the due instant would leave it more than `wait` behind the first one's
 /// report. SIGKILL goes no sooner than due. It goes less than one `wait` behind the later of
 /// the due instant and the last SIGTERM's send, which the listener may have held past the due
-/// instant: that bound alone holds the host, to no more than it holds the stopper.
+/// instant: that bound holds the host, to no more than it holds the stopper, as the bound of
+/// [`prompt`] does.
 fn kept(
     stopper: &Stopper<'_>,
     wait: Duration,
@@ -181,6 +182,18 @@ fn kept(
         late < wait,
         "SIGKILL went {late:?} behind its due instant and the last SIGTERM, under a stop wait of \
          {wait:?}"
+    );
+}
+
+/// `prompt` asserts that the stopper reported its first SIGTERM less than one `wait` behind
+/// `cause`, the instant of the deadline or of the delivery that the SIGTERM answers. `sent` is
+/// what [`sequence`] gives. A stopper that looks at its command too seldom fails here; one whose
+/// first SIGTERM is late by less than `wait` passes.
+fn prompt(wait: Duration, cause: Instant, sent: &(Vec<Instant>, Instant, Instant)) {
+    let behind = sent.0[0].saturating_duration_since(cause);
+    assert!(
+        behind < wait,
+        "the first SIGTERM went {behind:?} behind its cause, under a stop wait of {wait:?}"
     );
 }
 
@@ -643,8 +656,10 @@ fn under_an_ignored_sigchld_the_stop_kills_the_group_reads_exit_0_and_keeps_the_
 
 /// The stopper is held at the deadline's SIGTERM until both traps stand, so the stand-in's
 /// start counts against no limit of the case. The command's fork counts against the run's
-/// deadline. The case runs in a process of its own, where a fork copies that process's page
-/// tables alone.
+/// deadline. The case does not bound the deadline's SIGTERM from above: its stop wait of 0.4 s
+/// is less than a loaded host can take to run the stopper's thread and the listener's, and
+/// [`prompt`] holds that bound in two cases with a longer stop wait. The case runs in a process
+/// of its own, where a fork copies that process's page tables alone.
 #[test]
 fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_group() {
     let name = "the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_group";
@@ -690,10 +705,13 @@ fn the_deadline_sends_sigterm_to_the_command_alone_and_later_sigkill_to_its_grou
 /// deadline on any host. It writes `listed` ahead of its pause, and the case reads the clock's
 /// start against the instant at which it saw that file: a clock that started at the command's
 /// end would stand behind it. The case then moves the deadline both commands share close
-/// ahead, four times as far off as the first command took and no nearer than a second, and
-/// requires that the second command neither moves it nor outlives it: the stopper ends that
-/// command at the shared deadline, or starts none where the host let the deadline pass first.
-/// The case runs in a process of its own, where a fork copies that process's page tables alone.
+/// ahead: four times as far off as the first command took, no nearer than 1 s and no farther
+/// than 5 s, which the second command's pause of 60 s outlasts. It requires that the second
+/// command neither moves that deadline nor outlives it: the stopper ends the command by one
+/// SIGTERM, no sooner than the shared deadline and less than 5 s behind it, or starts none
+/// where the host let the deadline pass first. A second command that ends by itself fails the
+/// case. The case runs in a process of its own, where a fork copies that process's page tables
+/// alone.
 #[test]
 fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
     let name = "the_deadline_bounds_the_commands_together_from_the_first_ones_start";
@@ -724,7 +742,8 @@ fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
         "the deadline's clock starts with the first command, ahead of that command's work"
     );
     assert!(!stopper.stopped());
-    let shared = Instant::now() + (took * 4).max(Duration::from_secs(1));
+    let (near, far) = (Duration::from_secs(1), Duration::from_secs(5));
+    let shared = Instant::now() + took.saturating_mul(4).clamp(near, far);
     stopper.deadline = Some(shared);
     let sent = watched(&bench, |_| ());
     let exit = bench.run(&mut stopper, "sweep");
@@ -744,8 +763,9 @@ fn the_deadline_bounds_the_commands_together_from_the_first_ones_start() {
     }
     assert_eq!(exit, Ok(Some(-15)));
     assert!(
-        matches!(sent[..], [(libc::SIGTERM, at, _)] if at >= shared),
-        "the second command gets one SIGTERM, no sooner than the deadline both share: {sent:?}"
+        matches!(sent[..], [(libc::SIGTERM, at, _)] if at >= shared && at < shared + far),
+        "the second command gets one SIGTERM, no sooner than the deadline both share and less \
+         than {far:?} behind it: {sent:?}"
     );
 }
 
@@ -831,6 +851,7 @@ fn each_stop_signal_sends_sigterm_and_sigkill_follows_the_first_one_by_the_stop_
         bench.file("terms")
     );
     kept(&stopper, wait, first, &sends);
+    prompt(wait, first, &sends);
     assert!(wait_gone(&bench.file("sleeper")));
     assert_eq!(
         bench.file("group-terms"),
@@ -1060,6 +1081,7 @@ fn a_signal_behind_the_deadline_sends_a_second_sigterm_and_keeps_the_first_grace
     );
     let deadline = stopper.deadline.expect("the run sets its deadline");
     kept(&stopper, STOP, deadline, &sends);
+    prompt(STOP, deadline, &sends);
 }
 
 /// Started with SIGUSR1 blocked, SIGUSR2, SIGPIPE and SIGXFSZ ignored and an inheritable
