@@ -366,6 +366,10 @@ impl Host for StandIn {
                 .replace("\"exit\": 0", "\"exit\": 1"),
             false => text,
         };
+        let text = match self.holds(&name, "garbled") {
+            true => text.replace("\"seed\": ", "\"seed\": a value of "),
+            false => text,
+        };
         fs::write(&given["--record"][0], text).expect("the record");
         if self.holds(&name, "unsaved") {
             return 3;
@@ -878,6 +882,17 @@ fn a_side_that_failed_is_never_whole_and_the_run_goes_on() {
         run.expect(fault);
         assert_eq!(voids(&scratch.0), [word], "{record} {fault}");
     }
+}
+
+#[test]
+fn a_record_that_does_not_read_behind_an_exit_of_0_ends_the_run_by_its_name() {
+    let scratch = Scratch::new("measure-host-run-garbled");
+    let host = StandIn::faulty("cache-3", "garbled");
+    let run = ran_of(&host, &scratch.0, (Metric::Hit, Load::Half), 1, (12, 20));
+    let ended = run.expect_err("no JSON");
+    let named = ended.contains("ended well and its record does not read: ");
+    assert!(named && ended.contains("cache-3"), "{ended}");
+    assert_eq!(pairs(&scratch.0), 3);
 }
 
 #[test]

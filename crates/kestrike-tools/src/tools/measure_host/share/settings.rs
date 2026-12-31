@@ -4,7 +4,7 @@ use super::super::unit::{Refusal, drive_name, namespace, refusal};
 use super::series::{Doc, Load, Metric, Series, Side};
 use crate::measure::reader::Value;
 use crate::measure::samples::PHASES;
-use crate::measure::tape::Tape;
+use crate::measure::tape::{Tape, quoted};
 use crate::measure::workload::Workload;
 use crate::tools::measure_raw::together;
 
@@ -80,10 +80,22 @@ pub(super) fn shown(value: &Value) -> String {
         Value::Object(held) => {
             let held = held.iter();
             let held: Vec<_> = held
-                .map(|(name, value)| format!("{name} {}", shown(value)))
+                .map(|(name, value)| format!("{name} {}", typed(value)))
                 .collect();
             format!("({})", held.join(", "))
         }
+    }
+}
+
+/// `typed` quotes the texts inside an object, so no two members of different JSON types are shown alike.
+fn typed(value: &Value) -> String {
+    match value {
+        Value::Text(text) => quoted(text),
+        Value::Array(items) => {
+            let items: Vec<_> = items.iter().map(typed).collect();
+            format!("[{}]", items.join(", "))
+        }
+        value => shown(value),
     }
 }
 

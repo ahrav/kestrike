@@ -169,10 +169,19 @@ impl Run<'_> {
         self.host.raw(&args)
     }
 
-    fn recorded(&self, name: &str, status: u8) -> Option<(String, Doc)> {
-        let (_, record) = document(&self.dir.join(name)).ok()?;
+    fn recorded(&self, name: &str, status: u8) -> Result<Option<(String, Doc)>, String> {
+        let path = self.dir.join(name);
+        let record = match document(&path) {
+            Ok((_, record)) => record,
+            Err(why) if status == 0 && path.exists() => {
+                return Err(format!(
+                    "{name} ended well and its record does not read: {why}"
+                ));
+            }
+            Err(_) => return Ok(None),
+        };
         let own = record.number("exit") == Ok(u64::from(status));
-        own.then(|| (reference(name, record.digest()), record))
+        Ok(own.then(|| (reference(name, record.digest()), record)))
     }
 
     fn conditioned(&mut self, record: String, again: bool) -> Result<Conditioned, String> {
@@ -186,7 +195,7 @@ impl Run<'_> {
         let begun_us = self.host.now_us()?;
         let status = self.raw("condition", &record, &rest);
         self.unsignalled()?;
-        let made = self.recorded(&record, status).filter(|_| status == 0);
+        let made = self.recorded(&record, status)?.filter(|_| status == 0);
         let made = made.ok_or_else(|| match status {
             0 => format!("the condition {record} ended well and its record does not read so"),
             _ => format!("the condition {record} ended with status {status}"),
@@ -264,7 +273,7 @@ impl Run<'_> {
         let mut rest = own.concat();
         rest.extend(length.iter().map(String::as_str));
         let status = self.raw("point", name, &rest);
-        let Some((named, record)) = self.recorded(name, status) else {
+        let Some((named, record)) = self.recorded(name, status)? else {
             return Ok(Err(status));
         };
         let started = match record.number("fio_start_us") {
@@ -381,7 +390,7 @@ impl Run<'_> {
         let burst = Plan::burst_words(&self.asked, &self.ceiling);
         args.extend(burst.iter().map(OsString::from));
         let status = self.host.judge(&args);
-        let record = self.recorded(name, status);
+        let record = self.recorded(name, status)?;
         let record = record.filter(|_| status != 0 || ran.refusal.is_none());
         let Some((named, record)) = record else {
             return Ok("null".to_owned());

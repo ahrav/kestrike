@@ -253,6 +253,8 @@ impl Members {
         let whole = bodies.text("word", "known word", known)? == "whole";
         let alone = !whole || bodies.1.len() == 1;
         self.known("bodies", "word whole alone or fragments", alone)?;
+        let whole = bodies.1.iter().all(|(_, value)| undivided(value));
+        self.known("bodies", "object of whole numbers", whole)?;
         for (name, value) in &mut bodies.1 {
             if name == "checker_cpu" && matches!(value, Value::Integer(_)) {
                 *value = Value::Text(CHECKER.to_owned());
@@ -310,6 +312,16 @@ impl Members {
             return Err(refused(format!("{why}, at or above the bound of {bound}")));
         }
         Ok((ppm, [span_us, hit_bytes, compared]))
+    }
+}
+
+/// The numbers inside `value` are whole at each depth, as `shown` prints them.
+fn undivided(value: &Value) -> bool {
+    match value {
+        Value::Decimal(_) => false,
+        Value::Array(held) => held.iter().all(undivided),
+        Value::Object(held) => held.iter().all(|(_, value)| undivided(value)),
+        _ => true,
     }
 }
 

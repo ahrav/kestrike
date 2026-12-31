@@ -1551,6 +1551,16 @@ fn a_setting_of_bodies_bounds_or_the_recovery_share_of_another_form_is_refused_a
             "{\"word\":\"whole\",\"gap_ns\":0}",
             "no word whole alone or fragments",
         ),
+        (
+            "bodies",
+            "{\"word\":\"fragments\",\"turn_fragments\":4.5}",
+            "no object of whole numbers as the member bodies",
+        ),
+        (
+            "bodies",
+            "{\"word\":\"fragments\",\"edged\":[true,{\"at\":-1}]}",
+            "no object of whole numbers as the member bodies",
+        ),
         ("bounds", "null", "no object as the member bounds"),
         (
             "bounds",

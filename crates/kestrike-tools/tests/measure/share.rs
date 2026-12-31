@@ -1200,7 +1200,10 @@ fn a_setting_that_a_cache_side_states_in_another_form_is_unread_wherever_its_pai
                    \"bounds\": {\"fills\": 1, \"gets\": 1}";
         on(name, text, [""; 2], own)
     }));
-    stated(&record, &[("series.0.bodies", "(word fragments, turn 1)")]);
+    stated(
+        &record,
+        &[("series.0.bodies", "(word \"fragments\", turn 1)")],
+    );
 }
 
 const SHORTEST: &str = "\"shortest_queue_ms\": 10000";
@@ -1346,6 +1349,44 @@ fn the_share_of_a_ceiling_is_of_the_sum_of_its_queues_own_rates() {
     assert_eq!(share(None, sweep), "0.9028");
     assert_eq!(share(Some(1.0), sweep), "0.9570");
     assert_eq!(share(Some(1.0), point), "0.9028");
+}
+
+/// One side holds the digits or the word that the others hold in another JSON type.
+#[test]
+fn a_setting_of_another_type_than_the_other_sides_is_unlike_wherever_its_pair_stands() {
+    fn on(name: &str, text: String, [pair, odd]: [&str; 2], all: &str) -> String {
+        match name
+            .strip_prefix("cache-")
+            .filter(|at| !at.starts_with("state"))
+        {
+            Some(at) => {
+                let turn = if at == pair { odd } else { all };
+                let own = format!("\"bodies\": {{\"word\": \"fragments\", {turn}}}");
+                ran_with(text, &own)
+            }
+            None => text,
+        }
+    }
+    const COUNT: &str = "\"turn_fragments\": 32";
+    const DIGITS: &str = "\"turn_fragments\": \"32\"";
+    const NONE: &str = "\"checker_cpu\": null";
+    const WORD: &str = "\"checker_cpu\": \"unstated\"";
+    const LIST: &str = "\"edged\": [32]";
+    const TEXTS: &str = "\"edged\": [\"32\"]";
+    let edits: [Edit; 5] = [
+        |name, text| on(name, text, ["0", DIGITS], COUNT),
+        |name, text| on(name, text, ["3", DIGITS], COUNT),
+        |name, text| on(name, text, ["3", WORD], NONE),
+        |name, text| on(name, text, ["3", NONE], WORD),
+        |name, text| on(name, text, ["3", TEXTS], LIST),
+    ];
+    for edit in edits {
+        let reason = "the settings differ in bodies: ";
+        refused("unlike", &[reason], &edited("hit", "saturation", edit));
+    }
+    judged(&edited("hit", "saturation", |name, text| {
+        on(name, text, [""; 2], COUNT)
+    }));
 }
 
 #[test]
