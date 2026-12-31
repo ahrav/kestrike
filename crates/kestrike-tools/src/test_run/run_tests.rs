@@ -13,16 +13,19 @@ use crate::process::Interrupt;
 use crate::test_run::Stop;
 use crate::text::{Text, text};
 
-fn unsaved<'a>(scratch: &Scratch, interrupt: &'a Interrupt, environ: &'a Environ) -> Run<'a> {
-    let request = Request {
+fn request_in(artifacts: &Path) -> Request {
+    Request {
         test: Text::from("a::b"),
         package: Text::from("p"),
         cargo: OsString::from("cargo"),
-        artifacts: scratch.0.clone(),
+        artifacts: artifacts.to_owned(),
         run_id: None,
         lane: "lane".to_owned(),
-    };
-    let mut run = Run::new(request, interrupt, environ);
+    }
+}
+
+fn unsaved<'a>(scratch: &Scratch, interrupt: &'a Interrupt, environ: &'a Environ) -> Run<'a> {
+    let mut run = Run::new(request_in(&scratch.0), interrupt, environ);
     run.dir = Some(scratch.0.clone());
     run
 }
@@ -295,4 +298,75 @@ fn a_release_run_opens_only_over_the_lanes_unit_count_and_lto_setting() {
         opened(&release_settings(&optimized), "given"),
         (Ok(()), true)
     );
+}
+
+/// The save of `artifact.json` opens through the open of an output file and waits for nothing.
+/// A FIFO with no reader at the record's name is the save's fault inside the bound, where a
+/// save that opens with a wait hangs there until a reader releases it; a FIFO whose reader the
+/// case holds open is refused by what its descriptor is, where a save that asks no descriptor
+/// writes the record into the FIFO; a link at the name is refused and its target keeps its
+/// bytes; and a regular file at the name is written over.
+#[test]
+fn the_save_of_the_record_waits_for_no_reader_and_writes_a_regular_file_alone() {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let scratch = Scratch::new("test-run-save-kind");
+    let path = scratch.0.join("artifact.json");
+    let fault = |error: &str| Stop::Fault(text!("save: ", &path, ": ", error));
+    let saved = |directory: &Path| {
+        let directory = directory.to_owned();
+        move || {
+            let (interrupt, environ) = (Interrupt::new(), Environ::new());
+            let mut run = Run::new(request_in(&directory), &interrupt, &environ);
+            run.dir = Some(directory);
+            run.save()
+        }
+    };
+    crate::hardware_host::within::fifo(&path);
+    let pipe = path.clone();
+    let refused = crate::hardware_host::within::released(
+        "the save beside a FIFO with no reader",
+        saved(&scratch.0),
+        move || {
+            let reader = fs::File::options()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            drop(reader);
+        },
+    );
+    assert_eq!(
+        refused,
+        Err(fault("No such device or address (os error 6)"))
+    );
+    let reader = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .expect("the FIFO's reader opens");
+    assert_eq!(
+        saved(&scratch.0)(),
+        Err(fault("the entry is no regular file"))
+    );
+    drop(reader);
+    fs::remove_file(&path).expect("the FIFO goes");
+    let target = scratch.0.join("target");
+    fs::write(&target, "kept\n").expect("the target is written");
+    std::os::unix::fs::symlink(&target, &path).expect("the link is made");
+    let looped = "Too many levels of symbolic links (os error 40)";
+    assert_eq!(saved(&scratch.0)(), Err(fault(looped)));
+    assert_eq!(fs::read(&target).expect("the target reads"), b"kept\n");
+    fs::remove_file(&path).expect("the link goes");
+    fs::write(
+        &path,
+        "an earlier record that is longer than the record of this run\n".repeat(64),
+    )
+    .expect("the earlier record is written");
+    assert_eq!(saved(&scratch.0)(), Ok(()));
+    let written = fs::read_to_string(&path).expect("the record reads");
+    assert!(
+        written.starts_with("{\n") && written.ends_with("}\n"),
+        "{written}"
+    );
+    assert!(!written.contains("an earlier record"), "{written}");
 }

@@ -35,7 +35,7 @@ pub(super) fn within<T: Send + 'static>(
 
 /// If the first [`BOUND`] expires, the test thread calls `release`. `released` then waits one more
 /// [`BOUND`] for the probe and fails the case with whether the probe ended.
-pub(super) fn released<T: Send + 'static>(
+pub(crate) fn released<T: Send + 'static>(
     what: &str,
     probe: impl FnOnce() -> T + Send + 'static,
     release: impl FnOnce(),
@@ -69,7 +69,7 @@ fn released_within<T: Send + 'static>(
     }
 }
 
-pub(super) fn fifo(path: &Path) {
+pub(crate) fn fifo(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).expect("a path without a NUL byte");
     // SAFETY: `name` is a NUL-terminated string that outlives the call, and `mkfifo` reads it alone.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
