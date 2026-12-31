@@ -5,7 +5,8 @@
 //! with `late` the same commands run the exercise of a completion that arrives after its timeout, with the two
 //! commands of `late` between them. In the form `killed` of that exercise the first tenure's `reuse` asks for
 //! the owner's record with a refill in flight, prints the instant at the record that names a write outstanding,
-//! goes on refilling until the kill cuts its pass, and states the cycle's form only behind that cut.
+//! goes on refilling until a call of its pass ends with an error of the channel, which the kill leaves, and
+//! states the cycle's form only behind such an end.
 //!
 //! Invariants:
 //!
@@ -1944,7 +1945,8 @@ pub(super) fn reusing_with<C: Call>(
     match (passed, tally.other.first()) {
         (Err(why), _) if took.is_some() && cut(&why) => {
             told(format_args!(
-                "{why}: the kill cut the pass behind ask {number}, and the settle record states the form killed"
+                "{why}: a call of the pass behind ask {number} ended with an error of the channel, and the \
+                 settle record states the form killed"
             ));
             0
         }

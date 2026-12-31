@@ -38,8 +38,9 @@ pub(crate) const SETTLE: &str = "SETTLE";
 /// The form of one cycle of the exercise, which `settle` is given and `reuse` reads. In `Settled` the late
 /// terminals are counted inside the tenure and the kill lands behind them. In `Killed` the exercise sends the
 /// kill inside the delay, behind the ask whose record was taken: the one ask of `settle`, or, in the cycle on a
-/// device, the ask of the first tenure's `reuse`, which goes on refilling until the kill cuts its pass. Behind
-/// `settle` no record of the cycle shows where the signal landed; the reuse record of a pass that the kill cut
+/// device, the ask of the first tenure's `reuse`, which goes on refilling until a call of its pass ends with
+/// an error of the channel, as the kill leaves one. Behind
+/// `settle` no record of the cycle shows where the signal landed; the reuse record of a pass that ended so
 /// lists last the key at whose call the channel ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

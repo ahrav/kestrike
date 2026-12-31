@@ -8807,8 +8807,8 @@ fn a_pass_in_the_form_killed_tells_in_one_line_why_it_states_the_form_or_none() 
                     &ended,
                     (
                         0,
-                        "cell: the channel ended: the kill cut the pass behind ask 1, and the settle record \
-                         states the form killed",
+                        "cell: the channel ended: a call of the pass behind ask 1 ended with an error of the \
+                         channel, and the settle record states the form killed",
                     ),
                 ),
                 (
