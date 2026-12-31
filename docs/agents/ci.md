@@ -1225,19 +1225,25 @@ runner of the lane is measured.
 
 ### The verified branch
 
-The build lead advances `verified` after a batch lands. Check the full
-gate record from the trusted worker against the published tip, its tree,
-reserved base, ordered heads and required commands. For a generated merge
-commit, verify that the published tree and reservation match the tested
-ones. Never use a message reporting a pass as the record.
+After a batch lands, the build lead's program advances `verified` only
+when the worker assigned to the reservation records a pass of the full
+[landing gate](#a-landing-gate-outside-the-workflow). Read the worker's
+original record in the reserved run's records directory. Match its digest,
+tip, tree, base, ordered heads, gate profile and command results against
+the reservation and published batch. For a generated merge commit, verify
+that the published tree and reservation match the tested ones. Never use
+a message reporting a pass as the record.
 
 Advance only by fast-forward to that batch tip on the first-parent history
-of `main`. Read back the commit and keep its gate record with the update.
+of `main`. Read back the commit. The build lead keeps the worker, record
+path and digest with the commit in the publication log.
 Missing or inconsistent evidence leaves the reference in place. Investigate
 a failed update without delaying a fully gated landing.
 
-A reader using `verified` fetches the commit, checks its record and pins
+A reader fetches the commit, checks the record named in the log and pins
 that commit for the run. Keep existing pins. The branch can lag `main`.
+It reports only the landing gate. Check other required lanes separately.
+A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
 
 ### A landing gate outside the workflow
 
