@@ -10,13 +10,15 @@ submits no further job for the open and starts no roll. A view that the
 duties judge stale is held to it as every later view. Decided in the
 owner's place.
 
-Reason: the judgment of a later view reads its version and its checkpoint
-alone. A stored record of a higher version with no checkpoint and a
-suffix of the tenure's own session met the last condition of a roll's
-start, so a tenure with a due roll drained fills and restarted over a
-record that every restart refuses. The property this keeps: a tenure
-whose record names no checkpoint starts no roll and stops no fills. No
-write of the code stores such a record.
+Reason: the judgment of a later view reads its version and its
+checkpoint alone. A stored record of a higher version with no checkpoint
+and a suffix of the tenure's own session met the last condition of a
+roll's start, so a tenure with a due roll drained fills and restarted
+over a record that every restart refuses. The property this keeps: when
+an opened tenure reads its own shard record with a suffix but no
+checkpoint, that view stops the open and starts neither a bound roll nor
+a fill drain. A record with neither suffix nor checkpoint passes this
+check; a flip can store it.
 
 The other reading, to pass over the view as a stale one is passed over,
 would leave the open's jobs running over a record that the tenure cannot

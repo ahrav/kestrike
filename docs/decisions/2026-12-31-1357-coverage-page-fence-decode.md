@@ -1,10 +1,12 @@
 # 2026-12-31. A stored coverage page whose fence names no tenure does not decode
 
 From 2026-12-31 the page's decoder and the store client's encoding of a
-page refuse a fence whose epoch, its low word, is not zero and that is no
-activated session (PAGE-FENCE, `Session::is_page_fence` in
-`crates/kestrike/src/storage/recovery/session.rs`), with the codec's
-`Field`. Three fences pass: the zero of an empty page, a seal, which is a
+page hold its fence to one rule (PAGE-FENCE, `Session::is_page_fence` in
+`crates/kestrike/src/storage/recovery/session.rs`). At the fence check,
+a nonzero epoch outside an activated session gives Field in either page
+decoder. For a client write under a page key, Prefix gives Version
+first; Hashed with an entry byte length fitting u32 gives Field for that
+fence. Three fences pass: the zero of an empty page, a seal, which is a
 generation at epoch zero, and a tenure's session. They are all that the
 product writes. The decoder owns the refusal: the fence step of a
 tenure's start and the resume of a fresh acquisition (`Fresh::unfenced`)
