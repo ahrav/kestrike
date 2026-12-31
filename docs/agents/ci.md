@@ -5294,8 +5294,11 @@ change. A skipped proof lane is not proof credit.
 Each start of the tool `verify-receipts` that judges the atomic-site census, `admit` and every `credit`,
 starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
-shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+shape-valid records and the committed inventory in two temporary files whose removal the verifier
+attempts on every path. It passes over a removal that fails and leaves an entry that it did not
+make. The check reads the checkout's workflow file as well, for the architecture of each lane, and its
+test registry, over which it declares the inventory. That
+start runs the verifier's own image, so it needs no toolchain and builds nothing. The
 credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
 pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
 of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
@@ -5304,7 +5307,7 @@ the tools binary into `target/tools`: from an empty `target/tools` on an aarch64
 processors, one run each on 2026-12-28, that build took 328 s at two Cargo jobs and 193 s at four, with
 largest processes of 4,664 and 5,306 MiB; a hosted runner's own time is read once the workflow is
 enabled. A built tool's `check` over
-the committed census takes about 5 s.
+the committed census took 8 s on an aarch64 host of 16 processors in one run on 2026-12-30.
 
 ## Cases that read the host sources
 
