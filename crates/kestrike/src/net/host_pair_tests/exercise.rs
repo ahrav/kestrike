@@ -4048,10 +4048,87 @@ fn ran_both(program: &str, words: &[&str]) -> (Option<i32>, String, String) {
     (output.status.code(), out, errors)
 }
 
+/// The opening of the readiness line of an owner that its supervisor started and that serves, which
+/// the hardware manifest names as the `ready` of the two supervised profiles' role.
+const OWNER_SERVING: &str = "owner supervised and serving";
+
+/// The opening of the readiness line of the standby's case of a takeover, which the hardware manifest
+/// names as the `ready` of the role `standby`.
+const STANDBY_WAITING: &str = "standby supervised and waiting";
+
+/// The line of a default build that refused.
+const DEFAULT_REFUSED: &str = "observe: default-build status 2 and nothing on standard output";
+
+/// The opening of the line of a bind that `start` reports at status 0.
+const BOUND: &str = "observe: bind status=0 ";
+
+/// The opening of the line of a kill's note, as the owner program's `kill` prints it.
+const KILL_NOTED: &str = "observe: kill volume=";
+
+/// The opening of the line of a restart behind a kill, as `supervised-restart` prints it.
+const RESTARTED: &str = "observe: supervised-restart volume=";
+
+/// The opening of the line of a nomination that ran to a child that serves, as `nominate` prints it.
+const NOMINATED: &str = "observe: nominate volume=";
+
+/// The line of a release that is witnessed ([`release_witnessed`]).
+const RELEASED: &str = "observe: release status 0 with the verdict released and no mappings file";
+
+/// The opening of the line of a release that the mark of the running boot refused ([`Kept::lines`]).
+const RELEASE_REFUSED: &str = "observe: release refused under the mark of the running boot ";
+
+/// The opening of the line of a check that shows exclusive use ([`Exclusive::shown`]).
+const EXCLUSIVE: &str = "observe: exclusive use: ";
+
+/// The opening of the line of a check that shows no state that is retained ([`Retained::shown`]).
+const UNRETAINED: &str = "observe: retained state: none: ";
+
+/// The opening of the line of a kill's reservation ([`reserved_ahead`]).
+const RESERVED: &str = "observe: exclusive use reserved: ";
+
+/// The opening of the line of a reservation that ended ([`exclusive_ended`]).
+const RESERVATION_ENDED: &str = "observe: exclusive use ended: ";
+
+/// The opening of the line of a reservation that stays to the host's boot ([`kept_lines`]).
+const RESERVATION_KEPT: &str = "observe: exclusive use kept to the host's boot: ";
+
+/// Each line of this module's hardware cases that a matcher of the hardware manifest names, a role's
+/// `ready` or a case's witness, as the code prints it, whole or by its opening. Every place that
+/// prints one takes it from here, or takes a line of a program's output that it held to one of these
+/// ([`witnessed`]), and the case that reads the manifest holds each such matcher to an
+/// opening of one of these: a line that moved here, or a matcher that moved there, fails that case,
+/// where it would start no role and credit no case on a host.
+const MATCHED: [&str; 15] = [
+    OWNER_SERVING,
+    STANDBY_WAITING,
+    OWNER_KILLED,
+    DEFAULT_REFUSED,
+    BOUND,
+    KILL_NOTED,
+    RESTARTED,
+    NOMINATED,
+    RELEASED,
+    RELEASE_REFUSED,
+    EXCLUSIVE,
+    UNRETAINED,
+    RESERVED,
+    RESERVATION_ENDED,
+    RESERVATION_KEPT,
+];
+
+/// Whether `line`, a line of a program's standard output, opens as the witness `opening` names it
+/// behind `observe: `, where a case prints it. A line that a case takes from an output is held to its
+/// witness here, so the line it prints opens as the manifest's matcher does.
+fn witnessed(opening: &str, line: &str) -> bool {
+    let named = opening.strip_prefix("observe: ");
+    named.is_some_and(|named| line.starts_with(named))
+}
+
 /// The report of `start` on a bind command that ended at status 0, the first line of `out`, the word's
 /// standard output; `None` where the bind's status reads otherwise or the line is not the first.
 fn bound(out: &str) -> Option<&str> {
-    (out.lines().next()).filter(|line| line.starts_with("bind status=0 line="))
+    let line = out.lines().next().filter(|line| witnessed(BOUND, line));
+    line.filter(|line| line.starts_with("bind status=0 line="))
 }
 
 /// The one line of `out`, a command's standard output, that opens with `word` and a space; `None` where
@@ -4085,7 +4162,8 @@ fn one_child<'o>(serving: &str, note: &'o str, restart: &'o str) -> Option<(&'o 
         && holds(note, &format!("incarnation={incarnation}"))
         && holds(restart, &volume)
         && holds(restart, &format!("killed={incarnation}"));
-    one.then_some((note, restart))
+    let witnesses = witnessed(KILL_NOTED, note) && witnessed(RESTARTED, restart);
+    (one && witnesses).then_some((note, restart))
 }
 
 /// Whether `out`, the standard output of the bind tool's release, holds one verdict and that verdict is
@@ -5136,7 +5214,7 @@ fn supervised(beside: Beside) {
             (Some(2), ""),
             "the default build refuses"
         );
-        eprintln!("observe: default-build status 2 and nothing on standard output");
+        eprintln!("{DEFAULT_REFUSED}");
     }
     // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
     // stands behind it; the file's absence behind the release is then a change that the case saw.
@@ -5163,7 +5241,7 @@ fn supervised(beside: Beside) {
         bound(&out).expect("start printed the bind's status 0")
     );
     let serving = serving(&out).expect("start printed the child that serves");
-    eprintln!("owner supervised and serving: {serving}");
+    eprintln!("{OWNER_SERVING}: {serving}");
     let since = Instant::now();
     let directory = std::path::Path::new(&state);
     let rest = if let Some(minute) = minute {
@@ -5344,7 +5422,7 @@ fn release_witnessed(status: Option<i32>, out: &str, absent: bool) -> Result<&'s
     if !absent {
         return Err("the release left the mappings file".to_owned());
     }
-    Ok("observe: release status 0 with the verdict released and no mappings file")
+    Ok(RELEASED)
 }
 
 /// The newest child of `runs`, the children of the supervisor's record in the record's order, held to the
@@ -5412,6 +5490,10 @@ fn killed_child(
     }
 }
 
+/// The opening of the readiness line of the owner's case of a takeover, which the hardware manifest
+/// names as the `ready` of the role `owner` and as a witness of its case.
+const OWNER_KILLED: &str = "owner killed and its unit held stopped";
+
 /// The readiness line of the owner's case of a takeover, `owner killed and its unit held stopped:
 /// unit=U state=S`, behind its kill: `state` is the state that the unit `unit` ended in, `child` what
 /// the supervisor's record shows of the killed child ([`killed_child`] with `killed` set), and
@@ -5431,9 +5513,7 @@ fn held_stopped(
 ) -> Result<String, String> {
     child?;
     match members {
-        Some([]) => Ok(format!(
-            "owner killed and its unit held stopped: unit={unit} state={state}"
-        )),
+        Some([]) => Ok(format!("{OWNER_KILLED}: unit={unit} state={state}")),
         Some(held) => Err(format!(
             "the control group of {unit} holds a process behind the kill: {}",
             held.join(", ")
@@ -5679,7 +5759,7 @@ impl Kept<'_> {
                 "observe: custody: no process of the owner runs: unit={unit} state={state}, its control group holds no process and no child of the supervisor's record runs"
             ),
             format!(
-                "observe: release refused under the mark of the running boot {boot}: custody of the \
+                "{RELEASE_REFUSED}{boot}: custody of the \
                  owner's devices is kept to this host's boot, and the host gave no device back"
             ),
         ])
@@ -6043,7 +6123,7 @@ impl Exclusive<'_> {
             ));
         }
         Ok(format!(
-            "observe: exclusive use: the lane's reservation {reserved}; no marker of \
+            "{EXCLUSIVE}the lane's reservation {reserved}; no marker of \
              another run; no other instance of the owner's unit; no other process of this case's \
              executable, and outside {unit} none of the owner program and no holder of a VFIO node or \
              of the hugepage directory; no held pages of another state directory"
@@ -6257,7 +6337,7 @@ impl Retained<'_> {
             None => return Err(unshown("the mappings record names no device that reads")),
         }
         Ok(format!(
-            "observe: retained state: none: the supervisor's record holds the one child of the \
+            "{UNRETAINED}the supervisor's record holds the one child of the \
              readiness line, volume={volume} incarnation={incarnation}; its open is a fresh one at \
              tenure 1.2; the reservation's holder is its own pair; it holds the owner lock of the \
              state directory; {kill}; no file store stands; its volume is the one that the \
@@ -7010,7 +7090,7 @@ fn reserved_ahead(
     let boot = boot.ok_or_else(|| skipped("the running boot's id does not read"))?;
     let marker = mark(boot).map_err(|unwritten| skipped(&unwritten))?;
     let marker = marker.display();
-    let reserved = format!("observe: exclusive use reserved: {marker} boot={boot}");
+    let reserved = format!("{RESERVED}{marker} boot={boot}");
     Ok([exclusive, retained, reserved])
 }
 
@@ -7284,7 +7364,7 @@ fn exclusive_ended(config: &str) {
     let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
     let removed = std::fs::remove_file(&marker);
     removed.unwrap_or_else(|error| panic!("the marker {}: {error}", marker.display()));
-    eprintln!("observe: exclusive use ended: {} removed", marker.display());
+    eprintln!("{RESERVATION_ENDED}{} removed", marker.display());
 }
 
 /// The lines of a kill's reservation that stays behind the case's end, to the host's boot: the witness
@@ -7304,13 +7384,9 @@ fn kept_lines(
 ) -> Result<[String; 2], String> {
     let held = marker_row(marker);
     match marker.zip(line) {
-        Some((marker, line)) if marker == line.as_bytes() => Ok([
-            format!(
-                "observe: exclusive use kept to the host's boot: {}",
-                path.display()
-            ),
-            held,
-        ]),
+        Some((marker, line)) if marker == line.as_bytes() => {
+            Ok([format!("{RESERVATION_KEPT}{}", path.display()), held])
+        }
         _ => Err(held),
     }
 }
@@ -7423,7 +7499,7 @@ fn succeeded(side: Side) {
     let child = match side {
         Side::Owner => {
             let serving = serving(&out).expect("start printed the child that serves");
-            eprintln!("owner supervised and serving: {serving}");
+            eprintln!("{OWNER_SERVING}: {serving}");
             let cleared = cleared.as_ref().expect("the owner's read of its volume");
             let iommu = crate::bind::Host::system().guest_iommu();
             // The owner serves until its minute begins. Inside the minute, ahead of the hold and the
@@ -7544,12 +7620,10 @@ fn succeeded(side: Side) {
         }
         Side::Standby => {
             let waits = waiting(&out).expect("start printed a child that waits");
-            eprintln!("standby supervised and waiting: {waits}");
+            eprintln!("{STANDBY_WAITING}: {waits}");
             let (status, out) = ran(&binary, &["nominate", "--config", &config]);
             assert_eq!(status, Some(0), "nominate: {out}");
-            let nominated = out
-                .lines()
-                .find(|line| line.starts_with("nominate volume="));
+            let nominated = out.lines().find(|line| witnessed(NOMINATED, line));
             eprintln!(
                 "observe: {}",
                 nominated.expect("nominate printed the child that serves")
@@ -7731,6 +7805,33 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         "the follower's wait and the stop behind it end inside the deadline"
     );
     assert_eq!((FOLLOW_SECONDS, stop), (480, 310));
+    // Each matcher of the manifest for this module's four hardware cases, a role's `ready` and each
+    // witness of its case, opens a line that the code prints ([`MATCHED`]). A case's first witness
+    // is the test harness's own line, and three of the standby's are the owner program's, which
+    // that program's cases hold. A readiness line that moved in one of the two places starts no
+    // role, and a witness that moved credits no case: neither shows before a run on a host.
+    let profiles: Value = serde_json::from_str(&manifest).expect("the manifest is JSON");
+    let roles = [
+        ("owner-supervised", "owner", OWNER_SERVING),
+        ("owner-supervised-sigkill", "owner", OWNER_SERVING),
+        ("owner-standby-takeover", "owner", OWNER_KILLED),
+        ("owner-standby-takeover", "standby", STANDBY_WAITING),
+    ];
+    for (profile, role, ready) in roles {
+        let role = &profiles["profiles"][profile]["roles"][role];
+        assert_eq!(role["ready"].as_str(), Some(ready), "{profile}");
+        let witnesses = role["cases"][0]["witnesses"].as_array();
+        let witnesses = witnesses.unwrap_or_else(|| panic!("the witnesses of {profile}"));
+        assert!(witnesses.len() > 1, "{profile}");
+        for witness in witnesses.iter().skip(1) {
+            let witness = witness.as_str().expect("a witness is a text");
+            let printed = MATCHED.iter().any(|line| line.starts_with(witness));
+            assert!(
+                printed || witness.starts_with("kestrike-owner: nominate: "),
+                "{profile}: no line of the case opens as the witness {witness:?}"
+            );
+        }
+    }
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
