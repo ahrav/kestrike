@@ -871,6 +871,9 @@ fn a_handoff_target_held_on_its_lineage_arm_reads_unhealthy_once_the_outgoing_ow
 /// a designation in the connect holds one restart at its bump, and a designation behind a held restart turns the
 /// host unhealthy. The takeover fenced A, so each designation names B.
 ///
+/// The agent of these timelines sent no nomination for C's tenure, as one that started again behind the takeover. A
+/// host whose own agent sent it reads healthy there until C serves (HOST-HEALTH in `host::agent`).
+///
 /// A designation inside a takeover needs a live B, which the takeover finds unfenced when it reads the volume record
 /// behind its second Report: it refuses behind its write, and the record keeps the standby. The control beside it
 /// completes.
