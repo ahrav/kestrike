@@ -44,20 +44,26 @@ use super::store::unchanged;
 use crate::failover::evidence::{Pair, Registrant};
 use crate::failover::fresh::tests::own as issued;
 use crate::failover::identity::Exhid;
-use crate::storage::device::sim::{Fault, SimControl};
+use crate::storage::DeviceStatus;
+use crate::storage::device::sim::{Fault, HeldCommand, SimControl};
+use crate::storage::device::table::Operation;
 use crate::storage::gate_fixture::{encode_report, foreign};
 use crate::storage::owner_fixture::TestPlatform;
 
 /// Where the former publishes its store once more behind the line of `pending`, that one write of its stream lands
-/// between the second host's `overwrite` and `readback`, or that its device takes the commands of the late record as it
-/// takes any other.
+/// between the second host's `overwrite` and `readback`, that its device takes the commands of the late record as it
+/// takes any other, or that the device ends its four waiting writes as a Preempt-and-Abort ends one. In the last a write
+/// of the former's cache is out beside the four at the preempt, the device refuses it with them, and no Report of the
+/// former ends behind the preempt, so none can overtake that refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Plant {
+pub(super) enum Plant {
     Nothing,
     AheadOfTheCopy,
     BehindTheCopy,
     APendingOneLands,
     TheLateOnesLand,
+    Aborts,
+    ACacheWriteIsOut,
 }
 
 /// The former's part of the step, in its order: it serves, its device keeps the disk's writes from landing, four of them
@@ -72,13 +78,16 @@ const LANDS: u8 = 5;
 
 /// What the step left. `lines` are what `pending` printed on the former's host and `successor`, `overwrite` and
 /// `readback` on the second, and `tried` is what `late` printed on the former's behind its tenure.
-struct Step {
-    hosts: [Cycle; 2],
-    tenures: [Tenured; 2],
-    lines: [Run; 4],
+pub(super) struct Step {
+    pub(super) hosts: [Cycle; 2],
+    pub(super) tenures: [Tenured; 2],
+    pub(super) lines: [Run; 4],
     tried: Run,
     named: [Vec<u8>; EXTENTS],
 }
+
+/// The raw status with which a Preempt-and-Abort ends a command of the registration that it names.
+const ABORTED: DeviceStatus = DeviceStatus::Nvme(0x1b << 1);
 
 thread_local! {
     /// What [`running`] runs ahead of each reading, on the former's thread.
@@ -106,11 +115,9 @@ fn settled(dir: &Path) {
     assert!(waits(quiet), "the former's store comes to rest");
 }
 
-/// The former acknowledges one more fill, whose capture its time ceiling turns into a write of the store, and the store
-/// comes to rest again.
-fn publishes(exercise: &Exercise) {
+/// The reply of the owner of `exercise` to one more fill of its first filled key, at the version above that key's last.
+fn refilled(exercise: &Exercise) -> Result<Replied, String> {
     let dir = exercise.base.state.as_path();
-    let before = digests(dir).unwrap();
     let book = Book::open(dir, &exercise.header())
         .unwrap()
         .expect("the ledger");
@@ -122,7 +129,16 @@ fn publishes(exercise: &Exercise) {
         version: version + 1,
         class,
     };
-    let replied = remote(dir).unwrap().call(request).unwrap().replied;
+    let reply = remote(dir).unwrap().call(request)?;
+    Ok(reply.replied)
+}
+
+/// The former acknowledges one more fill, whose capture its time ceiling turns into a write of the store, and the store
+/// comes to rest again.
+fn publishes(exercise: &Exercise) {
+    let dir = exercise.base.state.as_path();
+    let before = digests(dir).unwrap();
+    let replied = refilled(exercise).unwrap();
     assert!(matches!(replied, Replied::Acked), "{replied:?}");
     let lands = || digests(dir).is_ok_and(|files| files != before);
     assert!(waits(lands), "the act's capture writes the store");
@@ -159,14 +175,14 @@ impl Drop for Aside<'_> {
 }
 
 /// What a case asks of the second host's tenure behind its three commands, on the thread of those commands.
-type Beside<'b> = dyn Fn(&Exercise, (u32, Form)) + Sync + 'b;
+pub(super) type Beside<'b> = dyn Fn(&Exercise, (u32, Form)) + Sync + 'b;
 
 /// `stepped` runs the step in the form `form`: the former fills, `pending` prints its line, the store is copied and the
 /// second host takes over from the copy on made words, which leave the attached former out. That host's three commands ask
 /// its tenure, `beside` runs behind them, and the former ends by itself. `successor` on the former's host, whose start
 /// took nothing over, exits 2. The former's device refuses the commands of the late record too, where no plant has it take
 /// them.
-fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
+pub(super) fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
     let given = Given {
         takeover: Some(form),
         ..OWN
@@ -176,6 +192,7 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
     let arenas = [0, 1].map(|_| shape().arena(TestPlatform::heap(4096)));
     let (mut rig, mut doubled) = (roomy(&arenas[0]), Doubled::new());
     let (media, again) = (Rc::clone(&rig.media), RefCell::new(doubled.again()));
+    let registry = Rc::clone(doubled.registry());
     let at: &AtomicU8 = Box::leak(Box::new(AtomicU8::new(SERVES)));
     let waiting = |control: &SimControl| -> Vec<_> {
         let held = control.held();
@@ -197,16 +214,29 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
     let device: Device = Box::new(move |control| {
         *seen.borrow_mut() = Some(control.clone());
         let tokens = waiting(control);
+        let writes = |held: &HeldCommand| {
+            let cached = !own(held.token) && held.operation == Operation::Write && !held.moved;
+            plant == Plant::ACacheWriteIsOut && cached
+        };
+        let cached = control.held().into_iter().filter(writes);
+        let cached: Vec<_> = cached.map(|held| held.token).collect();
         match at.load(Ordering::Acquire) {
             HOLDS => {
-                tokens.iter().for_each(|token| control.hold(*token));
-                if tokens.len() == EXTENTS {
+                let all = tokens.iter().chain(&cached);
+                all.for_each(|token| control.hold(*token));
+                let met = plant != Plant::ACacheWriteIsOut || !cached.is_empty();
+                if tokens.len() == EXTENTS && met {
                     at.store(OUT, Ordering::Release);
                 }
             }
             FENCED => {
-                for token in tokens {
-                    control.fault(token, Fault::Status(CONFLICT));
+                let status = if plant == Plant::Aborts {
+                    ABORTED
+                } else {
+                    CONFLICT
+                };
+                for token in tokens.into_iter().chain(cached) {
+                    control.fault(token, Fault::Status(status));
                     control.release(token);
                 }
                 at.store(REFUSED, Ordering::Release);
@@ -253,6 +283,9 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         let rigs = (&mut rig, &mut *again.borrow_mut());
         let (tenured, lines, _) = tenure_as(&second, rigs, (1, &given), lands, &hosting, commands);
         *took.borrow_mut() = Some((tenured, lines));
+        if plant == Plant::ACacheWriteIsOut {
+            registry.borrow_mut().budget = Some(0);
+        }
         drop(aside);
     };
     let (exercise, dir, to) = (&former.exercise, former.dir(), second.dir());
@@ -276,6 +309,10 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
             publishes(exercise);
         }
         at.store(HOLDS, Ordering::Release);
+        if plant == Plant::ACacheWriteIsOut {
+            let replied = refilled(exercise);
+            assert_ne!(replied.ok(), Some(Replied::Acked), "the device refused it");
+        }
         let refused = waits(|| at.load(Ordering::Acquire) == REFUSED);
         assert!(refused, "the device refuses the former's writes");
         let over = waits(|| ended.load(Ordering::Acquire));
@@ -314,7 +351,7 @@ impl Step {
     }
 
     /// The comparison of the step's three listings of the store.
-    fn unchanged(&self) -> Result<(), String> {
+    pub(super) fn unchanged(&self) -> Result<(), String> {
         let running = tagged(&self.lines[0].1, "PENDING").expect("the line of pending");
         let closing = standing(self.hosts[0].dir(), "pending", 1).expect("the stream's record");
         assert!(!closing["ended"].is_null(), "{closing}");
@@ -545,7 +582,7 @@ fn the_displaced_former_of_the_form_refused_tries_each_extent_once_more_behind_i
             let ended = ["write", "read"].map(|kind| row[kind]["terminal"].clone());
             assert_eq!(ended, [terminal.clone(), terminal.clone()], "{record}");
             assert_eq!(&block[..8], tag, "{plant:?}: extent {extent}");
-            assert_eq!(*block, block[..32].repeat(128), "{plant:?}: {extent}");
+            assert_eq!(*block, block[..64].repeat(64), "{plant:?}: {extent}");
         }
         assert_eq!(step.unchanged(), Ok(()), "{plant:?}");
     }

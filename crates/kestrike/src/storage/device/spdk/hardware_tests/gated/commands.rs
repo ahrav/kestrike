@@ -2369,13 +2369,13 @@ fn successor_restart_owner() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, the state directory of a gated start whose volume the provider detached, the KESTRIKE_CELL_* variables of the usage text and the five words of the gated guide's takeover section; the exercise's step mark runs it on the former owner's host behind the second listing"]
+#[ignore = "needs a cell: root, the state directory of a gated start whose volume the provider detached, or of one that was given the takeover's form foreign or refused and that the second host displaced, and the KESTRIKE_CELL_* variables of the usage text with the five words of the gated guide's takeover section, or with KESTRIKE_CELL_TAKEOVER, KESTRIKE_CELL_FORMER and KESTRIKE_CELL_SUCCESSOR; the exercise's step mark runs it on the former owner's host behind the second listing, or behind the second host's readback"]
 fn mark() {
     commands::run(super::boundary::mark_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a state directory in which mark left the boundary record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SUCCESSOR_SESSION of the gated guide's takeover section; the exercise's step probe runs it on the former owner's host behind the successor's open"]
+#[ignore = "needs a cell: root, a state directory in which mark left the boundary record, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_SUCCESSOR_SESSION of the gated guide's takeover section, with KESTRIKE_CELL_TAKEOVER where the start was given a takeover's form; the exercise's step probe runs it on the former owner's host behind the successor's open"]
 fn probe() {
     commands::run(super::boundary::probe_command);
 }
