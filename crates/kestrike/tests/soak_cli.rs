@@ -1577,8 +1577,14 @@ fn a_record_of_an_earlier_boot_of_this_instance_ends_the_run_with_status_2_and_n
 
 const HELP: &str = include_str!("../help/kestrike-soak.txt");
 
+/// The first line of `clock-reading` holds the six settings of the soak's reader under the names of the probe's
+/// words, and the probe takes them: `kestrike-inspect clock-probe`, given each member as the word of its name,
+/// prints the same six members behind its own first word. The case rejects a first line that spells a member
+/// otherwise than the probe's word, as `read_attempts` does, one that prints the scale under another name than the
+/// probe's word for it, one that prints a path outside quotes and one that leaves a setting out.
 #[test]
-fn the_clock_reading_word_prints_one_line_and_leaves_the_state_directory_unchanged() {
+fn the_clock_reading_word_prints_the_settings_a_probe_takes_and_one_reading_and_leaves_the_state_directory_unchanged()
+ {
     let dir = scratch("clock-reading");
     fs::write(dir.join("mappings"), b"not a mappings record").unwrap();
     let before = entries(&dir);
@@ -1596,10 +1602,36 @@ fn the_clock_reading_word_prints_one_line_and_leaves_the_state_directory_unchang
         "exit {code:?}\n{stderr}{stdout}"
     );
     assert!(stderr.is_empty(), "{stderr}");
-    let line = stdout
+    let (settings, line) = stdout
         .strip_suffix('\n')
-        .unwrap_or_else(|| panic!("the word prints one line and its newline: {stdout:?}"));
+        .and_then(|lines| lines.split_once('\n'))
+        .unwrap_or_else(|| panic!("the word prints two lines, each with its newline: {stdout:?}"));
     assert!(!line.contains('\n'), "{stdout:?}");
+    // The soak's reader: the target's default segment and the marker device, smeared UTC, four read attempts, a
+    // suspend bracket of one millisecond and a contract of ten.
+    let segment = if cfg!(target_arch = "aarch64") {
+        "/run/kestrike-clock/shm0"
+    } else {
+        "/var/run/clockbound/shm0"
+    };
+    let members = format!(
+        "segment=\"{segment}\" marker=\"/dev/vmclock0\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=10000000"
+    );
+    assert_eq!(settings, format!("clock-reading {members}"));
+    // One reading of a probe that is given each member as the word of its name. The probe opens the two paths
+    // for reading and writes no file.
+    let mut probe = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+    probe.env_clear().arg("clock-probe");
+    for member in members.split(' ') {
+        let (name, value) = member.split_once('=').unwrap();
+        probe.arg(format!("--{name}")).arg(value.trim_matches('"'));
+    }
+    let probed = probe.args(["--wait-ms", "0"]).output().unwrap();
+    let report = String::from_utf8_lossy(&probed.stdout);
+    assert!(
+        report.starts_with(&format!("clock-probe {members} wait-ms=0 ")),
+        "{probed:?}"
+    );
     let fields: Vec<&str> = line.split_whitespace().collect();
     let keys = [
         "trust=",

@@ -77,6 +77,8 @@ pub(crate) trait Host {
     /// A trusted snapshot requires every CPU to observe the writer's odd generation store before its body stores. On x86-64, `writer_stores_ordered` returns `true` when the segment file's status-change time matches the previous call's reading and differs from the `CLOCK_REALTIME_COARSE` sample.
     fn writer_stores_ordered(&mut self) -> bool;
     fn writer(&self) -> ClockWriter;
+    /// The `sha256` field of the writer record that the host's last admission parsed, where the host rests on a record and parsed one.
+    fn writer_digest(&self) -> Option<[u8; 64]>;
     fn admits_none(&self) -> bool;
     fn opened(&self) -> bool;
     fn awaits(&self) -> bool;
@@ -357,6 +359,14 @@ impl<H: Host> Reader<H> {
         }
     }
 
+    pub(crate) fn writer(&self) -> ClockWriter {
+        self.host.writer()
+    }
+
+    pub(crate) fn writer_digest(&self) -> Option<[u8; 64]> {
+        self.host.writer_digest()
+    }
+
     pub(crate) fn settled(&self, reading: &Reading) -> bool {
         let cause = match reading.trust {
             Trust::Trusted => return false,
@@ -527,7 +537,7 @@ fn bounded(body: &Body, clocks: &Clocks) -> Reading {
     clippy::disallowed_methods,
     reason = "the wait of a start runs on the host ahead of the volume's attach and on no simulated path"
 )]
-fn pause(time: Duration) {
+pub(super) fn pause(time: Duration) {
     std::thread::sleep(time);
 }
 
@@ -853,6 +863,12 @@ impl Host for LinuxHost {
         }
     }
 
+    fn writer_digest(&self) -> Option<[u8; 64]> {
+        self.recorded
+            .as_ref()
+            .and_then(|recorded| recorded.writer.seen())
+    }
+
     fn admits_none(&self) -> bool {
         match &self.recorded {
             Some(recorded) => recorded.writer.admits_none(),
@@ -882,7 +898,7 @@ impl Host for LinuxHost {
 }
 
 /// The production provider over the protocol v2 segment at one path and the marker device at another.
-pub struct SegmentV2(Reader<LinuxHost>);
+pub struct SegmentV2(pub(super) Reader<LinuxHost>);
 
 impl SegmentV2 {
     /// The reader takes its first suspend bracket at construction. On x86-64, failure to open either `segment` or `marker` makes every reading from that reader untrusted.
@@ -944,7 +960,7 @@ impl SegmentV2 {
     }
 
     pub fn writer(&self) -> ClockWriter {
-        self.0.host.writer()
+        self.0.writer()
     }
 
     pub fn settled(&self, reading: &Reading) -> bool {
@@ -1018,11 +1034,7 @@ impl SegmentV2 {
 
     /// The `sha256` field of the writer record the reader's last admission parsed.
     pub fn writer_digest(&self) -> Option<[u8; 64]> {
-        self.0
-            .host
-            .recorded
-            .as_ref()
-            .and_then(|recorded| recorded.writer.seen())
+        self.0.writer_digest()
     }
 
     /// Regardless of the last reading's verdict, `inputs` reports whether the reader holds both files open, whether a snapshot exists, and whether the device marker matches the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.

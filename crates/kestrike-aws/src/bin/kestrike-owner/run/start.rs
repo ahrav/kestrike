@@ -46,8 +46,9 @@
 //!   (`quiet_boot`), ahead of the full admission of the marks (`OwnerLock::admit_boot`) and ahead of the lay
 //!   of this start's own mark, the start says which clock source it loaded, by one line on standard error
 //!   that holds the word `segment` or `fixture`, and then builds the incarnation's two clock providers from
-//!   the configuration's key `clock` (`clock::clocks`), over the default paths of the bounded-clock daemon's
-//!   segment and of the hypervisor's marker device and under the plan's clock contract. A mark at a name
+//!   the configuration's key `clock` (`clock::clocks`), with the settings that function's file names for a
+//!   start's readers (`clock::settings`): the default paths of the bounded-clock daemon's segment and of the
+//!   hypervisor's marker device and the plan's clock contract. A mark at a name
 //!   that a removal set it aside to is refused behind this step, by that admission. Under the word
 //!   `segment` the step can wait for a first trusted reading: it polls within that function's budget and
 //!   while the stop guard's flag reads unset. The step holds the owner lock, the plan's storage and, where
@@ -112,10 +113,9 @@ use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, leave, sh
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
 use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
-use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
-use super::clock::clocks;
+use super::clock::{clocks, settings};
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
@@ -1018,8 +1018,7 @@ impl Start<'_> {
             ClockSource::Segment => "the clock source this start loaded: segment",
             ClockSource::Fixture => "the clock source this start loaded: fixture",
         });
-        let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
-        let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) {
+        let clocks = match clocks(config.clock, &settings(), stop.flag()) {
             Ok(clocks) => clocks,
             Err(refused) => return failed(format!("the clock's reader is refused: {refused:?}")),
         };

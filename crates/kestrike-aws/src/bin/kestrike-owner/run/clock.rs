@@ -1,4 +1,5 @@
-//! The two clock providers of one owner process, built from the word its configuration names.
+//! The two clock providers of one owner process, built from the word its configuration names, and the word
+//! `clock-settings`, which prints the settings of the readers that a start builds.
 //!
 //! An incarnation reads a physical clock in two places: the judgment of a planned restart's next start
 //! (`Hosted::read_at_once`) and the volume's attachment, from which the warm load takes its reading and each
@@ -10,8 +11,13 @@
 //!
 //! - ONE-WORD: both providers are of the kind the word names. Under `fixture` each is the lab clock
 //!   (`lab_clock`), the fixture's fixed trusted reading. Under `segment` each is a reader of the bounded-clock
-//!   daemon's segment (`SegmentV2`) over the same two paths, on the contract's scale, with the soak's read
-//!   attempts and suspend-bracket limit, which this file names and does not copy.
+//!   daemon's segment (`SegmentV2`) with the settings [`clocks`] is handed: the same two paths, scale, read
+//!   attempts and suspend-bracket limit.
+//! - ONE-VALUE: the settings of a start's readers are the one value [`settings`] returns: the default paths of
+//!   the segment and of the marker device, the scale and the maximum uncertainty of the plan's clock
+//!   contract, and the soak's read attempts and suspend-bracket limit, which this file names and does not
+//!   copy. A start of one owner and a start of several each hand that value to [`clocks`], and the word
+//!   `clock-settings` prints it, so the word's line names what a start constructs its readers with.
 //! - NO-STAND-IN: no reading changes the kind. A segment that is absent, that nobody writes or that reads
 //!   untrusted leaves both providers its readers: the volume and the restart's judgment take or refuse their
 //!   readings by their own rules, and the fixture stands in for neither.
@@ -25,7 +31,19 @@
 //!   restart's reader opens with no wait.
 //! - REFUSALS-RETURNED: a construction the reader refuses, for its target or for a setting, is returned as
 //!   the reader's own error, and the caller ends its start on it.
+//!
+//! `clock-settings --config FILE` loads the configuration as a start does (`lab_provision`) and answers for the
+//! word its key `clock` names. Under `segment` it prints one line on standard output, `clock-settings` and the
+//! six members of [`settings`] as `ReaderSettings` prints them, each under the name of the word of
+//! `kestrike-inspect clock-probe` that takes its value, and ends 0. Under `fixture` a start constructs no
+//! reader of a segment: the word says so in one line on standard error, prints nothing on standard output and
+//! ends 1. Another command line and a configuration the loader or the admission of its places refuses end 2,
+//! and a line that standard output refuses ends 1. The word takes no lock and no gate and writes no file.
 
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -33,8 +51,17 @@ use std::time::Duration;
 use kestrike::bind::supervise::START_US;
 use kestrike::host::config::ClockSource;
 use kestrike::host::lab::lab_clock;
+use kestrike::host::plan;
 use kestrike::soak::{CLOCK_BRACKET_NS, CLOCK_READ_ATTEMPTS};
-use kestrike::storage::portable::{ClockContract, PhysicalClock, SegmentV2, SegmentV2Error};
+use kestrike::storage::portable::{
+    DEFAULT_MARKER, DEFAULT_SEGMENT, PhysicalClock, ReaderSettings, SegmentV2, SegmentV2Error,
+};
+
+use crate::lab::{DONE, FAILED, REFUSED};
+use crate::supervise::{loaded, said};
+
+/// The command line of the word `clock-settings`.
+const USAGE: &str = "usage: kestrike-owner clock-settings --config FILE";
 
 /// The polling budget of the wait for the attachment reader's first trusted reading (WAIT-BOUNDED): 5 s.
 /// The wait stands inside a start, ahead of the bring-up, and is no reserved share of that start. The
@@ -57,10 +84,21 @@ pub(crate) struct Clocks {
     pub(crate) attachment: Box<dyn PhysicalClock>,
 }
 
+/// The settings of the readers that a start builds under the word `segment` (ONE-VALUE).
+pub(crate) fn settings() -> ReaderSettings<'static> {
+    ReaderSettings {
+        segment: Path::new(DEFAULT_SEGMENT),
+        marker: Path::new(DEFAULT_MARKER),
+        scale: plan::CLOCK.scale,
+        read_attempts: CLOCK_READ_ATTEMPTS,
+        bracket_limit_ns: CLOCK_BRACKET_NS,
+        max_uncertainty_ns: plan::CLOCK.max_uncertainty_ns,
+    }
+}
+
 /// Builds both providers of the kind `source` names (ONE-WORD, NO-STAND-IN): two lab clocks, or two readers
-/// of the segment at `segment` beside the marker device at `marker`, on the scale of `contract`. The
-/// attachment's reader polls for its first trusted reading within the contract's maximum uncertainty, within
-/// the budget [`WAIT`] and while `stop` reads unset (WAIT-BOUNDED).
+/// with `settings`. The attachment's reader polls for its first trusted reading within the settings' maximum
+/// uncertainty, within the budget [`WAIT`] and while `stop` reads unset (WAIT-BOUNDED).
 ///
 /// # Errors
 ///
@@ -68,28 +106,27 @@ pub(crate) struct Clocks {
 /// that is untrusted are none.
 pub(crate) fn clocks(
     source: ClockSource,
-    (segment, marker): (&Path, &Path),
-    contract: &ClockContract,
+    settings: &ReaderSettings<'_>,
     stop: &AtomicBool,
 ) -> Result<Clocks, SegmentV2Error> {
-    let (attempts, bracket_ns) = (CLOCK_READ_ATTEMPTS, CLOCK_BRACKET_NS);
+    let (segment, marker, scale) = (settings.segment, settings.marker, settings.scale);
+    let (attempts, bracket_ns) = (settings.read_attempts, settings.bracket_limit_ns);
     Ok(match source {
         ClockSource::Fixture => Clocks {
             restart: lab_clock(),
             attachment: lab_clock(),
         },
         ClockSource::Segment => {
-            let mut restart =
-                SegmentV2::open(segment, marker, contract.scale, attempts, bracket_ns)?;
+            let mut restart = SegmentV2::open(segment, marker, scale, attempts, bracket_ns)?;
             let attachment = SegmentV2::open_waiting(
                 segment,
                 marker,
-                contract.scale,
+                scale,
                 attempts,
                 bracket_ns,
                 WAIT,
                 || stop.load(Ordering::Acquire),
-                contract.max_uncertainty_ns,
+                settings.max_uncertainty_ns,
             )?;
             // The restart's judgment takes one reading and never waits. On AArch64 a reader sets its floor at
             // its first ordered snapshot that is judged with a usable bracket, and trusts a snapshot whose
@@ -103,4 +140,65 @@ pub(crate) fn clocks(
             }
         }
     })
+}
+
+/// The process's own invocation, whose words behind its name are `words`: the status of `clock-settings`, or
+/// `None` where the first word is another. The word prints through a duplicate of the standard output's
+/// descriptor, whose write returns the error that the process's own handle hides for a descriptor open for
+/// reading alone.
+pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
+    let (word, rest) = words.split_first()?;
+    if word != "clock-settings" {
+        return None;
+    }
+    let mut err = io::stderr();
+    let file = match rest {
+        [flag, file] if flag == "--config" => Path::new(file),
+        _ => {
+            let _ = writeln!(err, "{USAGE}");
+            return Some(REFUSED);
+        }
+    };
+    let source = match loaded("clock-settings", file, &mut err) {
+        Ok(config) => config.clock,
+        Err(status) => return Some(status),
+    };
+    let out = io::stdout().as_fd().try_clone_to_owned().map(File::from);
+    Some(answered(source, &settings(), out, &mut err))
+}
+
+/// The answer of `clock-settings` for a configuration whose key `clock` names `source`, where a start's
+/// readers take `settings`: under `segment` the one line on `out` and [`DONE`]; under `fixture` the sentence
+/// on `err` that a start constructs no reader of a segment, nothing on `out`, and [`FAILED`]. A line that
+/// `out` refuses is named on `err` and ends [`FAILED`], so no caller takes a status of 0 for a line it did
+/// not get.
+pub(crate) fn answered(
+    source: ClockSource,
+    settings: &ReaderSettings<'_>,
+    out: io::Result<File>,
+    err: &mut dyn Write,
+) -> u8 {
+    match source {
+        ClockSource::Fixture => {
+            said(
+                err,
+                "clock-settings: the configuration's clock is the fixture: a start constructs no reader of a \
+                 segment, and the word prints no settings",
+            );
+            FAILED
+        }
+        ClockSource::Segment => {
+            let line = format!("clock-settings {settings}\n");
+            match out.and_then(|mut out| out.write_all(line.as_bytes())) {
+                Ok(()) => DONE,
+                Err(error) => {
+                    said(
+                        err,
+                        format_args!("clock-settings: standard output: {error}"),
+                    );
+                    FAILED
+                }
+            }
+        }
+    }
 }

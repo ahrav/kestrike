@@ -59,6 +59,7 @@ pub(crate) use contract::Malformed;
 pub(crate) use contract::PROTOCOL_VERSION as CONTRACT_VERSION;
 pub use contract::{ClockContract, ContractError};
 pub use expiry::Absent;
+pub use owner_clock::ReaderSettings;
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};

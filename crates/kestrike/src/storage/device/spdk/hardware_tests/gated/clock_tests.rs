@@ -106,8 +106,15 @@ fn the_shipped_provider_s_arguments_and_contract_are_the_soak_s() {
     let attempts = assigned(soak, "const CLOCK_READ_ATTEMPTS: u32 = ");
     let bracket = assigned(soak, "const CLOCK_BRACKET_NS: u64 = ");
     assert_eq!((attempts, bracket), (u64::from(READ_ATTEMPTS), BRACKET_NS));
-    let open = "SegmentV2::open_waiting(\n        Path::new(DEFAULT_SEGMENT),\n        Path::new(DEFAULT_MARKER),\n        \
-                CLOCK.scale,\n        CLOCK_READ_ATTEMPTS,\n        CLOCK_BRACKET_NS,\n        wait,\n        Serving::requested,\n        CLOCK.max_uncertainty_ns,\n    )";
+    let settings = "ReaderSettings {\n        segment: Path::new(DEFAULT_SEGMENT),\n        marker: Path::new(DEFAULT_MARKER),\n        \
+                    scale: CLOCK.scale,\n        read_attempts: CLOCK_READ_ATTEMPTS,\n        \
+                    bracket_limit_ns: CLOCK_BRACKET_NS,\n        max_uncertainty_ns: CLOCK.max_uncertainty_ns,\n    }";
+    assert_eq!(soak.matches("ReaderSettings {").count(), 1);
+    assert!(soak.contains(settings), "the soak's settings");
+    let open = "let settings = owner_settings();\n    SegmentV2::open_waiting(\n        settings.segment,\n        \
+                settings.marker,\n        settings.scale,\n        settings.read_attempts,\n        \
+                settings.bracket_limit_ns,\n        wait,\n        Serving::requested,\n        \
+                settings.max_uncertainty_ns,\n    )";
     assert_eq!(soak.matches("SegmentV2::open_waiting(").count(), 1);
     assert!(soak.contains(open), "the soak's open");
     assert!(

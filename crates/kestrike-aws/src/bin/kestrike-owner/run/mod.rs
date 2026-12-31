@@ -108,6 +108,7 @@ mod stage;
 mod start;
 mod tenure;
 
+pub(crate) use clock::invoked as clock_settings;
 #[cfg(test)]
 pub(crate) use exits::ENDS;
 pub(crate) use exits::exited;

@@ -16,7 +16,6 @@ use kestrike::host::lab::{LabHeldDrive, LabRangesStore};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::StatusCell;
 use kestrike::host::owners::Owned;
-use kestrike::host::plan;
 use kestrike::host::range_process::{Finished, Pace, Process, Way, driven_on_linux};
 use kestrike::host::range_serves::{Clocks, Given, RangeServes};
 use kestrike::host::several::Several;
@@ -24,10 +23,9 @@ use kestrike::host::several_start::Readied;
 use kestrike::host::time_namespace::Source;
 use kestrike::host::turns::reading;
 use kestrike::native::{Asked, OwnerPorts, PortOf, bring_up_several};
-use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{BootClock, EngineBudget, LinuxPlatform};
 
-use super::clock::clocks;
+use super::clock::{clocks, settings};
 use super::exits::End;
 use super::hold::{Parked, Unproven};
 use super::lines::{Lines, said};
@@ -113,8 +111,7 @@ impl Composed<'_> {
             Ok((client, shard, serving))
         };
         let made = |stop: &AtomicBool| {
-            let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
-            let made = clocks(source, paths, &plan::CLOCK, stop);
+            let made = clocks(source, &settings(), stop);
             let made =
                 made.map_err(|refused| format!("the clock's reader is refused: {refused:?}"))?;
             Ok(Clocks {

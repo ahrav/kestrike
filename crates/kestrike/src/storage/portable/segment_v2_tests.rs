@@ -232,6 +232,10 @@ impl Host for Fake {
         self.recorded.unwrap_or(ClockWriter::Target)
     }
 
+    fn writer_digest(&self) -> Option<[u8; 64]> {
+        None
+    }
+
     fn admits_none(&self) -> bool {
         self.empty_table
     }
@@ -4492,4 +4496,68 @@ fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
         named.ends_with(&format!("digest={}", "a".repeat(64))),
         "{named}"
     );
+}
+
+/// The word `clock-reading` hands its settings line to its output ahead of its reader's wait, and the reading's
+/// line behind it. The reader stands over a segment that nobody writes again, beside an admitted writer, so
+/// each reading of the wait reads `NoWriterUpdate` and the wait goes on, on a clock that the pauses alone
+/// move, until the idle timer of one second ends it. At each pause of the wait the output holds the settings
+/// line alone, and at the word's end it holds that line and then the line of the one reading, at exit status
+/// 1. A word that printed the settings line with the reading's line holds nothing at a pause. Behind a
+/// settings line that the output refuses the word ends with that refusal and pauses for nothing.
+#[test]
+fn the_clock_reading_word_prints_its_settings_line_ahead_of_its_wait() {
+    use std::cell::RefCell;
+
+    const SETTINGS: &str = "clock-reading segment=\"/a\" marker=\"/b\"";
+    let contract = soak_contract(10_000_000);
+    let word = |refused: bool| {
+        let now = Rc::new(Cell::new(MONO));
+        let reader = Reader::new(ticking(SYNCED, &now), ClockScale::UtcSmeared, 3, LIMIT)
+            .expect("a valid reader");
+        let printed = RefCell::new(Vec::new());
+        let mut held = Vec::new();
+        let status = super::owner_clock::said(
+            reader,
+            &contract,
+            SETTINGS,
+            Duration::from_secs(30),
+            |time| {
+                held.push(printed.borrow().clone());
+                now.set(now.get() + time.as_nanos() as u64);
+            },
+            || false,
+            || Some(now.get()),
+            |line: &str| {
+                if refused {
+                    return Err("refused");
+                }
+                printed.borrow_mut().push(line.to_owned());
+                Ok(())
+            },
+        );
+        (status, held, printed.into_inner())
+    };
+    let (status, held, printed) = word(false);
+    assert_eq!(
+        held.len(),
+        100,
+        "one pause of 10 ms for each reading of the idle second"
+    );
+    assert!(
+        held.iter().all(|lines| lines == &[SETTINGS.to_owned()]),
+        "{held:?}"
+    );
+    assert_eq!(status, Ok(1));
+    let [settings, reading] = &printed[..] else {
+        panic!("the word prints two lines: {printed:?}");
+    };
+    assert_eq!(settings, SETTINGS);
+    assert!(
+        reading.starts_with(
+            "trust=untrusted reason=Other sub_reason=NoWriterUpdate earliest=0 latest=0 "
+        ),
+        "{reading}"
+    );
+    assert_eq!(word(true), (Err("refused"), Vec::new(), Vec::new()));
 }

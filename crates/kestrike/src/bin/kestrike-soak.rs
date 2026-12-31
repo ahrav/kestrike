@@ -82,16 +82,7 @@ fn named(run: impl FnOnce() -> u8) -> u8 {
 }
 
 fn clock_reading() -> u8 {
-    match owner_clock_reading() {
-        Ok((status, line)) => match helped(&line) {
-            (0, None) => status,
-            undelivered => ended(undelivered),
-        },
-        Err(error) => {
-            complain(format_args!("kestrike-soak: {error}"));
-            2
-        }
-    }
+    ended(owner_clock_reading())
 }
 
 fn status() -> u8 {

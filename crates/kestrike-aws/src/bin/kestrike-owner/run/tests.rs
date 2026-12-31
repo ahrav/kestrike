@@ -63,7 +63,7 @@ use kestrike::native::{
     StartError, Supervisor,
 };
 use kestrike::net::ownership::{Shard, ShardGeneration};
-use kestrike::storage::portable::{Reading, Trust, Untrusted};
+use kestrike::storage::portable::{ReaderSettings, Reading, Trust, Untrusted};
 use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
@@ -71,7 +71,7 @@ use kestrike::storage::{
     BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock,
 };
 
-use super::clock::{Clocks, clocks};
+use super::clock::{Clocks, answered, clocks, settings};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
@@ -3335,9 +3335,9 @@ fn unprotected() {
 }
 
 /// The lab build prints a newline-terminated refusal and exits with status 2 when it rejects the first argument.
-/// It prints the same line for `format-set` with a word behind it. The line names thirteen of the fourteen lab words
+/// It prints the same line for `format-set` with a word behind it. The line names fourteen of the fifteen lab words
 /// and not `format-set`.
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them\n";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, page and clock-settings, and this command line opens with none of them\n";
 
 /// What the binary's entry answers for `line`, and what it writes to standard error while a pipe of the
 /// child's own stands in that stream's place.
@@ -4552,22 +4552,33 @@ const SAID: &str = "lines.say(match config.clock { \
                     ClockSource::Segment => \"the clock source this start loaded: segment\", \
                     ClockSource::Fixture => \"the clock source this start loaded: fixture\" });";
 
-/// The start's call of the function that builds the two clocks, from the statement that names its paths to
-/// the arm that keeps its result: the paths are the reader's two defaults, the first argument is the
-/// configuration's word itself, and the contract is the plan's.
-const CALL: &str = "let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER)); \
-                    let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) { \
+/// The start's call of the function that builds the two clocks, to the arm that keeps its result: the first
+/// argument is the configuration's word itself, and the second the settings that the clock's file names for a
+/// start's readers.
+const CALL: &str = "let clocks = match clocks(config.clock, &settings(), stop.flag()) { \
                     Ok(clocks) => clocks,";
+
+/// The settings of a start's readers, as the clock's file names them: the reader's two default paths, the scale
+/// and the maximum uncertainty of the plan's contract, and the soak's read attempts and suspend-bracket limit.
+const SETTINGS: &str = "pub(crate) fn settings() -> ReaderSettings<'static> { ReaderSettings { \
+    segment: Path::new(DEFAULT_SEGMENT), marker: Path::new(DEFAULT_MARKER), scale: plan::CLOCK.scale, \
+    read_attempts: CLOCK_READ_ATTEMPTS, bracket_limit_ns: CLOCK_BRACKET_NS, \
+    max_uncertainty_ns: plan::CLOCK.max_uncertainty_ns } }";
 
 /// The function's arm for the word `segment`: the reader that opens with no wait is the restart's, the one
 /// that opens through the wait is the attachment's, and between them and the pair stands the one reading of
-/// the restart's reader that is let go.
+/// the restart's reader that is let go. Each of the two takes the paths, the scale, the attempts and the
+/// bracket limit of the settings the function was handed, and the wait their maximum uncertainty.
 const SEGMENT_ARM: &str = "ClockSource::Segment => { \
-    let mut restart = SegmentV2::open(segment, marker, contract.scale, attempts, bracket_ns)?; \
-    let attachment = SegmentV2::open_waiting(segment, marker, contract.scale, attempts, bracket_ns, WAIT, \
-    || stop.load(Ordering::Acquire), contract.max_uncertainty_ns)?; \
+    let mut restart = SegmentV2::open(segment, marker, scale, attempts, bracket_ns)?; \
+    let attachment = SegmentV2::open_waiting(segment, marker, scale, attempts, bracket_ns, WAIT, \
+    || stop.load(Ordering::Acquire), settings.max_uncertainty_ns)?; \
     let _ = restart.read(); \
     Clocks { restart: Box::new(restart), attachment: Box::new(attachment) } }";
+
+/// The function's reading of the settings it was handed, ahead of that arm.
+const TAKEN: &str = "let (segment, marker, scale) = (settings.segment, settings.marker, settings.scale); \
+    let (attempts, bracket_ns) = (settings.read_attempts, settings.bracket_limit_ns);";
 
 /// A start says which clock source it loaded, by one line on standard error that holds the word `segment`
 /// or `fixture` and nothing of the file or of a clock, and says it directly ahead of the call that builds its
@@ -4590,16 +4601,21 @@ fn a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_bui
 /// start and the volume's attachment, take theirs from the one function that builds both by the
 /// configuration's word. The case holds each link as code, read as tokens, so a name in a comment or in a
 /// string holds nothing. The start imports the function from its file and calls it once, with the
-/// configuration's word itself as the first argument, the reader's two default paths and the plan's
-/// contract, keeps the result under the name `clocks`, binds that name nowhere else and hands it to the
-/// incarnation's parts. The incarnation takes the name from its parts, binds it nowhere else and gives
+/// configuration's word itself as the first argument and the settings of that file's own function as the
+/// second, keeps the result under the name `clocks`, binds that name nowhere else and hands it to the
+/// incarnation's parts. That function names the reader's two default paths, the plan's contract and the
+/// soak's two counts, and the word `clock-settings` hands its answer the same function's value, so the line
+/// the word prints is of the settings a start constructs its readers with. The start of several owners
+/// calls the function for each owner with the same settings. The incarnation takes the name
+/// from its parts, binds it nowhere else and gives
 /// `clocks.restart` to the restart's judgment and `clocks.attachment` to the attachment, each directly.
 /// In the function the reader that `SegmentV2::open` returns is the field `restart`, the one that
 /// `SegmentV2::open_waiting` returns is the field `attachment`, and one `restart.read()` stands between
 /// them and the pair. No other source of the binary names the fixture's constructor or the segment's
 /// reader, by whose name every constructor of that reader is reached. A helper in another file that built
 /// a provider for itself, a wrapper around the word that the start passes, a call between a provider and
-/// its place, and the two readers exchanged in the function each fail it.
+/// its place, the two readers exchanged in the function, a start that names settings of its own and a word
+/// that prints settings of its own each fail it.
 #[test]
 fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word()
  {
@@ -4629,27 +4645,30 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
         let (_, text) = found.unwrap_or_else(|| panic!("{name} is no source of the binary"));
         tokens(text)
     };
-    let (start, tenure, clock) = (
+    let (start, tenure, clock, ranges) = (
         code("run/start.rs"),
         code("run/tenure.rs"),
         code("run/clock.rs"),
+        code("run/ranges.rs"),
     );
     let held = [
-        ("run/start.rs", &start, "use super::clock::clocks;", 1),
         (
             "run/start.rs",
             &start,
-            "use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};",
-            1,
-        ),
-        (
-            "run/start.rs",
-            &start,
-            "use kestrike::host::plan::{self, Plan};",
+            "use super::clock::{clocks, settings};",
             1,
         ),
         ("run/start.rs", &start, CALL, 1),
         ("run/start.rs", &start, "clocks(", 1),
+        ("run/start.rs", &start, "settings", 2),
+        (
+            "run/ranges.rs",
+            &ranges,
+            "let made = clocks(source, &settings(), stop);",
+            1,
+        ),
+        ("run/ranges.rs", &ranges, "clocks(", 1),
+        ("run/ranges.rs", &ranges, "settings", 2),
         ("run/start.rs", &start, "storage, clocks, cpus,", 1),
         ("run/start.rs", &start, "clocks", 6),
         ("run/tenure.rs", &tenure, "use super::clock::Clocks;", 1),
@@ -4668,6 +4687,22 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
             1,
         ),
         ("run/tenure.rs", &tenure, "clocks", 4),
+        ("run/clock.rs", &clock, "use kestrike::host::plan;", 1),
+        ("run/clock.rs", &clock, SETTINGS, 1),
+        ("run/clock.rs", &clock, "ReaderSettings {", 1),
+        (
+            "run/clock.rs",
+            &clock,
+            "Some(answered(source, &settings(), out, &mut err))",
+            1,
+        ),
+        ("run/clock.rs", &clock, "settings()", 2),
+        (
+            "run/clock.rs",
+            &clock,
+            &format!("{TAKEN} Ok(match source {{"),
+            1,
+        ),
         ("run/clock.rs", &clock, SEGMENT_ARM, 1),
         ("run/clock.rs", &clock, "SegmentV2::open(", 1),
         ("run/clock.rs", &clock, "SegmentV2::open_waiting(", 1),
@@ -4698,11 +4733,16 @@ fn disrupted_segment() -> [u8; 80] {
     segment
 }
 
-/// One reading of each provider that the function builds for `source` over the two paths, under the plan's
-/// contract and a stop flag that stays unset: the restart's, then the attachment's.
+/// One reading of each provider that the function builds for `source` over the two paths, with the other
+/// settings of a start and under a stop flag that stays unset: the restart's, then the attachment's.
 fn read_under(source: ClockSource, segment: &Path, marker: &Path) -> (Reading, Reading) {
     let stop = AtomicBool::new(false);
-    let made = clocks(source, (segment, marker), &plan::CLOCK, &stop);
+    let over = ReaderSettings {
+        segment,
+        marker,
+        ..settings()
+    };
+    let made = clocks(source, &over, &stop);
     let Clocks {
         mut restart,
         mut attachment,
@@ -4720,6 +4760,16 @@ fn read_under(source: ClockSource, segment: &Path, marker: &Path) -> (Reading, R
 /// fixture for either place under `segment`, or that exchanged the two words, reads otherwise in one of
 /// the four readings. On AArch64 the attachment reader's wait over a segment that nobody writes ends
 /// behind one second.
+///
+/// The word `clock-settings` follows the same word. Under `segment` it ends 0 with one line on its output and
+/// nothing on its error stream: `clock-settings` and the six settings of those readers, each under the name of
+/// the word of `kestrike-inspect clock-probe` that takes its value, the two paths in quotes, the scale as
+/// `utc-smeared`, the soak's four read attempts, its suspend bracket of one millisecond and the plan's width
+/// of ten, written out here. Under `fixture` it ends 1 with nothing on its output and the one sentence that a
+/// start constructs no reader of a segment, and a line its output refuses ends 1 with the stream named. The
+/// settings of a start itself print the reader's two default paths. A word that printed a member under its
+/// field's name, as `read_attempts`, that printed settings under `fixture` or that ended 0 behind a refused
+/// line fails it.
 #[test]
 fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
     let dir = state_dir("clock-disrupted");
@@ -4729,6 +4779,28 @@ fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
         .expect("the case's segment");
     let fixture = read_under(ClockSource::Fixture, &segment, &marker);
     let (restart, attachment) = read_under(ClockSource::Segment, &segment, &marker);
+    let over = ReaderSettings {
+        segment: &segment,
+        marker: &marker,
+        ..settings()
+    };
+    let word = |source: ClockSource, refused: bool| {
+        let printed = dir.join("printed");
+        let out = if refused {
+            Err(io::Error::other("closed"))
+        } else {
+            std::fs::File::create(&printed)
+        };
+        let mut said = Vec::new();
+        let status = answered(source, &over, out, &mut said);
+        let printed = std::fs::read_to_string(&printed).unwrap_or_default();
+        (status, printed, String::from_utf8(said).expect("text"))
+    };
+    let answers = [
+        word(ClockSource::Segment, false),
+        word(ClockSource::Fixture, false),
+        word(ClockSource::Segment, true),
+    ];
     std::fs::remove_dir_all(&dir).expect("the case's directory is removed");
     let fixed = Reading {
         earliest: 1_700_000_000_000_000_000,
@@ -4741,6 +4813,27 @@ fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
         (restart.trust, attachment.trust),
         (disrupted, disrupted),
         "under `segment`"
+    );
+    let counts =
+        "scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=10000000";
+    let line = format!("clock-settings segment={segment:?} marker={marker:?} {counts}\n");
+    let none = "kestrike-owner: clock-settings: the configuration's clock is the fixture: a start \
+                constructs no reader of a segment, and the word prints no settings\n";
+    let unwritten = "kestrike-owner: clock-settings: standard output: closed\n";
+    let expected = [
+        (0, line, String::new()),
+        (1, String::new(), none.to_owned()),
+        (1, String::new(), unwritten.to_owned()),
+    ];
+    assert_eq!(answers, expected);
+    let default = if cfg!(target_arch = "aarch64") {
+        "/run/kestrike-clock/shm0"
+    } else {
+        "/var/run/clockbound/shm0"
+    };
+    assert_eq!(
+        settings().to_string(),
+        format!("segment=\"{default}\" marker=\"/dev/vmclock0\" {counts}")
     );
 }
 
