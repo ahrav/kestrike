@@ -11154,6 +11154,33 @@ fn of_two_tenures_ended_between_two_seals_the_store_s_goes_first_and_the_count_s
     }
 }
 
+/// A tenure parks and its park ends, all between two seals. The parked status names no tenure and keeps the ended
+/// tenure's entry. A report that held the tenure ahead of its park is its one report. Without one, the next report
+/// holds the parked entry and no later report does.
+#[test]
+fn a_tenure_that_parks_and_starts_again_between_two_seals_stands_in_one_report() {
+    let serving = ended_under(None, Watermark::Clear);
+    let regressed = ended_under(Some(Withdrawal::Regression), Watermark::Clear);
+    for ended in [ended_counting(), regressed] {
+        let parked = ended.parked(&Exit::Retired);
+        let rows = [
+            (9_500 * MS, [Some(ended), None, None]),
+            (10_200 * MS, [Some(serving), Some(parked), None]),
+        ];
+        for (at, held) in rows {
+            let received = [
+                (8_500 * MS, serving),
+                (at, ended),
+                (10_500 * MS, parked),
+                (11_500 * MS, starting(2)),
+            ];
+            let reports = sealed_reports(10_000 * MS, 3, &received);
+            let expected = held.map(|held| held.iter().map(reported).collect::<Vec<_>>());
+            assert_eq!(reports, expected, "ended at {at}");
+        }
+    }
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],

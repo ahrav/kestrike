@@ -1333,7 +1333,9 @@ impl Agent {
                             && match &left.kept {
                                 Stays::Exit(exit) => entry.ended_exit == Some(*exit),
                                 Stays::Final(..) => entry.tenure.is_none(),
-                                Stays::Last(last, _) => entry.tenure == last.tenure,
+                                Stays::Last(last, _) => {
+                                    last.entry.is_some_and(|own| entry.tenure == own.tenure)
+                                }
                             }
                     };
                     left.sealed = entries.iter().any(carries);
@@ -1767,6 +1769,13 @@ impl Agent {
             let continued = standing.filter(|kept| {
                 (kept.status.incarnation, kept.status.tenure) == (status.incarnation, status.tenure)
             });
+            // A parked status names no tenure and keeps the entry of the tenure that ended (`Status::parked`), so
+            // what a report carried of that tenure counts for it as well.
+            let named = |status: &Status| Self::own_entry(status).and_then(|own| own.tenure);
+            let parked = standing.filter(|kept| {
+                kept.status.incarnation == status.incarnation
+                    && named(status).is_some_and(|tenure| named(&kept.status) == Some(tenure))
+            });
             let received = Received {
                 status: taken,
                 at: now,
@@ -1774,7 +1783,7 @@ impl Agent {
                 published_after: self.turned_at,
                 reported: own.or(last),
                 held,
-                sealed: continued.map_or([0; 5], |kept| kept.sealed),
+                sealed: (continued.or(parked)).map_or([0; 5], |kept| kept.sealed),
             };
             let ended = standing.filter(|kept| continued.is_none() && Self::counts_unsealed(kept));
             if let Some(last) = ended.map(|kept| kept.status) {
