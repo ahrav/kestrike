@@ -5059,10 +5059,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let held = self.put.held_ahead(&self.requests, place);
             let hold = held.and_then(|(packet, peer)| {
                 let body = put_body_at(packet.bytes())..packet.len();
-                Some((self.receive.hold_inner(packet, body).ok()?, peer))
+                let short = put_data_header(packet.bytes()).count <= SHORT_FRAGMENTS;
+                Some((self.receive.hold_inner(packet, body).ok()?, peer, short))
             });
-            if let Some((hold, peer)) = hold {
+            if let Some((hold, peer, short)) = hold {
                 let keep = self.next_handed(now_us);
+                self.hands_now |= place.copied() || short;
                 self.handing[keep] = Some((place, hold, peer));
                 self.handed = keep + 1;
                 self.offer_behind(place.table(), now_us);

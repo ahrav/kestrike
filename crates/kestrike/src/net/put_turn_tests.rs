@@ -4738,6 +4738,56 @@ fn a_short_body_s_fragments_go_to_the_checking_thread_in_the_turn_that_takes_the
     });
 }
 
+/// A body of two fragments comes whole with its PREPARE while the volume has no write place, so its fragments wait at
+/// the owner. The turn that grants it beside a largest body's fragments hands its fragments over, so its verdict waits
+/// for no stream. A form that keeps them with the stream's fragments hands over once, in the eighth turn.
+#[test]
+fn a_short_body_s_fragments_that_waited_for_its_grant_go_to_the_checking_thread_in_the_turn_of_the_grant()
+ {
+    let config = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ahead_large: 2,
+            ..THIRTY_TWO.put
+        },
+        ..THIRTY_TWO
+    };
+    scene_granting(config, (32, 1), |mut scene| {
+        let (object, short) = (payload(253_888, 4623), payload(12_000, 4624));
+        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+        let room = scene.owner.volume_write_room() as u32;
+        scene.owner.bound_open_writes(0);
+        let (at, len) = (request(1, 1), short.len() as u32);
+        let first = FragmentGeometry::ahead_first(LENT, u64::from(len)).expect("a cut");
+        let begin = scene.frame(PEER, Kind::PutBegin, at, 6, |_| {});
+        let asks = scene.frame(PEER, Kind::PutPrepare, at, 6, |header| {
+            prepare(0, len, 60_000)(header);
+            (header.flags, header.grant) = (PUT_AHEAD, 2);
+            (header.count, header.offset) = (2, u64::from(8192 - first));
+        });
+        scene.inject(PEER, &begin);
+        scene.inject(PEER, &asks);
+        let small = Upload {
+            peer: PEER,
+            at,
+            serial: 0,
+            name: 6,
+            first: first as usize,
+        };
+        inject(&mut scene, small, &short, 0..2);
+        let (handed, _) = hand_overs(&mut scene, 9, |scene, turn| {
+            if turn == 3 {
+                scene.owner.bound_open_writes(room);
+            }
+            if turn <= 8 {
+                inject(scene, stream, &object, 4 * turn - 4..4 * turn);
+            }
+        });
+        let turns: Vec<u32> = handed.iter().map(|(turn, _)| *turn).collect();
+        assert_eq!(turns, [3, 8], "{handed:?}");
+    });
+}
+
 /// An owner that closes or drains while it holds fragments from the checking thread gives their packets back.
 #[test]
 fn an_owner_that_closes_or_drains_over_held_fragments_gives_their_packets_back() {
