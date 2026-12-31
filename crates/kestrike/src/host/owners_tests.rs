@@ -32,6 +32,9 @@ pub(crate) enum Line {
     Closed,
 }
 
+/// When an owner left through `Stage::leave_to_join`, and the `Start::proof` it left with.
+type Left = (Instant, Receiver<DeviceStopped>);
+
 /// `park` advances the clock by `STEP_US` when it finds `read[owner]` set for every running owner. It holds the
 /// clock while an owner that left through `leave_to_join` has a thread the loop has not joined: the clock is the
 /// loop's time, and the loop reads a thread that has yet to return as an owner that runs.
@@ -50,7 +53,7 @@ pub(crate) struct Stage {
     cells: [StatusCell; OWNERS],
     word: Mutex<Option<Ended>>,
     bare: AtomicBool,
-    ends: [Mutex<Option<(Instant, Receiver<DeviceStopped>)>>; OWNERS],
+    ends: [Mutex<Option<Left>>; OWNERS],
 }
 
 impl Stage {
