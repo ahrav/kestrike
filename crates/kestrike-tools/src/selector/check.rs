@@ -5925,8 +5925,8 @@ fn first_field(code: &str, word: &Word, path: &regex::Match<'_>) -> bool {
 }
 
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
-/// command of the kernel package that selects the library's target and takes the name under
-/// `--exact`.
+/// command of the kernel package that selects the library's target and takes the whole value as
+/// one name under `--exact`.
 const REPLAY: &str = "REPLAY_TEST";
 
 /// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
@@ -6225,7 +6225,9 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// any other path of that list is [`Reach::Unread`]. A whole word directly behind `--skip` is a name
 /// the command leaves out, and the reader returns no path for it. A string of the keyops driver
 /// takes its command where it is the value of the constant [`REPLAY`], written
-/// `const REPLAY_TEST: &str =` at the file's top level. Every other path is [`Reach::Unread`].
+/// `const REPLAY_TEST: &str =` at the file's top level, and where the path is the string's whole
+/// content: the executable finds no test by a text that holds more than its name. Every other path
+/// is [`Reach::Unread`].
 fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
     let mut names = Vec::new();
     let mut open = None;
@@ -6296,11 +6298,12 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                     .eq(declaration)
             });
         for found in PLACED_TEST.captures_iter(&driver[content.clone()]) {
+            let whole = replay && found[1] == driver[content.clone()];
             names.push(ScriptName {
                 file: KEYOPS_DRIVER,
                 name: Text::from(&found[1]),
-                exact: replay,
-                reach: if replay {
+                exact: whole,
+                reach: if whole {
                     Reach::library(&[])
                 } else {
                     Reach::Unread

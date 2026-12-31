@@ -10661,9 +10661,12 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 ///   that expansion hands on no name, and one ahead of a tab, which it does not cut. The same path
 ///   as an entry's first field is the one name a lane holds of its keeper and leaves no problem.
 ///   A Cargo test
-///   command written into the constant's string is read as no command: its name keeps the
-///   constant's reach and is refused, though the written command selects the target that builds
-///   it.
+///   command written into the constant's string is read as no command: its name is text that no
+///   command explains and is refused, though the written command selects the target that builds
+///   it. The driver hands the constant on whole, and libtest's `--exact` matches a test's full
+///   path: with the registry's `ordinary` row of the replayed test gone, the bare name is the one
+///   name a lane holds of its keeper and leaves no problem, and the name with text ahead of it,
+///   with text behind it or with a blank behind it is refused and leaves the keeper's problem.
 /// - The litmus list ends at its closing parenthesis, the list of filters at its own, and the
 ///   frame's declaration with its word: a name behind each stands in no declaration and is
 ///   refused as one no command explains. A further assignment that `;` glues to a declaration,
@@ -10871,6 +10874,36 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         })
         .collect();
     assert_eq!(found, entries);
+    const REPLAYED: &str = "storage::keyops_replay_tests::generated_keyops_traces_replay";
+    let padded = vec![
+        format!("the module storage::keyops_replay_tests:: of storage{NO_LANE}"),
+        format!(
+            "{DRIVER} names {REPLAYED} outside a Cargo test command and a declaration that this check reads"
+        ),
+    ];
+    let values = [
+        (REPLAYED.to_owned(), vec![]),
+        (format!("replay {REPLAYED}"), padded.clone()),
+        (format!("{REPLAYED} replay"), padded.clone()),
+        (format!("{REPLAYED} "), padded),
+    ];
+    let found: Vec<_> = values
+        .iter()
+        .map(|(value, _)| {
+            let scratch = Top::new();
+            with_storage(&scratch);
+            scratch.edit("scripts/test-registry.json", |registry| {
+                let kept =
+                    |row: &Value| field(row, "cfg") != "ordinary" || field(row, "id") != REPLAYED;
+                self::rows(registry).retain(kept);
+            });
+            let quoted = |value: &str| format!("\"{value}\"");
+            let driver = scratch.scratch.0.join(DRIVER);
+            replace_in(&driver, &quoted(REPLAYED), &quoted(value));
+            (value.clone(), rule(&scratch, super::storage_unit_cited))
+        })
+        .collect();
+    assert_eq!(found, values);
 }
 
 /// Two ends of a segment whose last character continues a Rust identifier and is no letter, no
