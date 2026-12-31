@@ -299,7 +299,8 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   before any measure starts, or on the last behind a verified run. It exits 128 as well
   for four ends of the measure that state no result: a signal; exit 2, the measure's
   refusal ahead of a run; a status above 2, which the measure names for no end, as the
-  101 of its test harness for a panic and the 127 of a loader; and exit 1 over a record
+  101 of the Rust runtime for a panic outside the abort guard and the 127 of a loader;
+  and exit 1 over a record
   of this launch that states exit 0. A measure whose line the standard output refused, as
   where its reader had gone, ends in that last pair; the pair shows neither that cause
   nor a passed run. Where a record of this launch states exit 0 beside an exit of 1 or
