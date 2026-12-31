@@ -10,6 +10,7 @@ use kestrike_tools::json::Value;
 use kestrike_tools::text::Text;
 
 use self::fixture::{Fixture, Output, witness_lines};
+use crate::restart::executable;
 use crate::rust_lane::cancel::cancel;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane_workflows::workflow::checkout_lane_commands;
@@ -126,6 +127,16 @@ fn each_qualified_lane_credits_only_its_rows_passed_by_exact_id() {
             );
         }
         if job == "long-run" {
+            assert_eq!(lane.read("evidence/quintversion.txt"), "stand-in\n");
+            let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
+            let led = format!(
+                "PATH={0}/npm/node_modules/.bin:{0}/node/bin:",
+                tree.display()
+            );
+            assert!(
+                dumped.lines().any(|line| line.starts_with(&led)),
+                "{dumped}"
+            );
             assert!(
                 summary.contains("- long-run: marks: device_commands 3/4, device_growth 0/0"),
                 "{summary}"
@@ -272,18 +283,87 @@ fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
     refused(example, "search", Output::BoundOnly, 0, &expected, true);
 }
 
+/// Each row's `HOME` holds the lane's stand-in Quint tree in no form that one entry of a search path
+/// can name for every child.
 #[test]
-fn the_long_run_lane_refuses_a_home_with_a_colon_ahead_of_its_first_quint_step() {
-    let mut fixture = Fixture::new("long-run");
-    fixture.home = fixture.lane.path("ho:me");
+fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_step() {
+    for home in ["ho:me", "home"] {
+        let mut fixture = Fixture::new("long-run");
+        fixture.home = match home {
+            "home" => home.into(),
+            _ => fixture.lane.path(home),
+        };
+        let (step, _) = fixture.run(Output::Passing, 0);
+        assert_eq!(step.code, Some(1), "{home}: {step:?}");
+        let failure = fixture.lane.read("evidence/failure.txt");
+        let refusal = "HOME is no absolute path without a colon";
+        assert!(failure.starts_with(refusal), "{home}: {failure}");
+        assert!(
+            !fixture.lane.path("evidence/quinttools.txt").exists(),
+            "{home}: {step:?}"
+        );
+    }
+}
+
+/// A search path passes over a file that its user cannot execute, so another `node` behind the pinned
+/// one would start the pinned Quint.
+#[test]
+fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
+    let fixture = Fixture::new("long-run");
+    let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(tree.join("node/bin/node"), mode).expect("the pinned node's mode");
+    executable(
+        &fixture.lane.bin().join("node"),
+        "#!/bin/bash\necho another\n",
+    );
     let (step, _) = fixture.run(Output::Passing, 0);
     assert_eq!(step.code, Some(1), "{step:?}");
     let failure = fixture.lane.read("evidence/failure.txt");
-    assert!(failure.starts_with("HOME holds a colon"), "{failure}");
-    assert!(
-        !fixture.lane.path("evidence/quinttools.txt").exists(),
-        "{step:?}"
-    );
+    let refusal = "the lane cannot execute the pinned Quint or its Node.js";
+    assert!(failure.starts_with(refusal), "{failure}");
+}
+
+/// Each row's stand-in `node` changes the lane's checkout during the version step: `HEAD` moves, or a
+/// tracked change goes, so a lane that started at no one commit stands at one for its suite.
+#[test]
+fn the_long_run_lane_refuses_a_checkout_that_changes_during_its_quint_steps() {
+    const GIT: [&str; 4] = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+    ];
+    for (change, started) in [
+        ("commit --quiet --allow-empty -m moved", "kept\n"),
+        ("checkout --quiet -- tracked", "changed\n"),
+    ] {
+        let fixture = Fixture::new("long-run");
+        let lane = &fixture.lane;
+        let tracked = lane.path("tracked");
+        std::fs::write(&tracked, "kept\n").expect("the tracked file");
+        for words in [
+            &["init", "--quiet", "--template="][..],
+            &["add", "Cargo.lock", "tracked"],
+            &["commit", "--quiet", "-m", "start"],
+        ] {
+            let mut git = lane.command("git");
+            git.args(GIT).args(words).current_dir(lane.dir());
+            let made = lane.run(git);
+            assert_eq!(made.code, Some(0), "{made:?}");
+        }
+        std::fs::write(&tracked, started).expect("the tracked file");
+        let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
+        executable(
+            &tree.join("node/bin/node"),
+            &format!("#!/bin/bash\ngit {} {change}\n", GIT.join(" ")),
+        );
+        let (step, _) = fixture.run(Output::Passing, 0);
+        assert_eq!(step.code, Some(1), "{change}: {step:?}");
+        let failure = lane.read("evidence/failure.txt");
+        let refusal = "the run's evidence is of no one commit\n";
+        assert!(failure.ends_with(refusal), "{change}: {failure}");
+    }
 }
 
 #[test]

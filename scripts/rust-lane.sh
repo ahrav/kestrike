@@ -3894,20 +3894,28 @@ case "${1:-}" in
   preflight) preflight ;;
   workspace) workspace ;;
   long-run)
-    # The lane records its commit ahead of its first tool. `qualified` records it again, so the arm first
-    # checks that the checkout still stands at the recorded one.
+    # The lane records its commit ahead of its first tool, and `qualified` records it again. Behind it the arm
+    # requires both records to name the same, so the Quint steps and the suite ran on one checkout.
     commit_record
+    QUINT_COMMIT=$LANE_COMMIT
     QUINT_PREFIX=$(quint_prefix)
-    # A search path splits at each colon, so under such a prefix the bare name could reach another `quint`.
-    [[ $QUINT_PREFIX != *:* ]] \
-      || fail "HOME holds a colon, so the pinned Quint cannot be one entry of the lane's search path: $QUINT_PREFIX"
+    # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
+    # so under such a prefix the bare name could reach another `quint`.
+    [[ $QUINT_PREFIX == /* && $QUINT_PREFIX != *:* ]] \
+      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: $QUINT_PREFIX"
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
+    # A search path passes over a file that this user cannot execute.
+    [[ -x $QUINT_PREFIX/npm/node_modules/.bin/quint && -x $QUINT_PREFIX/node/bin/node ]] \
+      || fail "the lane cannot execute the pinned Quint or its Node.js under $QUINT_PREFIX"
     export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
     # `command` starts the pinned program; the bare word names this script's function `quint`.
     step quintversion command quint --version
-    commit_check
-    qualified "$1" ;;
+    qualified "$1"
+    [ "$LANE_COMMIT" = "$QUINT_COMMIT" ] || {
+      rm -f -- "$EVIDENCE/commit.txt" || true
+      fail "the checkout stood at ${QUINT_COMMIT:-no one commit} for the Quint steps and at ${LANE_COMMIT:-no one commit} for the suite; the run's evidence is of no one commit"
+    } ;;
   campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;
   loom) loom "${2:?usage: rust-lane.sh loom MODULE}" ;;
