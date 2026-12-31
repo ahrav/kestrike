@@ -6167,8 +6167,12 @@ systemctl enable --now kestrike-reconciler
 
 `enable` links the unit under `multi-user.target`, as the `[Install]`
 section of the unit file states, so the service starts at each boot, and
-`--now` starts it at once. Run neither command on a host whose unit a hold
-of
+`--now` starts it at once. Where `enable --now` exits above 0, which the
+paragraph on the unit's restarts below explains, start nothing further,
+record what it printed and escalate as the start rule of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+states for a start command that exits above 0. Run neither command on a
+host whose unit a hold of
 [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 holds, a restore's or a takeover's: read
 the unit's holds first, under the unit's lock kept through both commands,

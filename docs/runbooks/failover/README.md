@@ -2144,7 +2144,11 @@ that install. In every other case escalate.
 3. Go by [the first file's rule](#the-zones-first-file) with the right file, whose `version` is one above the wrong
    file's. Its condition on `status.json` is unmet here, since the first run wrote one, and this section stands in its
    place. Run no `init`: the state directory keeps its watermark.
-4. Start the unit (`sudo systemctl start kestrike-reconciler`). The road ends at the journal's line
+4. Start the unit (`sudo systemctl start kestrike-reconciler`). Where the start command exits above 0, or has not
+   returned at 300 s, the start rule of
+   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) holds: start nothing further,
+   record what the command printed with that step's journal read, and escalate to `{escalation_owner}`. The road
+   ends at the journal's line
    ``directory file <path>: admitted version <n> as this run's first directory`` under the start's `InvocationID` and
    at a document whose `run.invocation` is that ID. Until the new run publishes, `status.json` is the first run's.
 
