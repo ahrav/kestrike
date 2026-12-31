@@ -2892,14 +2892,17 @@ struct Judgment {
 /// The positive-preservation rule, which `preserved` judges after the tenure-ordered checker passed every rule.
 const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
 
+/// The live-only rule, which the checker judges for a cut behind the cut's uncaptured-restore rule.
+const LIVE_ONLY: &str = "a recovery restored a live-only entry";
+
 /// The oracle's judgment of a run: the client acceptances over the whole history, then the positive-preservation
 /// judgment of every tenure and every key group of the world ([`World::key_groups`]), the groups the whole-history
 /// judgment judges. Each slot of the judgment holds the first rule of its kind the oracle returned; the oracle
 /// returns one violation a history, so a slot names one rule a run. Every damage row of a run is recorded at rest,
 /// after the reads of the tenure before it, which the judgment asserts. The checker judges its retention rules
 /// after every other rule, so a history that fails by a `Restart` rule passed the rules before them; a checker
-/// loss rule can stop a history before its uncaptured-restore rules, and only [`UNSERVED`] runs after the whole
-/// checker passed.
+/// loss rule can stop a history before its uncaptured-restore rules, [`LIVE_ONLY`] stops one behind them, and only
+/// [`UNSERVED`] runs after the whole checker passed.
 ///
 /// # Panics
 ///
@@ -2974,7 +2977,7 @@ fn judged(world: &World) -> Judgment {
                     });
                     let contained = violated.is_some_and(|(obligation, rule)| {
                         obligation == Obligation::Restart
-                            && (rule == UNSERVED || UNCAPTURED.contains(&rule))
+                            && ([UNSERVED, LIVE_ONLY].contains(&rule) || UNCAPTURED.contains(&rule))
                     });
                     judgment.unjudged |= !retention;
                     judgment.uncontained |= !contained;

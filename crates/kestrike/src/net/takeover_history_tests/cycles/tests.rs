@@ -2,7 +2,7 @@
 //! its declared rule, and the tape, ledger and census rules on their own inputs.
 
 use super::super::{
-    Answer, CUT, Object, answers_behind_damage, content, first, hold_replies, refusal,
+    Answer, CUT, Object, answers_behind_damage, content, first, hold_replies, live_only, refusal,
 };
 use super::census::{REQUIRED, Refused, Status, census};
 use super::ledger::{Accounted, Limits, Sample, UNPUBLISHED, crossing_floor, judge};
@@ -2204,6 +2204,23 @@ fn a_roster_that_repeats_an_object_number_is_refused_by_both_judgments() {
         let repeated = "a history is judged with object 1 listed more than once";
         assert_eq!([whole, cycles], [repeated; 2], "{objects} objects");
     }
+}
+
+/// A run whose window fails by the live-only rule fails retention by that rule and passes containment: the oracle
+/// judges a cut's uncaptured-restore rule ahead of its live-only rule, so the failure shows that no restore named
+/// an entry the cut never captured. The world is that of the takeover whose planted load restores the live-only
+/// object ([`live_only::run`]).
+#[test]
+fn a_window_that_restores_a_live_only_entry_fails_retention_and_passes_containment() {
+    let world = live_only::run(true, true).world;
+    let config = small(1);
+    let report = Run::new(&config, &world).report(&world);
+    let rule = "a recovery restored a live-only entry";
+    let failed = Verdict::Fail(rule, "the history".to_owned());
+    assert_eq!(
+        (report.retention, report.containment),
+        (failed, Verdict::Pass)
+    );
 }
 
 fn small(seed: u64) -> Config {
