@@ -550,7 +550,12 @@ fn at_once(rows: &[Taken]) -> usize {
     rows.iter().take(2_000).map(held).max().unwrap_or(0)
 }
 
-fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize)) -> usize {
+/// `replays` returns how many gets of the tape `rows` holds, and how many of their misses have no fill.
+fn replays(
+    tape: &Tape,
+    rows: &[Taken],
+    (from, count, slack): (u64, usize, usize),
+) -> (usize, usize) {
     let mut gets: Vec<&Taken> = rows.iter().filter(|row| row.op == "get").collect();
     gets.sort_by_key(|get| get.intended);
     let read: Vec<(u64, u64)> = gets
@@ -571,6 +576,7 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
         gets.is_sorted_by_key(|get| get.start),
         "the gets begin in the tape's order"
     );
+    let mut unfilled = 0;
     for get in gets {
         let fills = rows
             .iter()
@@ -579,12 +585,16 @@ fn replays(tape: &Tape, rows: &[Taken], (from, count, slack): (u64, usize, usize
             .map(|fill| (fill.intended, fill.start >= get.end))
             .collect();
         let asked = match get.outcome.as_str() {
+            "miss" if fills.is_empty() => {
+                unfilled += 1;
+                continue;
+            }
             "miss" => vec![(get.intended, true)],
             _ => Vec::new(),
         };
         assert_eq!(fills, asked, "key {}", get.key);
     }
-    read.len()
+    (read.len(), unfilled)
 }
 
 fn plays_whole(kind: DeviceKind) {
@@ -653,7 +663,8 @@ fn plays_whole(kind: DeviceKind) {
         assert_eq!(at_once(&rows), MOST as usize, "{name}");
     }
     let (opening, rows) = phase("steady");
-    replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
+    let (_, unfilled) = replays(&tape, &rows, (us(&opening, "begin_us"), RATE as usize, 0));
+    assert_eq!(unfilled, 0, "a phase with no span fills each miss");
     let (opening, rows) = phase("saturation");
     let mut cycle = (0..).map(|row| row % KEYS * 11 % KEYS);
     for together in rows.chunk_by(|row, next| row.start == next.start) {
@@ -674,7 +685,13 @@ fn plays_whole(kind: DeviceKind) {
     let command = us(&opening, "command_us");
     assert!(us(&opening, "begin_us") <= command);
     let second = RATE as usize;
-    let sent = replays(&tape, &rows, (command, second * SPAN_S as usize, second));
+    let planned = second * SPAN_S as usize;
+    let (sent, unfilled) = replays(&tape, &rows, (command, planned, second));
+    // The span's end cuts a fill that waits behind its miss as it cuts a get, and the record counts both.
+    assert_eq!(
+        lives[1]["phases"][0]["span"]["left_out"],
+        planned - sent + unfilled
+    );
     let missed = rows.iter().filter(|row| row.outcome == "miss");
     assert!(missed.map(|row| row.key).eq(kept..KEYS + sent as u64 / 10));
     assert!(us(&taken(&cell.text, "refill").0, "command_us") > command);
