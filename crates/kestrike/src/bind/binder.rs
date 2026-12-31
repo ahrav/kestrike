@@ -36,6 +36,11 @@
 //! `kestrike-bind --release --volume` release it only where it names the
 //! volume the call names.
 //!
+//! A release that names the identity of the record it was licensed for
+//! ([`Binder::release_identified`]) refuses every other record ahead of every
+//! device lock. Ahead of its first driver write it then asks of each device
+//! that it shows the recorded identity, or stands under a recorded mark.
+//!
 //! If opening or syncing the directory fails after a release's unlink, the releasing thread retains the device
 //! locks and the release returns the `mappings` step. A release that finds its record absent syncs the
 //! directory before it answers, and returns the sync's failure as a refusal. The thread drops the retained
@@ -115,9 +120,10 @@ pub(super) fn formed_boot_id(text: &str) -> bool {
 }
 
 /// A recorded device at a release: its address, the original driver its
-/// record names, the kernel driver of its kind, and the PCI pairs the
-/// record admits at the address.
-type Recorded<'m> = (&'m String, &'m String, &'static str, &'m [(u16, u16)]);
+/// record names, the kernel driver of its kind, the PCI pairs the
+/// record admits at the address, and whether the release named the record's
+/// identity, so that the device has to show its own.
+type Recorded<'m> = (&'m String, &'m String, &'static str, &'m [(u16, u16)], bool);
 
 type Marked = Option<InstanceMark>;
 
@@ -218,9 +224,9 @@ pub struct DeviceState {
 /// this outcome with the SHA-256 of the record the release consumed: the
 /// digest, as 64 lowercase hexadecimal digits, of exactly the bytes the
 /// release decoded under the owner lock, taken in the call that decoded
-/// them, and of no earlier and no later read of the record. `release_kept`
-/// and `release_expecting` return the outcome without the digest, and
-/// `release` returns neither.
+/// them, and of no earlier and no later read of the record. `release_kept`,
+/// `release_expecting` and `release_identified` return the outcome without
+/// the digest, and `release` returns neither.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Released {
     /// A device passed the release's check at each recorded address, and
@@ -638,7 +644,17 @@ instance and boot identity, the module manifest, the controller's PCI vendor and
 record and the identity table of the recorded kind, the ENI's PCI vendor and device ID against the \
 supported ENA IDs, the driver state, the network device of an ENI on its recorded driver against the recorded MAC, and the guards, and refuses a device at an address that another given owner's record names, unless that record is of an earlier boot and either names the release's own device or the release's own device is shown at that address, except that over a record of format 5 a device whose function has left its address, with none there or with a function of another mark, is passed over with no question to another record, and the release still opens each given owner's state directory and reads its record, also where it asks nothing of that record; a release leaves a device whose function has left its address, and whatever holds that address, as they are, restores the other devices and removes the record, and over a record of an earlier boot it restores no device and removes the record once the checks of that clear pass; a controller on \
 vfio-pci reports no NVMe serial, so over a record of format 4 release identifies the volume by those facts \
-alone, and over one of format 5 by the record's mark as well";
+alone, and over one of format 5 by the record's mark as well; a release with --record refuses a record of \
+other devices than it names, a controller on nvme that is not shown to carry the recorded serial and, over a \
+record of format 4, a device on vfio-pci or on no driver";
+
+/// What a release's caller names of its record.
+#[derive(Clone, Copy)]
+enum Named<'n> {
+    /// The volume, and whether the caller states that it was detached.
+    Volume(&'n str, bool),
+    Record(&'n RecordIdentity),
+}
 
 /// Binds and releases the configured controller and dataplane ENI.
 pub struct Binder<K: Kernel> {
@@ -3195,18 +3211,42 @@ impl<K: Kernel> Binder<K> {
         volume: &str,
         detached: bool,
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        let (released, kept) = self.release_naming(others, None, Some((volume, detached)));
+        let (released, kept) =
+            self.release_naming(others, None, Some(Named::Volume(volume, detached)));
         (released.map(|(released, _)| released), kept)
     }
 
     /// [`release_kept`](Self::release_kept) for a caller that names the identity of the record it was
-    /// licensed for. It compares no part of `_identity`.
+    /// licensed for. The release compares `identity` with the record's own where `release_expecting`
+    /// compares the volume, and refuses a record that differs in any part: one that holds a device which
+    /// `identity` leaves out is another record.
+    ///
+    /// THE LIVE IDENTITY: over a record of the running boot, the release asks more of each recorded device
+    /// that it is to restore, and nothing of one that left its address or whose address a function of
+    /// another mark holds: it passes that address over and writes nothing there, as every release does. The
+    /// driver that a device stands on tells what can be asked:
+    ///
+    /// - A controller on `nvme` shows a serial, and has to carry the recorded one at the recorded address.
+    /// - An ENI on `ena` shows a MAC, and every release holds it to the recorded one.
+    /// - On `vfio-pci` and on no driver a device shows neither. The record's mark, which every release
+    ///   compares, then stands for its identity. Where the record states no mark for it, as a record of
+    ///   format 4 does, the release refuses.
+    ///
+    /// The clear of a record of an earlier boot writes no driver and asks for no live identity: it compares
+    /// the record alone.
+    ///
+    /// # Errors
+    ///
+    /// The errors of `release_kept`, and two more, each with the record kept. `OtherIdentity` stands where
+    /// `OtherVolume` does and touches as little. `Unidentified` follows every other refusal of the release
+    /// ahead of its restore and precedes its first driver write.
     pub fn release_identified(
         &self,
         others: &[PathBuf],
-        _identity: &RecordIdentity,
+        identity: &RecordIdentity,
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        self.release_kept(others)
+        let (released, kept) = self.release_naming(others, None, Some(Named::Record(identity)));
+        (released.map(|(released, _)| released), kept)
     }
 
     /// [`release_kept`](Self::release_kept) with the digest of the record the release consumed beside its
@@ -3255,12 +3295,12 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
         expected: Option<&str>,
-        volume: Option<(&str, bool)>,
+        named: Option<Named<'_>>,
     ) -> (
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
-        let (ended, kept) = self.release_read(others, expected, volume);
+        let (ended, kept) = self.release_read(others, expected, named);
         let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
         (ended.and_then(|found| found.map_err(absent)), kept)
     }
@@ -3272,7 +3312,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
         expected: Option<&str>,
-        volume: Option<(&str, bool)>,
+        named: Option<Named<'_>>,
     ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
@@ -3285,7 +3325,7 @@ impl<K: Kernel> Binder<K> {
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
                     Ok((mappings, digest)) => self
-                        .released(others, expected, volume, lock, mappings, digest)
+                        .released(others, expected, named, lock, mappings, digest)
                         .map(Ok),
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
@@ -3320,7 +3360,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
         expected: Option<&str>,
-        volume: Option<(&str, bool)>,
+        named: Option<Named<'_>>,
         lock: OwnerLock,
         mappings: Mappings,
         record_sha256: String,
@@ -3339,7 +3379,9 @@ impl<K: Kernel> Binder<K> {
         if earlier && !(formed_boot_id(&mappings.boot) && formed_boot_id(&boot)) {
             return Err(BindError::EarlierBoot(EarlierBoot::BootId));
         }
-        if let Some((volume, _)) = volume {
+        let detached = matches!(named, Some(Named::Volume(_, true)));
+        let identified = matches!(named, Some(Named::Record(_)));
+        if let Some(Named::Volume(volume, _)) = named {
             let given = volume_id_of(volume);
             let recorded = mappings.nvme.as_ref().map(|n| &n.volume);
             if given.is_none() || given.as_ref() != recorded {
@@ -3347,6 +3389,13 @@ impl<K: Kernel> Binder<K> {
                     expected: given.unwrap_or_else(|| volume.to_owned()),
                     recorded: recorded.cloned(),
                 });
+            }
+        }
+        if let Some(Named::Record(identity)) = named {
+            let recorded = RecordIdentity::of(&mappings);
+            if recorded != *identity {
+                let [expected, recorded] = [identity.clone(), recorded].map(Box::new);
+                return Err(BindError::OtherIdentity { expected, recorded });
             }
         }
         if !earlier {
@@ -3362,12 +3411,14 @@ impl<K: Kernel> Binder<K> {
             .map(|n| n.pci);
         let nvme = (mappings.nvme.iter()).map(|n| {
             let ids = controller.as_slice();
-            (&n.bdf, &n.original_driver, KERNEL_DRIVER, ids)
+            (&n.bdf, &n.original_driver, KERNEL_DRIVER, ids, identified)
         });
-        let eni = (mappings.eni.iter())
-            .map(|e| (&e.eni.bdf, &e.original_driver, ENA_DRIVER, &ENA_PCI[..]));
+        let eni = (mappings.eni.iter()).map(|e| {
+            let (bdf, original) = (&e.eni.bdf, &e.original_driver);
+            (bdf, original, ENA_DRIVER, &ENA_PCI[..], identified)
+        });
         let devices: Vec<Recorded<'_>> = nvme.chain(eni).collect();
-        let named = |&(_, recorded, kernel, _): &Recorded<'_>| recorded == kernel;
+        let named = |&(_, recorded, kernel, ..): &Recorded<'_>| recorded == kernel;
         if !earlier && !devices.iter().all(named) {
             return Err(BindError::Mappings(MappingsError::Format(
                 "original_driver",
@@ -3375,7 +3426,7 @@ impl<K: Kernel> Binder<K> {
         }
         let marks = mappings.marks;
         let mut left = Vec::new();
-        for &(bdf, _, _, ids) in devices.iter().filter(|_| !earlier) {
+        for &(bdf, _, _, ids, _) in devices.iter().filter(|_| !earlier) {
             let eni = !mappings.nvme.as_ref().is_some_and(|n| &n.bdf == bdf);
             let recorded = match eni {
                 true => marks.eni,
@@ -3398,15 +3449,11 @@ impl<K: Kernel> Binder<K> {
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
             .collect::<Result<Vec<_>, _>>()?;
-        let detached = volume.is_some_and(|(_, detached)| detached);
         let on = |bdf: &str, driver: &str| self.host.driver(bdf).as_deref() == Some(driver);
         let moved = |bdf: &str| {
             on(bdf, VFIO) || self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
         };
-        let carried = |n: &NvmeBinding| {
-            let found = self.carrier(n).and_then(Result::ok);
-            found.is_some_and(|found| found.bdf == n.bdf && found.serial == n.serial)
-        };
+        let carried = |n: &NvmeBinding| self.carried(n).is_ok();
         let (on, moved, carried) = (&on, &moved, &carried);
         let nvme_held = (mappings.nvme.as_ref()).map(|n| {
             move || earlier || detached || marks.nvme.is_some() || moved(&n.bdf) || carried(n)
@@ -3469,7 +3516,7 @@ impl<K: Kernel> Binder<K> {
         devices: &[Recorded<'_>],
         detached: Option<&NvmeBinding>,
     ) -> Result<(), BindError> {
-        for &(bdf, recorded, kernel, ids) in devices {
+        for &(bdf, recorded, kernel, ids, _) in devices {
             let (pci, driver) = (self.host.pci_id(bdf), self.host.driver_link(bdf));
             let admitted = pci.is_some_and(|id| ids.contains(&id));
             let bound = matches!(&driver, Some(Some(driver)) if driver == kernel);
@@ -3515,6 +3562,42 @@ impl<K: Kernel> Binder<K> {
         Some(self.host.resolve(&device))
     }
 
+    /// Whether the recorded serial is shown at the recorded address, by the end of [`Self::carrier`]'s look.
+    /// The error holds that end where it is not: the address of the controller that carries the serial, or
+    /// the look's refusal, with no look made reading as `NotFound`.
+    fn carried(&self, nvme: &NvmeBinding) -> Result<(), Result<String, IdentityError>> {
+        match self.carrier(nvme) {
+            Some(Ok(found)) if found.bdf == nvme.bdf && found.serial == nvme.serial => Ok(()),
+            Some(found) => Err(found.map(|controller| controller.bdf)),
+            None => Err(Err(IdentityError::NotFound)),
+        }
+    }
+
+    /// `shows_identity` holds the recorded device at `bdf`, on `driver`, to THE LIVE IDENTITY of
+    /// [`Self::release_identified`]. An ENI on `ena` passes here, since [`Self::restore_checked`] held its MAC
+    /// to the record's already.
+    fn shows_identity(
+        &self,
+        mappings: &Mappings,
+        bdf: &str,
+        driver: Option<&str>,
+    ) -> Result<(), BindError> {
+        let nvme = mappings.nvme.as_ref().filter(|nvme| nvme.bdf == bdf);
+        let (kernel, mark) = match nvme {
+            Some(_) => (KERNEL_DRIVER, mappings.marks.nvme),
+            None => (ENA_DRIVER, mappings.marks.eni),
+        };
+        let found = match nvme.filter(|_| driver == Some(kernel)) {
+            Some(nvme) => self.carried(nvme).err().map(Some),
+            None if driver == Some(kernel) || mark.is_some() => None,
+            None => Some(None),
+        };
+        found.map_or(Ok(()), |found| {
+            let state = self.state(bdf);
+            Err(BindError::Unidentified { state, found })
+        })
+    }
+
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
     /// the device locks. For a record that holds an ENI, after verifying the
@@ -3537,7 +3620,9 @@ impl<K: Kernel> Binder<K> {
     /// the version of the host's `ip` ([`Self::admit_ip`]) behind its checks
     /// of the recorded devices and its guards and ahead of the first
     /// restore: a host below the closed form's floor fails the `network`
-    /// step ahead of every driver write, with the record kept.
+    /// step ahead of every driver write, with the record kept. Behind all of
+    /// these a device of a release that named the record's identity has to
+    /// show its own ([`Self::shows_identity`]).
     fn restore_checked(
         &self,
         mappings: &Mappings,
@@ -3559,7 +3644,8 @@ impl<K: Kernel> Binder<K> {
         }
         let mut on_vfio = Vec::new();
         let mut pins = Vec::new();
-        for &(bdf, original, _, ids) in devices {
+        let mut asked = Vec::new();
+        for &(bdf, original, _, ids, identified) in devices {
             if left.iter().any(|left| &left.bdf == bdf) {
                 continue;
             }
@@ -3611,6 +3697,9 @@ impl<K: Kernel> Binder<K> {
                 .filter(|function| self.names(bdf, function))
                 .ok_or(BindError::Changed)?;
             pins.push((bdf, function));
+            if identified {
+                asked.push((bdf, driver));
+            }
         }
         let guards = on_vfio
             .iter()
@@ -3619,6 +3708,9 @@ impl<K: Kernel> Binder<K> {
         if let Some(binding) = restored(&left) {
             self.admit_ip()
                 .map_err(|error| self.network_failed(binding, error))?;
+        }
+        for (bdf, driver) in &asked {
+            self.shows_identity(mappings, bdf, driver.as_deref())?;
         }
         self.restore_recorded(mappings, &on_vfio, &left, &pins)?;
         drop(guards);

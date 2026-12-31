@@ -2115,7 +2115,8 @@ record's bind moved. A record of format 4 states no mark, and its
 check reads the PCI IDs and the driver and no serial: a controller of
 the recorded PCI IDs that stands at the recorded address on `nvme`, on
 `vfio-pci` or on no driver is restored as the record's own, whichever
-volume it serves.
+volume it serves. A release with `--record` asks more there, as stated
+below.
 A release with `--volume <id> --detached` restores no controller, as
 stated below.
 
@@ -2247,6 +2248,33 @@ the first two, which stand together or not at all, and a record of an ENI
 alone by the last. The parts stand in any order, each once. Another text
 exits 2 with the usage line. `--record` beside `--volume`, `--detached`, an
 option of a bind or `--move-kept` exits 2 with `choose one action`.
+
+Where the record differs from the identity in any part, the release
+refuses with `OtherIdentity { expected: .., recorded: .. }`. A record that
+holds a device which the command leaves out, or lacks one which the
+command names, is another record. The refusal stands where that of
+`OtherVolume` does and touches as little: it keeps the record byte for
+byte, takes no device lock, writes no driver file and runs no command. The
+release takes the state directory's lock ahead of its read, and where that
+read finds no `mappings` it refuses with `Mappings(Io(..))` of kind
+`NotFound`, as one with `--volume` does.
+
+Over a record of this boot, a release with `--record` also holds each
+device that it is to restore to the recorded identity, behind its other
+checks and ahead of its first driver write. The driver that the device
+stands on tells what can be read. A controller on `nvme` shows its serial,
+and the controller of the recorded serial has to stand at the recorded
+address. An ENI on `ena` shows its MAC, which every release compares and
+refuses with `Network`. On `vfio-pci` and on no driver a device shows
+neither: the mark that a record of format 5 states, which every release
+compares, then stands for the identity, and under a record of format 4,
+which states none, the release refuses. Each of these refusals but that of
+the MAC is `Unidentified(<device>)`, and each keeps the record and writes no
+driver file. An address that the release passes over, as stated above for
+a function that left the host and for one of another mark, is asked
+nothing. The clear of a record of an earlier boot writes no driver, so it
+compares the record alone and asks no device for its serial or its MAC. A
+release without `--record` holds a device to none of this.
 
 A bind with `--earlier-boot` binds again, behind a reboot, the devices
 that the record of an earlier boot names. The record is the bind's one

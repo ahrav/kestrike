@@ -4,7 +4,7 @@ use std::fmt;
 
 use super::eni::is_eni_id;
 use super::host::volume_id_of;
-use super::mappings::canonical_bdf;
+use super::mappings::{Mappings, canonical_bdf};
 
 /// `RecordIdentity` holds what a mappings record names of each device: the volume and the PCI address of its
 /// controller, and the ID of its ENI. Its text is `nvme.volume=<id>,nvme.bdf=<address>,eni.id=<id>`, each value
@@ -39,6 +39,14 @@ impl RecordIdentity {
             controller: volume.zip(bdf),
             eni,
         })
+    }
+
+    pub(super) fn of(record: &Mappings) -> Self {
+        let controller = record.nvme.as_ref();
+        Self {
+            controller: controller.map(|nvme| (nvme.volume.clone(), nvme.bdf.clone())),
+            eni: record.eni.as_ref().map(|binding| binding.eni.id.clone()),
+        }
     }
 }
 
