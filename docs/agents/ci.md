@@ -5763,7 +5763,8 @@ read `credited` where its record, or the expected outcome or the block of a
 case that record names, differs, where the items of a TLC record are the
 record and each case's entry in `verification/tlc/expected.json`, and those
 of a `long-run` record are the record and the lane's `qualified` entry of the
-inventory with the rows that hold one of the record's tests; a changed
+inventory with the rows that hold one of the record's cases, the tests of its
+controls among them; a changed
 item under a `held-bounded`
 property
 that links its record, unless the head resets it to `unchecked` or brings a

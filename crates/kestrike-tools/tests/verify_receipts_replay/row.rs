@@ -747,7 +747,7 @@ exec "$git" "$@"
 /// `lose-tree` that listing moves the worktree out of the copy and leaves nothing at its name.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise; under `long-run`, the value of [`row_long_run`], it is asked over the package
-/// `replay` alone, with `-p` and no `--workspace`, and names that package's test executable
+/// `replay` alone, with one `-p` and no `--workspace`, and names that package's test executable
 /// alone. Every other build names two test executables of the target's kind and name, each by
 /// the identity of its package as the metadata states it: first that of a sibling package
 /// `replay-guest`, a program that fails every call, and then the package's own, so a rerun
@@ -905,7 +905,7 @@ case "$1" in
   test)
     [ "${ROW_STANDIN-}" != trace ] || : > "${PWD%/tmp/verify-receipts-row-*/tree}/out/a-rerun-built"
     case "${ROW_STANDIN-}: $* " in
-      long-run:*" --workspace "*) exit 9 ;;
+      long-run:*" --workspace "* | long-run:*" --package "* | long-run:*" -p "*" -p "*) exit 9 ;;
       long-run:*" -p replay "*) ;;
       *" -p "*) exit 9 ;;
       *" --workspace "*) ;;

@@ -185,7 +185,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     HEAD's inventory names for the lane, built by its package alone, with a watchdog of 1800\n\
     seconds a case. It stops at the first case that fails with the row's expected text in any\n\
     line it printed, so a rejection says nothing of the cases behind that one. A rerun judges no\n\
-    witness line, so a mutant that changes such a line alone survives.\n\
+    witness line, so a mutant that changes such a line alone survives. --mutant is exit 2 for\n\
+    the record grace-other-seed-traces-replay, whose case starts tools that the lane puts in\n\
+    place, and for a lane whose target is an integration test named lib.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

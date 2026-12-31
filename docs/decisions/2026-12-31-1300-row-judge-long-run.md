@@ -21,9 +21,10 @@ way. Reason: records of this lane state claims on seeded histories that no
   so `row` asks for the entry ahead of a stored run too.
 - **A credit rests on the lane's rule for its own cases.** The admission
   compares the lane's `qualified` entry, with the rows that hold one of the
-  record's tests, beside the record. A change of a witness of such a row under
-  a credit asks for a new judgment. A row that holds none of them is left out,
-  so a case added to the lane reopens no credit.
+  record's tests or a test of its controls, beside the record. A change of a
+  witness of such a row under a credit asks for a new judgment. A row that
+  holds none of them is left out, so a case added to the lane reopens no
+  credit.
 - **A mutant run reruns the record's cases** in the target that the
   inventory's `qualified` entry names, by its package alone, as the lane builds
   it, and stops at the first case that fails with the row's expected text. It
@@ -31,6 +32,12 @@ way. Reason: records of this lane state claims on seeded histories that no
   that passed among it, so an expected text must be one that no passing part
   prints. It judges no witness line, so a mutant that changes such a line alone
   counts as survived.
+- **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
+  the record `grace-other-seed-traces-replay`: its case starts `quint` and a
+  trace writer, which the lane's script installs or clears the caller's name
+  of, and a rerun would start the caller's. The other is of a lane whose
+  target is an integration test named `lib`, the word by which the reproducer
+  takes a package's library.
 
 The receipt of a `long-run` lane now binds the digest of `commit.txt`, as the
 receipts of `workspace`, `loom` and `tlc` do, since `row` holds a stored run to

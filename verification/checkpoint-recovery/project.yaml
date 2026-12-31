@@ -54,11 +54,13 @@ frozen_paths:
   - crates/kestrike/src/net/takeover_history_tests/store_fault.rs
   - crates/kestrike/src/net/world_tests/boundary/tests.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs
+  - crates/kestrike/src/sim/long_run.manifest
   - crates/kestrike/src/storage/cache/coverage.rs
   - crates/kestrike/src/storage/capture_replay_fixtures/
   - crates/kestrike/src/storage/capture_replay_tests.rs
   - crates/kestrike/src/storage/checkpoint.rs
   - crates/kestrike/src/storage/churn_tests.rs
+  - crates/kestrike/src/storage/churn_tests/
   - crates/kestrike/src/storage/device/pool.rs
   - crates/kestrike/src/storage/device/table_tests.rs
   - crates/kestrike/src/storage/grace.rs

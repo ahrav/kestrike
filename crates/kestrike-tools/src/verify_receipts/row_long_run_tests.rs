@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::Path;
 
-use super::super::admit::{Checkout, WORKFLOW};
-use super::super::pointer_links::{Judge, Selection};
+use super::super::admit::{CATALOG as CATALOG_FILE, Checkout, WORKFLOW};
+use super::super::pointer_links::{Judge, Selection, record};
 use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
@@ -10,7 +10,7 @@ use super::super::row::{Arm, Mutant, Run};
 use super::super::row_workspace::entries;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
-use super::{COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, reruns};
+use super::{COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, reruns};
 use crate::environ::Environ;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -20,13 +20,13 @@ fn own(path: &str) -> String {
     fs::read_to_string(top.join(path)).expect("a file of the checkout reads")
 }
 
-/// The recipe is the hosted job as the checkout's workflow states it. The job's text up to the
-/// step that saves the evidence is held whole, but for the commit that its checkout action is
-/// pinned at, and so are the workflow's own keys and the names of its `env` block: a step, a
-/// condition, a runner or an environment that either gains fails here until the recipe gives the
-/// lane the same. Of the block's names the recipe sets the toolchains, the native install's
-/// versions, the color and the two counts; the place of the native install is the caller's, and
-/// the others name tools of other lanes.
+/// The recipe is the hosted job as the checkout's workflow states it. The job's lines up to the
+/// step that saves the evidence are held as they stand, but for the commit that its checkout
+/// action is pinned at, and so are the workflow's own keys and the names of its `env` block: a
+/// step, a condition, a runner or an environment that either gains fails here until the recipe
+/// gives the lane the same. Of the block's names the recipe sets the toolchains, the native
+/// install's versions, the color and the two counts; the place of the native install is the
+/// caller's, and the others name tools of other lanes.
 #[test]
 fn the_recipe_is_the_hosted_job_and_neither_it_nor_the_workflow_states_more_for_the_lane() {
     let workflow = own(WORKFLOW);
@@ -36,24 +36,42 @@ fn the_recipe_is_the_hosted_job_and_neither_it_nor_the_workflow_states_more_for_
     let (job, _) = job
         .split_once("      - name: Evidence\n")
         .expect("the job saves its evidence");
-    let words = job.split_whitespace().map(|word| match word {
-        word if word.starts_with("actions/checkout@") => "actions/checkout@",
-        word => word,
-    });
+    let (ahead, behind) = job
+        .split_once("actions/checkout@")
+        .expect("the job checks its commit out");
+    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_hexdigit());
     let [lane, summary] = HOSTED_STEPS;
-    let stated = [
-        "if: >- github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
-        "needs: [preflight, workspace] runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]",
-        "timeout-minutes: 90 env: EVIDENCE: ${{ github.workspace }}/evidence",
-        "steps: - uses: actions/checkout@ with: persist-credentials: false",
-        "- name: Pinned toolchains run: >- exec timeout --kill-after=60s 10m bash scripts/rust-lane.sh toolchains",
-        "- name: Long-run gate run: >-",
-        lane,
-        "- name: Summary if: always() run:",
-        summary.strip_prefix("exec ").expect("the summary's step"),
-        "- name: Obligation receipt and credit if: always() run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence",
-    ];
-    assert_eq!(words.collect::<Vec<_>>().join(" "), stated.join(" "));
+    let lane = lane.replacen(" bash ", "\n          bash ", 1);
+    let summary = summary.strip_prefix("exec ").expect("the summary's step");
+    let stated = format!(
+        r#"    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    needs: [preflight, workspace]
+    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
+    timeout-minutes: 90
+    env:
+      EVIDENCE: ${{{{ github.workspace }}}}/evidence
+    steps:
+      - uses: actions/checkout@
+        with:
+          persist-credentials: false
+      - name: Pinned toolchains
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
+      - name: Long-run gate
+        run: >-
+          {lane}
+      - name: Summary
+        if: always()
+        run: {summary}
+      - name: Obligation receipt and credit
+        if: always()
+        run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence
+"#
+    );
+    assert_eq!(format!("{ahead}actions/checkout@{behind}"), stated);
     let keys = workflow
         .lines()
         .filter(|line| line.starts_with(|first: char| !first.is_whitespace() && first != '#'));
@@ -101,10 +119,14 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 }
 
 /// A record's cases are rerun in the record's order under the package and the target of the
-/// lane's own entry, and in no other lane's. A record whose rerun would show nothing of the
-/// lane is refused: one with no case, one whose case's id holds the row's expected text, and
-/// every record under an inventory that gives the lane no target. A live judgment asks for that
-/// target alone, ahead of a stored run as well, and for nothing that only a rerun needs.
+/// lane's own entry, and in no other lane's. A target that the entry names as the crate is the
+/// package's library, as the lane's script selects it, whatever integration test shares the name.
+/// A record whose rerun would show nothing of the lane is refused: one with no case, one whose
+/// case's id holds the row's expected text, one whose case starts tools that the lane's script
+/// puts in place, each record where the lane runs an integration test that the reproducer takes for
+/// the library, and every record under an inventory that gives the lane no target. A live judgment
+/// asks for that target alone, ahead of a stored run as well, and for nothing that only a rerun
+/// needs.
 #[test]
 fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const LANES: &str = r#"{"qualified": {
@@ -113,6 +135,8 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const CATALOG: &str = r#"{"records": [
         {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"], "controls": []},
         {"id": "bare", "job": "long-run", "tests": [], "controls": []},
+        {"id": "grace-other-seed-traces-replay", "job": "long-run", "tests": ["grace::traces"],
+         "controls": []},
         {"id": "worded", "job": "long-run", "tests": ["camp::second"], "controls": []}]}"#;
     let scratch = Scratch::new("row-long-run-reruns");
     let top = scratch.0.as_path();
@@ -167,6 +191,18 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     let planned = (Ok(Ok(None)), Ok(two.map(str::to_owned).to_vec()));
     assert_eq!(taken(LANES, "two"), planned);
     let untargeted = LANES.replace(r#", "target": "replay_it""#, "");
+    let named = |entry: &str| LANES.replace(r#""crate": "replay", "target": "replay_it""#, entry);
+    for (entry, package) in [
+        (r#""crate": "replay", "target": "replay""#, "replay"),
+        (r#""crate": "re-play", "target": "re_play""#, "re-play"),
+    ] {
+        let own = ["camp::third", "camp::first"].map(|test| format!("{package} lib {test}"));
+        assert_eq!(
+            taken(&named(entry), "two"),
+            (Ok(Ok(None)), Ok(own.to_vec()))
+        );
+    }
+    let library = named(r#""crate": "replay", "target": "lib""#);
     assert_ne!(untargeted, LANES);
     for (inventory, id, ground) in [
         (LANES, "bare", "holds no test to rerun"),
@@ -174,6 +210,16 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             LANES,
             "worded",
             "is part of the id of the test camp::second",
+        ),
+        (
+            LANES,
+            TOOLED,
+            "starts the Quint and the trace writer that the lane's script puts in place",
+        ),
+        (
+            &library,
+            "two",
+            "the reproducer takes the word lib as the package's library",
         ),
         (
             &untargeted,
@@ -184,7 +230,11 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         let (live, refused) = taken(inventory, id);
         let refused = refused.expect_err(ground);
         assert!(refused.contains(ground), "{ground}: {refused}");
-        let declared = inventory == LANES;
+        let declared = inventory != untargeted;
         assert_eq!(live, if declared { Ok(Ok(None)) } else { Err(refused) });
     }
+    let catalog = json::parse(&own(CATALOG_FILE)).expect("the catalog is JSON");
+    let held = record(&catalog, TOOLED).unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    let job = held.and_then(|held| super::held(held, "job"));
+    assert_eq!(job, Some(&Value::String(LONG_RUN.into())), "{TOOLED}");
 }

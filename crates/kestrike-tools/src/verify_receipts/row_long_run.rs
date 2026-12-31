@@ -15,12 +15,13 @@ use super::admit::{Checkout, INVENTORY};
 use super::command::judged;
 use super::fault::Fault;
 use super::pointer_links::{held, record, texts};
+use super::rooting::names_library;
 use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::refusal;
 use super::row_workspace::{
-    Build, CONCISE, Rerun, entries, housed, inherited, pin, pinned, rerun, rerunnable, stepped,
-    surveyed, unlocked, unrerunnable, workflow,
+    Build, CONCISE, LIBRARY, Rerun, entries, housed, inherited, pin, pinned, rerun, rerunnable,
+    stepped, surveyed, unlocked, unrerunnable, workflow,
 };
 use crate::environ;
 use crate::json::{Text, Value};
@@ -53,6 +54,11 @@ const RERUN_BUILD: Build = Build {
     lane_variables: |_| {},
 };
 
+/// The one record of the lane whose case starts tools of its own: `quint`, which the lane's script
+/// installs at its pin and puts first on the search path, and the trace writer, which
+/// `KESTRIKE_REPLAY_TOOLS` can name and that script clears.
+const TOOLED: &str = "grace-other-seed-traces-replay";
+
 /// `declared` is the package and the target of the inventory's `qualified` entry for the lane.
 ///
 /// # Errors
@@ -72,16 +78,34 @@ fn declared<'a>(run: &Run<'a>) -> Result<(&'a str, &'a str), Fault> {
     })
 }
 
-/// `reruns` is each case of the judge's record as the reproducer takes it, under the lane's
-/// [`declared`] package and target. The admission holds the record's cases to the rows of the
-/// lane's entry.
+/// `reruns` is each case of the judge's record as the reproducer takes it, in the lane's
+/// [`declared`] package. The target is the one that the lane's script selects by the declared
+/// name: the package's library, [`LIBRARY`] to the reproducer, where the name is the crate's own
+/// with each `-` as `_`, and otherwise the integration test of that name. The admission holds the
+/// record's cases to the rows of the lane's entry.
 ///
 /// # Errors
 ///
-/// The refusals of [`declared`] and of [`rerunnable`].
+/// The refusals of [`declared`] and of [`rerunnable`]; the lane runs an integration test named
+/// [`LIBRARY`], a word that the reproducer takes as the package's library; or the record is
+/// [`TOOLED`].
 fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
-    let (package, target) = declared(run)?;
+    let (package, named) = declared(run)?;
+    let target = match named {
+        named if names_library(package, named) => LIBRARY,
+        LIBRARY => {
+            return Err(refusal(format!(
+                "the lane {LONG_RUN} runs the integration test {LIBRARY} of {package}, and the reproducer takes the word {LIBRARY} as the package's library, so no rerun of it rejects a mutant"
+            )));
+        }
+        named => named,
+    };
     let id = run.judge.record().unwrap_or_default();
+    if id == TOOLED {
+        return Err(refusal(format!(
+            "the record {id} takes no mutant run: its case starts the Quint and the trace writer that the lane's script puts in place, and a rerun would start the caller's"
+        )));
+    }
     let own = record(&run.checkout.catalog, id)?.and_then(|own| texts(held(own, "tests")));
     let own = own.unwrap_or_default().into_iter().map(|test| Rerun {
         package,
@@ -137,16 +161,17 @@ impl Arm for LongRun {
         run: &Run<'_>,
         mutant: bool,
     ) -> Result<Result<Option<String>, String>, Fault> {
-        let (package, target) = declared(run)?;
+        declared(run)?;
         if !mutant {
             return Ok(Ok(None));
         }
-        reruns(run)?;
+        let tests = reruns(run)?;
         let listing = match surveyed(run)? {
             Ok(listing) => listing,
             Err(interrupted) => return Ok(Err(interrupted)),
         };
-        match unrerunnable(&listing, package, target) {
+        let first = tests.first();
+        match first.and_then(|first| unrerunnable(&listing, first.package, first.target)) {
             Some(reason) => Err(refusal(reason)),
             None => Ok(Ok(None)),
         }

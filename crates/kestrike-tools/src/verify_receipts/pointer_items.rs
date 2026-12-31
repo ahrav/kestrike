@@ -166,16 +166,16 @@ impl<'a> Registered<'a> {
         Ok(held)
     }
 
-    /// `qualified` is what the side's inventory declares for the cases `tests` of the job
-    /// [`LONG_RUN`]: the lane's `qualified` entry, of whose rows it keeps those alone that hold
-    /// one of `tests`. A change of another row of the lane changes nothing of those cases.
+    /// `qualified` is what the side's inventory declares for `cases` of the job [`LONG_RUN`]: the
+    /// lane's `qualified` entry, of whose rows it keeps those alone that hold one of `cases`. A
+    /// change of another row of the lane changes nothing of those cases.
     ///
     /// # Errors
     ///
     /// `qualified` returns a crash where the working tree's inventory declares no such lane: a
     /// declaration that both sides lack would compare equal, and a credit would stand on a lane
     /// with no rule.
-    fn qualified(&self, tests: &[&str]) -> Result<Option<Value>, Fault> {
+    fn qualified(&self, cases: &[&Text]) -> Result<Option<Value>, Fault> {
         let inventory = self.registry(&self.inventory, INVENTORY)?;
         let lanes = inventory.and_then(|inventory| held(inventory, "qualified"));
         let mut lane = lanes.and_then(|lanes| held(lanes, LONG_RUN)).cloned();
@@ -188,7 +188,7 @@ impl<'a> Registered<'a> {
         if let Some(Value::Object(lane)) = &mut lane
             && let Some(Value::Array(rows)) = lane.get_mut("rows")
         {
-            let cited = |test: &str| tests.contains(&test);
+            let cited = |test: &str| cases.iter().any(|case| **case == test);
             rows.retain(|row| {
                 let named = texts(held(row, "tests")).unwrap_or_default();
                 named.into_iter().any(cited)
@@ -430,7 +430,7 @@ pub(super) const LINKED: &str = "the obligation record";
 /// entry whose items share `seen`: the items of a case stand once at the first record that
 /// cites it, where a change of its outcome or of its block differs. The first occurrence of a
 /// case in the TLC lane contributes its expected outcome. A long-run record brings one item
-/// more, what the lane's inventory declares of its tests, by [`Registered::qualified`].
+/// more, what the lane's inventory declares of its [`cases`], by [`Registered::qualified`].
 pub(super) fn record_items<'s>(
     side: &'s Registered,
     id: Option<&str>,
@@ -448,7 +448,7 @@ pub(super) fn record_items<'s>(
     };
     let job = text(record, "job");
     if job == Some(LONG_RUN) {
-        let lane = side.qualified(&texts(record.get("tests")).unwrap_or_default())?;
+        let lane = side.qualified(&cases(record))?;
         let item = format!("the qualified rows of {name}");
         items.push((item, shown(lane.as_ref())));
     }
