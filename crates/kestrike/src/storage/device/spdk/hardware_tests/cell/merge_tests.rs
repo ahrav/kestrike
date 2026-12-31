@@ -6066,10 +6066,7 @@ fn a_record_whose_print_fails_is_written_again_with_exit_1_and_its_samples_file_
 
 /// The merge of `pair` as [`retiring_to`] runs it, printed to a buffer. Returns the exit, the record as printed
 /// and the lines on standard error.
-fn retiring(
-    pair: &Pair,
-    scripted: &mut dyn FnMut(&Path, &str, &[u8]) -> Option<Published>,
-) -> (i32, Value, Vec<String>) {
+fn retiring(pair: &Pair, scripted: &mut Scripted<'_>) -> (i32, Value, Vec<String>) {
     let mut out = Vec::new();
     let (exit, notes) = retiring_to(pair, &mut out, scripted, &mut super::merge::retired);
     let printed = String::from_utf8(out).unwrap();
@@ -6082,8 +6079,8 @@ fn retiring(
 fn retiring_to(
     pair: &Pair,
     out: &mut impl Write,
-    scripted: &mut dyn FnMut(&Path, &str, &[u8]) -> Option<Published>,
-    retire: &mut dyn FnMut(&Path, &str, &[std::fs::File]) -> Vec<std::io::Error>,
+    scripted: &mut Scripted<'_>,
+    retire: &mut Retire<'_>,
 ) -> (i32, Vec<String>) {
     let units = [&pair.units[0], &pair.units[1]].map(|unit| unit.path().to_str().unwrap());
     let run = pair.run.path().to_str().unwrap().to_owned();
@@ -6108,6 +6105,8 @@ fn retiring_to(
 }
 
 type Published = (Option<std::fs::File>, std::io::Result<()>);
+type Scripted<'s> = dyn FnMut(&Path, &str, &[u8]) -> Option<Published> + 's;
+type Retire<'r> = dyn FnMut(&Path, &str, &[std::fs::File]) -> Vec<std::io::Error> + 'r;
 
 /// A standard output that refuses every write and runs its act ahead of each refusal.
 struct Refusing<A: FnMut()>(A);
@@ -6630,8 +6629,8 @@ fn a_retirement_of_the_merge_goes_on_to_the_older_file_it_holds_behind_the_newer
         match row {
             "stands" => rename(),
             "taken unsynced" => {
-                let mut take = std::mem::replace(&mut rename, Box::new(|| {}));
-                state::TAKING.set(Some(Box::new(move || take())));
+                let take = std::mem::replace(&mut rename, Box::new(|| {}));
+                state::TAKING.set(Some(Box::new(take)));
                 outcomes.push((RecordStep::DirectorySync, eio_on(dir)));
             }
             _ => {}
