@@ -15,7 +15,14 @@
 //! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
 //! No `cfg`, feature or environment variable selects a form.
 //!
-//! The cases run over the simulated rig and need no device.
+//! `ceiling` calls the sibling `io2_ceiling`, which that tree does not hold, so the lay above does not build it. The two
+//! ceiling files are laid there by themselves: beside `io2` and `io2_ceiling`, each with its `cell_form.start.rs` copied
+//! over its `cell_form.rs`, with the `mod` lines of the three modules and a root of this one that declares `ceiling` and
+//! `ceiling_tests` alone. A build of that lay shows nothing of the lay of the whole directory.
+//!
+//! The cases run over the simulated rig, but for the three of `ceiling_tests`: the first two run the driver over the
+//! stand-in of `io2_ceiling`, and the third compares two source files and starts no tool. None needs a device. The
+//! ignored case of `ceiling` alone runs on a volume, and it opens no tenure.
 
 mod host_form;
 mod host_form_tests;
@@ -23,3 +30,6 @@ mod sizing;
 mod sizing_tests;
 mod tenure;
 mod tenure_tests;
+
+mod ceiling;
+mod ceiling_tests;
