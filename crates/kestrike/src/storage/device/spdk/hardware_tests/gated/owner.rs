@@ -2169,9 +2169,9 @@ where
             )),
             roll: None,
             spaced: false,
-            requests: None,
+            requests: super::handoff::requests(),
             status_us: Some(STATUS_US),
-            next_start: None,
+            next_start: super::handoff::next_start(),
         },
         stop: &halt,
         // A standby's wait here ends at its first view period, since the park stores `halt`: no detector window
@@ -2454,7 +2454,16 @@ where
                     let _ = state.send(status);
                 }
                 super::takeover::turned();
-                super::handoff::turned(duties.views(), owner.transfer());
+                super::handoff::turned(|| super::handoff::Turn {
+                    now_us: now,
+                    views: duties.views(),
+                    exits: duties.roll_active(),
+                    transfer: owner.transfer(),
+                    session: accepted.get().map(|(_, _, (_, session))| session),
+                    lock,
+                    inputs: &inputs,
+                    link: &link,
+                });
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2871,7 +2880,7 @@ impl Serving<'_, '_> {
             (Some(cut), _) => Some(cut.clone()),
             (None, Some(drain)) if self.drained => drain.closed(now).err(),
             (None, Some(_)) => Some("the serving loop ended ahead of the drain".to_owned()),
-            (None, None) if self.server.is_some() => {
+            (None, None) if self.server.is_some() && !super::handoff::landed() => {
                 Some("the serving loop ended with no drain".to_owned())
             }
             (None, None) => None,

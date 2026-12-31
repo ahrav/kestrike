@@ -41,13 +41,13 @@ pub(super) fn standby(volume: &str, instance: &str) -> Option<Holder> {
     })
 }
 
-/// How far the acts have come: `played` counts those that committed, and `tries` the tries of the next one.
+/// How far the acts have come: `played` counts those that committed, and `tries` the tries of each.
 pub(super) struct Acts {
     standby: Holder,
     bounds: Bounds,
     slot: Option<Slot>,
     played: usize,
-    tries: u32,
+    tries: [u32; ACTS.len()],
 }
 
 impl Acts {
@@ -57,12 +57,12 @@ impl Acts {
             bounds,
             slot: None,
             played: 0,
-            tries: 0,
+            tries: [0; ACTS.len()],
         }
     }
 
-    pub(super) fn done(&self) -> bool {
-        self.played == ACTS.len()
+    pub(super) fn tries(&self) -> [u32; ACTS.len()] {
+        self.tries
     }
 
     /// `turned` plays the next act over the store of `lock` and returns whether all four have committed.
@@ -74,16 +74,13 @@ impl Acts {
         let Some(act) = ACTS.get(self.played) else {
             return Ok(true);
         };
+        self.tries[self.played] += 1;
         match self.play(act, lock) {
-            Ok(()) => (self.played, self.tries) = (self.played + 1, 0),
-            Err(why) => {
-                self.tries += 1;
-                if self.tries == TRIES {
-                    return Err(format!("{act}: {why}"));
-                }
-            }
+            Ok(()) => self.played += 1,
+            Err(why) if self.tries[self.played] == TRIES => return Err(format!("{act}: {why}")),
+            Err(_) => {}
         }
-        Ok(self.done())
+        Ok(self.played == ACTS.len())
     }
 
     fn play(&mut self, act: &str, lock: &OwnerLock) -> Result<(), String> {

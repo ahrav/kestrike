@@ -282,10 +282,11 @@ fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         assert!(over, "the former's tenure ends by itself");
         line
     };
+    let ends = |_: &Tenured| ended.store(true, Ordering::Release);
     let hosting = Hosting {
         turn: &turn,
         clock: (running, 1_000_000),
-        ended: Some(&ended),
+        ended: Some(&ends),
         ..Hosting::OWN
     };
     let rigs = (&mut rig, &mut doubled);

@@ -1,16 +1,27 @@
-//! The planned handoff of the gated owner on the host pair.
+//! The exercise "planned handoff" on the host pair: the first host's owner hands its shard to the second host by the
+//! cache's own transfer, and the second host starts over the store that the first one left.
+//!
+//! The first host's own process names the standby ([`acts`]), states the boundary and delivers the sealed request to its
+//! own inbox ([`tenure`]), since no other process can open the store of a serving owner and no production command sends
+//! the request. The command `handoff` asks for it and returns once the transfer landed and the owner's unit is gone
+//! ([`commands`]). The second host then restarts as the owner that the shard record names ([`standby`]).
+//!
+//! A tenure of any other start holds none of this: each seam reads one thread-local that is empty there.
 
 mod acts;
 mod acts_tests;
 
-use std::cell::Cell;
+mod commands;
 
-use crate::net::Handoff;
+mod membership;
 
-thread_local! {
-    static VIEWS: Cell<u64> = const { Cell::new(0) };
-}
+mod pair_tests;
 
-pub(super) fn turned(views: u64, _transfer: Option<Handoff>) {
-    VIEWS.set(views);
-}
+mod records;
+
+mod standby;
+
+mod tenure;
+
+pub(super) use standby::Standing;
+pub(super) use tenure::{Turn, landed, next_start, requests, turned};

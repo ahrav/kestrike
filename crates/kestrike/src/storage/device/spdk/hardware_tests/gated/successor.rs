@@ -221,6 +221,8 @@ pub(crate) struct Taking {
     target: Cell<Option<Target>>,
     barrier: Cell<Option<crate::storage::store::Version>>,
     pub(crate) unmarked: Cell<bool>,
+    /// What the start behind a landed handoff keeps, which has no words and takes nothing over.
+    handed: Option<super::handoff::Standing>,
 }
 
 pub(crate) fn wall_us() -> Option<u64> {
@@ -373,7 +375,14 @@ impl Taking {
             target: Cell::new(None),
             barrier: Cell::new(None),
             unmarked: Cell::new(false),
+            handed: None,
         }
+    }
+
+    /// `handed` is `self`, which has no words, for the start of the host that a landed handoff names.
+    pub(super) fn handed(self) -> Self {
+        let handed = Some(super::handoff::Standing::default());
+        Self { handed, ..self }
     }
 
     /// `armed` is `self` for a start of the form `given`, whose record states a made mark for the forms that take one.
@@ -417,6 +426,9 @@ impl Taking {
             Err(StoreError::Absent) => return Err("the store holds no shard record".to_owned()),
             Err(error) => return Err(format!("the shard record: {error:?}")),
         };
+        if let Some(handed) = &self.handed {
+            return handed.admitted(&mut client, &record, (holder, dir));
+        }
         let Some(words) = &self.words else {
             let own = record.owner == holder.host && record.active == holder.volume;
             if !own || record.attempts == 0 {
@@ -844,6 +856,9 @@ pub(crate) struct Stated<'s> {
 
 impl Taking {
     pub(crate) fn line(&self, stated: &Stated<'_>) -> String {
+        if let Some(handed) = &self.handed {
+            return handed.line(stated);
+        }
         let tenure = |session: u64| ((session & u64::from(u32::MAX)) / 2, session);
         let (attempts, session) = match stated.session {
             Some((_, session)) => (Some(tenure(session).0), Some(session)),
