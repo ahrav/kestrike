@@ -1,4 +1,4 @@
-//! Relative byte ranges in the replicated member format. The map and payload reservations include the versions still reachable from an older root and from a cut in progress.
+//! Relative byte ranges in the replicated member format. The map and data reservations include the versions still reachable from an older root and from a cut in progress.
 
 use std::ops::Range;
 
@@ -70,31 +70,53 @@ impl MemberLayout {
     }
 }
 
+/// Blocks in the largest request, 128 KiB.
+pub const MAX_BLOCKS: usize = 32;
+
+/// Bytes of entries in one page of results, of owed blocks or of events. The other 64 of its 4,096 bytes are for a header of at most 32 and a seal of 4. A step of 8 KiB holds one such page too.
+const ENTRIES: u64 = 4096 - 64;
+/// 168 rows: the serial, the log index and the answer of a call, 8 bytes each.
+const ROWS: u64 = ENTRIES / 24;
+/// 32,256 blocks, one bit each.
+const OWED: u64 = ENTRIES * 8;
+/// 31 events of 128 bytes, each about one place.
+const EVENTS: u64 = ENTRIES / 128;
+
 fn sizes(blocks: u64, calls: u64, log: u64, pages: u64, levels: u64) -> Option<[u64; PARTS]> {
-    let width = blocks.min(32);
+    let width = blocks.min(MAX_BLOCKS as u64);
+    // The record of each entry has two places, so one bad place does not lose it.
     let records = log.checked_mul(2)?;
     let payload = log.checked_mul(width)?;
+    // The blocks of one entry lie under at most two leaves, so it changes at most two paths below the map's root.
     let changed = log.checked_mul(2 * levels + 1)?;
+    // A map page has a header of 12 bytes and a seal of 4: a leaf fills the 4,080 between them with 204 entries of 20, and a directory has 128 pointers of 8.
     // A refill stages a whole map beside the head. Two cuts can each retain the pages changed by one suffix.
     let map = 2 * (pages + pages.min(changed));
+    // The newest version of each block, and those that one log replaced under the older root and under the cut in progress. A root pinned by a transfer keeps no block: a donor serves only a version that its newest map or its log still names, and a chunk of a refill pays only the version that the receiver still owes.
     let data = blocks + 2 * blocks.min(payload);
+    // An event for the record of each entry, whose two places share it, and for each payload place, in the log and again in the suffix staged beside it; and one for each data block.
     let located = log
         .checked_add(payload)?
         .checked_mul(2)?
         .checked_add(data)?;
     Some([
+        // Two copies, which an open compares.
         2,
+        // The newest good page, two places whose write failed and the place of the next page.
         4,
+        // The two selectable roots.
         2,
         map,
         // Four images: the two selectable roots, the one being written and one pinned by a transfer.
-        calls.div_ceil(168).checked_mul(4)?,
-        blocks.div_ceil(32_256) * 4,
+        calls.div_ceil(ROWS).checked_mul(4)?,
+        blocks.div_ceil(OWED) * 4,
         records,
         payload,
         data,
+        // A suffix staged beside the log, and one chunk of a refill, which is one largest request.
         records.checked_add(payload)?.checked_add(width)?,
-        located.div_ceil(31) + 3,
+        // A page each for the places of the super pair, of the hard pages and of the root pair.
+        located.div_ceil(EVENTS) + 3,
     ])
 }
 
