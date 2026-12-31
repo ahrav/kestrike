@@ -53,13 +53,30 @@ pub(super) fn summed(doc: &Doc, list: &str, member: &str) -> Result<f64, String>
     items.sum()
 }
 
-/// `summed_most` sums `member` over the rungs of a raw point, each at the sum of its queues' own rates or more.
-pub(super) fn summed_most(doc: &Doc, member: &str) -> Result<f64, String> {
-    let rungs = (0..doc.count("rungs")?).map(|at| format!("rungs.{at}"));
-    let rates = rungs.map(|rung| {
-        let rate = doc.figure(&format!("{rung}.{member}"))?;
-        Ok(rate * settings::apart(doc, &rung)?)
-    });
+/// `most_payload` returns no less than the sum of a rung's queues' own payload bytes a second. The record rounds the
+/// rate of each part down, and then their sum.
+pub(super) fn most_payload(doc: &Doc, rung: &str, metric: Metric) -> Result<f64, String> {
+    let ran = settings::ran(doc, rung, metric)?;
+    let rounded = doc.count(&format!("{rung}.parts"))? + 1;
+    let rate = doc.figure(&format!("{rung}.payload_bytes_per_s"))? + rounded as f64;
+    Ok(rate * ran.longest as f64 / ran.shortest as f64)
+}
+
+/// `most_requests` returns no less than the sum of a rung's queues' own requests a second.
+pub(super) fn most_requests(doc: &Doc, rung: &str, metric: Metric) -> Result<f64, String> {
+    let ran = settings::ran(doc, rung, metric)?;
+    let sides = settings::driven(metric).iter();
+    let counts = sides.map(|side| doc.number(&format!("{rung}.{side}.requests")));
+    let counts = counts.map(|count| count.map(|count| count as f64));
+    let requests = counts.sum::<Result<f64, _>>()?;
+    Ok(requests * 1_000.0 / ran.shortest as f64)
+}
+
+type Most = fn(&Doc, &str, Metric) -> Result<f64, String>;
+
+pub(super) fn summed_most(doc: &Doc, metric: Metric, most: Most) -> Result<f64, String> {
+    let rungs = 0..doc.count("rungs")?;
+    let rates = rungs.map(|at| most(doc, &format!("rungs.{at}"), metric));
     rates.sum()
 }
 

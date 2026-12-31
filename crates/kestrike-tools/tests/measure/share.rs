@@ -22,11 +22,6 @@ const NEXT: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const LARGE: f64 = 2.0;
 const WRITES: f64 = 3.0;
 const SPREAD: [f64; 10] = [0.90, 0.92, 0.94, 0.91, 0.95, 0.93, 0.89, 0.96, 0.92, 0.94];
-/// The times and the parts of a rung whose queues ran alike, and those of one from before a rung stated its
-/// shortest queue's time.
-const TIMED: &str =
-    "\"shortest_queue_ms\": 10000, \"read\": {\"ran_ms\": 10000}, \"write\": null, \"parts\": [{}]";
-const UNTIMED: &str = "\"read\": {\"ran_ms\": 10000}, \"write\": null, \"parts\": [{}]";
 
 type Edit = fn(&str, String) -> String;
 
@@ -119,6 +114,17 @@ impl Made {
         )
     }
 
+    /// `driven` states no figures of a direction that the metric does not drive, as the raw side's record does.
+    fn driven(&self, [read, write]: [String; 2]) -> String {
+        let none = || "null".to_owned();
+        let [read, write] = match self.metric {
+            "hit" => [read, none()],
+            "fill" => [none(), write],
+            _ => [read, write],
+        };
+        format!("\"read\": {read}, \"write\": {write}")
+    }
+
     fn sweep(&self, drive: u64, sizes: &str) -> String {
         let machine = Made {
             drives: 1,
@@ -133,9 +139,15 @@ impl Made {
         );
         let digest = sha256::hex(sizes.as_bytes());
         let rung = |depth: u64, queues: u64, rate: u64| {
-            let timed = if queues > 1 { TIMED } else { UNTIMED };
+            // A rung of one job can stand in a record from before a rung stated its shortest queue's time.
+            let shortest = match queues {
+                1 => "",
+                _ => "\"shortest_queue_ms\": 10000, ",
+            };
+            let own = self.driven([(); 2].map(|()| "{\"ran_ms\": 10000}".to_owned()));
             format!(
-                "{{{timed}, \"road\": \"spdk\", \"serial\": \"DRIVE{drive}\", \"load_ahead_s\": 20, \
+                "{{{shortest}{own}, \"parts\": [{{}}], \"road\": \"spdk\", \
+                 \"serial\": \"DRIVE{drive}\", \"load_ahead_s\": 20, \
                  \"depth\": {depth}, \"queues\": {queues}, \
                  \"payload_bytes_per_s\": {rate}}}"
             )
@@ -226,11 +238,20 @@ impl Made {
             false => ("null".to_owned(), (CEILING as f64 * share).round() as u64),
         };
         let requests = payload / OBJECT;
-        let side = |times: f64| {
+        let side = |(times, requests): (f64, u64)| {
             let (most, last) = (500_000.0 * times, 1_000_000.0 * times);
-            format!("{{\"ran_ms\": 10000, \"p90_ns\": {most:.0}, \"p99_ns\": {last:.0}}}")
+            format!(
+                "{{\"ran_ms\": 10000, \"requests\": {requests}, \"p90_ns\": {most:.0}, \
+                 \"p99_ns\": {last:.0}}}"
+            )
         };
-        let [read, large, write] = [1.0, LARGE, WRITES].map(side);
+        let (read, written) = match self.metric {
+            "mixed" => (9 * requests, requests),
+            _ => (10 * requests, 10 * requests),
+        };
+        let [first, large, write] = [(1.0, read), (LARGE, read), (WRITES, written)].map(side);
+        let whole = self.driven([first, write.clone()]);
+        let part = self.driven([large, write]);
         let rungs = (0..self.drives).map(|at| {
             format!(
                 "{{\"shortest_queue_ms\": 10000, \"road\": \"spdk\", \
@@ -238,8 +259,8 @@ impl Made {
                  \"load\": \"{}\", \
                  \"depth\": 32, \"queues\": 2, \"pacing\": {pacing}, \
                  \"requests_per_s\": {requests}, \"bytes_per_s\": {payload}, \
-                 \"payload_bytes_per_s\": {payload}, \"read\": {read}, \"write\": {write}, \
-                 \"parts\": [{{\"size\": {OBJECT}, \"read\": {large}, \"write\": {write}}}]}}",
+                 \"payload_bytes_per_s\": {payload}, {whole}, \
+                 \"parts\": [{{\"size\": {OBJECT}, {part}}}]}}",
                 self.pattern()
             )
         });
@@ -1259,11 +1280,10 @@ fn a_raw_rung_that_does_not_show_that_its_queues_ran_together_is_unread() {
         }),
         (lacks, |name, text| match name {
             "sweep-0" => {
-                let wider = format!(
-                    "\"payload_bytes_per_s\": 6553600000}}, {{{UNTIMED}, \"queues\": 4, \
-                     \"payload_bytes_per_s\": 6000000000}}]}}]"
-                );
-                swapped(text, "\"payload_bytes_per_s\": 6553600000}]}]", &wider)
+                let wider = "\"payload_bytes_per_s\": 6553600000}, {\"parts\": [{}], \"queues\": 4, \
+                             \"read\": {\"ran_ms\": 10000}, \
+                             \"payload_bytes_per_s\": 6000000000}]}]";
+                swapped(text, "\"payload_bytes_per_s\": 6553600000}]}]", wider)
             }
             _ => text,
         }),
@@ -1349,6 +1369,164 @@ fn the_share_of_a_ceiling_is_of_the_sum_of_its_queues_own_rates() {
     assert_eq!(share(None, sweep), "0.9028");
     assert_eq!(share(Some(1.0), sweep), "0.9570");
     assert_eq!(share(Some(1.0), point), "0.9028");
+}
+
+fn raw_record(name: &str) -> bool {
+    name == "ceiling-point" || (name.starts_with("raw-") && !name.contains("state"))
+}
+
+#[test]
+fn a_raw_rung_of_no_queue_is_unread_wherever_it_stands() {
+    let every: Edit = |name, text| match name {
+        "sweep-0" => {
+            let held = "\"queues\": 2, \"payload_bytes_per_s\": 6553600000";
+            swapped(untimed(text), held, &held.replace('2', "0"))
+        }
+        name if raw_record(name) => swapped(untimed(text), "\"queues\": 2", "\"queues\": 0"),
+        _ => text,
+    };
+    let leaner: Edit = |name, text| match name {
+        "sweep-0" => swapped(
+            text,
+            "\"depth\": 16, \"queues\": 1",
+            "\"depth\": 16, \"queues\": 0",
+        ),
+        _ => text,
+    };
+    let point: Edit = |name, text| match name {
+        "ceiling-point" => swapped(text, "\"queues\": 2", "\"queues\": 0"),
+        _ => text,
+    };
+    for edit in [every, leaner, point] {
+        let series = Made {
+            point_share: Some(1.0),
+            ..edited("hit", "saturation", edit)[0].clone()
+        };
+        refused("unread", &["states no job in "], &[series]);
+    }
+}
+
+/// The other direction of the mix states its whole time in each row.
+#[test]
+fn a_raw_rung_that_states_no_time_of_a_direction_that_it_drove_is_unread() {
+    fn idle(text: String) -> String {
+        swapped(text, "\"write\": {", "\"write\": null, \"was\": {")
+    }
+    fn still(text: String) -> String {
+        swapped(
+            text,
+            "\"write\": {\"ran_ms\": 10000",
+            "\"write\": {\"ran_ms\": 0",
+        )
+    }
+    let (lacks, reads) = ("lacks the member", "reads 0 at");
+    let edits: [(&str, Edit); 6] = [
+        (lacks, |name, text| match name {
+            "raw-3" => idle(text),
+            _ => text,
+        }),
+        (reads, |name, text| match name {
+            "raw-3" => still(text),
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "ceiling-point" => idle(text),
+            _ => text,
+        }),
+        (reads, |name, text| match name {
+            "ceiling-point" => still(text),
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "sweep-0" => idle(text),
+            _ => text,
+        }),
+        (reads, |name, text| match name {
+            "sweep-0" => still(text),
+            _ => text,
+        }),
+    ];
+    for (reason, edit) in edits {
+        let series = Made {
+            point_share: Some(1.0),
+            ..edited("mixed", "saturation", edit)[0].clone()
+        };
+        refused("unread", &[reason, ".write.ran_ms"], &[series]);
+    }
+}
+
+#[test]
+fn a_raw_point_whose_drives_counted_for_unlike_times_is_unread() {
+    /// The first drive ran 9,999 ms and the second one's longest queue `longest`, beside a shortest of 10,000.
+    fn apart(text: String, longest: u64) -> String {
+        let opening = "{\"shortest_queue_ms\": ";
+        let rungs: Vec<_> = text.split(opening).map(str::to_owned).collect();
+        let [head, first, second] = <[String; 3]>::try_from(rungs).expect("two drives");
+        let (whole, longest) = ("\"ran_ms\": 10000", format!("\"ran_ms\": {longest}"));
+        let first = swapped(first, whole, "\"ran_ms\": 9999").replacen("10000", "9999", 1);
+        let second = swapped(second, whole, &longest);
+        [head, first, second].join(opening)
+    }
+    let taken: [Edit; 2] = [
+        |name, text| match name {
+            "raw-3" => apart(text, 11_110),
+            _ => text,
+        },
+        |name, text| match name {
+            "ceiling-point" => apart(text, 11_110),
+            _ => text,
+        },
+    ];
+    for edit in taken {
+        judged(&two("hit", "saturation", edit));
+    }
+    let unlike: [Edit; 2] = [
+        |name, text| match name {
+            "raw-3" => apart(text, 11_111),
+            _ => text,
+        },
+        |name, text| match name {
+            "ceiling-point" => apart(text, 11_111),
+            _ => text,
+        },
+    ];
+    for edit in unlike {
+        let reason = "one drive counted 9999 ms and another 11111, so no rate is of them together";
+        refused("unread", &[reason], &two("hit", "saturation", edit));
+    }
+}
+
+/// The raw side ended 499,999 of 500,000 offered requests, 49,999.9 a second, and its record rounds that down to
+/// 49,999. The cache served 0.94999: over 49,999 of 50,000 that is 0.950009 and over 49,999.9 it is 0.949992.
+#[test]
+fn a_bar_is_met_against_the_requests_that_the_raw_side_counted_and_not_their_rounded_rate() {
+    let rounded: Edit = |name, text| match raw_record(name) {
+        true => {
+            let text = swapped(text, "\"requests\": 500000", "\"requests\": 499999");
+            swapped(
+                text,
+                "\"requests_per_s\": 50000",
+                "\"requests_per_s\": 49999",
+            )
+        }
+        false => text,
+    };
+    let series = Made {
+        rates: vec![0.94999; 10],
+        edit: rounded,
+        ..made("hit", "half")
+    };
+    let (_, record) = judged(&[series]);
+    assert_eq!(states(&record, 0, 0), ["met", "undecided"]);
+    stated(
+        &record,
+        &[
+            ("rows.0.builds.0.ratio", "0.950009"),
+            ("rows.0.builds.0.bound", "0.949991"),
+        ],
+    );
+    let unjudged = said(&record, "rows.1.builds.0.unjudged");
+    assert!(unjudged.starts_with("load not served"), "{unjudged}");
 }
 
 /// One side holds the digits or the word that the others hold in another JSON type.
@@ -2307,6 +2485,7 @@ fn delivered_holds_each_side_to_the_rate_that_it_was_offered() {
                 "\"requests_per_s\": 50000",
                 "\"requests_per_s\": 49500",
             );
+            let text = swapped(text, "\"requests\": 500000", "\"requests\": 495000");
             swapped(text, "3276800000", "3244032000")
         }
         _ => text,

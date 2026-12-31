@@ -1,7 +1,7 @@
 use super::super::record::or_null;
 use super::super::unit::{Refusal, listed};
 use super::bound::{Interval, mean};
-use super::pairs::{Judged, summed, summed_most, unread};
+use super::pairs::{Judged, most_payload, most_requests, summed, summed_most, unread};
 use super::series::{Cache, Doc, Load, Metric, Series, Side};
 use crate::measure::tape::quoted;
 use crate::measure::workload::CONCURRENCY_MAX;
@@ -111,7 +111,7 @@ impl Judged {
             Figure::Rate => {
                 let rate = self.series.raw_rate(raw)?;
                 let own = cache.figure(&format!("{phase}.settled.bytes_per_s"))?;
-                let most = summed_most(raw, "payload_bytes_per_s")?;
+                let most = summed_most(raw, self.series.metric, most_payload)?;
                 (own, [rate, most], None)
             }
             Figure::Delivered => {
@@ -125,7 +125,7 @@ impl Judged {
                 };
                 let offered = summed(raw, "rungs", "pacing.offered_per_s")?;
                 let rate = summed(raw, "rungs", "requests_per_s")? / offered;
-                let most = summed_most(raw, "requests_per_s")? / offered;
+                let most = summed_most(raw, self.series.metric, most_requests)? / offered;
                 let own = done * MICROS / span as f64;
                 (own / self.series.requests_per_s(), [rate, most], None)
             }

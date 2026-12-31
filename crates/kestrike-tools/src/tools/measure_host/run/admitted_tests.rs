@@ -67,7 +67,11 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
             "\"depth\": 257",
             "depth and queues (257, 1)",
         ),
-        ("\"queues\": 1", "\"queues\": 0", "depth and queues (8, 0)"),
+        (
+            "\"queues\": 1",
+            "\"queues\": 0",
+            "states no job in climbs.0.rungs.0",
+        ),
         (
             "sequential-write",
             "random-read",
@@ -258,7 +262,7 @@ fn a_call_that_no_side_could_follow_is_refused_with_no_directory_made() {
                      \"held_rung\": 0, \"least_in_flight\": 64, \
                      \"ceiling\": {{\"payload_bytes_per_s\": 6825550000}}, \
                      \"rungs\": [{{\"road\": \"kernel\", \"shortest_queue_ms\": 10000, \
-                     \"read\": {{\"ran_ms\": 10000}}, \"write\": null, \"parts\": [{{}}], \
+                     \"read\": {{\"ran_ms\": 10000}}, \"write\": {{\"ran_ms\": 10000}}, \"parts\": [{{}}], \
                      \"depth\": 32, \"queues\": 2, \
                      \"payload_bytes_per_s\": 6825550000, \
                      \"load_ahead_s\": 50}}]}}"

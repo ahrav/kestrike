@@ -221,14 +221,25 @@ impl Host for StandIn {
             let payload = rate.map_or(PER_S, |rate| rate * 136_511 / 2);
             let pacing =
                 rate.map(|rate| format!("{{\"asked_per_s\": {rate}, \"offered_per_s\": {rate}}}"));
-            let side = "{\"ran_ms\": 10000, \"p90_ns\": 300000, \"p99_ns\": 700000}";
+            let side = |requests: u64| {
+                format!(
+                    "{{\"ran_ms\": 10000, \"requests\": {requests}, \"p90_ns\": 300000, \
+                     \"p99_ns\": 700000}}"
+                )
+            };
+            // A mix states all its requests under its reads.
+            let written = match given["--load"][0].as_str() {
+                "sequential-write" => 10 * requests,
+                _ => 0,
+            };
+            let (read, write) = (side(10 * requests), side(written));
             let rungs = serials.iter().map(|serial| {
                 format!(
                     "{{\"serial\": \"{serial}\", \"nsid\": 1, \"road\": \"kernel\", \"load\": \"{}\", \
                      \"depth\": {}, \"queues\": {}, \"pacing\": {}, \"requests_per_s\": {requests}, \
                      \"bytes_per_s\": {payload}, \"payload_bytes_per_s\": {payload}, \
-                     \"read\": {side}, \"write\": {side}, \"shortest_queue_ms\": 10000, \
-                     \"parts\": [{{\"size\": 241664, \"read\": {side}, \"write\": {side}}}]}}",
+                     \"read\": {read}, \"write\": {write}, \"shortest_queue_ms\": 10000, \
+                     \"parts\": [{{\"size\": 241664, \"read\": {read}, \"write\": {write}}}]}}",
                     given["--load"][0],
                     given["--depth"][0],
                     given["--queues"][0],
@@ -507,7 +518,7 @@ fn sweep(serial: &str, load: &str, sizes: &[u8], (span, per_s): (u64, u64)) -> S
          \"least_in_flight\": 64, \"rungs\": [{{\"road\": \"kernel\", \"serial\": \"{serial}\", \
          \"load_ahead_s\": 50, \"depth\": 32, \
          \"queues\": 2, \"payload_bytes_per_s\": {per_s}, \"shortest_queue_ms\": 10000, \
-         \"read\": {{\"ran_ms\": 10000}}, \"write\": null, \"parts\": [{{}}]}}]}}]}}",
+         \"read\": {{\"ran_ms\": 10000}}, \"write\": {{\"ran_ms\": 10000}}, \"parts\": [{{}}]}}]}}]}}",
         machine("sweep", &[serial.to_owned()], span),
         sha256::hex(sizes)
     )

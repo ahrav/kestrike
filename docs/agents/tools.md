@@ -5922,11 +5922,12 @@ without words prints the rows, the states, the words of a void pair and of a ref
 - `ratio` compares the cache with the raw side of its own pair, and `share` with the ceiling. Read the states:
   `met` and `missed` each hold at 95 percent, one side at a time, and `bound` is the figure behind `met` alone.
 - A raw rung's rate counts over its longest queue, so it can read up to a tenth low, which is kind to the cache. For
-  a rate and for `delivered` the bound therefore takes each raw rung at its rate times its longest queue's time over
-  its shortest's: that is no less than the sum of its queues' own mean rates. `met`, `drive` of `limit` and `load
-  not served` rest on it, and `share` takes its ceiling so. `ratio` and `missed` take the rates as they stand, so a
-  row whose raw queues ended apart reads `undecided` where the two disagree. The load of `half` and `ninety` is of
-  the ceiling as its record states it.
+  a rate and for `delivered` the bound therefore counts what each raw rung moved over its shortest queue's time: that
+  is no less than the sum of its queues' own mean rates. For `delivered` it counts the rung's requests, since
+  `requests_per_s` is rounded down, and for a rate it adds the bytes that the record can round off. `met`, `drive` of
+  `limit` and `load not served` rest on it, and `share` takes its ceiling so. `ratio` and `missed` take the rates
+  as they stand, so a row whose raw queues ended apart reads `undecided` where the two disagree. The load of `half`
+  and `ninety` is of the ceiling as its record states it.
 - The raw side rounds each object's own bytes up to 4 KiB and leaves its metadata out, so at the sealed sizes of `nvme`
   it asks the drive for 68,608 bytes an object where the cache's record takes 69,632: a drive that moves as many
   bytes for both sides reads a `ratio` of 0.985 in a `rate` row of fills.

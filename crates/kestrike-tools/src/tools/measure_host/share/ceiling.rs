@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use super::super::unit::{Refusal, refusal};
-use super::pairs::{cut, off_time, summed_most, unread};
+use super::pairs::{cut, most_payload, off_time, summed_most, unread};
 use super::series::{Doc, Load, Metric, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::workload::Workload;
@@ -124,7 +124,7 @@ pub(in super::super) fn climb(metric: Metric, sweep: &Doc) -> Result<Climbed, Re
         return Err(refused(format!("its {load} climb reads {bound}")));
     }
     for at in 0..sweep.count(&format!("{path}.rungs")).map_err(unread)? {
-        settings::apart(sweep, &format!("{path}.rungs.{at}")).map_err(unread)?;
+        settings::ran(sweep, &format!("{path}.rungs.{at}"), metric).map_err(unread)?;
     }
     let held = sweep.number(&format!("{path}.held_rung"));
     let rung = format!("{path}.rungs.{}", held.map_err(unread)?);
@@ -189,8 +189,7 @@ impl Series {
         let mut ceiling = Ceiling {
             settings: least.clone(),
             payload_per_s: climbed.payload_per_s,
-            most_per_s: climbed.payload_per_s
-                * settings::apart(sweep, &climbed.rung).map_err(unread)?,
+            most_per_s: most_payload(sweep, &climbed.rung, self.metric).map_err(unread)?,
             one_queue_per_s,
             in_flight,
             shapes: shapes.collect::<Vec<_>>().join(", "),
@@ -263,7 +262,7 @@ impl Series {
         }
         let held = point.record.figure("settled.payload_bytes_per_s");
         ceiling.payload_per_s = held.map_err(unread)?;
-        let most = summed_most(&point.record, "payload_bytes_per_s");
+        let most = summed_most(&point.record, self.metric, most_payload);
         ceiling.most_per_s = most.map_err(unread)?;
         ceiling.settings = settings.without(&[settings::OFFERED, "planned length"]);
         Ok(ceiling)

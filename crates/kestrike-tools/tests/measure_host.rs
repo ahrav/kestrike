@@ -3177,6 +3177,16 @@ fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_
             "rows.0.builds.0.ratio",
             Value::Decimal("0.333953".to_owned()),
         ),
+        // The raw rate of 419,430 can stand for just under 419,432: the writer rounds the one size's rate down and
+        // then the sum.
+        (
+            "rows.0.builds.0.bound",
+            Value::Decimal("0.333951".to_owned()),
+        ),
+        (
+            "rows.0.builds.0.share",
+            Value::Decimal("0.333952".to_owned()),
+        ),
     ] {
         assert_eq!(*at(&record, path), value, "{path}");
     }

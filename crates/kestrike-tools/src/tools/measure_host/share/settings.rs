@@ -290,31 +290,55 @@ pub(super) fn left_out(
     }
 }
 
-/// `apart` returns how many times its shortest queue's run the longest one of a rung took. The rung's rate counts over
-/// the longest, so that many times the rate is no less than the sum of its queues' own rates.
-pub(super) fn apart(record: &Doc, rung: &str) -> Result<f64, String> {
-    let shortest = format!("{rung}.shortest_queue_ms");
-    let queues = record.number(&format!("{rung}.queues"))?;
-    if record.at(&shortest).is_err() && queues < 2 && record.count(&format!("{rung}.parts"))? == 1 {
-        return Ok(1.0);
+/// The milliseconds of a raw rung's shortest queue and of its longest, over which the rung's rates count.
+pub(super) struct Ran {
+    pub(super) shortest: u64,
+    pub(super) longest: u64,
+}
+
+/// The directions that a rung of the metric's load drives.
+pub(super) fn driven(metric: Metric) -> &'static [&'static str] {
+    match metric {
+        Metric::Hit => &["read"],
+        Metric::Fill => &["write"],
+        Metric::Mixed => &["read", "write"],
     }
-    let shortest = record.number(&shortest).map_err(|why| {
-        format!("{why}: its queues' times are unknown, so its run is to be made again")
-    })?;
-    let ran = |side: &str| match record.at(&format!("{rung}.{side}"))? {
-        Value::Null => Ok(0),
-        _ => record.number(&format!("{rung}.{side}.ran_ms")),
+}
+
+/// `ran` refuses a rung of no job, one that states no time of a direction that it drove, one of several jobs
+/// that states no shortest queue's time, and one whose shortest queue ran for under nine tenths of its longest or for
+/// longer. Of one job that states none the longest is the shortest too. A rung that passes can still rate up to a tenth
+/// low.
+pub(super) fn ran(record: &Doc, rung: &str, metric: Metric) -> Result<Ran, String> {
+    let queues = record.number(&format!("{rung}.queues"))?;
+    let parts = record.count(&format!("{rung}.parts"))? as u64;
+    let jobs = queues.saturating_mul(parts);
+    if jobs == 0 {
+        return Err(format!("{} states no job in {rung}", record.name));
+    }
+    let ms = |path: String| record.figure(&path).map(|ms| ms as u64);
+    let times = driven(metric).iter();
+    let times = times.map(|side| ms(format!("{rung}.{side}.ran_ms")));
+    let longest = times.collect::<Result<Vec<_>, _>>()?;
+    let longest = longest.into_iter().max().unwrap_or(0);
+    let stated = format!("{rung}.shortest_queue_ms");
+    let shortest = match record.at(&stated) {
+        Err(_) if jobs == 1 => longest,
+        Err(why) => {
+            let again = "its queues' times are unknown, so its run is to be made again";
+            return Err(format!("{why}: {again}"));
+        }
+        Ok(_) => ms(stated)?,
     };
-    let longest = ran("read")?.max(ran("write")?);
-    together("queue", shortest, longest)
-        .map_err(|why| format!("{}: {rung}: {why}", record.name))?;
-    if shortest == 0 || shortest > longest {
-        return Err(format!(
+    let named = |why: String| format!("{}: {rung}: {why}", record.name);
+    together("queue", shortest, longest).map_err(named)?;
+    match shortest > longest {
+        true => Err(format!(
             "{} states in {rung} a shortest queue of {shortest} ms and a longest of {longest}",
             record.name
-        ));
+        )),
+        false => Ok(Ran { shortest, longest }),
     }
-    Ok(longest as f64 / shortest as f64)
 }
 
 pub(super) fn as_asked(offered: f64, asked: f64) -> bool {
@@ -341,8 +365,12 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
         return Err(format!("{} holds no one rung for each drive", record.name));
     }
     let rungs = |read: Read<'_>| each(record, "rungs", read);
-    for at in 0..record.count("rungs")? {
-        apart(record, &format!("rungs.{at}"))?;
+    let longest = (0..record.count("rungs")?)
+        .map(|at| Ok(ran(record, &format!("rungs.{at}"), series.metric)?.longest));
+    let longest = longest.collect::<Result<Vec<_>, String>>()?;
+    let (least, most) = (longest.iter().min(), longest.iter().max());
+    if let Some((least, most)) = least.zip(most) {
+        together("drive", *least, *most).map_err(|why| format!("{}: {why}", record.name))?;
     }
     let pacing = |path: &str| match record.at(&format!("{path}.pacing"))? {
         Value::Null => Ok(UNPACED.to_owned()),
