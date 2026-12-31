@@ -71,8 +71,9 @@ struct Left {
     passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
-    /// The changes that durable blocks of the log hold, by the log's last reading, also where the log was not idle.
-    held: usize,
+    /// The changes that durable blocks of the log hold, also where the log was not idle: `None` where the turn's reading
+    /// of the log or the log's end behind a change is missing.
+    held: Option<usize>,
     certified: usize,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
@@ -84,8 +85,8 @@ struct Left {
     publications: u64,
     record: ShardRecord,
     publishes: Vec<Asked>,
-    /// Whether the device held a read that had moved no byte.
-    reading: bool,
+    /// The ranges of the reads that the device held and that had moved no byte.
+    reads: Vec<(u64, u64)>,
     /// What the turn had done ahead of a cut inside it.
     within: Within,
     covers: Vec<u8>,
@@ -513,21 +514,54 @@ struct Asked {
     to: NamedCheckpoint,
     /// The arm that the store was given for the write.
     arm: Option<Arm>,
+    /// The record's version ahead of the write and behind it.
+    versions: (Version, Version),
+    answer: Option<crate::storage::store::Outcome>,
 }
 
-fn asked_by(store: &Shared, key: &Key, write: &crate::storage::store::Write) -> Option<Asked> {
+impl Asked {
+    /// Whether the store answered nothing known, by the timeout that was drawn, and the write had the effect that `commit`
+    /// says: the record's version rose by one, or it stayed.
+    fn timed_out(&self, commit: bool) -> bool {
+        let (ahead, behind) = self.versions;
+        let expected = match commit {
+            true => ahead.next(),
+            false => Some(ahead),
+        };
+        self.arm == Some(Arm::Timeout { commit })
+            && self.answer == Some(crate::storage::store::Outcome::Unknown)
+            && expected == Some(behind)
+    }
+}
+
+fn stored_version(store: &Shared) -> Version {
+    let store = store.0.borrow();
+    let item = store.current(&Key::Shard(shard()));
+    item.expect("the store holds the shard record").version
+}
+
+/// The shard record that stands in `store` and the one that `write` puts in its place, where it writes that record.
+fn rewrites(
+    store: &Shared,
+    key: &Key,
+    write: &crate::storage::store::Write,
+) -> Option<(ShardRecord, ShardRecord)> {
     use crate::failover::records::Record;
     use crate::storage::store::Write;
     let (Key::Shard(_), Write::Exact { value, .. }) = (key, write) else {
         return None;
     };
     let next = ShardRecord::decode(value).expect("a written shard record decodes");
-    let (from, to) = (stored_record(store).checkpoint, next.checkpoint?);
-    (from != Some(to)).then_some(Asked {
-        from,
-        to,
-        arm: None,
-    })
+    Some((stored_record(store), next))
+}
+
+/// Whether `next` keeps the record's last suffix and its checkpoint and moves that suffix's certified or reserved end.
+fn moves_an_end(stood: &ShardRecord, next: &ShardRecord) -> bool {
+    let last = |record: &ShardRecord| record.ancestry.as_slice().last().copied();
+    let moved = last(stood).zip(last(next)).is_some_and(|(from, to)| {
+        from.session == to.session && (from.certified, from.end) != (to.certified, to.end)
+    });
+    moved && stood.checkpoint == next.checkpoint
 }
 
 struct Faulty {
@@ -555,7 +589,7 @@ impl crate::storage::store::Store for Faulty {
         key: &Key,
         write: &crate::storage::store::Write,
     ) -> crate::storage::store::Outcome {
-        let mut asked = asked_by(&self.inner, key, write);
+        let mut drawn = None;
         if let Some(arms) = self.arms.as_mut()
             && arms.next(6) == 0
         {
@@ -570,23 +604,36 @@ impl crate::storage::store::Store for Faulty {
                 Arm::Hold,
                 Arm::Duplicate,
             ][arms.next(9) as usize];
-            asked = asked.map(|asked| Asked {
-                arm: Some(arm),
-                ..asked
-            });
+            drawn = Some(arm);
             self.inner.schedule(arm);
         }
-        self.publishes.borrow_mut().extend(asked);
-        if asked.is_none() {
-            if matches!(key, Key::Shard(_)) {
+        let Some((stood, next)) = rewrites(&self.inner, key, write) else {
+            return self.inner.write(key, write);
+        };
+        let Some(to) = (next.checkpoint).filter(|to| stood.checkpoint != Some(*to)) else {
+            let outcome = self.inner.write(key, write);
+            let committed = matches!(outcome, crate::storage::store::Outcome::Committed(_));
+            if committed && moves_an_end(&stood, &next) {
                 stepping();
             }
-            return self.inner.write(key, write);
-        }
+            return outcome;
+        };
+        let version = stored_version(&self.inner);
+        self.publishes.borrow_mut().push(Asked {
+            from: stood.checkpoint,
+            to,
+            arm: drawn,
+            versions: (version, version),
+            answer: None,
+        });
         // The two sides of this call are the two instants at a Publish. The inline lane runs the Publish inside the turn
         // that submits it. `Inline::defer` is not used: a deferred Publish runs between two turns.
         reached(Instant::AheadOfPublish);
         let outcome = self.inner.write(key, write);
+        if let Some(asked) = self.publishes.borrow_mut().last_mut() {
+            asked.versions.1 = stored_version(&self.inner);
+            asked.answer = Some(outcome);
+        }
         reached(Instant::BehindPublish);
         outcome
     }
@@ -720,7 +767,7 @@ struct CutVolume {
     image: Vec<u8>,
     waiting: Vec<(u64, u64)>,
     landed: Vec<u64>,
-    reading: bool,
+    reads: Vec<(u64, u64)>,
     released: usize,
 }
 
@@ -733,8 +780,11 @@ fn cut_power(
     (turn, seed): (u64, u64),
 ) -> Result<CutVolume, String> {
     let waiting = waiting_on(control)?;
-    let reading =
-        (control.held().iter()).any(|held| held.operation == Operation::Read && !held.moved);
+    let events = control.capture().events;
+    let reads = (control.held().iter())
+        .filter(|held| held.operation == Operation::Read && !held.moved)
+        .filter_map(|held| submitted_range(&events, held.ordinal))
+        .collect();
     let mut landed: Vec<u64> = match shape.blocks {
         true => {
             let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
@@ -757,7 +807,7 @@ fn cut_power(
         image: image_of(media, &waiting),
         waiting,
         landed,
-        reading,
+        reads,
         released,
     })
 }
@@ -880,7 +930,7 @@ fn tenure_or_cut(
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
             // The log's end behind each change of the ledger: a block below it holds each record of the change.
-            let ends = RefCell::new(Vec::<u64>::new());
+            let ends = RefCell::new(Vec::<Option<u64>>::new());
             let publications = Cell::new(0);
             let covers = RefCell::new(Vec::<u8>::new());
             let last = RefCell::new(String::new());
@@ -902,12 +952,15 @@ fn tenure_or_cut(
             let readable = Cell::new(None::<u8>);
             let mut asked = None::<RequestId>;
             let control = stage.rounds.control.clone();
+            // The log's durable end as `noted` last read it, where that reading succeeded.
+            let read = Cell::new(None::<u64>);
             // Notes the own suffix, and the durable floor where the log is idle, and gives the record that it read.
             let noted = |session: u64| {
                 let position = storage.with_suffix(|log| (log.idle(), log.durable()));
                 let record = stored_record(&store);
                 let recorded =
                     (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
+                read.set(position.ok().map(|(_, durable)| durable));
                 if let (Ok((idle, durable)), Some(recorded)) = (position, recorded) {
                     own.set(Some((recorded.start, durable)));
                     if idle {
@@ -919,14 +972,15 @@ fn tenure_or_cut(
                 record
             };
             let held_by_blocks = || {
-                let durable = own.get().map_or(0, |(_, durable)| durable);
-                ends.borrow()
-                    .iter()
-                    .take_while(|end| **end <= durable)
-                    .count()
+                if acked.borrow().is_empty() {
+                    return Some(0);
+                }
+                let durable = read.get()?;
+                let ends: Vec<u64> = ends.borrow().iter().copied().collect::<Option<_>>()?;
+                Some(ends.iter().take_while(|end| **end <= durable).count())
             };
             let left_by = |kept: CutVolume, within: Within, turn: u64| {
-                let ((idle, certified), held) = (floors.get(), held_by_blocks());
+                let ((durable, certified), held) = (floors.get(), held_by_blocks());
                 Left {
                     record: stored_record(&kept.store),
                     paged: paged_in(&kept.store),
@@ -936,13 +990,7 @@ fn tenure_or_cut(
                     acked: acked.borrow().clone(),
                     passes: passes.borrow().clone(),
                     pending: pending.borrow().clone(),
-                    // The sweep's floor is the last reading with the log idle, and a tenure that changes a key on most
-                    // turns seldom leaves it so. A restart owes each change whose blocks are durable, so the floor of a
-                    // cut inside a turn counts those as well.
-                    durable: match shape.instant {
-                        Some(_) => idle.max(held),
-                        None => idle,
-                    },
+                    durable,
                     held,
                     certified,
                     waiting: kept.waiting,
@@ -953,7 +1001,7 @@ fn tenure_or_cut(
                     released: kept.released,
                     publications: publications.get(),
                     publishes: publishes.borrow().clone(),
-                    reading: kept.reading,
+                    reads: kept.reads,
                     within,
                     covers: covers.borrow().clone(),
                     covers_acked: covers_acked.borrow().clone(),
@@ -1028,11 +1076,12 @@ fn tenure_or_cut(
                         None => duties.turn(owner, now),
                         Some((at, (_, seed))) => {
                             // The duties' turn makes no change of the ledger, so what is noted here holds at the cut.
-                            noted(owner.tenure().get());
+                            let named = noted(owner.tenure().get()).checkpoint;
                             let (volume, control) = ((store.clone(), media.clone()), control.clone());
                             let cuts = move || cut_power((&volume.0, &volume.1), &control, shape, (turn, seed));
                             let (exit, cut) = struck(at, cuts, || duties.turn(owner, now));
-                            if let Some((kept, ahead)) = cut {
+                            if let Some((kept, mut ahead)) = cut {
+                                ahead.named = named;
                                 ends_by(kept, ahead, turn);
                                 return None;
                             }
@@ -1187,7 +1236,7 @@ fn tenure_or_cut(
                     }
                     if ends.borrow().len() < acked.borrow().len() {
                         let end = storage.with_suffix(|log| log.blocks_from(0)).ok().flatten();
-                        ends.borrow_mut().push(end.unwrap_or(u64::MAX));
+                        ends.borrow_mut().push(end);
                     }
                     if shape.walk.is_some() {
                         notes.borrow_mut().changed(storage, &acked.borrow());
@@ -1254,7 +1303,7 @@ fn tenure_or_cut(
                 passes: passes.take(),
                 pending: None,
                 durable,
-                held: held_by_blocks(),
+                held: None,
                 certified,
                 waiting: Vec::new(),
                 landed: Vec::new(),
@@ -1266,7 +1315,7 @@ fn tenure_or_cut(
                 publications: publications.get(),
                 record: stored_record(&stage.store),
                 publishes: publishes.take(),
-                reading: false,
+                reads: Vec::new(),
                 within: Within::default(),
                 covers: covers.take(),
                 covers_acked: covers_acked.take(),
@@ -2029,7 +2078,7 @@ struct Row {
     queued: (usize, usize),
     shown: usize,
     durable: usize,
-    held: usize,
+    held: Option<usize>,
     certified: usize,
     cut: bool,
     ended: Option<Exit>,
@@ -2464,6 +2513,20 @@ fn sweep(
     Ok(Swept { lines, rows, cuts })
 }
 
+fn submitted_range(events: &[Captured], ordinal: u64) -> Option<(u64, u64)> {
+    events.iter().find_map(|event| match event {
+        Captured::Submitted {
+            device,
+            ordinal: at,
+            ..
+        } if *at == ordinal => Some((
+            device.start() / IO_UNIT as u64,
+            u64::from(device.byte_len()).div_ceil(IO_UNIT as u64),
+        )),
+        _ => None,
+    })
+}
+
 fn waiting_on(
     control: &crate::storage::device::sim::SimControl,
 ) -> Result<Vec<(u64, u64)>, String> {
@@ -2478,23 +2541,10 @@ fn waiting_on(
         ));
     }
     let events = capture.events;
-    let range = |ordinal: u64| {
-        events.iter().find_map(|event| match event {
-            Captured::Submitted {
-                device,
-                ordinal: at,
-                ..
-            } if *at == ordinal => Some((
-                device.start() / IO_UNIT as u64,
-                u64::from(device.byte_len()).div_ceil(IO_UNIT as u64),
-            )),
-            _ => None,
-        })
-    };
     (control.held().iter())
         .filter(|held| held.operation == Operation::Write && !held.moved)
         .map(|held| {
-            range(held.ordinal).ok_or_else(|| {
+            submitted_range(&events, held.ordinal).ok_or_else(|| {
                 format!(
                     "the capture holds no submit of the waiting write {}",
                     held.ordinal
