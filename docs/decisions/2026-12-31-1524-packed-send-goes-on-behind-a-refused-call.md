@@ -21,12 +21,13 @@ The sentence as it stood:
 
 The sentence as it stands now:
 
-> The engine's client reads the answer as the input-output error the
-> refusal gave before and keeps no frame of a refused call due: the
-> datagram that leads the call counts as sent and lost, as behind a
-> failed call, and a packed send offers the datagrams behind it to the
-> poll's next call, which the transport refuses in its turn until its
-> reclaim, so every number and counter a hosted caller reads stands.
+> In the sends of a poll and of a close the engine's client reads the
+> answer as the input-output error the refusal gave before and keeps no
+> frame of a refused call due: the datagram that leads the call counts
+> as sent and lost, as behind a failed call, and a packed send offers
+> the datagrams behind it to the poll's next call, which the transport
+> refuses in its turn while its recovery is due, so every number and
+> counter a hosted caller reads stands.
 
 Reason: the entry chose the client's handling of a failed send,
 unchanged, so that every number a hosted caller reads stands. The loop
@@ -36,6 +37,15 @@ the new variant. The clause "offers no such frame again" was wide in
 one word. Inside the one poll a packed send does offer the datagrams
 behind the leading one again, to calls that a transport whose recovery
 is due refuses. What the entry chose is that none of them stays due.
+
+The sentence is held to the sends of a poll and of a close, where the
+client records the answer. `Client::invalidate` and
+`Client::who_holds` send one frame outside a poll: behind the same
+answer the first returns `RequestPressure`, with the request number
+and the send sequence of that call spent, and the second returns
+`false`, and neither records a poll's error. The sentence ties the
+end of the refusal to the recovery and to no reclaim: a reclaim can
+run its cleanup alone, and a recovery can be held back.
 
 With such a transport a poll of several datagrams makes one call for
 each datagram. It adds nothing to `PollReport::sent`, records `failed`
