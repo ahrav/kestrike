@@ -52,7 +52,7 @@ fn the_tool_starts_each_kind_of_the_family_s_cases_on_its_instance_property_and_
 
 #[test]
 fn the_tool_lists_the_family_s_cases_with_the_outcomes_the_registry_pins() {
-    listed_as_registered("following", &CASES, "shell-", None);
+    listed_as_registered("following", &CASES, "shell-", Some("writer-typecheck"));
 }
 
 const CASES: [(&str, &str); 37] = [

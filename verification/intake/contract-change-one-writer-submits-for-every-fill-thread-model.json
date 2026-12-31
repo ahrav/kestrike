@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-one-writer-submits-for-every-fill-thread-model",
+  "kind": "contract-change",
+  "changed": "One new model, quint/writer.qnt, with the family writer of the Quint runner (crates/kestrike-tools/src/quint_check/writer.rs), forty-one rows of verification/quint/expected.json, a section of quint/README.md and one new obligation record. The record one-writer-submits-for-every-fill-thread-model, of the quint job, states ten rules and one temporal property of a model of one owner whose fill threads hand every command to one writer thread, over the whole state graph of each instance. Its tests are the typecheck, two searches, the temporal case and fourteen directed runs; its controls are twenty-three, each of one to three text replacements of the model's copy. The model describes a design that no code of the tree runs: no line that a build of the cache compiles changes, and no other record's invariant, no rule text and no other model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "one-writer-submits-for-every-fill-thread-model",
+    "reason": "Before this change no model and no record stated what holds while a command stands between the thread that asked for it and the device: the followed volume model holds a thread that judges and submits in one step, and the siblings model two owners that each call the driver themselves. The record adds a model check that can fail: quint verify --backend tlc completes writer-safety, a drain that counts the device's commands alone ends violation drainedHoldsNothing, and an upload that takes an earlier upload's end for its own ends violation hitReadsItsOwnWrite. The check holds for the model alone and stands ahead of the code that the design needs."
+  }
+}

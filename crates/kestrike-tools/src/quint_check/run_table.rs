@@ -59,4 +59,5 @@ pub const RUN_TABLE: &[&str] = &[
     "watchdog",
     "watermark",
     "window",
+    "writer",
 ];

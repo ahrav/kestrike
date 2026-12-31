@@ -17790,3 +17790,147 @@ the volume's record, a journal and a checkpoint slot, the drain of a range
 beside living siblings, a third host, a store that returns an older record, the
 time from an admission to the datagram's leaving the host and a client killed on
 a host with no IOMMU are absent.
+
+## One-writer model
+
+[writer.qnt](writer.qnt) models one owner of a volume whose fill threads share
+the work of its uploads and hand every command to one writer thread. A fill
+thread takes an upload from its first frame to its answer. The writer alone
+holds the volume: it submits the uploads' writes, the journal's blocks in the
+order of their numbers, and the Reports. A thread hands an order over through a
+ring of its own and takes its end from a ring of its own. No code of the tree
+runs this design. The model stands ahead of it and states the rules that it has
+to keep.
+
+The takeover fence, the preempt, the Report and the serving window carry the
+words of [the followed volume model](#followed-volume-model). The owner's word is
+its phase, its window and whether it has failed. A fill thread reads it for a
+publication and for an answer, and the writer for each order that it takes from
+a ring. An order and its end name the thread, the write set and the set's
+generation.
+
+The steps are those of a fill thread, of the writer, of the owner and of the
+other host:
+
+- `enter` counts an upload that arrives, `begin` finds the intake open and hands
+  the first order over, and `hand` the next one. `check` is the last check of the
+  body, `take` takes an end, and `giveUp` ends an upload, whose orders and ends
+  then belong to an earlier generation. `look` reads the word behind the last
+  passed end and the check, and `publish` puts the object into the index and
+  appends its record, which takes the next block's number. `handBlock` and
+  `takeBlock` are the block's hand-over and its end. `answer` gives an answer that
+  rests on the record. `still` is the thread's own answer to the drain.
+- `pick` and `pickBlock` take an order into the writer's hand with a read of the
+  word, or end it unsent. `submit` sends what the hand holds. `land` and
+  `landBlock` are an order's end at the device; a block that did not pass is
+  written again under its number. `report` and `renew` are a Report and its answer.
+- `lapse` ends the window, `close` the intake, and `withdraw` the word. `finish`
+  ends the tenure behind the drain, and `reopen` opens the next one. `invalidate`
+  is an INVALIDATE of every object. `fault` is a failed queue pair or the end of a
+  thread. `handOver` hands the volume over, by a transfer or by a flip.
+- `mark`, `preempt`, `succeed`, `heirWrites` and `heirRemoves` are the other host's:
+  the takeover fence, its preempt, its page's fence, a write of its own and an
+  INVALIDATE. Its owner starts cold.
+
+A hit is no step: every state judges each hit that a thread can answer in it.
+The writer reads the word one step ahead of the submit, and a fill thread one
+step ahead of the publication, since the owner can withdraw between a read on one
+thread and an act on another.
+
+| Property | Guarantee |
+|---|---|
+| `sentUnderItsWord` | The writer read a word that admits it for each order that it took to submit. |
+| `drainedHoldsNothing` | Where the tenure has ended no order, end, upload or Report stands in any ring, in the writer's hand or at the device. |
+| `countIsTrue` | Each thread's own count is the number of its orders and ends that stand. |
+| `endsGoHome` | No upload takes an effect from an end of an earlier upload in its write set. |
+| `publishedIsWhole` | A published object's bytes stand on its place as long as the host holds, and the word was read for its publication behind its last passed end and its body's check. |
+| `journalInItsOrder` | The blocks pass in the order of their numbers, one is open at a time, and no answer that rests on a record goes ahead of its block's passed end. |
+| `fateIsShared` | Behind a failed pair nothing is submitted, and behind any failure no read of the word admits an order, a publication, an answer or a hit. |
+| `removedStaysRemoved` | No thread can answer a hit with an object that an acknowledged INVALIDATE removed. |
+| `hitReadsItsOwnWrite` | A hit reads the object that its owner holds, at either host. |
+| `oneHostServes` | At most one host answers hits. |
+| `withdrawalEnds` | A withdrawal comes to its end, or the owner fails, where each thread, the writer and each order at the device go on. |
+
+The model rests on these premises: NEW-EXCLUSION, a host that does not hold
+submits nothing; FENCE-EXCLUSION with a settle time longer than every serving
+window; and an order's end as the last of it. The third holds for an order that
+ended unsent and for one that the device ended with success
+(COMPLETED-LANDS-NO-LATER). A write that the device ended with an error can still
+land. [The siblings model](#siblings-model) holds what such a write leaves
+undrained, and this one does not. A preempt ends no open write.
+
+The family [writer](../crates/kestrike-tools/src/quint_check/writer.rs) declares
+41 cases. Two searches and the temporal case hold every reachable state of their
+instance:
+
+| Case | Instance | Distinct states |
+|---|---|---|
+| `writer-safety` | Two fill threads, one write order an upload | 24,055,525 |
+| `writer-two-orders-safety` | One fill thread, two orders an upload | 441,337 |
+| `writer-withdrawal-ends` | One fill thread, one order an upload | 39,893 |
+
+A write set's generation is held as its present upload or an earlier one, and a
+block's number is counted from the last block that passed, so an instance holds
+any number of uploads and tenures.
+
+Fourteen directed runs reach the ends that the rules speak of and take each
+action of the step together. Two of them show what the two reads of the word
+leave: an order that goes to the device behind the withdrawal, and a publication
+behind it. The drain waits for both.
+
+Each control breaks its rule at the last step of its history, and the last one
+breaks a temporal property:
+
+| Control | Breaks | Its history |
+|---|---|---|
+| `word-read-at-the-hand-over` | `sentUnderItsWord` | An order handed over ahead of a withdrawal is taken to submit behind it. |
+| `drain-counts-the-device-alone` | `drainedHoldsNothing` | The tenure ends beside an order in a thread's ring. |
+| `drain-forgets-one-ring` | `drainedHoldsNothing` | The tenure ends beside an order of the second thread. |
+| `drain-forgets-the-Report` | `drainedHoldsNothing` | The tenure ends beside a Report whose answer has not come. |
+| `intake-open-behind-the-count` | `drainedHoldsNothing` | A thread that answered the drain begins an upload, and the tenure ends beside it. |
+| `drain-counts-no-upload` | `drainedHoldsNothing` | An upload that took its last end owes no order. The tenure ends ahead of its publication. |
+| `count-raised-behind-the-look-at-the-intake` | `hitReadsItsOwnWrite` | A thread that found the intake open answers the drain and hands its order over. The volume goes to the other host, and the order lands over that host's object. |
+| `count-falls-at-the-submit` | `countIsTrue` | A write at the device is in no count. |
+| `end-without-its-generation` | `endsGoHome` | The set's next upload takes the end of the one that was given up. |
+| `upload-published-by-an-earlier-one-s-end` | `hitReadsItsOwnWrite` | The same, up to a publication whose bytes are not on the volume. |
+| `next-upload-beside-an-order-at-the-device` | `publishedIsWhole` | A set takes its next upload while an order of the one before stands at the device, and that write lands over the published bytes. |
+| `ends-counted-by-their-number` | `publishedIsWhole` | A write that failed counts as passed. |
+| `publication-by-a-word-ahead-of-the-last-end` | `publishedIsWhole` | The word is read while the write is still open. |
+| `publication-ahead-of-the-body-s-check` | `publishedIsWhole` | The word is read ahead of the last check. |
+| `publication-behind-an-INVALIDATE` | `removedStaysRemoved` | An INVALIDATE between the read of the word and the publication is passed over. |
+| `blocks-leave-as-they-come` | `journalInItsOrder` | The second block reaches the writer first and passes ahead of the first. |
+| `answer-ahead-of-its-block` | `journalInItsOrder` | An answer that rests on a record leaves as the record is appended. |
+| `thread-publishes-behind-a-failure` | `fateIsShared` | A thread reads the word with no look at the failure. |
+| `writer-goes-on-by-the-other-pair` | `fateIsShared` | The writer takes a further order behind a failed pair. |
+| `thread-serves-behind-a-failure` | `fateIsShared` | A thread can answer a hit behind the end of another one. |
+| `window-counts-from-the-answer-s-arrival` | `oneHostServes` | A Report that passed ahead of the takeover fence opens a window behind it. |
+| `INVALIDATE-passed-over-in-such-a-window` | `removedStaysRemoved` | The same, with a hit behind an INVALIDATE that the other host acknowledged. |
+| `block-of-a-withdrawn-tenure-stays-in-its-ring` | `withdrawalEnds` | The writer leaves the block where it is, and the drain never ends. |
+
+Over every state of two threads with one order an upload, each of these faults
+breaks its own property and leaves every other one true:
+`word-read-at-the-hand-over`, `drain-forgets-the-Report`,
+`publication-by-a-word-ahead-of-the-last-end`,
+`publication-ahead-of-the-body-s-check`, `blocks-leave-as-they-come` and
+`answer-ahead-of-its-block`. The other faults of the drain, an end without its
+generation, an end counted by its number and a set's next upload beside an order
+at the device can each end in a hit that reads other bytes.
+
+`answer-ahead-of-its-block` loses an answered record where the owner's tenure ends
+ahead of the block. No hit shows the loss, since each later owner starts over an
+empty index. A successor that takes the index over is absent here, and the rule
+holds what such a successor reads. An INVALIDATE is acknowledged in one step
+with its page, so the model has no INVALIDATE whose answer goes ahead of its
+record.
+
+LIMITS: a finite instance of a model written by hand, and of no code. A thread
+has one write set and one block at a time. A write set has one place, and the
+place comes back with the set, so the model says nothing of a place that is given
+to another set while an order for it stands at the device. The model
+has no clock: a window can end at any step. A hit's read, a checkpoint unit, the
+return of a stored object's place, a warm hand-over and more than one takeover
+are absent. Behind a failure the search ends, so the rules are not shown for the
+end of the owner's process with work open, nor for what a later start finds
+behind one. Two orderings belong to no step: the bytes of a buffer reach the
+writer ahead of its submit, and an end reaches the thread ahead of its
+publication. The ring's release and acquire give both.

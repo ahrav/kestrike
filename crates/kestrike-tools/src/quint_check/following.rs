@@ -5,7 +5,6 @@
 use super::dispatch::Module;
 use super::{Case, CaseFields, Expected, Family, Refusal, Traces, forms};
 use crate::fixtures::case::grouped;
-use crate::json::Integer;
 
 #[cfg(test)]
 #[path = "following_tests.rs"]
@@ -194,38 +193,11 @@ const UNDER_ALONE: &str = "r.under > p.e";
 /// A thread with an unanswered follow takes the recorded tenure when the record names its host and leader.
 const ADOPTS: &str = "IDLE else {\n        val p = st.processes.get(h)\n        val own: Follow = { owner: h, g: p.g, under: p.e }\n        val doubts = st.late.get(k).contains(own)\n        if (doubts and r.owner == h and r.g == p.g and r.under == p.e) { ...t, ph: \"followed\", e: r.e, entry: r.named }\n        else { ...t, ph: \"read\" }\n      }";
 
-fn stepped(
-    name: String,
-    invariant: &str,
-    settings: Settings,
-    parts: Parts,
-) -> Result<CaseFields, Refusal> {
-    let recipe: Vec<String> = parts.concat().into_iter().map(String::from).collect();
-    let bound = recipe.len().to_string();
-    let mut settings = settings.to_vec();
-    settings.push(("BOUND", &bound));
-    let case = Case::try_from(CaseFields {
-        invariant: Some(invariant.into()),
-        expected: Expected::Violation,
-        trace: Some(Integer::from(recipe.len() + 1)),
-        recipe,
-        ..forms::declaration(FAMILY_NAME, name)
-    })?;
-    Ok(forms::settled(case, &settings)?.fields().clone())
-}
-
 fn progress(name: &str) -> CaseFields {
     CaseFields {
         temporal: Some("progress".into()),
         ..forms::declaration(FAMILY_NAME, format!("{FAMILY_NAME}-{name}"))
     }
-}
-
-fn changed(mutations: &[forms::Mutation]) -> Vec<(String, String)> {
-    mutations
-        .iter()
-        .map(|&(old, new)| (old.to_owned(), new.to_owned()))
-        .collect()
 }
 
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
@@ -240,7 +212,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     cases.push(Case::try_from(progress("progress"))?);
     for (name, parts, outcome) in RUNS {
         let name = format!("{FAMILY_NAME}-reach-{name}");
-        let run = stepped(name, "unreached", &[], parts)?;
+        let run = forms::stepped(FAMILY_NAME, name, "unreached", &[], parts)?;
         let turn = run.recipe.len();
         cases.push(Case::try_from(CaseFields {
             extra: format!("  val unreached = not(turn == {turn} and {outcome})\n"),
@@ -250,13 +222,13 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for (name, invariant, settings, parts, mutations) in CONTROLS {
         let name = format!("{FAMILY_NAME}-control-{name}");
         cases.push(Case::try_from(CaseFields {
-            mutations: changed(mutations),
-            ..stepped(name, invariant, settings, parts)?
+            mutations: forms::owned(mutations),
+            ..forms::stepped(FAMILY_NAME, name, invariant, settings, parts)?
         })?);
     }
     cases.push(Case::try_from(CaseFields {
         expected: Expected::Violation,
-        mutations: changed(&[
+        mutations: forms::owned(&[
             (PASSES, "      starts or holds(st, h),\n      moved({ ...st, threads: st.threads.set((h, k),"),
             (OPENS, "ph: if (starts) \"reported\" else t.ph, open: holds(st, h)"),
         ]),

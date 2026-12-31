@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 432] = [
+static CITED: [(&str, &str, &str); 455] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2740,6 +2740,121 @@ static CITED: [(&str, &str, &str); 432] = [
         "suffix-stale-attempt-reused-unit-model",
         "suffix-attempt-mutant-publish-asks-the-other-member",
         "violation PublishedBehindItsRun",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-word-read-at-the-hand-over",
+        "violation sentUnderItsWord",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-drain-counts-the-device-alone",
+        "violation drainedHoldsNothing",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-drain-forgets-one-ring",
+        "violation drainedHoldsNothing",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-drain-forgets-the-Report",
+        "violation drainedHoldsNothing",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-intake-open-behind-the-count",
+        "violation drainedHoldsNothing",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-drain-counts-no-upload",
+        "violation drainedHoldsNothing",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-count-raised-behind-the-look-at-the-intake",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-count-falls-at-the-submit",
+        "violation countIsTrue",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-end-without-its-generation",
+        "violation endsGoHome",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-upload-published-by-an-earlier-one-s-end",
+        "violation hitReadsItsOwnWrite",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-next-upload-beside-an-order-at-the-device",
+        "violation publishedIsWhole",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-ends-counted-by-their-number",
+        "violation publishedIsWhole",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-publication-by-a-word-ahead-of-the-last-end",
+        "violation publishedIsWhole",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-publication-ahead-of-the-body-s-check",
+        "violation publishedIsWhole",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-publication-behind-an-INVALIDATE",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-blocks-leave-as-they-come",
+        "violation journalInItsOrder",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-answer-ahead-of-its-block",
+        "violation journalInItsOrder",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-thread-publishes-behind-a-failure",
+        "violation fateIsShared",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-writer-goes-on-by-the-other-pair",
+        "violation fateIsShared",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-thread-serves-behind-a-failure",
+        "violation fateIsShared",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-window-counts-from-the-answer-s-arrival",
+        "violation oneHostServes",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-INVALIDATE-passed-over-in-such-a-window",
+        "violation removedStaysRemoved",
+    ),
+    (
+        "one-writer-submits-for-every-fill-thread-model",
+        "writer-control-block-of-a-withdrawn-tenure-stays-in-its-ring",
+        "violation withdrawalEnds",
     ),
 ];
 

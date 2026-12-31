@@ -72,6 +72,7 @@ pub(crate) mod visit;
 mod watchdog;
 mod watermark;
 mod window;
+mod writer;
 
 #[cfg(test)]
 mod case_tests;
