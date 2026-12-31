@@ -638,7 +638,7 @@ fn other_seeds() -> Vec<u64> {
 
 /// Makes one trace of the model's `step` under each of [`other_seeds`] and returns the lines of [`judged`] over them.
 ///
-/// The traces are a function of the seeds, the model's text, the Quint release and the writer's arguments. The host gives the tools and the scratch place alone: `KESTRIKE_REPLAY_TOOLS`, which the lane clears, names another writer's binary than the checkout's, `PATH` finds `quint` and the launcher's programs, `HOME` holds the launcher's toolchain and `TMPDIR` the scratch directory.
+/// The traces are a function of the seeds, the model's text, the Quint release, the writer's arguments and the writer's build, which the evidence does not name. The host gives the tools and the scratch place alone: `KESTRIKE_REPLAY_TOOLS`, which the lane clears, names another writer's binary than the checkout's, `PATH` finds `quint` and the launcher's programs, `HOME` holds the launcher's toolchain and `TMPDIR` the scratch directory.
 ///
 /// # Errors
 ///
@@ -788,7 +788,7 @@ fn dropped_unpin(json: &str) -> Result<String, String> {
     Ok(format!("words at {}: {left:?}", ahead + 1))
 }
 
-/// The judge of the traces of other seeds passes a sound trace of no committed schedule: `step_b` under a seed and a name of its own, its last refused pin asked for the other reader. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, fewer traces than seeds, a committed trace's states, the same states with one action under another name, one trace's states under two seeds, and a second seed's trace whose last state alone is wrong. The committed seeds it reads are those of every file of the fixtures' directory.
+/// The judge of the traces of other seeds passes a sound trace of no committed schedule: `step_b` under a seed and a name of its own, its last refused pin asked for the other reader. It refuses a seed that a committed trace records, a recorded seed other than the one asked, a trace of a recipe, a recorded count of steps other than the one asked, fewer traces than seeds, a trace under a name that no seed has, a committed trace's states, the same states with one action under another name, one trace's states under two seeds, a second seed's trace whose last state alone is wrong, and a control trace that unpins no pinned reader. The committed seeds it reads are those of every file of the fixtures' directory.
 #[test]
 fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
     let recorded = |name: &str, seed: &str| {
@@ -854,6 +854,33 @@ fn the_judge_of_other_seeds_refuses_a_committed_a_wrong_and_a_missing_seed() {
     assert_eq!(
         judged(&[0x36a00], &[("seed_36a00".to_owned(), directed)]),
         Err("seed 0x36a00: the trace records a recipe".into())
+    );
+    let mut short: Value = serde_json::from_str(&renamed("0x36a00")[0].1).unwrap();
+    short["#meta"]["grace"]["steps"] = 15.into();
+    let short = vec![("seed_36a00".to_owned(), short.to_string())];
+    assert_eq!(
+        judged(&[0x36a00], &short),
+        Err("seed 0x36a00: the trace records 15 steps".into())
+    );
+    let mut misnamed = renamed("0x36a00");
+    misnamed[0].0 = "seed_036a00".to_owned();
+    assert_eq!(
+        judged(&[0x36a00], &misnamed),
+        Err("no trace seed_36a00".into())
+    );
+    // No state of step_e holds a pin, so its unpin at step 11 changes nothing for either reader.
+    let mut unpinned = recorded("step_e", "0x36a00");
+    let ev = &mut unpinned["states"][11][STATE]["ev"];
+    assert_eq!(
+        (&ev["act"], &ev["reader"]["#bigint"]),
+        (&"unpin".into(), &"1".into()),
+        "premise: the unpin asks reader 1"
+    );
+    ev["reader"]["#bigint"] = "0".into();
+    let unpinned = vec![("seed_36a00".to_owned(), unpinned.to_string())];
+    assert_eq!(
+        judged(&[0x36a00], &unpinned),
+        Err("the control trace unpins no pinned reader".into())
     );
     let copied = vec![("seed_36a00".to_owned(), trace("step_b", "0x36a00"))];
     assert_eq!(
