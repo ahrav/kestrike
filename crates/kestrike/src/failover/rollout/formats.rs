@@ -346,7 +346,9 @@ impl FormatSet {
     /// [`compatible`] admits it beside a build that reads both and writes format 2, and refuses it, in both
     /// directions, beside a build that reads and writes format 2 alone.
     ///
-    /// The receipt's write range names the formats this build may introduce.
+    /// The receipt's write range names the formats this build may introduce. So does the shard record's: a successor
+    /// write also keeps format 8 over a stored record that holds the account of a dropped load, and that format stands
+    /// past the range's end (`records::SHARD_STORED_MAX`).
     ///
     /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
     /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
