@@ -76,7 +76,10 @@
 # a line that names the program. There `build` also tells, by rows M1 and M2
 # of the table below and with no Python started, whether the host holds the
 # module `elftools` where a Python reads it, and stops with a line that
-# names the module where a means answers and none tells it present.
+# names the module where a means answers and none tells it present. There
+# `build` also asks the host, by rows H1 to H3, for the development files
+# that DPDK's configuration looks up and the host of each install record
+# holds, and stops with a line that names each one the host lacks.
 #
 # `build` runs `configure`, `make` and `make install` as one job in a process
 # group of its own and records the group's id. On HUP, INT or TERM, `build`
@@ -149,9 +152,10 @@
 # crates/spdk-sys/native/select.rs uses this normalized form to select a
 # record; `record` and the lanes use it to compare target lines.
 #
-# Of the inputs this script reads and does not write, three take a form the
+# Of the inputs this script reads and does not write, four take a form the
 # script must hold them to: what a start-up file left in its shell, the
-# entries of native/patches, and where the build host holds a Python module.
+# entries of native/patches, where the build host holds a Python module, and
+# the development files the build host holds for DPDK's lookups.
 # This table states the one form of each that the script accepts and what it
 # does with every other form.
 #
