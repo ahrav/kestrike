@@ -203,11 +203,11 @@
 //!
 //! A `PageSaturated` row records that a tenure stored the coverage page of the row's key saturated. A later tenure's
 //! warm load omits every version of a key on such a page, so a retained member of the key is an omission where a
-//! `Loaded` row says that the load ended with the cut converted, no row says that the tenure gave the cut up, and no
+//! `Loaded` row says that the load of the cut committed, no row says that the tenure gave the cut up, and no
 //! live row of the tenure shows the member resident: retained and eligible at the cut,
 //! omitted at the warm load for the saturated page, and counted ([`omitted`]). The entry stays in the retained set. A
 //! member that the tenure restored, read or ended is judged as it is with no row.
-//! The `Loaded` row is the one witness of the conversion: a load that ended short of it restores nothing and may leave
+//! The `Loaded` row is the one witness of the commit: a load that ended short of it restores nothing and may leave
 //! no row of its own, as a load that omitted every member does, so where the row is missing the members are lost.
 
 use super::action::ActionKind;
@@ -785,7 +785,7 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
 /// hypothesis of the row that activated the tenure ([`under_activation`]),
 /// stands ahead of the activation, and so names an earlier tenure. A `Loaded`
 /// row of the activated tenure and its cut, under the same hypothesis and in
-/// the activation's span, says that the load ended with the cut converted.
+/// the activation's span, says that the load committed.
 /// No row of the tenure in that span says that it gave the cut up, by a
 /// refusal or a drop. And no live row of the tenure shows the entry
 /// resident: a restore of it from the cut, a hit or an expired lookup of it,

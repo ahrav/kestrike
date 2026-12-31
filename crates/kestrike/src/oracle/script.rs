@@ -686,7 +686,7 @@ impl Script {
         self.instant(row);
     }
 
-    /// `tenure`'s warm load of `cut` ended with the cut converted. The row names no key.
+    /// `tenure`'s warm load of `cut` committed. The row names no key.
     pub(crate) fn load_ended(
         &mut self,
         evidence: impl Into<Evidence>,

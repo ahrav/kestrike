@@ -238,9 +238,9 @@ enum Event {
     /// holds ([`World::note_saturated`]): the next load omits the object at every version, whether or not an INVALIDATE
     /// named it.
     PageSaturated { n: u8, tenure: Tenure },
-    /// `tenure`'s warm load of cut `cut` committed: it ended open with the cut converted, so each entry of the cut that
-    /// it did not restore it left out by its own rules. A load that refused its cut ends ahead of that, whatever row
-    /// tells of the refusal, and gets none ([`activate`]).
+    /// `tenure`'s warm load of cut `cut` committed, so each entry of the cut that it did not restore it left out by its
+    /// own rules. A load that refused its cut never commits, whatever row tells of the refusal, and gets none
+    /// ([`activate`]).
     Loaded { tenure: Tenure, cut: CutId },
     /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
     /// and the media hold of it for the object's `label`; `None` records no evidence.

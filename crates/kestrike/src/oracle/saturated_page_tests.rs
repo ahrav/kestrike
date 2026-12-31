@@ -2,7 +2,7 @@
 //! its key and its place: ahead of an activation of its hypothesis it accounts
 //! for each retained member of the key that no live row of the activated
 //! tenure shows resident, where a `Loaded` row says that the tenure's load
-//! ended with the cut converted and no row says that the tenure gave the cut
+//! of the cut committed and no row says that the tenure gave the cut
 //! up. The account counts such a member as omitted where it is unserved and
 //! recorded damage does not excuse it. The row accounts for no other member.
 
@@ -39,7 +39,7 @@ fn saturated(s: &mut Script, key: KeyId) {
     s.page_saturated(RECOVERED, Tenure::INITIAL, key);
 }
 
-/// `tenure` activates `CUT`, and its load ends with the cut converted and restores the entries of `restored`.
+/// `tenure` activates `CUT`, and its load commits and restores the entries of `restored`.
 fn loaded(s: &mut Script, tenure: Tenure, restored: &[(KeyId, Label)]) {
     s.activate(RECOVERED, Some(tenure), Some(CUT));
     s.load_ended(RECOVERED, (tenure, CUT));
@@ -350,10 +350,10 @@ fn a_saturated_page_row_takes_no_hypothesis_of_a_restart_that_activated_nothing(
     assert_lost(&history, lost, first, "two restarts of one operation");
 }
 
-/// A load that refused or dropped its cut converted no entry, so it omitted none for a saturated page, also where the
+/// A load that refused or dropped its cut never committed, so it omitted none for a saturated page, also where the
 /// pages of all its members are saturated and where the tenure served behind the drop. Both histories hold a row of
-/// the load's end as well. No load of the takeover world makes such a history, since one that gave its cut up ended
-/// with nothing converted: the arms guard against a recorder that writes both rows of one load.
+/// the load's end as well. No load of the takeover world makes such a history: the arms guard against a recorder that
+/// writes both rows of one load.
 #[test]
 fn a_load_that_gave_its_cut_up_omitted_no_member() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
@@ -386,7 +386,7 @@ fn activated_on_saturated_pages(s: &mut Script) -> OpId {
     first
 }
 
-/// A load that omits every member and a load that ended short of its cut restore nothing alike. The row of the load's
+/// A load that omits every member and a load that ended short of its commit restore nothing alike. The row of the load's
 /// end alone tells the first one, and it needs no restore beside it: with the row both members are omitted, and with
 /// none both are lost.
 #[test]
@@ -404,7 +404,7 @@ fn a_load_that_restored_nothing_omitted_its_members_only_where_the_history_holds
 
 /// A takeover history holds the drop of a cut as a row with no information where its tenure answered a lookup, so the
 /// history shows neither a refusal nor a drop. The members are lost all the same, since no row shows that the load
-/// ended with the cut converted.
+/// committed.
 #[test]
 fn a_drop_that_lost_its_information_leaves_its_members_lost() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");

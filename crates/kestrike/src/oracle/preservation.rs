@@ -87,7 +87,7 @@
 //! A member is omitted when it is neither served nor excused, a tenure below
 //! the activated one stored its key's coverage page saturated ahead of the
 //! activation, by a row under the activation's hypothesis, a row says that
-//! the load ended with the cut converted, none says that the tenure gave the
+//! the load of the cut committed, none says that the tenure gave the
 //! cut up, and no live row of the activated tenure shows it resident: the
 //! warm load omits every version of a key on such a page (the retention module
 //! states the rule, [`omitted`]). It was retained and eligible at the cut, so
