@@ -40,8 +40,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | The lead of the ticket decides |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | The lead of the ticket decides |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
