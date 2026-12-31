@@ -3197,7 +3197,9 @@ fn unguarded(
 /// the assignment, the mappings, the mark of the boot and every other entry but the spellings of a local
 /// record's name, and it
 /// seeds nothing: the store directory stands empty
-/// behind it, created where it was absent as every open of the store creates it. A local record is told by
+/// behind it, created where it was absent as every open of the store creates it. A reset's first look is that
+/// open, so it can make an empty store directory again, where one stood empty with its lock free, ahead of a
+/// refusal that says nothing is removed: no record is removed by it. A local record is told by
 /// its name alone ([`local_record`]): on a state directory that does not fold case, the reset also removes
 /// the regular files whose names are an ASCII-case spelling of the authority record's name or a staged
 /// spelling of it (the staging suffix in any ASCII case, with a trailing period behind it among them), or
