@@ -3287,8 +3287,9 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
 }
 
 /// A reset over the root of two owners removes the local records of the root and of each `owner.<k>` and keeps every
-/// identity. One whose lock of an owner is held names that owner and removes nothing. Rejects a reset that empties the
-/// store alone, behind which each owner's record names a tenure of the ended cycle.
+/// identity. One that meets an owner's lock held names the first such owner in the owners' order and removes nothing.
+/// Rejects a reset that empties the store alone, behind which each owner's record names a tenure of the ended cycle,
+/// and one that names the last owner whichever lock is held.
 #[test]
 fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
     let rig = Rig::shared(2);
@@ -3306,11 +3307,11 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
     }
     let before = rig.all();
     let holder = rig.free("owner.1");
-    let dir = rig.state.path("owner.1");
-    let refused = format!(
-        "owner 1 in {}: the state directory's lock is held; nothing is removed",
-        dir.display()
-    );
+    let refused = |owner: usize| {
+        let dir = rig.state.path(&format!("owner.{owner}"));
+        let dir = dir.display();
+        format!("owner {owner} in {dir}: the state directory's lock is held; nothing is removed")
+    };
     let reset = || rig.provision().0.reset(&mut rig.free(""));
     // Each reset of the case is asked once, where the module's takes ask again while a lock reads as held: a reset
     // that named another owner's lock, or refused with no lock held, at one ask and gave the expected answer at the
@@ -3327,11 +3328,16 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
         asked.expect("an owner's lock, once no copy of an earlier open file holds it");
         lock
     };
-    taken(0).unlock().unwrap();
-    assert_eq!(reset(), Err(refused));
+    let first = taken(0);
+    // Both owners' locks are held, owner 0's by the case's own file: the reset names the first it asks for.
+    assert_eq!(reset(), Err(refused(0)));
+    assert_eq!(rig.all(), before);
+    first.unlock().unwrap();
+    assert_eq!(reset(), Err(refused(1)));
     assert_eq!(rig.all(), before);
     drop(holder);
-    // The refused reset took owner 0's lock and closed it, and the holder's file is closed: both may stand in a copy.
+    // The reset that named owner 1 took and closed owner 0's lock, and the holder's file is closed: a copy may hold
+    // either lock.
     for owner in 0..2 {
         taken(owner).unlock().unwrap();
     }
