@@ -954,8 +954,8 @@ and under a host run; `scenarios.rs` lists each refused evidence with its exit c
 reason, which `judge.rs`, `pins.rs` and `derive.rs` hold under their word; `properties.rs` holds each
 model under `quint/` to a row of its table `MODELS`, so a change of a model's credited property
 names changes that model's row; `shard.rs` holds each shard's listing to the registry's names of its
-parity; and `launcher.rs` holds `bash scripts/tool.sh judge-quint` to the binary's exit status,
-streams and report.
+residue, the last byte of a name's SHA-256 modulo the count of shards; and `launcher.rs` holds
+`bash scripts/tool.sh judge-quint` to the binary's exit status, streams and report.
 
 The receipt verifier's `admit` starts `quint-check cases --fields` of its own image once, through `bounded-start` under 300 seconds
 and 512 MiB, at the first Quint control or Quint model pointer it judges, and reads each control's outcome from that

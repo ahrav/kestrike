@@ -402,15 +402,30 @@ output directory of `quint-check` alone lacks `identity.json`, `quint.argv`
 and `quint.exit`, and evidence moved to another path fails the command check,
 so `pins` refuses both.
 
-The scheduled lane runs the cases in two shard jobs, and its `quint` job
-judges both raw artifacts into one receipt, the join. To re-derive a join
+The scheduled lane runs the cases in eight shard jobs, and its `quint` job
+judges every raw artifact into one receipt, the join. A case's shard is the
+last byte of the SHA-256 of its name modulo eight.
+
+The count of eight comes from one run of two shards beside each other on one
+x86-64 host at `795d8e46fdd5`, whose registry holds 3,885 cases. The run
+measured 650 cases, and the rest are forecast from earlier runs. Against the
+deadline of 600 minutes a shard, the two shards come to 646 and 593 minutes,
+and to 881 and 788 minutes with the ratios measured so far applied to the
+cases still to run. By the same table the eight shards hold 490, 498, 477,
+457, 505, 546, 471 and 441 cases and take 166, 155, 123, 136, 195, 175, 162
+and 127 minutes, and 246, 200, 168, 189, 235, 225, 231 and 173 minutes with
+the ratios. No run in eight shards has been measured.
+[The CI guide](../docs/agents/ci.md) holds the earlier runs behind the
+deadline.
+
+To re-derive a join
 outside its workflow attempt, as `verify-receipts credit --receipt
 --read-only`, `bash scripts/tool.sh acceptance judge` and `bash scripts/tool.sh readiness judge`
 do, use a checkout at the run's revision and:
 
 1. Extract the `evidence-quint-RUN-ATTEMPT` artifact into a directory at any
    path.
-2. Extract both `quint-shard-INDEX-RUN-ATTEMPT` artifacts into
+2. Extract the eight `quint-shard-INDEX-RUN-ATTEMPT` artifacts into
    `shards/quint-shard-INDEX-RUN-ATTEMPT` under it. Copy the files; the judge
    refuses a symbolic link. Leave `cargo-config.json` and `config.txt` out of
    each extraction, as the paragraph on an earlier run's entries below
@@ -432,13 +447,14 @@ writes its refusal into `failure.txt` there. With a nonempty path
 from `prepare`, a shard's `Raw shard evidence` step and a join's `Evidence`
 step each ask for 14 days if `job.status` is `success` at that upload, or
 90 days otherwise. A join whose workflow uploads its `shards` directory includes
-the shard files it received under `shards/` of its own artifact, both shard
-runs where both reached it. If `failure()` is true and `Prepare Quint receipt`
+the shard files it received under `shards/` of its own artifact, every shard
+run where all eight reached it. If `failure()` is true and
+`Prepare Quint receipt`
 set a nonempty path, `Raw shards of a refused judgment` asks for 90 days for
 any shard files it uploads from `${{ steps.prepare.outputs.path }}/shards` as
 `quint-refused-RUN-ATTEMPT`.
 
-Outside GitHub the two shards and their join run under a host run, which
+Outside GitHub the eight shards and their join run under a host run, which
 names itself. `bash scripts/tool.sh judge-quint host-run` mints the name,
 `host-YYYYMMDDTHHMMSSZ-XXXXXXXX`: the word `host`, the UTC second of the
 minting and eight hexadecimal digits from the system's random source. Mint
@@ -469,31 +485,41 @@ cases build `kestrike`'s library tests, which link the pinned SPDK install, so
 each shard host also holds the install that "Prerequisite install" in
 `crates/spdk-sys/src/lib.rs` describes, and each shard's shell sets
 `SPDK_PKG_CONFIG_PATH` to its `lib/pkgconfig` where it stands outside
-`/usr/local`. Install the tools next, then mint the name and start both shards
-together, as the two CI jobs start on one VM:
+`/usr/local`. Install the tools next, then mint the name and start the eight
+shards together:
 
 ```sh
 export STABLE=$(sed -n 's/^ *STABLE: "\(.*\)"$/\1/p' .github/workflows/agent-checks.yml)
 rustup toolchain install "${STABLE:?}" --profile minimal
 EVIDENCE=TOOLS bash scripts/rust-lane.sh quinttools
 name=$(bash scripts/tool.sh judge-quint host-run)
-QUINT_HOST_RUN=$name EVIDENCE=DIR0 bash scripts/rust-lane.sh quint 0 &
-QUINT_HOST_RUN=$name EVIDENCE=DIR1 bash scripts/rust-lane.sh quint 1 &
+for index in 0 1 2 3 4 5 6 7; do
+  QUINT_HOST_RUN=$name EVIDENCE=DIR$index bash scripts/rust-lane.sh quint "$index" &
+done
 wait
 ```
 
+A shard runs its cases one at a time, and each TLC search takes the eight
+workers that `workers` of `verification/quint/expected.json` declares and the
+lane gives the runner as `--workers`. The eight shards together therefore run
+eight cases at a time and ask the host for up to 64 workers. A host with
+fewer cores than that starts fewer shards at a time, the next as one ends,
+and the last of them inside the 605 minutes of the next paragraph.
+
 The join refuses a shard whose runner starts more than 605 minutes behind the
 second the name states: the lane's 600-minute runner deadline and 5 minutes of
-clock slack. A shard started only after the other has ended can start past
-that minute while the first ran inside its own deadline, and the join then
-refuses it. The tools come first because two shards that both find the tool
+clock slack. A shard started only after another has ended can start past
+that minute while the earlier one ran inside its own deadline, and the join
+then refuses it, so hosts that run fewer than the eight shards at a time
+start the last of them inside those 605 minutes. The tools come first
+because two shards that both find the tool
 cache empty, or an entry that differs from its declaration, would both
 install into one staging directory.
 
 A shard whose environment names no run, or a run of each kind, ends with the
 judge's line before it fetches a tool. Each shard prints the directory its
 evidence joins as, `quint-shard-INDEX-NAME`. On a checkout at that revision,
-copy both evidence directories under those names into `JOIN/shards/`, as
+copy the eight evidence directories under those names into `JOIN/shards/`, as
 files, since the judge refuses a symbolic link, and without an entry
 `cargo-config.json` or `config.txt`, and join them, in a shell
 that exports `STABLE` as above:
@@ -508,7 +534,7 @@ QUINT_HOST_RUN=$name EVIDENCE=JOIN bash scripts/rust-lane.sh quint join &&
 
 The join runs no case. It writes the lane's receipt, which names the run
 under `host` and holds a `ci` of nulls, and `credit` judges that receipt
-again from both shard directories under the run's name, as it judges a
+again from each shard directory under the run's name, as it judges a
 GitHub join's. The recipe starts `credit` behind a join that exits 0. It
 reads the checkout's commit once, by the read the join's judge makes for its
 default revision: the ref `HEAD` itself, with the five variables that name
@@ -633,18 +659,18 @@ copy of a shard directory and of each extraction of a shard artifact: the
 destination receives what the copy holds, and the join removes neither file
 from a shard directory.
 
-The join holds both shards to the one name: in the directory names, in each
+The join holds every shard to the one name: in the directory names, in each
 identity record and in each results record, so a host shard and a GitHub
 shard join under neither run. It holds each host shard to the revision and
 the registry digest of the joining checkout, and its runner's recorded start
 to the window the name opens: no earlier than 5 minutes ahead of the second
 the name states, and no later than the lane's 600-minute runner deadline and
-those 5 minutes behind it. A run started again takes a new name, with both
-shards; a shard run again under a kept name past that window, and a second
+those 5 minutes behind it. A run started again takes a new name, with every
+shard; a shard run again under a kept name past that window, and a
 shard a day behind the first, are refused. The workflow's aggregate credits a
 lane from a receipt of the workflow's run alone and lists a host receipt as
 incomplete. The judge leaves unshown where and when a host run ran, since the
-name and the start are the producer's own statements, that its two shards ran
+name and the start are the producer's own statements, that its shards ran
 in one attempt, and that a shard ran once: a shard run again inside the
 window under a kept name reads as the first.
 
@@ -14383,9 +14409,11 @@ The 36 reach cases took 5 to 27 seconds each and 252 together, 5 to 55 and
 353 under the quota, and each directed run, each twin and each violating
 mutant about 5 seconds. `endbind-free-safety` is the family's longest case:
 its 771 seconds under the quota stand against the runner's limit of 1,100
-seconds a case. The lane's two shards split the names by their digests:
-shard 0 takes 38 of the cases, the four safety searches among them, which
-took 2,141 of the 2,577 seconds, and shard 1 takes 31, which took 435. The
+seconds a case. The lane's eight shards split the names by their digests:
+shards 0 to 7 take 14, 7, 9, 8, 5, 7, 10 and 9 of the cases. The four safety
+searches, which took 1,854 of the 2,577 seconds, fall to shard 0
+(`endbind-free-safety` and `endbind-stored-safety`), shard 2
+(`endbind-stuck-safety`) and shard 6 (`endbind-ended-safety`). The
 x86-64 runner has run none of them.
 
 ### Replay of the binding end traces

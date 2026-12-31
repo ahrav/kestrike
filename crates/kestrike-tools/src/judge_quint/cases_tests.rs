@@ -62,7 +62,7 @@ fn alone() -> Set {
     of(single(), "evidence".to_owned(), None)
 }
 
-/// Shard 1 of a join of the run `variables`, which holds `made-a` and `made-t`.
+/// Shard 1 of a join of the run `variables`, which holds `made-f` and `made-n`.
 fn shard(variables: Variables) -> Set {
     let below = format!("evidence/shards/{}", shard_of(1, variables));
     of(joined(variables), below, Some((1, variables)))
@@ -555,7 +555,7 @@ fn a_command_other_than_the_declared_one_is_refused_ahead_of_its_exit() {
         ("--workers\n8", "--workers\n1"),
         ("--output\n", "--out\n"),
         ("/evidence/quint", "/elsewhere"),
-        ("/evidence/quint\n", "/evidence/quint\n--case\nmade-a\n"),
+        ("/evidence/quint\n", "/evidence/quint\n--case\nmade-f\n"),
         ("/evidence/quint\n", "/evidence/quint\n\n"),
     ] {
         let refused = refusal(alone(), |set| {
@@ -578,10 +578,10 @@ fn a_command_other_than_the_declared_one_is_refused_ahead_of_its_exit() {
     };
     assert_eq!(refusal(alone(), shorter), ARGV);
     for (from, to) in [
-        ("made-t", "made-b"),
-        ("--case\nmade-t\n", ""),
-        ("--case\nmade-t\n", "--case\nmade-t\n--case\nmade-t\n"),
-        ("made-a\n--case\nmade-t", "made-t\n--case\nmade-a"),
+        ("made-n", "made-h"),
+        ("--case\nmade-n\n", ""),
+        ("--case\nmade-n\n", "--case\nmade-n\n--case\nmade-n\n"),
+        ("made-f\n--case\nmade-n", "made-n\n--case\nmade-f"),
         ("/work/1/quint", "/work/0/quint"),
     ] {
         let refused = refusal(shard(HOSTED), |set| set.replace("quint.argv", from, to));
@@ -606,7 +606,7 @@ fn a_command_other_than_the_declared_one_is_refused_ahead_of_its_exit() {
 /// The options name each distinct case once, in byte order, whatever the order of the case set.
 #[test]
 fn a_shard_s_cases_give_one_option_each_in_byte_order() {
-    for names in [vec!["made-t", "made-a"], vec!["made-a", "made-t", "made-a"]] {
+    for names in [vec!["made-n", "made-f"], vec!["made-f", "made-n", "made-f"]] {
         let mut set = shard(GITHUB);
         set.names = names;
         assert!(set.checks().0.is_ok(), "{:?}", set.names);
@@ -625,7 +625,7 @@ fn a_run_of_another_exit_than_zero_ends_by_its_exit_and_its_recorded_failure() {
     ] {
         for gone in [false, true] {
             let mut set = alone();
-            set.results(&["failure"], r#"{"case": "made-a"}"#);
+            set.results(&["failure"], r#"{"case": "made-f"}"#);
             set.write("quint.exit", exit);
             if gone {
                 set.remove("results.json");
@@ -641,8 +641,8 @@ fn a_run_of_another_exit_than_zero_ends_by_its_exit_and_its_recorded_failure() {
     };
     for (failure, wanted) in [
         (
-            r#"{"case": "made-a", "reason": "it fails"}"#,
-            refused("made-a", "it fails"),
+            r#"{"case": "made-f", "reason": "it fails"}"#,
+            refused("made-f", "it fails"),
         ),
         (r#"{"case": 5}"#, refused("5", "None")),
         (
@@ -668,8 +668,8 @@ fn a_run_of_another_exit_than_zero_ends_by_its_exit_and_its_recorded_failure() {
     }
     let mut set = alone();
     set.write("quint.exit", "-9\n");
-    set.results(&["failure"], r#"{"case": "made-a", "reason": "it fails"}"#);
-    let named = refused("made-a", "it fails").replace("exited 1", "exited -9");
+    set.results(&["failure"], r#"{"case": "made-f", "reason": "it fails"}"#);
+    let named = refused("made-f", "it fails").replace("exited 1", "exited -9");
     assert_eq!(set.refused(), (named, "argv exit results".to_owned()));
     let changes: [fn(&Set); 3] = [
         |set| set.remove("results.json"),
@@ -716,7 +716,7 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
         ] {
             let mut set = alone();
             set.write("quint.exit", exit);
-            set.results(&["failure"], r#"{"case": "made-a"}"#);
+            set.results(&["failure"], r#"{"case": "made-f"}"#);
             set.results(&["revision"], revision);
             let (found, read) = set.judged();
             let sentence = format!(
@@ -731,9 +731,9 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
             assert_eq!(read, "argv exit");
         }
     }
-    let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let refused = r#"{"case": "made-f", "reason": "its outcome"}"#;
     let unwritten =
-        r#"{"case": "made-a", "reason": "made-a: standard output: Broken pipe (os error 32)"}"#;
+        r#"{"case": "made-f", "reason": "made-f: standard output: Broken pipe (os error 32)"}"#;
     let stream = "refused: the runner exited 120: a write to one of its streams failed, which is no \
                   outcome of a case";
     let mixed =
@@ -827,7 +827,7 @@ fn an_interrupted_or_a_failed_run_is_held_to_the_judged_revision_where_its_resul
 #[test]
 fn a_failed_or_an_interrupted_shard_is_held_to_the_join_s_run_and_start_by_its_results() {
     type Edit<'e> = (&'e [&'e str], &'e str);
-    let refused = r#"{"case": "made-a", "reason": "its outcome"}"#;
+    let refused = r#"{"case": "made-f", "reason": "its outcome"}"#;
     let run = "refused: Quint shard 1's results record another run or attempt";
     let started = format!(
         "refused: Quint shard 1's runner started at 2026-12-04T11:18:06+00:00, outside the 600 \
@@ -878,7 +878,7 @@ fn a_failed_or_an_interrupted_shard_is_held_to_the_join_s_run_and_start_by_its_r
             let wanted = match (other, exit) {
                 (Some((_, wanted)), _) => wanted,
                 (None, "1") => {
-                    "mismatch: the runner exited 1: it refused made-a by its outcome: its outcome"
+                    "mismatch: the runner exited 1: it refused made-f by its outcome: its outcome"
                 }
                 (None, _) => "interrupted: the run was interrupted (exit 124)",
             };
@@ -904,10 +904,12 @@ fn a_credited_case_set_gives_its_bounds_in_name_order_and_a_shard_s_log_digest()
     };
     let mut set = alone();
     set.names.reverse();
-    let whole = format!(r#"{{"made-a": {typecheck}, "made-b": {typecheck}, "made-t": {tlc}}}"#);
+    let whole = format!(
+        r#"{{"made-c": {typecheck}, "made-d": {typecheck}, "made-e": {typecheck}, "made-f": {typecheck}, "made-g": {typecheck}, "made-h": {typecheck}, "made-k": {typecheck}, "made-n": {tlc}, "made-u": {typecheck}}}"#
+    );
     assert_eq!(credited(&set), (whole.clone(), None));
     let logs = hexdigest(hexdigest(LOG.as_bytes()).repeat(2).as_bytes());
-    let part = format!(r#"{{"made-a": {typecheck}, "made-t": {tlc}}}"#);
+    let part = format!(r#"{{"made-f": {typecheck}, "made-n": {tlc}}}"#);
     for variables in [GITHUB, HOSTED] {
         let mut set = shard(variables);
         assert_eq!(credited(&set), (part.clone(), Some(logs.clone())));
@@ -1067,17 +1069,21 @@ fn results_that_miss_add_or_repeat_a_case_are_a_tool_failure() {
     let miss = |missing: &str, added: &str| {
         format!("refused: the results miss {missing}, add {added} or repeat a case")
     };
-    let all = "['made-a', 'made-b', 'made-t']";
-    let own = r#"{"case": "made-a"}, {"case": "made-b"}, {"case": "made-t"}"#;
+    let all = "['made-c', 'made-d', 'made-e', 'made-f', 'made-g', 'made-h', 'made-k', 'made-n', \
+               'made-u']";
+    let own = r#"{"case": "made-c"}, {"case": "made-d"}, {"case": "made-e"}, {"case": "made-f"}, {"case": "made-g"}, {"case": "made-h"}, {"case": "made-k"}, {"case": "made-n"}, {"case": "made-u"}"#;
     for (results, wanted) in [
         (
-            format!("[{own}, {{\"case\": \"made-a\"}}]"),
+            format!("[{own}, {{\"case\": \"made-f\"}}]"),
             miss("[]", "[]"),
         ),
         (format!("[{own}, {{\"case\": \"x\"}}]"), miss("[]", "['x']")),
         (
-            r#"[{"case": "made-b"}, {}, {"case": 5}]"#.into(),
-            miss("['made-a', 'made-t']", "['5', 'None']"),
+            r#"[{"case": "made-h"}, {}, {"case": 5}]"#.into(),
+            miss(
+                "['made-c', 'made-d', 'made-e', 'made-f', 'made-g', 'made-k', 'made-n', 'made-u']",
+                "['5', 'None']",
+            ),
         ),
         ("[]".into(), miss(all, "[]")),
         (r#""""#.into(), miss(all, "[]")),
@@ -1094,7 +1100,7 @@ fn results_that_miss_add_or_repeat_a_case_are_a_tool_failure() {
         assert!(ended.starts_with("type: "), "{results}: {ended}");
     }
     let mut twice = alone();
-    twice.names.push("made-a");
+    twice.names.push("made-f");
     let (found, _) = twice.judged();
     assert_eq!(
         twice.worded(found.expect_err("a name stands twice")),
@@ -1110,8 +1116,8 @@ fn the_first_case_in_name_order_that_fails_ends_the_judgment() {
         format!("mismatch: {name}: raw evidence refused: {name} logs no typecheck of made.qnt")
     };
     for (names, first) in [
-        (&["made-b", "made-a"][..], "made-a"),
-        (&["made-b"], "made-b"),
+        (&["made-h", "made-f"][..], "made-f"),
+        (&["made-h"], "made-h"),
     ] {
         let refused = unjudged(alone(), |set| {
             set.names.reverse();
@@ -1122,34 +1128,34 @@ fn the_first_case_in_name_order_that_fails_ends_the_judgment() {
         assert_eq!(refused, logs(first));
     }
     let refused = unjudged(shard(HOSTED), |set| {
-        set.write("quint/made-t/quint.log", "no outcome\n");
+        set.write("quint/made-n/quint.log", "no outcome\n");
     });
-    assert_eq!(refused, logs("made-t"));
-    let linked = unjudged(shard(HOSTED), |set| set.link("quint/made-a/quint.log"));
+    assert_eq!(refused, logs("made-n"));
+    let linked = unjudged(shard(HOSTED), |set| set.link("quint/made-f/quint.log"));
     assert_eq!(
         linked,
-        "refused: made-a: a case artifact contains a symbolic link"
+        "refused: made-f: a case artifact contains a symbolic link"
     );
     for (path, value, wanted) in [
         (&["cases"][..], "", "key: 'cases'"),
-        (&["cases", "made-b"], "", "key: 'made-b'"),
+        (&["cases", "made-h"], "", "key: 'made-h'"),
         (&["cases"], "[]", "type: "),
         (
-            &["cases", "made-t"],
+            &["cases", "made-n"],
             "[]",
             "type: 'list' object is not subscriptable",
         ),
         (
-            &["cases", "made-t", "distinct"],
+            &["cases", "made-n", "distinct"],
             "8",
-            "mismatch: made-t's quint.log records 7 distinct states, the registry pins 8",
+            "mismatch: made-n's quint.log records 7 distinct states, the registry pins 8",
         ),
     ] {
         let refused = unjudged(alone(), |set| self::set(&mut set.registry, path, value));
         assert!(refused.starts_with(wanted), "{path:?}: {refused}");
     }
     let mut unread = alone();
-    self::set(&mut unread.registry, &["cases", "made-a"], "[]");
+    self::set(&mut unread.registry, &["cases", "made-f"], "[]");
     assert!(unread.judged().0.is_ok(), "a typecheck's pin is unread");
 }
 
