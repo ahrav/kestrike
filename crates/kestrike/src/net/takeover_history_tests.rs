@@ -4197,14 +4197,10 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
         _ => false,
     };
     let cut = (serving.restores.filter(|_| warm && !inactive)).map(|named| world.cut_of(named));
-    // No slot the load installed is retired ahead of the look at the resident slots below. An INVALIDATE reaches
-    // the owner through a client's session, which the tenure's client asks for only behind this call, or by a
-    // history's own call of the owner, and between a tenure's open and this call a history gives it turns alone.
-    let retired = 0;
     let rows = (world.events.len(), lied.as_slice());
     // A repair lands A's writes again, so it counts for a load of the checkpoint A wrote and for no other.
     let seeded = serving.restores == Some(world.a.named);
-    let note = report_match::Load::noted(serving, cut, rows, retired, seeded);
+    let note = report_match::Load::noted(serving, cut, rows, seeded);
     if let Some(cut) = cut
         && lied.is_empty()
         && let Some(units) = note.unread_on(outcome)

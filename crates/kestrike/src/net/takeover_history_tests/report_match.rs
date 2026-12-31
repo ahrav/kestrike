@@ -6,8 +6,7 @@
 //! owner's recovery report ([`Load`]), and [`World::judged`] runs [`judge`] over the history's rows and the notes,
 //! behind the oracle and the ownership monitor. The legs read two figures of the report's warm report:
 //!
-//! - [`INSTALLED`]: the `Restore` rows of the load's tenure number the report's `installed` less the slots an
-//!   invalidation retired ahead of the look at the resident slots that wrote the rows.
+//! - [`INSTALLED`]: the `Restore` rows of the load's tenure number the report's `installed`.
 //! - [`FAILED_UNITS`]: the report's `failed_units` is the number of device units the load read of its checkpoint
 //!   that a damage row of the load names and that neither a later restore read whole nor a later repair of the
 //!   harness restored. Of those units, one that a read of the load's own bootstrap lied about counts ahead of
@@ -201,9 +200,6 @@ pub(super) struct Load {
     staged: bool,
     /// The owner's recovery report at the activation, of which the legs read the warm report.
     report: crate::storage::RecoveryReport,
-    /// The slots the load installed that an invalidation retired ahead of the look at the resident slots that
-    /// wrote its `Restore` rows, each counted from its install on.
-    retired: u64,
     /// The repairs that stood when the load's bootstrap started, which the tenure copied there: each unit that a
     /// landing of
     /// `World::land_again` or a flip of `World::corrupt` left with the bytes of the world's image of the media as
@@ -319,8 +315,7 @@ fn undelivered(read: &[Range<u64>], slot: &Range<u32>, times: usize) -> Vec<u32>
 
 impl Load {
     /// The note of `serving`'s load, whose activation names `cut`, whose `Activate` row stands at index `at` of
-    /// the world's events with one damage row for each unit of `lies` directly behind it, of whose installed
-    /// entries an invalidation retired `retired` ahead of the look at the resident slots. The note takes the
+    /// the world's events with one damage row for each unit of `lies` directly behind it. The note takes the
     /// repairs the tenure copied where its bootstrap started, which count for the load when `seeded`: its warm
     /// source carried the checkpoint the capturing tenure wrote. The checkpoint is the
     /// one the tenure's warm source carried, and the layout the one of the warm read the attach began.
@@ -328,7 +323,6 @@ impl Load {
         serving: &Serving<'_>,
         cut: Option<CutId>,
         (at, lies): (usize, &[u32]),
-        retired: u64,
         seeded: bool,
     ) -> Self {
         let loaded = serving.restores.filter(|_| cut.is_some());
@@ -390,7 +384,6 @@ impl Load {
             complete,
             staged,
             report: serving.owner.recovery_report(),
-            retired,
             repairs: serving.repairs.clone(),
             seeded,
         }
@@ -495,7 +488,7 @@ impl Load {
         let warm = self.report.warm;
         let restored = |event: &&Event| matches!(event, Event::Restore { tenure, .. } if *tenure == self.tenure);
         let restores = events.iter().filter(restored).count() as u64;
-        let installed = warm.installed.checked_sub(self.retired) != Some(restores);
+        let installed = warm.installed != restores;
         let failed = u64::from(warm.failed_units);
         let held = |units: Option<u64>| units.is_some_and(|counted| counted != failed);
         let failed_units = self.damaged_units(events, (cut, at)).map(held);
@@ -755,7 +748,6 @@ fn note(tenure: Tenure, at: usize) -> Load {
         complete: true,
         staged: true,
         report: Default::default(),
-        retired: 0,
         repairs: Vec::new(),
         seeded: true,
     }
@@ -789,17 +781,13 @@ fn broken(world: &World) -> Vec<&'static str> {
 /// - The true report, 41 installed and one failed unit, passes both legs, and the history passes the oracle with
 ///   the nine lost members excused. The rule catalog lists each leg's rule under the scope `oracle` and no other.
 /// - With `installed` raised or lowered by one over the same rows, or counted as none, the history fails by the
-///   installed leg and the failed-units leg passes. One slot retired ahead of the look at the resident slots
-///   accounts for one install more than the rows, and not for the rows' own count; a retired count above every
-///   install fails the leg and does not wrap.
+///   installed leg and the failed-units leg passes.
 /// - With `failed_units` raised or lowered by one over the same rows, the history fails by the failed-units leg
 ///   and the installed leg passes.
 /// - Under the reader that refuses the whole slot on a damaged unit, the load is refused and the history fails by
 ///   the oracle's retention rule, ahead of the legs. The legs alone pass the refused load, which reads no `Restore`
-///   row against 0 installed and counts the damaged unit failed. One slot retired from that load, which installed
-///   none, fails the installed leg alone, so the subtraction does not stop at zero. With no install counted, its
-///   report with no failed unit fails by the failed-units leg alone, and with `installed` raised by one it fails
-///   by the installed leg.
+///   row against 0 installed and counts the damaged unit failed. With no install counted, its report with no failed
+///   unit fails by the failed-units leg alone, and with `installed` raised by one it fails by the installed leg.
 ///
 /// The repaired arm, in which the landing's noted repair shows the damaged unit whole by itself, against 0 failed
 /// units, is `injected_damage_loses_exactly_its_damage_set_and_a_repeated_landing_repairs_it`, which
@@ -840,30 +828,10 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
     world.loads[0].report.warm.installed += 1;
     assert_eq!(broken(&world), [installed], "installed raised by one");
     assert_eq!(violated(world.judged()), (Obligation::Restart, installed));
-    world.loads[0].retired = 1;
-    assert_eq!(
-        broken(&world),
-        [""; 0],
-        "one install retired ahead of the look"
-    );
-    world.loads[0].report.warm.installed = 41;
-    assert_eq!(
-        broken(&world),
-        [installed],
-        "a retired slot never installed"
-    );
-    world.loads[0].retired = 0;
     world.loads[0].report.warm.installed = 40;
     assert_eq!(broken(&world), [installed], "installed lowered by one");
     world.loads[0].report.warm.installed = 0;
     assert_eq!(broken(&world), [installed], "no install counted");
-    world.loads[0].retired = u64::MAX;
-    assert_eq!(
-        broken(&world),
-        [installed],
-        "more slots retired than installed"
-    );
-    world.loads[0].retired = 0;
     world.loads[0].report.warm = warm;
     world.loads[0].report.warm.failed_units += 1;
     assert_eq!(broken(&world), [failed_units], "failed_units raised by one");
@@ -893,15 +861,6 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
         "a refused load installs nothing and counts the damaged unit"
     );
     assert_eq!(broken(&refused), [""; 0], "the refused load");
-    // The refused load counts no install over no `Restore` row, so a subtraction that stopped at zero would pass
-    // a retired slot here.
-    refused.loads[0].retired = 1;
-    assert_eq!(
-        broken(&refused),
-        [installed],
-        "a retired slot of a load that installed none"
-    );
-    refused.loads[0].retired = 0;
     refused.loads[0].report.warm.failed_units = 0;
     assert_eq!(
         broken(&refused),
@@ -954,7 +913,7 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
         let longer = Ancestry::new(&[earlier]).expect("one suffix");
         [(from, longer), (region + 1, suffixes)].map(|journal| {
             serving.journal = journal;
-            Load::noted(serving, Some(CUT), (0, &[]), 0, true).journal
+            Load::noted(serving, Some(CUT), (0, &[]), true).journal
         })
     });
     assert_eq!(landed.loads[0].journal, [replacement]);
@@ -1206,7 +1165,7 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
             serving.step();
         };
         let noted = |_: &mut World, serving: &mut Serving<'_>, outcome| {
-            let note = |serving: &Serving<'_>| Load::noted(serving, Some(CUT), (0, &[]), 0, true);
+            let note = |serving: &Serving<'_>| Load::noted(serving, Some(CUT), (0, &[]), true);
             let load = note(serving);
             if !blocks.is_empty() {
                 serving.journal.0 = 2 * region();
@@ -1551,14 +1510,6 @@ fn the_judge_names_the_first_failing_load_by_its_activation_row() {
     let named = format!("{NO_ROW}: {later:?} of {CUT:?}");
     let ahead = "the later note's missing row ahead of the earlier load's installs";
     assert!(stop.starts_with(&named), "{ahead}: {stop}");
-    let mut loads = [note(earlier, 1), note(later, 3)];
-    loads[0].retired = u64::MAX;
-    loads[1].report.warm.installed = 1;
-    assert_eq!(
-        judge(&events, &loads),
-        failed(1, rule!(INSTALLED)),
-        "one restore against no install and every slot retired"
-    );
     let events = [Event::Cut { cut: CUT }, activate(earlier)];
     let off = |at| {
         let mut moved = note(earlier, at);
@@ -2672,7 +2623,7 @@ fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
             !serving.rebased(),
             "{name}: the tenure reads no lower count"
         );
-        Load::noted(serving, Some(CUT), (world.loads[0].at, &[]), 0, true)
+        Load::noted(serving, Some(CUT), (world.loads[0].at, &[]), true)
     });
     world.loads = vec![refilled];
     stopped(&mut world, name);
