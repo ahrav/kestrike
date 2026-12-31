@@ -10,6 +10,11 @@ true on the entry's day stays, and so does a clause that the code falls
 short of: there the code gets a change of its own. No entry's decision
 changes by either cure.
 
+The reading covered the owed entries that stood on the page at the
+commit it started from, `bd5f80dd4148`; the owed entries that came onto
+the page afterwards, by another landing of the same day, were not read
+by it.
+
 Reason: an entry is dated and the reviews of its change read it, so it
 is not written anew; a clause that says more than the code misleads the
 reader who acts on it; and a word narrowed in place leaves no mark on
