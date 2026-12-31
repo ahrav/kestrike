@@ -6398,18 +6398,25 @@ Its cases run with the crate's cases, and alone by the command that the same rul
 ## The tool native-install
 
 ```sh
+bash scripts/tool.sh native-install answer METADATA ARGUMENT [ARGUMENT ...]
 bash scripts/tool.sh native-install apply ROOT COPY TREE
 bash scripts/tool.sh native-install archives LIBDIR
 bash scripts/tool.sh native-install arm-part FILE
 bash scripts/tool.sh native-install cleared -- COMMAND [ARGUMENT ...]
 bash scripts/tool.sh native-install digest-prefixes INCLUDEDIR PREFIX LINE
+bash scripts/tool.sh native-install header-digest RECORD
 bash scripts/tool.sh native-install identity PATH
 bash scripts/tool.sh native-install named-output RECORD
 bash scripts/tool.sh native-install patches ROOT
 bash scripts/tool.sh native-install prefix PREFIX
 bash scripts/tool.sh native-install scratch
+bash scripts/tool.sh native-install target-line RECORD [RECORD ...]
 bash scripts/tool.sh native-install unnamed-outputs GENERATED RECORD
 ```
+
+`answer` starts `pkg-config` with the arguments over the metadata directories of METADATA and prints the
+words of its answer one a line. `header-digest` prints the header digest of an install record, and
+`target-line` the target line of each record.
 
 `crates/spdk-sys/native/install.sh build` starts `arm-part` and `prefix` ahead of its clone and stops
 at a nonzero exit with that exit code. The script starts each word of the tool without `BASH_ENV`, whose file a noninteractive Bash runs
@@ -6822,7 +6829,8 @@ record keeps the old bytes. It holds `src/generated/lock` exclusively around tha
 stops with
 `install.sh: RECORD changed while record ran, so it stays as it is; run install.sh record PREFIX again`
 where the record differs from the copy it read ahead of the lock. It takes that copy ahead of
-its first read of the record's target line and header digest, and it gives the copy to the word
+its first read of the record's target line and header digest, through the words
+`target-line` and `header-digest`, and it gives the copy to the word
 `named-output`: where the word refuses the copy, `record` stops with
 `install.sh: RECORD is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record PREFIX`.
 It gives the word the record it assembled as well, ahead of the lock and the rename: where the

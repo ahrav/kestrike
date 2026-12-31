@@ -945,9 +945,12 @@ each takes:
   same size, the capture's headroom, which bounds a checkpoint pass's copy
   of its cut and its stage's units apart from the start budget; and
   hugepages for an arena of 44,040,192 bytes, 21 pages of 2 MiB at a
-  `registrant_max` of 8 and with no stated rate; a rated owner's arena is
-  larger ([Under a stated rate](#under-a-stated-rate)). Where the
-  configuration of an owner on `ebs` omits `engine_bytes` and
+  `registrant_max` of 8 and with no stated rate. On a volume of 64 GiB with
+  objects of 1,024 bytes the arena takes 22 pages from 327,616 keys on, up to
+  24 where the owner holds more small puts, and 21 again at the most keys. A
+  rated owner's arena is larger ([Under a stated rate](#under-a-stated-rate)),
+  and the line `arena` of `kestrike-inspect plan` prints a role's own pages.
+  Where the configuration of an owner on `ebs` omits `engine_bytes` and
   the start budget stands at that size, the engine budget and the two
   budgets
   bound a role's charges at 2,415,919,104 bytes together, and the hugepages
@@ -2687,8 +2690,8 @@ record, so a return to that build takes a new volume, which starts cold.
 - **What it costs in bytes.** The longer region adds 201,326,592 bytes to the
   prefix, and a warm start is charged for what the records of a full region
   can leave standing: for an owner of 1,000,000 keys of 1,024 bytes on 64 GiB
-  a start asks 1,551,809,114 bytes at the most on `hdd` over 65,539 blocks
-  where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
+  a start's allowance is 1,551,809,114 bytes at the most on `hdd` over 65,539
+  blocks where 16,387 take 1,073,741,824, and on `nvme` over 262,147 blocks
   2,130,783,831 where they take 1,073,741,824. The three budgets of an owner
   of 16,384 such keys sum to 2,417,176,576 bytes on `hdd` and 2,417,176,576 on
   `nvme`, where 2,417,180,672 on `hdd` and 2,417,180,672 on `nvme` held a
@@ -4216,7 +4219,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   and 210 hugepages of 2 MiB, beside what the native environment takes. Keep
   15 attachments free for it where its shards are handed off without a drain.
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
-  second, the 10 roles take about 44,856 MB of memory
+  second, the 10 roles take about 44,856 MB of memory and 690 hugepages
   ([The delta region of a volume](#the-delta-region-of-a-volume)). The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
