@@ -666,6 +666,59 @@ fn a_join_past_the_follower_limit_refuses() {
     assert_eq!(service(&storage).released, 1);
 }
 
+#[test]
+fn a_failure_named_behind_a_refused_publication_leaves_followers_the_end_that_it_named() {
+    let storage = ready();
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserved(&storage, &key(1), &[1; 20]).unwrap();
+    let follower = join(&storage, &key(1));
+    refuse_incomplete(&mut fill, &mut dev);
+    fill.fail(FillFailure::TimedOut);
+    assert_eq!(ended(&follower), FillEnd::Failed(FillFailure::DeviceError));
+}
+
+#[test]
+fn a_failure_named_behind_a_refused_publication_reaches_no_later_upload_that_took_the_record() {
+    let storage = ready();
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserved(&storage, &key(1), &[1; 20]).unwrap();
+    refuse_incomplete(&mut fill, &mut dev);
+    assert_eq!(service(&storage).released, 1, "premise: the record is free");
+    let later = reserved(&storage, &key(2), &[2; 20]).unwrap();
+    let Record::Occupied { serial, .. } = storage.fill_row(SHARD, 0).record else {
+        panic!("premise: the later upload took the record");
+    };
+    assert_eq!(serial.get(), later.serial(), "premise");
+    let follower = join(&storage, &key(2));
+    fill.fail(FillFailure::TimedOut);
+    later.abort();
+    assert_eq!(
+        ended(&follower),
+        FillEnd::Missing,
+        "an abort names no failure"
+    );
+}
+
+fn refuse_incomplete<'s, 'a>(
+    fill: &mut super::WritableFill<'s, 'a, TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+) {
+    let refused = fill.publish_keeping(
+        &mut dev.volume,
+        (DEADLINE, None),
+        TRIES,
+        &mut budget(),
+        &mut super::publication::Kept::Nothing,
+    );
+    assert_eq!(
+        refused.err(),
+        Some(FillPublishError::Incomplete),
+        "premise: the refusal ends the fill"
+    );
+}
+
 /// A row whose terminal no writer forms ends the service pass as corrupt
 /// with its record occupied and its gate poisoned.
 #[test]

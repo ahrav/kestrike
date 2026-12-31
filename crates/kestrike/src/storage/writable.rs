@@ -1855,7 +1855,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         // and the owner's departure write it, and a revocation landing after
         // this read still leaves one terminal for every follower to read at
         // the departure.
-        if !fill::revoked(self.record.state.load(Ordering::Relaxed)) {
+        if !self.spent && !fill::revoked(self.record.state.load(Ordering::Relaxed)) {
             self.record.row.record_failure(failure);
         }
         self.abort();
