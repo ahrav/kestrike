@@ -41,8 +41,9 @@ impl Stood {
             (Some(Unit::Reading(..)), None) => next.state == WRITING + 1,
             _ => false,
         };
-        let walked =
-            next.state == WALKING + 1 || next.state == WALKING && next.cursor > self.cursor;
+        let cursors = self.cursor.zip(next.cursor);
+        let walks = cursors.is_some_and(|(from, to)| to > from);
+        let walked = next.state == WALKING + 1 || next.state == WALKING && walks;
         self.of == next.of && (self.state == WALKING && walked || self.state == WRITING && unit)
     }
 }
@@ -96,7 +97,9 @@ impl PassNotes {
             let before = self.stood.filter(|stood| stood.of == of);
             let (state, unit) = step_of(pass);
             let cursor = match pass {
-                Pass::Walking { .. } => walk_at(storage).map(|(_, at)| at),
+                Pass::Walking { counter, .. } => walk_at(storage)
+                    .filter(|(walking, _)| walking == counter)
+                    .map(|(_, at)| at),
                 _ => None,
             };
             let slot = match pass {
@@ -170,11 +173,12 @@ pub(in super::super) fn pass_at(left: &Left) -> Option<AtCut> {
     let own = |asked: &&Asked| (asked.to.session, asked.to.capture) == stood.of;
     let reading = match (stood.slot, stood.unit) {
         (Some(slot), Some(Unit::Reading(at, end))) => {
-            let first = format!("slot{slot}.unit{at}");
-            let whole = |&(unit, count): &(u64, u64)| {
-                region_of(unit) == first && count == u64::from(end - at)
-            };
-            left.reads.iter().any(whole)
+            let unit = layout()
+                .prefix_unit(slot, at)
+                .expect("a unit of the pass's slot");
+            let bytes = |units: u64| units * IO_UNIT as u64;
+            left.reads
+                .contains(&(bytes(unit), bytes(u64::from(end - at))))
         }
         _ => false,
     };
@@ -223,10 +227,11 @@ fn counted(row: &Row, wanted: impl Fn(&AtCut) -> bool) -> Option<AtCut> {
 
 /// The cuts of `swept` that are [`counted`], by the state of the pass from `Walking` to `Finishing`. The answers behind
 /// each cut of the sweep hold every change that durable blocks hold. The sweep's own floor asks for the last idle log
-/// alone, and at one cut over both kinds of change or more those blocks hold a change above it.
-fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> [usize; 7] {
+/// alone, and at one cut over both kinds of change or more those blocks hold a change above it. Returned beside the
+/// states is how many of the cuts counted there are such cuts.
+fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> ([usize; 7], usize) {
     unmarked(name, swept);
-    let (mut states, mut raised) = ([0; 7], 0);
+    let (mut states, mut raised, mut raised_of_all) = ([0; 7], 0, 0);
     for row in &swept.rows {
         let cut = format!("{name}: round {} draw {}", row.round, row.draw);
         let held = held_at(&cut, row.held);
@@ -235,19 +240,23 @@ fn durable_cuts(name: &str, swept: &Swept, wanted: impl Fn(&AtCut) -> bool) -> [
             "{cut}: the answers are the prefix {:?} of a ledger with {held} changes in durable blocks",
             row.prefix
         );
+        let above = usize::from(held > row.durable);
         if counted(row, |_| true).is_some() {
-            raised += usize::from(held > row.durable);
+            raised_of_all += above;
         }
         if let Some(pass) = counted(row, &wanted) {
             states[pass.state] += 1;
+            raised += above;
         }
     }
-    println!("{name}: {raised} cuts over a floor above the idle one");
+    println!(
+        "{name}: {raised_of_all} cuts over a floor above the idle one, {raised} of them counted"
+    );
     assert!(
-        raised > 0,
+        raised_of_all > 0,
         "premise: {name}: durable blocks hold a change above the last idle log at a cut over both kinds of change"
     );
-    states
+    (states, raised)
 }
 
 /// The changes that durable blocks hold at the cut `name`. A reading that is missing would only lower the count.
@@ -273,7 +282,7 @@ fn the_standby_takes_over_behind_each_state_of_a_pass_with_a_change_acknowledged
     let (mut states, mut reading) = ([0; 7], 0);
     for (seed, prior) in [(1, 0), (2, 1), (1, 3)] {
         let swept = swept(seed, prior, 4, TAKEN, Base::Warm);
-        let cuts = durable_cuts("takeover", &swept, |_| true);
+        let (cuts, _) = durable_cuts("takeover", &swept, |_| true);
         states = std::array::from_fn(|state| states[state] + cuts[state]);
         let passes = swept.rows.iter().filter_map(|row| row.pass);
         reading += passes.filter(|pass| pass.reading).count();
@@ -297,8 +306,9 @@ fn unanswered(pass: &AtCut, commit: bool) -> bool {
     pass.state == PUBLISHING && pass.named.is_some() && names == Some(pass.named)
 }
 
-/// [`TAKEN`] over a store that answers one request in six of the tenure's duties with a fault, by the first draw of 1 to
-/// [`SEEDS`] under which the uncut tenure of seed 1 has a Publish that times out, its write committed as `commit` says.
+/// [`TAKEN`] over a store that takes each request of the tenure's duties under a fault where a draw from six comes to
+/// zero, by the first stream of 1 to [`SEEDS`] under which the uncut tenure of seed 1 has a Publish that times out, its
+/// write committed as `commit` says. `Arm::Duplicate` is one of the faults, and its answer can be a commit.
 fn timed_out(commit: bool) -> Shape {
     let faulted = |arms| Shape {
         faults: Some(arms),
@@ -321,7 +331,7 @@ fn the_standby_takes_over_behind_a_publish_that_timed_out_with_its_write_committ
     for commit in [true, false] {
         let shape = timed_out(commit);
         let swept = swept(1, 0, 4, shape, Base::Warm);
-        let cuts = durable_cuts("takeover under store faults", &swept, |pass| {
+        let (cuts, _) = durable_cuts("takeover under store faults", &swept, |pass| {
             unanswered(pass, commit)
         });
         let counts = format!(
@@ -365,15 +375,29 @@ fn control_a_replay_that_excludes_nothing_fails_the_takeover_sweep() {
             let left = tenure_of(1, shape, Some((row.round - first, row.draw)));
             let judged = || {
                 let (store, media) = (copied_store(&left.store), copied_media(&left.media));
-                let Opened::Live { served, .. } = taken_over(&store, &media) else {
+                let Opened::Live {
+                    warm,
+                    named,
+                    served,
+                    ..
+                } = taken_over(&store, &media)
+                else {
                     panic!("control: {name}: the standby's tenure ended short of its last GET");
                 };
-                let (_, marks) = prefix_and_marks(&left.ledger(), &warm_objects(), &served);
-                (served, marks)
+                let (prefix, mut marks) =
+                    prefix_and_marks(&left.ledger(), &warm_objects(), &served);
+                marks.extend(path_mark(warm, named));
+                (served, (prefix, marks))
             };
-            let (clean, unmarked) = judged();
+            let (clean, (prefix, unmarked)) = judged();
             assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
-            let (served, marks) = planted(Planted::Replay(ReplayPlant::NoExclusion), judged);
+            let held = held_at(name, left.held);
+            assert!(
+                prefix.is_some_and(|prefix| prefix >= held),
+                "control: {name}: no plant: the answers are the prefix {prefix:?} of a ledger with {held} changes in \
+                 durable blocks"
+            );
+            let (served, (_, marks)) = planted(Planted::Replay(ReplayPlant::NoExclusion), judged);
             marked_with_answers(&marks, "PREFIX: the served set equals no prefix")
                 && !resurrected(&left, &clean, &served).is_empty()
         };
@@ -418,7 +442,7 @@ fn one_pass_is_cut_behind_each_of_its_seven_states_with_a_fill_and_an_invalidate
  {
     let (seed, of) = PASS;
     let swept = swept(seed, 0, 4, STEPPED, Base::Warm);
-    let cuts = durable_cuts("walk of six slots over sealed blocks", &swept, |pass| {
+    let (cuts, raised) = durable_cuts("walk of six slots over sealed blocks", &swept, |pass| {
         pass.of == of
     });
     let counts = format!(
@@ -427,6 +451,10 @@ fn one_pass_is_cut_behind_each_of_its_seven_states_with_a_fill_and_an_invalidate
     );
     println!("{counts}");
     assert!(!cuts.contains(&0), "premise: {counts}");
+    assert!(
+        raised > 0,
+        "premise: durable blocks hold a change above the last idle log at a cut of pass {of:?}"
+    );
 }
 
 /// The rows that a restart behind the cut loads from the named checkpoint and drops by a REMOVE alone, each with its
@@ -486,9 +514,9 @@ struct Witness<'l> {
     row: CaptureEntry,
 }
 
-/// Restarts over a copy of the volume of `left`, and returns the load and the marks that the sweep's judgment gives its
-/// twelve answers.
-fn restarted(name: &str, left: &Left) -> (Loaded, Vec<String>) {
+/// Restarts over a copy of the volume of `left`, and returns the load and what the sweep's judgment gives its twelve
+/// answers: their prefix of the ledger and the marks.
+fn restarted(name: &str, left: &Left) -> (Loaded, (Option<usize>, Vec<String>)) {
     let loaded = restarted_over(&(left.store.clone(), left.media.clone()));
     let named = |record: &ShardRecord| (record.checkpoint, record.cut);
     assert!(
@@ -496,14 +524,14 @@ fn restarted(name: &str, left: &Left) -> (Loaded, Vec<String>) {
         "{name}: the restart loads {:?}",
         loaded.record
     );
-    let (_, marks) = prefix_and_marks(&left.ledger(), &warm_objects(), &loaded.served);
-    (loaded, marks)
+    let judgment = prefix_and_marks(&left.ledger(), &warm_objects(), &loaded.served);
+    (loaded, judgment)
 }
 
 impl Witness<'_> {
     /// [`restarted`], with the answer for the row's key.
     fn restarted(&self) -> (Loaded, Got, Vec<String>) {
-        let (loaded, marks) = restarted(&self.name, self.left);
+        let (loaded, (_, marks)) = restarted(&self.name, self.left);
         let got = loaded.served[&object_of(&self.row)].clone();
         (loaded, got, marks)
     }
@@ -729,6 +757,14 @@ pub(in super::super) fn struck<R>(
     (ran, strike.kept.map(|kept| (kept, strike.within)))
 }
 
+/// A cut inside a turn. The floor of `left` counts each change whose blocks are durable, and `idle` is the sweep's own.
+struct Inside<'l> {
+    name: &'l str,
+    left: &'l Left,
+    idle: usize,
+    counts: bool,
+}
+
 /// `judge` at each distinct cut that four draws make inside a turn that comes to `at` with the pass of [`PASS`] in
 /// flight, with whether the cut counts. A cut behind the step is made where the step wrote the shard record. A cut counts
 /// where the durable floor holds the pass's first FILL and its first INVALIDATE. Behind the step the same turn of the
@@ -739,7 +775,7 @@ pub(in super::super) fn struck<R>(
 ///
 /// The sweep's floor is that last reading, and a tenure that changes a key on most turns seldom leaves the log idle. A
 /// restart owes each change whose blocks are durable, so the floor here counts those as well.
-fn at_each_cut_inside(at: Instant, judge: impl Fn(&str, &Left, bool)) {
+fn at_each_cut_inside(at: Instant, judge: impl Fn(&Inside<'_>)) {
     let (seed, of) = PASS;
     let shape = Shape {
         instant: Some(at),
@@ -849,7 +885,12 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&str, &Left, bool)) {
                 };
                 let counts = placed && pass.both.is_some_and(|both| both <= left.durable);
                 println!("{name}, counts: {counts}");
-                judge(&name, &left, counts);
+                judge(&Inside {
+                    name: &name,
+                    left: &left,
+                    idle,
+                    counts,
+                });
                 if counts {
                     cuts += 1;
                     states[pass.state] += 1;
@@ -884,9 +925,9 @@ fn at_each_cut_inside(at: Instant, judge: impl Fn(&str, &Left, bool)) {
 fn a_restart_behind_a_cut_at_each_of_three_places_inside_a_turn_serves_a_durable_prefix_of_the_ledger()
  {
     for at in INSTANTS {
-        at_each_cut_inside(at, |name, left, _| {
-            let (_, marks) = restarted(name, left);
-            assert_eq!(marks, Vec::<String>::new(), "{name}");
+        at_each_cut_inside(at, |cut| {
+            let (_, (_, marks)) = restarted(cut.name, cut.left);
+            assert_eq!(marks, Vec::<String>::new(), "{}", cut.name);
         });
     }
 }
@@ -898,14 +939,15 @@ fn control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_
         "the planted replay restores a removed entry over units that no later object took",
     );
     for at in INSTANTS {
-        at_each_cut_inside(at, |name, left, counts| {
-            if !counts {
+        at_each_cut_inside(at, |cut| {
+            let (name, left) = (cut.name, cut.left);
+            if !cut.counts {
                 return;
             }
-            let (clean, unmarked) = restarted(name, left);
+            let (clean, (_, unmarked)) = restarted(name, left);
             assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
             let plant = Planted::Replay(ReplayPlant::NoExclusion);
-            let (loaded, marks) = planted(plant, || replaying(|| restarted(name, left)));
+            let (loaded, (_, marks)) = planted(plant, || replaying(|| restarted(name, left)));
             let prefix = marked_with_answers(&marks, "PREFIX: the served set equals no prefix");
             let returned = resurrected(left, &clean.served, &loaded.served);
             assert!(
@@ -922,24 +964,41 @@ fn control_a_replay_that_excludes_nothing_serves_no_prefix_behind_a_cut_at_each_
 /// block, and the restart refuses to load.
 #[test]
 fn control_a_lost_durable_block_serves_a_prefix_below_the_floor_of_a_cut_ahead_of_the_publish() {
-    let judged = Cell::new(0);
-    at_each_cut_inside(Instant::AheadOfPublish, |name, left, _| {
-        if !left.landed.is_empty() {
+    let (judged, told) = (Cell::new(0), Cell::new(0));
+    at_each_cut_inside(Instant::AheadOfPublish, |cut| {
+        let (name, left, floor) = (cut.name, cut.left, cut.left.durable);
+        if left.waiting.is_empty() || !left.landed.is_empty() {
             return;
         }
-        let (_, marks) = planted(Planted::DurableBlock, || {
-            damage(left);
-            restarted(name, left)
-        });
-        let below = |mark: &String| mark.starts_with("DURABLE: the served prefix");
+        let (_, (_, unmarked)) = restarted(name, left);
+        assert_eq!(unmarked, Vec::<String>::new(), "control: {name}: no plant");
+        let (_, durable) = left.own.expect("the tenure's durable end");
+        let block = unit_at(&left.media, durable - 1);
+        planted(Planted::DurableBlock, || damage(left));
+        assert_ne!(
+            unit_at(&left.media, durable - 1),
+            block,
+            "control: {name}: the last durable block is lost"
+        );
+        let (_, (harmed, marks)) = restarted(name, left);
+        println!(
+            "control: {name}: without its last durable block the restart serves the prefix {harmed:?}, over an idle \
+             floor of {} and a floor of {floor}",
+            cut.idle
+        );
         assert!(
-            marks.iter().any(below),
+            marked_with_answers(&marks, "DURABLE: the served prefix"),
             "control: {name}: a restart without the last durable block serves less than the floor: {marks:?}"
         );
         judged.set(judged.get() + 1);
+        let between = harmed.is_some_and(|harmed| (cut.idle..floor).contains(&harmed));
+        told.set(told.get() + usize::from(between));
     });
     assert!(
-        judged.get() > 0,
-        "premise: a draw keeps the old bytes of the write that waits"
+        judged.get() > 0 && told.get() > 0,
+        "premise: a draw keeps the old bytes of the write that waits, and the harmed prefix falls below the floor of \
+         durable blocks and not below the idle one: {} and {} cuts",
+        judged.get(),
+        told.get()
     );
 }

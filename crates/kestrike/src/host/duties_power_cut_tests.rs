@@ -71,8 +71,9 @@ struct Left {
     passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
-    /// The changes that durable blocks of the log hold, also where the log was not idle: `None` where the turn's reading
-    /// of the log or the log's end behind a change is missing.
+    /// The changes that durable blocks of the log hold, also where the log was not idle. A cut over an empty ledger gives
+    /// `Some(0)`, also ahead of the first reading of the log. `None` where the last reading of the log or the log's end
+    /// behind a change is missing, and for a tenure that no cut ended.
     held: Option<usize>,
     certified: usize,
     waiting: Vec<(u64, u64)>,
@@ -85,7 +86,7 @@ struct Left {
     publications: u64,
     record: ShardRecord,
     publishes: Vec<Asked>,
-    /// The ranges of the reads that the device held and that had moved no byte.
+    /// The reads that the device held and that had moved no byte, each by its first byte and its length.
     reads: Vec<(u64, u64)>,
     /// What the turn had done ahead of a cut inside it.
     within: Within,
@@ -516,12 +517,14 @@ struct Asked {
     arm: Option<Arm>,
     /// The record's version ahead of the write and behind it.
     versions: (Version, Version),
+    /// Whether a version of the record is this request's own write.
+    took: bool,
     answer: Option<crate::storage::store::Outcome>,
 }
 
 impl Asked {
     /// Whether the store answered nothing known, by the timeout that was drawn, and the write had the effect that `commit`
-    /// says: the record's version rose by one, or it stayed.
+    /// says: the record's version rose by one and is this request's own, or it stayed and the request committed none.
     fn timed_out(&self, commit: bool) -> bool {
         let (ahead, behind) = self.versions;
         let expected = match commit {
@@ -531,6 +534,7 @@ impl Asked {
         self.arm == Some(Arm::Timeout { commit })
             && self.answer == Some(crate::storage::store::Outcome::Unknown)
             && expected == Some(behind)
+            && self.took == commit
     }
 }
 
@@ -538,6 +542,13 @@ fn stored_version(store: &Shared) -> Version {
     let store = store.0.borrow();
     let item = store.current(&Key::Shard(shard()));
     item.expect("the store holds the shard record").version
+}
+
+/// Whether the last request that `store` received wrote a version of the shard record.
+fn last_request_took(store: &Shared) -> bool {
+    let store = store.0.borrow();
+    let mut writers = (0..).map_while(|at| store.writer(&Key::Shard(shard()), at));
+    writers.any(|serial| serial == store.received())
 }
 
 /// The shard record that stands in `store` and the one that `write` puts in its place, where it writes that record.
@@ -624,6 +635,7 @@ impl crate::storage::store::Store for Faulty {
             to,
             arm: drawn,
             versions: (version, version),
+            took: false,
             answer: None,
         });
         // The two sides of this call are the two instants at a Publish. The inline lane runs the Publish inside the turn
@@ -632,6 +644,7 @@ impl crate::storage::store::Store for Faulty {
         let outcome = self.inner.write(key, write);
         if let Some(asked) = self.publishes.borrow_mut().last_mut() {
             asked.versions.1 = stored_version(&self.inner);
+            asked.took = last_request_took(&self.inner);
             asked.answer = Some(outcome);
         }
         reached(Instant::BehindPublish);
@@ -783,8 +796,16 @@ fn cut_power(
     let events = control.capture().events;
     let reads = (control.held().iter())
         .filter(|held| held.operation == Operation::Read && !held.moved)
-        .filter_map(|held| submitted_range(&events, held.ordinal))
-        .collect();
+        .map(|held| {
+            let lost = || {
+                format!(
+                    "the capture holds no submit of the held read {}",
+                    held.ordinal
+                )
+            };
+            submitted_bytes(&events, held.ordinal).ok_or_else(lost)
+        })
+        .collect::<Result<_, _>>()?;
     let mut landed: Vec<u64> = match shape.blocks {
         true => {
             let due = turn * ROUND_US + shape.late.unwrap_or(0) + 1;
@@ -1246,11 +1267,17 @@ fn tenure_or_cut(
                         first_ack.set(Some(turns));
                     }
                     if shape.sealing {
-                        let _ = storage.with_suffix(|log| {
+                        let sealed = storage.with_suffix(|log| {
                             if log.queued().1 > 0 {
                                 log.seal();
                             }
+                            log.queued().1 == 0
                         });
+                        // A tenure that ends, or a store fault, can have closed the log.
+                        let closed = exit.is_some() || shape.faults.is_some();
+                        if sealed != Ok(true) && !(closed && sealed.is_err()) {
+                            failure.replace(Some(format!("the log did not seal its open block: {sealed:?}")));
+                        }
                     }
                     queued.set(owner.held_invalidations());
                     let idle = storage.with_suffix(|log| log.idle()).unwrap_or(false);
@@ -2513,16 +2540,14 @@ fn sweep(
     Ok(Swept { lines, rows, cuts })
 }
 
-fn submitted_range(events: &[Captured], ordinal: u64) -> Option<(u64, u64)> {
+/// The first byte and the length of the command that the device accepted at `ordinal`.
+fn submitted_bytes(events: &[Captured], ordinal: u64) -> Option<(u64, u64)> {
     events.iter().find_map(|event| match event {
         Captured::Submitted {
             device,
             ordinal: at,
             ..
-        } if *at == ordinal => Some((
-            device.start() / IO_UNIT as u64,
-            u64::from(device.byte_len()).div_ceil(IO_UNIT as u64),
-        )),
+        } if *at == ordinal => Some((device.start(), u64::from(device.byte_len()))),
         _ => None,
     })
 }
@@ -2544,7 +2569,10 @@ fn waiting_on(
     (control.held().iter())
         .filter(|held| held.operation == Operation::Write && !held.moved)
         .map(|held| {
-            submitted_range(&events, held.ordinal).ok_or_else(|| {
+            let bytes = submitted_bytes(&events, held.ordinal);
+            let units =
+                bytes.map(|(start, len)| (start / IO_UNIT as u64, len.div_ceil(IO_UNIT as u64)));
+            units.ok_or_else(|| {
                 format!(
                     "the capture holds no submit of the waiting write {}",
                     held.ordinal
