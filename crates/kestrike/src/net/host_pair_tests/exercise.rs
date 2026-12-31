@@ -4202,7 +4202,13 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
         assert_eq!(line, members);
     }
     let pair = [1, 2].map(|last| (Ipv4Addr::new(10, 0, 0, last), OWNER_PORT));
-    let word = |value: Option<&'static str>| move |_: &str| value.map(str::to_owned);
+    let word = |value: Option<&'static str>| {
+        move |name: &str| {
+            value
+                .filter(|_| name == "KESTRIKE_FORMER_PEER")
+                .map(str::to_owned)
+        }
+    };
     let mut two = pair.to_vec();
     assert_eq!(former_peer(&word(Some("10.0.0.1")), &mut two), Ok(pair[0]));
     assert_eq!(two, pair[1..]);
@@ -4333,6 +4339,14 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
         peer: None,
     };
     assert_eq!(carried, placed);
+    // The two lines of the form with no stop stand each in its own place, by its input's name.
+    let lines = |name: &str| match name {
+        "KESTRIKE_NOMINATED_LINE" => Some(Some(b"n".to_vec())),
+        "KESTRIKE_FORMER_SHARD_LINE" => Some(Some(b"s".to_vec())),
+        name => named(None)(name),
+    };
+    let ran = took(Former::read(Some(&serving), &lines)).ran;
+    assert_eq!(ran, Some([b"n", b"s"].map(|line| Some(line.to_vec()))));
     let reads = [(Read::Exact, 30), (Read::Exact, 70)];
     let judge = |former: &Former| {
         let found = judged(
@@ -9060,7 +9074,8 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
 fn the_standby_beside_an_owner_that_runs_has_no_waiting_point_where_no_minute_is_given() {
     assert_eq!(nominate_minute(&|_| None), Ok(None));
     assert_eq!(nominate_minute(&|_| Some(String::new())), Ok(None));
-    let asked = |name: &str| (name == NOMINATE_MINUTE).then(|| "2026-12-31T18:40Z".to_owned());
+    let asked =
+        |name: &str| (name == "KESTRIKE_NOMINATE_MINUTE").then(|| "2026-12-31T18:40Z".to_owned());
     assert_eq!(nominate_minute(&asked), Ok(Some(1_798_742_400)));
 }
 
@@ -9091,9 +9106,10 @@ fn the_standby_beside_an_owner_that_runs_waits_to_the_first_second_of_the_minute
         "2026-12-31T18:60Z",
         "1969-12-31T23:59Z",
     ] {
-        let refused =
-            format!("{NOMINATE_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z");
-        let asked = |name: &str| (name == NOMINATE_MINUTE).then(|| text.to_owned());
+        let refused = format!(
+            "KESTRIKE_NOMINATE_MINUTE={text} is no minute of UTC in the form 2026-12-31T18:40Z"
+        );
+        let asked = |name: &str| (name == "KESTRIKE_NOMINATE_MINUTE").then(|| text.to_owned());
         assert_eq!(nominate_minute(&asked), Err(refused));
     }
 }
