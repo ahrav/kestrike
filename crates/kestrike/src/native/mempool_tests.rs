@@ -9,12 +9,12 @@ use super::mempool::{
     ops_count, prefault,
 };
 use super::mock::{self, COUNT, MockPool};
-use super::registration_tests::ready;
+use super::registration_tests::{ready, watchdog};
 use crate::net::{
     FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM, PacketPool, PacketPoolError,
 };
 use crate::storage::device::{PRIVATE, RECEIVE_PRIVATE, object_overhead};
-use crate::storage::{EngineBudget, PacketLayout, PoolKind};
+use crate::storage::{EngineBudget, PacketLayout, PoolKind, Released};
 
 const RECEIVE: PoolKind = PoolKind::PacketReceive;
 const HEADER: PoolKind = PoolKind::PacketHeader;
@@ -784,7 +784,9 @@ fn a_packet_buffer_s_room_is_stated_between_a_layout_and_the_mbuf_s_bound() {
     }
 }
 
-/// The native pool's own conversion, at its construction with the native library's object sizes, over arenas whose packet buffers have strides of 16, 32, 64 and 128 KiB. A budget of nothing stops each construction at its charge, the step behind the conversion and ahead of any native call: the three strides the conversion takes end at the budget's refusal, for the header pool and for the receive pool, and 128 KiB ends at the conversion's own refusal, `Kind`. The predicate the hosted configuration reads agrees at each stride.
+/// The native pool's own conversion, at its construction with the native library's object sizes, over arenas whose packet buffers have strides of 16, 32, 64 and 128 KiB. A budget of nothing stops each construction at its charge, the step behind the conversion and ahead of any native call: the three strides the conversion takes end at the budget's refusal, for the header pool and for the receive pool, and 128 KiB ends at the conversion's own refusal, `Kind`. The predicate the hosted configuration reads agrees at each stride. The generic receive view stands over the arena at each of the four strides, so the receive pool's refusal at 128 KiB is the conversion's and no refusal of the view's. Each row releases its arena behind its registration's undo, and the release unmaps it.
+///
+/// The case rejects a receive view that refuses the stride of 128 KiB, behind which the receive pool's conversion is never reached.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -800,9 +802,9 @@ fn the_pool_s_construction_takes_strides_of_16_to_64_kib_and_refuses_128_at_its_
                 "{kib} KiB"
             );
         }
-        let arena: &'static _ = Box::leak(Box::new(mock::strided_arena([2; 3], [stride; 2])));
+        let arena = mock::strided_arena([2; 3], [stride; 2]);
         let env = Environment::detached();
-        let mut registration = ready(&env, arena);
+        let mut registration = ready(&env, &arena);
         let lease = registration.device_attached();
         let charge = EngineBudget::new(0).charge(PacketMempool::ARENA_CHARGE);
         let met = if taken {
@@ -812,19 +814,27 @@ fn the_pool_s_construction_takes_strides_of_16_to_64_kib_and_refuses_128_at_its_
         };
         let mut none = EngineBudget::new(0);
         assert_eq!(
-            PacketMempool::header(arena, &registration, &lease, c"t", &mut none).err(),
+            PacketMempool::header(&arena, &registration, &lease, c"t", &mut none).err(),
             Some(met),
             "{kib} KiB: the header pool"
         );
-        match PacketPool::new(arena, RECEIVE, 1) {
-            Ok(view) => assert_eq!(
-                PacketMempool::receive(&view, &registration, &lease, c"t", &mut none).err(),
-                Some(met),
-                "{kib} KiB: the receive pool"
-            ),
-            Err(refused) => assert!(!taken, "{kib} KiB: no receive view: {refused:?}"),
-        }
+        let view = PacketPool::new(&arena, RECEIVE, 1);
+        let view = view.unwrap_or_else(|refused| panic!("{kib} KiB: no receive view: {refused:?}"));
+        assert_eq!(
+            PacketMempool::receive(&view, &registration, &lease, c"t", &mut none).err(),
+            Some(met),
+            "{kib} KiB: the receive pool"
+        );
+        drop(view);
         registration.device_stopped(lease.stopped()).unwrap();
+        let undone = registration.unregister(&watchdog());
+        assert!(undone.is_ok(), "{kib} KiB: the registration is undone");
+        drop(undone);
+        assert_eq!(
+            arena.release().ok(),
+            Some(Released::Complete),
+            "{kib} KiB: the row's arena is unmapped"
+        );
     }
 }
 
