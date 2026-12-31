@@ -1,6 +1,7 @@
 //! Saturation cases check each part of `INDUCTIVE` in one step from that part's initial action, the
 //! reach cases, and one mutant for each row of `MUTANTS`. The verify argv ends with `--init` and the
-//! case's initial action.
+//! case's initial action. The replay case comes last and binds the committed traces of
+//! [`REPLAY_TRACES`], which the replay against the suffix log and the possibly-named set drives.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -16,6 +17,9 @@ mod tests;
 const FAMILY_NAME: &str = "saturation";
 const BOUND: &str = "8";
 const INIT: &str = "init";
+const FIXTURES: &str = "crates/kestrike/src/storage/saturation_replay_fixtures";
+const REPLAY_TEST: &str =
+    "storage::checkpoint::tests::saturation_replay::generated_saturation_traces_replay";
 
 /// Each part holds its name, its initial action and its inductive invariant.
 const INDUCTIVE: [(&str, &str, &str); 2] = [
@@ -77,6 +81,57 @@ const MUTANTS: [(&str, &str, forms::Mutation); 18] = [
         ("slots' = { ...slots, reuses: false, late:", "slots' = { ...slots, late:")),
 ];
 
+/// The log part's refusals, its second lap, its cleared chain and a cut above the durable end. Each reservation stands
+/// where the head lies at the cut that the publication behind it names: 0, 1, 2, 4 and 5.
+#[rustfmt::skip]
+const LOG: &[&str] = &[
+    "reserve(0)", "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle",
+    "recordSuffix(1)", "appendBlock", "appendBlock", "extend(2)", "appendBlock", "written",
+    "reserve(1)", "appendBlock", "written",
+    "writeUnit(1)", "submit(1)", "send(1)", "commit(1)", "settle", "publish(1)",
+    "reserve(0)", "extend(3)", "appendBlock", "written",
+    "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle", "publish(2)",
+    "takeover", "appendBlock", "recordSuffix(1)",
+    "takeover", "recordSuffix(1)",
+    "reserve(1)", "writeUnit(1)", "submit(1)", "send(1)", "commit(1)", "settle", "publish(4)",
+    "recordSuffix(2)", "appendBlock",
+    "reserve(0)", "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle", "publish(5)",
+];
+/// The slot part's quarantine and refusal, and a Publish in flight through the three ends of a suffix step.
+#[rustfmt::skip]
+const SLOTS: &[&str] = &[
+    "reserve(0)", "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle", "recordSuffix(1)",
+    "reserve(1)", "writeUnit(1)", "submit(1)", "abandonPending(1)",
+    "reserve(1)", "writeUnit(1)", "submit(1)", "send(1)",
+    "reserve(2)", "writeUnit(2)", "abandonStage(2)", "reserve(2)",
+    "stepOut", "stepEnd", "stepOut", "writeUnit(2)", "stray(-1)", "stepEnd",
+    "abandonStage(2)", "reserve(2)", "stepOut", "stepEnd", "takeover",
+];
+const SETTLED_BY_WRITE: &[&str] = &[
+    "reserve(0)",
+    "writeUnit(0)",
+    "submit(0)",
+    "send(0)",
+    "settleByWrite",
+];
+/// A Publish behind a stray, whose cut gives no room and leaves the start of the tenure's suffix.
+#[rustfmt::skip]
+const STOPPED: &[&str] = &[
+    "reserve(0)", "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle",
+    "recordSuffix(2)", "appendBlock", "written", "stray(-1)",
+    "reserve(1)", "writeUnit(1)", "submit(1)", "send(1)", "commit(1)", "settle", "publish(1)",
+];
+/// Each committed replay trace's name with its recipe.
+pub(crate) const REPLAY_TRACES: [(&str, &[&str]); 4] = [
+    ("log", LOG),
+    ("slots", SLOTS),
+    ("settledByWrite", SETTLED_BY_WRITE),
+    ("stopped", STOPPED),
+];
+/// The writer's seed for the four traces. A recipe gives every action its pick but `stepEnd`, which chooses the end of
+/// the step itself: under this seed the three steps of `SLOTS` end refused, unknown and acknowledged, in this order.
+pub(crate) const REPLAY_SEED: u64 = 0xe;
+
 /// Inductive cases and their mutants take `BOUND` 1, one step from the part's initial action `init`.
 fn stepped(case: Case, init: &str) -> Result<Case, Refusal> {
     let mut f = case.fields().clone();
@@ -113,10 +168,13 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         let mutant = forms::mutant(FAMILY_NAME, name, invariant, &[], mutation, trace)?;
         cases.push(stepped(mutant, init)?);
     }
+    let mut replay = forms::declaration(FAMILY_NAME, format!("{FAMILY_NAME}-replay"));
+    replay.command = Command::Replay;
+    cases.push(Case::try_from(replay)?);
     Ok(cases)
 }
 
-/// A typecheck checks `saturation.qnt`. Every other case first needs an `INIT` setting, or the
+/// A typecheck checks `saturation.qnt`, and a replay runs its test. Every other case first needs an `INIT` setting, or the
 /// default `init`, that names `init`, `initLog` or `initSlots`, then an invariant.
 fn argv(
     case: &Case,
@@ -128,6 +186,10 @@ fn argv(
     let f = case.fields();
     if f.command == Command::Typecheck {
         return Ok(forms::typecheck_argv(quint, "saturation.qnt"));
+    }
+    if f.command == Command::Replay {
+        let target = ["--test", "storage_unit"];
+        return Ok(forms::target_replay_argv(&target, REPLAY_TEST));
     }
     let init = f
         .settings
@@ -176,5 +238,7 @@ pub(super) const FAMILY: Family = Family {
     },
     inputs: |case, source| forms::instance(case, source, FAMILY_NAME, BOUND, |_| String::new()),
     argv,
-    binds_traces: Traces::None,
+    binds_traces: Traces::Bound(|_| {
+        forms::recipe_traces((FIXTURES, FAMILY_NAME, "saturation.qnt"), REPLAY_TRACES)
+    }),
 };
