@@ -9471,6 +9471,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "step a deadline 1m cargo test -p kestrike <<< $'it\\'s' -- test --doc PATH\n",
         "step a deadline 1m cargo test -p kestrike --lib -- \\\n  test --doc PATH\n",
         "[[ $mode =~ ^(--doc|#) ]] || step unit deadline 1m cargo test -p kestrike --lib -- PATH\n",
+        "[[ $mode == @(--doc|#) ]] || step unit deadline 1m cargo test -p kestrike --lib -- PATH\n",
         "step smoke deadline 1m env RUN_LABEL=\"$(git log -1 --format=\"build #%h\")\" cargo test -p kestrike --lib -- PATH\n",
         "step smoke deadline 1m env RUN_LABEL=\"`git log -1 --format=\"build #%h\"`\" cargo test -p kestrike --lib -- PATH\n",
         "step exits deadline 1m cargo test -p kestrike --test storage_unit <<< $'it\\'s #x' -- --skip --doc PATH\n",

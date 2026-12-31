@@ -82,3 +82,12 @@ command of the library's target was refused as a test that builds in
 refused as one of the Loom build. The sentence of the entry of 2026-12-21
 stands, "A keeper that the Loom build alone compiles builds in no target
 of a lane outside Loom.", and it holds for the open spelling as well.
+
+**A group of an extended pattern ends the reader's comments on its line.**
+`shell_code` takes no `#` for a comment behind a `(` that stands directly
+behind `?`, `*`, `+`, `@` or `!`. Reason: on the right side of `==`, `!=`
+and `=` inside `[[ ]]` Bash reads such a group as one word, so in
+`[[ $mode == @(--doc|#) ]] || step ...` the `#` is text, and the reader
+lost the path that the step hands on. The decision of the same day on the
+documentation path names the other forms that do so. A path of a real
+comment behind the group is read as well.
