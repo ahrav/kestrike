@@ -2,7 +2,7 @@
 //! store.
 //!
 //! Each trace under `coverage_replay_fixtures` is one run of the coverage family, its recipe as the unchanged
-//! `quint/coverage.qnt` takes it from a start with every page unfenced: fifteen traces of 215 steps. The replay
+//! `quint/coverage.qnt` takes it from a start with every page unfenced: seventeen traces of 249 steps. The replay
 //! drives every step and compares the client and the store with the trace's state at the initial state and after
 //! each step.
 //!
@@ -1011,7 +1011,8 @@ impl Replay {
         self.store.0.borrow_mut().limit = standing;
         let call = Call::CoverDecided(entry, reply);
         self.held.insert(id, Held { t, page, call });
-        self.wrote(id)
+        // Every request behind the last comparison is this call's, inside a takeover as well.
+        self.wrote(id, &self.requests.take())
     }
 
     /// Holds what the clients sent since the last look to one read of page `page`.
@@ -1020,12 +1021,12 @@ impl Replay {
         read.then_some(()).ok_or(format!("read of page {page}"))
     }
 
-    /// Holds what the clients sent since the last look to one write, that of request `id` as the state reached holds
-    /// it in flight: its page, the version it conditions on and its value.
-    fn wrote(&self, id: i64) -> Result<(), String> {
+    /// Holds `sent`, what the clients sent since the last look, to one write, that of request `id` as the state reached
+    /// holds it in flight: its page, the version it conditions on and its value.
+    fn wrote(&self, id: i64, sent: &[Request]) -> Result<(), String> {
         let mut in_flight = self.states[self.at].inflight.iter();
         let asked = in_flight.find(|req| req.id == id);
-        let agrees = match (asked, &self.sent()[..]) {
+        let agrees = match (asked, sent) {
             (Some(asked), [Request::Write(key, Write::Exact { expect, value })]) => {
                 let value = CoveragePage::decode(value).unwrap();
                 *key == Key::Page(shard(), asked.page as u16)
@@ -1143,7 +1144,8 @@ impl Replay {
         let Some(Step::Apply(id)) = self.next() else {
             return Err(self.ahead("a fence write that the trace does not take"));
         };
-        self.wrote(id).map_err(|error| self.ahead(error))?;
+        let wrote = self.wrote(id, &self.sent());
+        wrote.map_err(|error| self.ahead(error))?;
         let held = self.held.get_mut(&id).expect("the call's own request");
         held.call = Call::FenceDecided;
         self.reach()?;
@@ -1428,7 +1430,8 @@ impl Replay {
                 "a write of page {page} that the trace does not take"
             )));
         };
-        self.wrote(id).map_err(|error| self.ahead(error))?;
+        let wrote = self.wrote(id, &self.sent());
+        wrote.map_err(|error| self.ahead(error))?;
         self.held.get_mut(&id).expect("found above").call = Call::FenceDecided;
         self.reach()?;
         while let Some(Step::Apply(id)) = self.next() {
@@ -1466,6 +1469,14 @@ impl Replay {
             true => Err(self.ahead("a fence of the takeover without its reply")),
             false => Ok(()),
         }
+    }
+
+    /// Reads tenure 2 from `fencing`, the one that its owner serves under, for the next comparison.
+    pub(crate) fn serves_under(&mut self, fencing: Option<&Fencing>) -> Result<(), String> {
+        let fencing = fencing.ok_or("successor fencing missing")?;
+        let live = Withdraw::NoPage { page: PAGES };
+        self.seen[1] = Seen::of(fencing, live, (self.driver, &self.names));
+        Ok(())
     }
 
     /// Whether the stored page of the model's key `k` covers it at version 1.
@@ -1789,7 +1800,7 @@ fn a_page_that_repeats_an_entry_reads_as_no_model_value() {
         let (expect, value) = (Version::new(3).unwrap(), value.encode());
         let write = Write::Exact { expect, value };
         let _ = replay.requests.write(&Key::Page(shard(), 0), &write);
-        replay.wrote(5)
+        replay.wrote(5, &replay.sent())
     };
     assert_eq!(sent(1), Ok(()));
     assert_eq!(sent(2), Err("write of request 5".into()));

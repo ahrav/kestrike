@@ -279,7 +279,8 @@ impl Replay<'_> {
                 }
                 // The reads and the fill service above ended neither hold, so the call below does.
                 self.held_agrees(serving, after)?;
-                // The driver gives the word that the duties give behind a committed Publish. The trace holds none.
+                // The driver gives the word that the duties give behind a committed Publish. The successor has made no
+                // Publish.
                 if self.driver != Driver::ReplacedDropped {
                     serving.owner.replaced();
                 }

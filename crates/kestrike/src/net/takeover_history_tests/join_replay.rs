@@ -26,8 +26,9 @@
 //! read, which must find the preempt made, and behind each page's write. The two replies come with the writes, so
 //! those states are compared behind the call. Ahead of the first reply a fencing that fenced no page stands for the
 //! successor's, and at that reply the returned one's part of the page that the recipe names. No order of adoption is
-//! observed. The preservation half is compared with the world ahead of the preempt and once behind the call, and its
-//! states up to the last reply are held to the one of the `fence`.
+//! observed. At the `recover` and behind the `refusedFill` the successor's is the one that the serving owner holds. The
+//! preservation half is compared with the world ahead of the preempt and once behind the call, and its states up to the
+//! last reply are held to the one of the `fence`.
 //!
 //! Each driver compares its own model's variables, as its module doc says. This module compares `turn` and `act`. At the
 //! `refusedFill` the preservation model's state is held to the `recover`'s, and of the storage the fingerprint and the
@@ -54,8 +55,8 @@
 //! storage, like the preservation model, holds it until the `ack`.
 //!
 //! The duties call `Owner::replaced` behind a Publish that committed, or behind a committed Confirm whose record names the
-//! checkpoint of a Publish with an unknown outcome. The traces hold neither, and the driver makes the call. So the replay
-//! shows what the call does and nothing on when it is right.
+//! checkpoint of a Publish with an unknown outcome. The successor takes neither step in these traces, and the driver makes
+//! the call. So the replay shows what the call does and nothing on when it is right.
 //!
 //! # What is not reached
 //!
@@ -402,6 +403,8 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
             }
             Step::Recover => {
                 let behind = |serving: &mut Serving<'_>| {
+                    let fencing = serving.owner.coverage_mut();
+                    coverage.serves_under(fencing.as_deref()).map_err(at(i))?;
                     coverage.advance()?;
                     let mut refused = false;
                     if let Some(&(_, CoverageStep::Fill { k, .. }, _)) = steps.get(i) {
@@ -410,6 +413,9 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
                         if resident != serving.resident() {
                             return Err(at(i + 1)("resident slots".into()));
                         }
+                        let fencing = serving.owner.coverage_mut();
+                        let serves = coverage.serves_under(fencing.as_deref());
+                        serves.map_err(at(i + 1))?;
                         coverage.answered(!refused)?;
                         if !refused {
                             return Err(at(i + 1)("a fill that the successor admits".into()));

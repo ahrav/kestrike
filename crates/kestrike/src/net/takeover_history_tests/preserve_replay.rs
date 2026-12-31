@@ -799,10 +799,11 @@ impl<'s> Replay<'s> {
             log.seal();
             let lsn = log.take(&mut unit)?;
             log.failed(lsn);
-            Some(lsn)
+            Some((lsn, log.durable()))
         });
-        let lsn = read.map_err(|error| format!("suffix {error:?}"))?;
-        let lsn = lsn.ok_or("invalidate: no block waits")?;
+        let read = read.map_err(|error| format!("suffix {error:?}"))?;
+        let (lsn, durable) = read.ok_or("invalidate: no block waits")?;
+        holds("invalidate: REMOVE already durable", durable <= lsn)?;
         let labelled = i64::try_from(lsn) == Ok(at);
         holds("invalidate: the REMOVE's position", labelled)?;
         let records = whole_block_records(&unit, self.session, lsn);
