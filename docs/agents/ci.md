@@ -8956,8 +8956,7 @@ pull request that cites a mutation report, follow
   inventory's entry of the tools crate holds a `required` list for each of its
   two targets, and a change that adds a record over a check of that crate adds
   the test's name to its target's list with the record and its control. The
-  entry of 2026-12-15 in
-  `docs/decisions/2026-12-15-0000-test-of-another-crate-required-target-belongs.md`
+  entry of 2026-12-15 under "Judges and receipts" of `docs/DECISIONS.md`
   states the rule with its reason.
 - The selection judge asks a host of either architecture for the same rows:
   x86-64, the architecture of the workflow's runners, and aarch64, which

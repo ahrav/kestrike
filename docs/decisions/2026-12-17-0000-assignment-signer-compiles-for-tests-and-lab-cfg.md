@@ -1,3 +1,0 @@
-# 2026-12-17. The assignment's signer compiles for tests and under the lab cfg, and is the kernel crate's own (`Assignment::sign`, `crates/kestrike/src/failover/assignment.rs`).
-
-A lab host signs its own assignment in `init`, through the provision alone; no default build compiles the signer, and the closed-gates rule holds that and the signer's visibility with three planted rows. Reason: the lab qualification of both gates is taken from a verified assignment, and a lab host has no issuer; a public signer in a lab build would let a binary sign beside the lab door. Limit: a lab assignment shows nothing of an issuer's key custody or of placement.
