@@ -226,6 +226,10 @@ mod get_bytes_tests;
 #[cfg(test)]
 mod get_deadline_tests;
 #[cfg(test)]
+mod get_place_wait_tests;
+#[cfg(test)]
+mod get_refusals_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
 mod held;
 #[cfg(test)]
@@ -404,6 +408,8 @@ mod put_ebs_checks_tests;
 test_module! { mod put_expired_clock_tests; }
 #[cfg(test)]
 mod put_kept_run_tests;
+#[cfg(test)]
+mod put_stalled_join_tests;
 #[cfg(test)]
 test_module! { mod put_fragment_length_tests; }
 #[cfg(test)]
