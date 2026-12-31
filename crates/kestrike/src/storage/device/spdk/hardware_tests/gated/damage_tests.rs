@@ -741,7 +741,8 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
 /// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names and
 /// no newer one of its key, and it names its fill by itself where it states the whole identity. A removal that names no
 /// entry, and a block that passes its checks behind a hole, leave the lists short of what a replay does: the step refuses
-/// each. The records are written by hand behind the pattern's last act, one a block, and so are the lists.
+/// each. The records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on in
+/// the place of the pattern's own there, whose count hangs on the tenure's last capture.
 ///
 /// Rejects a step that takes a late removal for the end of the key's newer fill, one that leaves out a removal of an
 /// entry that it never read, and one that lists the records ahead of a hole as all there are.
@@ -750,9 +751,13 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     use Word::{CheckpointUnit, JournalCertified};
     let arena = Left::Slot.arena();
     let mut cell = Cell::filled(&arena, Left::Slot);
-    let (pristine, Stored { shard, layout }) = (cell.device(), cell.stored());
+    let Stored { shard, layout } = cell.stored();
     let suffix = shard.ancestry.as_slice()[0];
-    let first = suffix.certified;
+    let first = shard.cut.max(suffix.start);
+    for lsn in first..cell.cycle.acts.acts().len() as u64 {
+        cell.placed(lsn, &[0; IO_UNIT]);
+    }
+    let pristine = cell.device();
     let slot = shard.checkpoint.expect("a checkpoint").slot;
     let unit = layout.prefix_unit(slot, 1).unwrap() as usize * IO_UNIT;
     let unit = &pristine[unit..unit + IO_UNIT];
