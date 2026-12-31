@@ -2378,13 +2378,14 @@ fn a_locked_check_file_reads_by_its_first_line_and_one_of_another_first_line_ref
     }
 }
 
-/// A volume of 4,194,304,000 stated bytes a second asks one body-check thread whatever operations it states,
-/// so two owners of ordinary such volumes can stand under one permitted set.
+/// A volume of the least operations that ask a body-check thread and of 4,194,304,000 stated bytes a second asks
+/// one, and two owners of such volumes can stand under one permitted set.
 #[test]
 fn two_owners_of_fast_ebs_volumes_under_one_permitted_set_check_on_processors_apart_or_the_second_runs_no_thread()
  {
-    let asked =
-        crate::storage::AttachShape::body_checkers(super::DeviceKind::Ebs, Some(4_194_304_000));
+    use crate::storage::AttachShape;
+    let least = Some(AttachShape::BODY_CHECK_OPERATIONS);
+    let asked = AttachShape::body_checkers(super::DeviceKind::Ebs, least, Some(4_194_304_000));
     assert_eq!(asked, 1);
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;

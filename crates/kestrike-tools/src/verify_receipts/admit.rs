@@ -48,9 +48,16 @@ const INTAKE: &str = "verification/intake";
 const CONTROL_LESS: &str = "verification/control-less.json";
 const SAVED_JOIN_ONLY: &str = "saved-join-only";
 
+/// `QUINT_UPLOAD` matches the upload step of the Quint join's evidence from the line `with:`
+/// ahead of the key of its artifact's name, and captures the leading run of lines behind
+/// `path: |` that open with an expression, of which [`block`] keeps what stands in the list.
+/// The name opens with `evidence-quint-` directly behind `name:`, on the key's line or folded on
+/// the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name that only ends
+/// in those words, behind a blank or behind any other character, is another step's, and so is a
+/// `name:` in another mapping than a `with:`.
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
+        r"\n[ ]+with:\n[ ]+name:(?:[ ]+>-(?:[ \t]+(?:#[^\n]*)?)?\n)?[ ]+evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"
     ))
 });
 
