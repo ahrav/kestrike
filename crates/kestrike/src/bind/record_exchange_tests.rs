@@ -17,6 +17,8 @@ const WRITTEN: &[u8] = b"the written record";
 const STOOD: &[u8] = b"another writer's record";
 const TAKEN: &[u8] = b"an entry at the displaced name";
 const SECOND: &[u8] = b"a second writer's record";
+/// The words a refusal opens with where the directory's open or sync behind it failed.
+const UNSYNCED: &str = "the sync of the record's directory behind this write's refusal failed";
 
 fn scratch(name: &str) -> PathBuf {
     crate::scratch::own_dir(
@@ -82,21 +84,29 @@ const PUBLISHED: &[RecordStep] = &[
     RecordStep::DirectoryOpen,
     RecordStep::DirectorySync,
 ];
-/// The steps of a write that swaps the two names back, behind its link.
+/// The steps of a write that swaps the two names back, behind its link: the swap back, and behind it the
+/// open and the sync of the directory that follow each refusal behind the move.
 const SWAPPED_BACK: &[RecordStep] = &[
     RecordStep::Rename,
     RecordStep::Exchange,
     RecordStep::Probe,
     RecordStep::Exchange,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
 ];
+/// The steps of a write that refuses at its move: no entry is renamed, and no directory sync follows.
 const MOVED: &[RecordStep] = &[RecordStep::Rename];
-const EXCHANGED: &[RecordStep] = &[RecordStep::Rename, RecordStep::Exchange];
-const UNLINKED: &[RecordStep] = &[
+/// The steps of a write whose exchange refuses behind its move, with the directory's open and sync behind the
+/// refusal.
+const EXCHANGED: &[RecordStep] = &[
     RecordStep::Rename,
     RecordStep::Exchange,
-    RecordStep::Probe,
-    RecordStep::Unlink,
+    RecordStep::DirectoryOpen,
+    RecordStep::DirectorySync,
 ];
+/// The steps of a write whose unlink of the file read fails: those of a published write, with the directory's
+/// open and sync behind the refusal in the place of the publication's.
+const UNLINKED: &[RecordStep] = PUBLISHED;
 
 /// One write and what it is held to.
 struct Row<'a> {
@@ -278,6 +288,12 @@ fn held_to_their_rows(rows: &[Row<'_>]) {
 /// file read and nothing of the write is left. A kernel with no `renameat2` refuses at the move, the first
 /// call that needs it, with the file read in place and nothing staged; the row that scripts that answer at
 /// the exchange holds the exchange's own refusal behind a move that ran, an order no kernel gives.
+///
+/// REFUSAL-SYNCED: a write that refuses behind its move opens and syncs the directory once, behind its last
+/// rename and unlink, and a write that refuses at its move or ahead of it syncs nothing: each row's steps end
+/// so. A look at the displaced entry that fails with `EIO` leaves the file read at the record's name with its
+/// inode and its bytes and no entry at the other two names, and returns that `EIO` behind the directory's
+/// sync.
 #[test]
 fn the_exchanging_write_replaces_the_file_read_alone_and_each_refusal_leaves_the_names_its_text_says()
  {
@@ -640,6 +656,120 @@ fn a_file_another_party_renames_over_the_displaced_entry_is_exchanged_swapped_ba
         ),
     ];
     held_to_their_rows(&rows);
+}
+
+/// REFUSAL-SYNCED, where the directory's open or its sync fails behind the refusal. The write returns one error
+/// of that failure's kind whose text opens with the sync, says that the directory's entries are not confirmed
+/// on the device, and holds both causes, the refusal's and the failure's. It carries no cause of a displaced
+/// record, under its text or at its top: a caller that answers `Displaced` as another file at the record's
+/// name reads none where what the device holds of the directory is unknown. The names link what the refusal
+/// left them, and the write opens the directory once and syncs it once at the most, with no second attempt.
+/// The first case's refusal is `Displaced`, kind `NotFound`, behind another party's file at the record's name,
+/// and its sync fails; the second's is the `EIO` of the look at the displaced entry, and the directory's open
+/// fails, so no sync follows. A write that made no sync behind its refusal returns the refusal alone, with
+/// the refusal's kind.
+#[test]
+fn a_directory_sync_that_fails_behind_a_refusal_returns_both_causes_and_no_cause_of_a_displaced_record()
+ {
+    use super::record_step::{SCRIPT, Script};
+    use RecordStep::{DirectoryOpen, DirectorySync, Exchange, Probe};
+    let displaced = Unconfirmed::Displaced.to_string();
+    let cases = [
+        (
+            "another file at the record's name, and the sync fails",
+            true,
+            vec![(DirectorySync, Scripted::Errno(libc::ENOSPC))],
+            (libc::ENOSPC, displaced.as_str(), "os error 28"),
+            STOOD,
+            (1, 1),
+        ),
+        (
+            "a look that fails, and the directory's open fails",
+            false,
+            vec![
+                (Probe, Scripted::Errno(libc::EIO)),
+                (DirectoryOpen, Scripted::Errno(libc::EMFILE)),
+            ],
+            (libc::EMFILE, "os error 5", "os error 24"),
+            READ,
+            (1, 0),
+        ),
+    ];
+    for (case, replace, outcomes, (errno, refusal, failure), left, synced) in cases {
+        let dir = scratch("unsynced");
+        let [record, other] = ["record", "other"].map(|name| dir.join(name));
+        fs::write(&record, READ).unwrap();
+        fs::write(&other, STOOD).unwrap();
+        let read = fs::File::open(&record).unwrap();
+        let stood = [&record, &other].map(|path| inode(path));
+        let (from, at) = (other.clone(), record.clone());
+        let mut replaced = !replace;
+        SCRIPT.set(Some(Script {
+            outcomes,
+            reached: Vec::new(),
+            observe: Box::new(move |step| {
+                if step == Exchange && !replaced {
+                    fs::rename(&from, &at).unwrap();
+                    replaced = true;
+                }
+            }),
+        }));
+        let written = HeldDirectory::containing(&record).and_then(|(directory, name)| {
+            Mappings::write_kept_over(&directory, name, WRITTEN, &read)
+        });
+        let script = SCRIPT.take().unwrap();
+        let error = written.map(drop).unwrap_err();
+        let text = error.to_string();
+        let causes = (
+            error.kind(),
+            Unconfirmed::of(&error),
+            Unconfirmed::under(&error),
+        );
+        assert_eq!(
+            causes,
+            (kind(errno), None, None),
+            "{case}: the error's kind and its causes of a record write, in {text}"
+        );
+        let named = [
+            text.starts_with(UNSYNCED),
+            text.contains("not confirmed on the device"),
+            text.contains(refusal),
+            text.contains(failure),
+        ];
+        assert_eq!(
+            named, [true; 4],
+            "{case}: the text opens with the sync, says what is unconfirmed and holds both causes: {text}"
+        );
+        let count = |at| {
+            let reached = script.reached.iter();
+            reached.filter(|(step, _)| *step == at).count()
+        };
+        assert_eq!(
+            (count(DirectoryOpen), count(DirectorySync)),
+            synced,
+            "{case}: the directory's opens and syncs"
+        );
+        let names: Vec<_> = tree(&dir).into_iter().map(|(path, ..)| path).collect();
+        let kept = match replace {
+            true => (vec![PathBuf::from("record")], stood[1]),
+            false => (
+                vec![PathBuf::from("other"), PathBuf::from("record")],
+                stood[0],
+            ),
+        };
+        let found = (names, inode(&record), fs::read(&record).unwrap());
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            found,
+            (kept.0, kept.1, left.to_vec()),
+            "{case}: the directory's entries, and the inode and the bytes at the record's name"
+        );
+        assert!(
+            script.outcomes.is_empty(),
+            "{case}: the write reached each scripted step: {:?}",
+            script.outcomes
+        );
+    }
 }
 
 /// The exchange is confined to the write with a file read. Each other form of the record write, the

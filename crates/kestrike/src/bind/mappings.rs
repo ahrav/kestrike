@@ -1804,8 +1804,13 @@ impl Mappings {
     /// | behind the directory sync | `W` | none | none |
     ///
     /// No rename of the write is synced by itself, so a power cut ahead of the directory sync can leave any
-    /// earlier row; a write that refuses makes no directory sync, so behind its return a power cut can leave
-    /// any row that stood ahead of the refusal. Behind a crash the owner's next staging sweep removes a whole
+    /// earlier row. A write that refuses at its move or ahead of it makes no directory sync. A write that
+    /// refuses behind its move opens and syncs the directory once, behind its last rename and unlink
+    /// (REFUSAL-SYNCED, [`refusal_synced`](Self::refusal_synced)): where that sync returns, a power cut behind
+    /// the write's return leaves the entries its refusal names, as far as a sync carries a directory to the
+    /// device, and where it fails the write says so beside its refusal and a power cut can leave any row that
+    /// stood ahead of it. The sync says nothing of a crash ahead of it, the rows between the exchange and the
+    /// swap back among them. Behind a crash the owner's next staging sweep removes a whole
     /// file at the staging name. While an entry occupies the displaced name, each conversion stops at step 2.
     /// The entry is the conversion's own file (the
     /// third and the sixth row), the file read (the fourth), or, in the fifth row alone, a file another party
@@ -1853,6 +1858,10 @@ impl Mappings {
     ///   behind the publication finds no entry. A directory sync that failed returns ahead of it.
     /// - `InvalidInput`, ahead of the first step, where `read` is a descriptor of anything but a regular
     ///   file, and the error of the look at `read` that tells it (`replaceable`).
+    /// - Behind a refusal that follows the move of step 2, an open or a sync of the directory that fails: an
+    ///   error of that failure's kind whose text holds the failure and the refusal and says that the
+    ///   directory's entries are not confirmed on the device. It carries no [`Unconfirmed`], under its text or
+    ///   at its top.
     pub(crate) fn write_kept_over(
         directory: &HeldDirectory,
         name: &OsStr,
@@ -2045,7 +2054,9 @@ impl Mappings {
     ///
     /// A cleanup that fails changes one refusal alone ([`refused`](Self::refused)):
     /// [`Unconfirmed::Displaced`] becomes [`Unconfirmed::DisplacedUncleared`] with the kind of the cleanup's
-    /// failure, and every other error returns as it is, with the write's file left where it stands.
+    /// failure, and every other error returns as it is, with the write's file left where it stands. Behind a
+    /// move that ran, each refusal of the write with `read` returns through
+    /// [`refusal_synced`](Self::refusal_synced), behind one open and one sync of the directory.
     pub(super) fn published_in(
         directory: &HeldDirectory,
         name: &OsStr,
@@ -2067,7 +2078,8 @@ impl Mappings {
             }),
             Some(read) => match Self::moved(directory, &staging, name, read) {
                 Ok(displaced) => {
-                    return Self::exchanged(directory, (&displaced, name), read, file);
+                    let exchanged = Self::exchanged(directory, (&displaced, name), read, file);
+                    return exchanged.map_err(|refusal| Self::refusal_synced(directory, refusal));
                 }
                 Err(error) => Err(error),
             },
@@ -2076,6 +2088,30 @@ impl Mappings {
             return Err(Self::refused(directory, &staging, &file, error));
         }
         Ok(file)
+    }
+
+    /// REFUSAL-SYNCED: the error of a write of the moved, exchanging form that refused behind its move. The
+    /// write's renames and unlinks are behind it, those of its swap back and of its cleanup among them,
+    /// whichever of them failed, and one open and one sync of the directory follow, so that the entries
+    /// `refusal` names are the directory's on the device as far as a sync carries them. Where the sync
+    /// returns, `refusal` returns as it is. The sync shows nothing of the acts ahead of it: `refusal` alone
+    /// says what the swap back and the cleanup did.
+    ///
+    /// Where the open or the sync fails, the error is of that failure's kind. Its text holds the failure and
+    /// `refusal` and says that the directory's entries are not confirmed on the device, and it carries no
+    /// [`Unconfirmed`], which [`Unconfirmed::under`] would read under a text: a caller that answers
+    /// `Displaced` as another file at the record's name reads none where the device's copy of the directory
+    /// is unknown. The write makes this one attempt.
+    fn refusal_synced(directory: &HeldDirectory, refusal: io::Error) -> io::Error {
+        let Err(failed) = Self::sync_in(directory) else {
+            return refusal;
+        };
+        let text = format!(
+            "the sync of the record's directory behind this write's refusal failed: {failed}. The directory's \
+             entries stand as the refusal leaves them in the running system and are not confirmed on the \
+             device. The refusal: {refusal}"
+        );
+        Precondition::error(text, failed)
     }
 
     /// `renewed_in` syncs the directory after exchanging the entry at `name`. A file system can report a failed

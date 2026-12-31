@@ -39,8 +39,13 @@ use std::io::{self, Write};
 /// for the written file at the record's name. If both looks match, the write
 /// unlinks the file read ([`RecordStep::Unlink`]), then opens and syncs the
 /// directory. If a look finds another file or fails, a second
-/// [`RecordStep::Exchange`] swaps the two names back and ends the write's
-/// steps.
+/// [`RecordStep::Exchange`] swaps the two names back. A write of this form
+/// that refuses behind its move, at the exchange, at a look, at the swap
+/// back or at the unlink, opens and syncs the directory once behind its
+/// last rename and unlink ([`RecordStep::DirectoryOpen`],
+/// [`RecordStep::DirectorySync`]), and those two end its steps. A write
+/// that refuses at its move or ahead of it ends its steps there, with no
+/// directory sync.
 ///
 /// Any entry at the hold's name counts as a standing hold. A probe that finds
 /// no entry opens and syncs the directory before the hold reads as absent.

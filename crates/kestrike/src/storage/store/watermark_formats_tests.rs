@@ -1586,8 +1586,14 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
     assert_eq!(left, (true, "format 2", false, false), "no exchange");
     assert_eq!(
         behind_the_link(&reached),
-        [RecordStep::Rename, RecordStep::Exchange],
-        "the move of the staged file, the refused exchange, and no rename behind it"
+        [
+            RecordStep::Rename,
+            RecordStep::Exchange,
+            RecordStep::DirectoryOpen,
+            RecordStep::DirectorySync
+        ],
+        "the move of the staged file, the refused exchange, no rename behind it, and the directory's open \
+         and sync behind the refusal"
     );
     let next = log.reload().map_err(|error| error.kind());
     assert_eq!(next.as_ref(), Ok(&expected), "the next reload");
@@ -1650,6 +1656,61 @@ fn a_converting_reload_whose_exchange_is_refused_leaves_the_file_read_and_falls_
         held(&displaced, &bytes),
     );
     assert_eq!(left, ("format 3", false, "theirs"), "a failed swap back");
+    for name in [&path, &displaced] {
+        std::fs::remove_file(name).unwrap();
+    }
+
+    // A refusal behind the record's move whose directory open fails is no state of the log. Another party's
+    // file takes the path ahead of the exchange, so the record swaps the names back and refuses `Displaced`,
+    // which a reload returns as `NotFound`, a path that names another file. The open of the directory behind
+    // that refusal, the reload's second, fails here with `ENOENT`: the reload returns kind `Other` with no
+    // cause of a displaced record, which no caller reads as the log's own contents, and its text names the
+    // sync. The other party's file stands at the path.
+    put(&path, V2);
+    FileLog::new(other.clone())
+        .unwrap()
+        .record(&theirs)
+        .unwrap();
+    let (from, to, mut done) = (other.clone(), path.clone(), false);
+    SCRIPT.set(Some(Script {
+        outcomes: vec![
+            (RecordStep::DirectoryOpen, Scripted::Pass),
+            (RecordStep::DirectoryOpen, Scripted::Errno(libc::ENOENT)),
+        ],
+        reached: Vec::new(),
+        observe: Box::new(move |step| {
+            if step == RecordStep::Exchange && !done {
+                std::fs::rename(&from, &to).unwrap();
+                done = true;
+            }
+        }),
+    }));
+    let unsynced = FileLog::new(path.clone()).unwrap().reload();
+    let untaken = SCRIPT.take().unwrap().outcomes;
+    let unsynced = unsynced.map(drop).map_err(|error| {
+        let named = error
+            .to_string()
+            .contains("the sync of the record's directory behind this write's refusal failed");
+        let reading = super::LogReading::of(&error);
+        (error.kind(), Unconfirmed::under(&error), reading, named)
+    });
+    let failed = super::LogReading::Failed;
+    assert_eq!(
+        unsynced,
+        Err((std::io::ErrorKind::Other, None, failed, true)),
+        "a refusal behind the move whose directory open fails: the reload's kind, its cause of a record \
+         write, how a caller reads it, and whether its text names the sync"
+    );
+    assert!(
+        untaken.is_empty(),
+        "the reload reached its second open of the directory: {untaken:?}"
+    );
+    let left = (held(&path, &bytes), stands(&staged), stands(&displaced));
+    assert_eq!(
+        left,
+        ("theirs", false, false),
+        "the other party's file at the path"
+    );
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
