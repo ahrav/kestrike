@@ -2199,20 +2199,25 @@ pub(crate) fn wiped(
     boot: Option<&str>,
     out: &mut impl std::io::Write,
 ) -> i32 {
-    let locks = match unused(held, base, units, boot) {
+    let (cycle, mut lock) = match unused(held, base, units, boot) {
         Ok(locks) => locks,
         Err(why) => {
             told(format_args!("wipe removed nothing: {why}"));
             return 1;
         }
     };
+    // The taking of the owner lock swept these staging files ahead of the checks. They left the directory in
+    // this wipe, so its count holds them beside the entries that `emptied` removes.
+    let swept = (lock.0.take_kept().iter())
+        .filter(|line| line.removed())
+        .count();
     let removed = emptied(&commands::within(held)).and_then(|removed| {
         let synced = held.sync_all();
         synced
-            .map(|()| removed)
+            .map(|()| removed + swept)
             .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))
     });
-    drop(locks);
+    drop((cycle, lock));
     let removed = match removed {
         Ok(removed) => removed,
         Err(why) => {

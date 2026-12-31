@@ -72,12 +72,18 @@ the cache's own owner.
   The case reads `KESTRIKE_CELL_STATE`, `KESTRIKE_CELL_RUN`, `KESTRIKE_CELL_CYCLE` and `KESTRIKE_CELL_LIMIT_S`.
   It opens the state directory as `prepare` does, takes the lifecycle lock and then the owner lock, each
   without waiting, and lists the active units of the run and cycle. It prints `wipe removed nothing: ` and
-  its reason on the error stream, removes no entry and exits 1 where a command holds either lock, where a
-  unit is active or the units do not list, where a mappings record stands or its name does not read, where
-  an entry stands at `cell-discard` or that name does not read, where
-  the host's boot id does not read, and where a custody mark of this boot, or one that holds no boot's id,
-  stands. An entry at `cell-discard` that the taking of the owner lock did not return to `mappings`, a
-  record that does not decode, a link and a directory among them,
+  its reason on the error stream, makes no removal of its own and exits 1 where a command holds either lock,
+  where a unit is active or the units do not list, where a mappings record stands or its name does not read,
+  where an entry stands at `cell-discard` or that name does not read, where the host's boot id does not
+  read, and where a custody mark of this boot, or one that holds no boot's id, stands. The words
+  `wipe removed nothing` are of the wipe's own removal. The taking of the owner lock stands ahead of these
+  checks and does what it does for every command of the cell: it sweeps the staging files of an owner's
+  records, a file at `mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or
+  `authority-unconfirmed-<digest>.tmp` that the sweep reads as an owner's staging file, and the cell's lock
+  returns a record parked at `cell-discard` to the name `mappings` where that record decodes. Behind a wipe
+  that is turned down, a staging file that its taking swept is gone and no line of the wipe names it, and a
+  record that came back refuses the wipe as a mappings record.
+  Every other entry at `cell-discard`, a record that does not decode, a link and a directory among them,
   stays where it stands and refuses the wipe by `wipe removed nothing: the mappings file: ` and the cell's
   own sentence for that entry, which opens `cell-discard holds an entry: ` and says what to do with it; the
   cell does as that sentence says. Where the name does not read, the reason is
@@ -95,7 +101,9 @@ the cache's own owner.
   its name is, refuses the wipe as well. The judgment changes no entry. Otherwise it removes each other
   entry, a directory with its tree and a link as the link itself,
   syncs the directory, releases both locks, prints one line, `WIPED` and a JSON object of `removed`, the
-  count of entries, and `kept`, the three names, and exits 0. A custody mark of an earlier boot is removed
+  count of the entries that the wipe took from the directory, those of its own removal and each staging
+  file that its taking of the owner lock swept ahead of it, and `kept`, the three names, and exits 0. A
+  custody mark of an earlier boot is removed
   with the other entries, at the mark's own name and at an aside name alike. It exits 1 as well where a
   removal or the sync fails, with the entries behind that
   one left, and where its line does not print. It exits 2 with the usage text for a word it cannot take, for

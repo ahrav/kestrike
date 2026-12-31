@@ -1,0 +1,33 @@
+# 2026-12-31. The gated cell's wipe refuses beside an entry at `cell-discard`, and its texts say what a taking of the owner lock does ahead of its checks
+
+This adds to the entry of 2026-12-26 in [Decisions](../DECISIONS.md) that
+opens "The gated cycle's step `wipe` is a command", and to
+[the decision of this day on a mark at an aside name](2026-12-31-1258-gated-wipe-judges-aside-marks.md).
+
+The wipe confirms the handback of an earlier cycle's device by two names.
+It refuses beside a `mappings` entry, as before, and beside any entry at
+`cell-discard`, by `discard_vacant` of
+`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding.rs`,
+which each other command of the cell that takes the owner lock asks. It
+refuses as well where that name does not read. Reason: a discard parks
+the mappings record at `cell-discard`, and the cell's taking of the owner
+lock returns it to `mappings` only where it decodes. Over every other
+entry there the wipe found no `mappings`, passed, and removed the last
+trace of a record that can name a device the host still holds bound.
+
+The wipe takes the owner lock as every command of the cell does, and no
+taking of another kind is written. Each taking sweeps the staging files of
+an owner's records, and the cell's lock returns a record parked at
+`cell-discard` to `mappings` where the record decodes. The wipe takes the
+lock ahead of its checks, so a wipe that then refuses can have removed
+such a staging file and moved that record. The words
+`wipe removed nothing`, and "removes nothing" in the entry of 2026-12-26,
+are of the wipe's own removal. `removed` of the line `WIPED` counts the
+entries that left the directory by the wipe, those that its removal took
+and each staging file that its own taking swept: the number that an
+operator reads is the number of entries that left, and a wipe that
+refuses prints no `WIPED`, so no line names a file that its taking swept.
+Reason: every command that takes the lock sweeps a staging file, so no
+reader can rest on one that a refused wipe left, and a taking of a third
+kind would be a new mechanism in the module that fences an owner, for a
+sentence of a test command's guide.

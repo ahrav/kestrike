@@ -3858,6 +3858,13 @@ impl Wipe {
     /// takes. No command holds either lock and no unit is active, so the wipe's answer is the one of its looks
     /// at the directory's entries. The cycle's mappings record is removed ahead of `planted`.
     fn beside(planted: &[(&str, Standing)]) -> Self {
+        Self::over(planted, &[])
+    }
+
+    /// [`Self::beside`], with `staged` planted behind the creation of the two lock files and ahead of the
+    /// listing. The wipe runs ahead of the call that asks its checks for their reason, so its taking of the
+    /// owner lock is the first behind `staged`.
+    fn over(planted: &[(&str, Standing)], staged: &[(&str, Standing)]) -> Self {
         use super::super::cell::binding::OwnerLock;
         use super::super::cell::commands::lifecycle;
         use super::commands::{unused, wiped};
@@ -3866,23 +3873,27 @@ impl Wipe {
         let (base, dir) = (cycle.base(), cycle.state.as_path());
         std::fs::remove_file(dir.join("mappings")).unwrap();
         std::fs::write(dir.join("authority"), b"the local record").unwrap();
-        for (name, stands) in planted {
-            let path = dir.join(name);
-            match stands {
-                Standing::File(bytes) => std::fs::write(path, bytes).unwrap(),
-                Standing::Directory => std::fs::create_dir(path).unwrap(),
-                Standing::Link(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+        let plant = |entries: &[(&str, Standing)]| {
+            for (name, stands) in entries {
+                let path = dir.join(name);
+                match stands {
+                    Standing::File(bytes) => std::fs::write(path, bytes).unwrap(),
+                    Standing::Directory => std::fs::create_dir(path).unwrap(),
+                    Standing::Link(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+                }
             }
-        }
+        };
+        plant(planted);
         drop(lifecycle(dir).unwrap());
         drop(OwnerLock::acquire(dir).unwrap());
+        plant(staged);
         let held = std::fs::File::open(dir).unwrap();
         let before = standing(dir);
         let mut idle = Shown(Ok(Vec::new()));
         let boot = Some(FIRST_BOOT);
-        let why = unused(&held, &base, &mut idle, boot).err();
         let mut out = Vec::new();
         let exit = wiped(&held, &base, &mut idle, boot, &mut out);
+        let why = unused(&held, &base, &mut idle, boot).err();
         Self {
             before,
             why,
@@ -4066,6 +4077,30 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
         wipe.before
     );
     wipe.kept("a mappings record stands, ", &wipe.before);
+}
+
+/// Each taking of the owner lock sweeps the staging files of an owner's records ahead of the checks of the
+/// command that takes it, and the wipe's taking is one. The staging file is planted behind the creation of the
+/// lock files, so the wipe's taking is the first behind it. Beside a mark that refuses the wipe, the swept
+/// file is the one entry that left the directory, and no line counts it. Beside a stale mark the wipe passes,
+/// and its count holds the swept file with the entries its own removal took.
+#[test]
+fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_the_file() {
+    let (aside, staging) = ("cell-unstopped.41.aside", "mappings.tmp");
+    let staged = [(staging, Standing::File(Vec::new()))];
+    let wipe = Wipe::over(&[(aside, Standing::File(FIRST_BOOT.into()))], &staged);
+    let (swept, left): (Vec<_>, Vec<_>) =
+        (wipe.before.iter().cloned()).partition(|(name, _)| name == staging);
+    assert_eq!(
+        swept.len(),
+        1,
+        "premise: the staging file stood ahead of the wipe"
+    );
+    wipe.kept(
+        &format!("a custody mark stands: {aside} holds this boot's id"),
+        &left,
+    );
+    Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], &staged).removed();
 }
 
 #[test]
