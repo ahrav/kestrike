@@ -32,10 +32,14 @@ const ID: usize = 20;
 const REQUEST: usize = 40;
 const REPLY_HEADER: usize = 32;
 
+/// The name of one admitted caller connection. No connection has the name 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attachment(pub u64);
+
 /// The attachment, serial and queue tag identify a call together. Tags can repeat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallId {
-    pub attachment: u64,
+    pub attachment: Attachment,
     pub serial: u64,
     pub tag: u32,
 }
@@ -43,14 +47,14 @@ pub struct CallId {
 impl CallId {
     fn decode(bytes: &[u8]) -> Self {
         Self {
-            attachment: get64(bytes, 0),
+            attachment: Attachment(get64(bytes, 0)),
             serial: get64(bytes, 8),
             tag: get32(bytes, 16),
         }
     }
 
     fn encode(self, bytes: &mut [u8]) {
-        put64(bytes, 0, self.attachment);
+        put64(bytes, 0, self.attachment.0);
         put64(bytes, 8, self.serial);
         put32(bytes, 16, self.tag);
     }
@@ -78,15 +82,15 @@ pub struct Descriptor {
 /// The admitted attachment and its fixed size in whole blocks, supplied by the launcher.
 #[derive(Clone, Copy)]
 pub struct Export {
-    attachment: u64,
+    attachment: Attachment,
     blocks: u64,
 }
 
 impl Export {
     /// Admits a nonzero attachment and nonempty size whose byte length fits in `u64`.
-    pub fn new(attachment: u64, blocks: u64) -> Option<Self> {
+    pub fn new(attachment: Attachment, blocks: u64) -> Option<Self> {
         blocks.checked_mul(BLOCK as u64)?;
-        (attachment != 0 && blocks != 0).then_some(Self { attachment, blocks })
+        (attachment.0 != 0 && blocks != 0).then_some(Self { attachment, blocks })
     }
 
     fn sectors(self) -> u64 {
