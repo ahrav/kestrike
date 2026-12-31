@@ -18,7 +18,8 @@
 //! A `Dropped` row requires a cut and the tenure that dropped it.
 //! A `LoadRefused` row requires a cut, the tenure whose load refused it and one device unit.
 //! A `PageSaturated` row requires a key and the tenure that stored the key's coverage page saturated.
-//! A `Loaded` row requires a cut and the tenure whose load of it committed, and is malformed with a subject: a load ends
+//! A `Loaded` row requires a cut and the tenure whose load of it committed, and is malformed with a subject or a candidate
+//! key: a load ends
 //! for its whole cut and for no one key.
 //! The remote PUT kinds, from `PutBegin` on, describe one upload attempt;
 //! [`attempt`](super::attempt) holds their further rules.

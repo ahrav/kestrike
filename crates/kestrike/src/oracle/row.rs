@@ -304,6 +304,9 @@ impl Row {
         if self.kind == ActionKind::Loaded && self.subject.is_some() {
             return Some(Field::Subject);
         }
+        if self.kind == ActionKind::Loaded && self.candidate_key.is_some() {
+            return Some(Field::Key);
+        }
         if self.left_out.is_some() && self.kind != ActionKind::Loaded {
             return Some(Field::LeftOut);
         }

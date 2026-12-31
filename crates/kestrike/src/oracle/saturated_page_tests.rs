@@ -16,7 +16,7 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
 use super::retention::used_drops;
-use super::row::Field;
+use super::row::{Field, Row};
 use super::rules::{Rule, without};
 use super::script::Script;
 use super::tenure_golden::{CUT, T1, T2};
@@ -555,19 +555,26 @@ fn a_history_of_a_load_that_committed_and_gave_its_cut_up_is_refused() {
     }
 }
 
-/// A load ends for its whole cut, so a row of its end that names one key is refused at admission. Judged, it would
-/// account for the member of the other key as well.
+/// A load ends for its whole cut, so a row of its end that names one key, as its subject or as the key of a candidate,
+/// is refused at admission. Judged, it would account for the member of the other key as well.
 #[test]
 fn a_row_of_a_loads_end_that_names_a_key_is_refused() {
-    let mut s = Script::new();
-    activated_on_saturated_pages(&mut s);
-    s.load_ended(RECOVERED, (T1, CUT), 2);
-    let history = edited(&s.finish(), |rows| {
-        let row = rows.iter_mut().find(|row| row.kind == ActionKind::Loaded);
-        row.expect("the row of the load's end").subject = Some(Subject::Key(K));
-    });
-    let expected = refused(&history, ActionKind::Loaded, Field::Subject);
-    assert_eq!(check(&history), expected);
+    type Name = fn(&mut Row);
+    let cases: [(Name, Field); 2] = [
+        (|row| row.subject = Some(Subject::Key(K)), Field::Subject),
+        (|row| row.candidate_key = Some(K), Field::Key),
+    ];
+    for (name, field) in cases {
+        let mut s = Script::new();
+        activated_on_saturated_pages(&mut s);
+        s.load_ended(RECOVERED, (T1, CUT), 2);
+        let history = edited(&s.finish(), |rows| {
+            let row = rows.iter_mut().find(|row| row.kind == ActionKind::Loaded);
+            name(row.expect("the row of the load's end"));
+        });
+        let expected = refused(&history, ActionKind::Loaded, field);
+        assert_eq!(check(&history), expected);
+    }
 }
 
 /// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
