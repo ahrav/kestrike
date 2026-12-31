@@ -128,6 +128,17 @@ fn bounded(case: impl FnMut(u64) -> bool) {
     assert!(bounds.any(case), "no bound of 10 s to 320 s held the event");
 }
 
+/// `missed` holds an attempt whose event stayed out to what a slow start alone does to it: the
+/// command ran to its limit and refused with the limit's sentence. A command that refused ahead
+/// of its limit, or for another cause, is no attempt to run again.
+fn missed(limit: u64, took: Duration, refusal: &str) {
+    let reached = format!("the command reached its {limit} s");
+    assert!(
+        took >= Duration::from_secs(limit) && refusal.starts_with(&reached),
+        "{refusal:?} behind {took:?} is no limit of {limit} s that passed ahead of its event"
+    );
+}
+
 impl Cell {
     pub(in crate::tools) fn new(label: &str) -> Cell {
         let scratch = Scratch::new(label);
@@ -1118,30 +1129,48 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
 
 #[test]
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
-    bounded(|limit| {
+    bounded(|bound| {
+        // The first attempt is a default point under a limit of 11 s, a second more than the
+        // tool gives `fio --version`: its own bound of 42 s stands behind the 29 s in which the
+        // command may return. A later attempt states its seconds, so that its own bound stands
+        // 25 s behind its limit, where the time for the command's return ends.
+        let limit = bound + 1;
+        let (length, returns) = match bound {
+            10 => (String::new(), 29),
+            _ => (format!(" --seconds {}", limit - 5), 25),
+        };
         let cell = Cell::new("measure-raw-limit");
         cell.write("behavior", "exec sleep 600\n");
-        let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
+        let line = format!(
+            "{} --cpus 0 --limit-s {limit} {POINT}{length}",
+            cell.drive(0)
+        );
         let begun = Instant::now();
         let end = std::time::SystemTime::now() + Duration::from_secs(limit);
         let refusal = cell
             .run(Word::Point, &line)
             .expect_err("a run past the limit");
         let took = begun.elapsed();
+        let id = fs::read_to_string(cell.at("fio.pid")).unwrap_or_default();
+        let whole = id.ends_with('\n') && id.trim().parse::<u32>().is_ok();
+        if whole {
+            assert!(
+                !Path::new("/proc").join(id.trim()).exists(),
+                "fio is reaped"
+            );
+        }
         let started = fs::metadata(cell.at("fio.pid")).and_then(|made| made.modified());
-        if !started.is_ok_and(|started| started < end) {
+        if !(whole && started.is_ok_and(|started| started < end)) {
+            if !refusal.starts_with("--seconds ") {
+                missed(limit, took, &refusal);
+            }
             return false;
         }
-        let within = Duration::from_secs(limit)..Duration::from_secs(limit + 29);
+        let within = Duration::from_secs(limit)..Duration::from_secs(limit + returns);
         assert!(within.contains(&took), "{took:?}");
         assert_eq!(
             refusal,
             format!("the command reached its {limit} s and killed fio")
-        );
-        let id = kept(&cell, "fio.pid");
-        assert!(
-            !Path::new("/proc").join(id.trim()).exists(),
-            "fio is reaped"
         );
         assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
         true
