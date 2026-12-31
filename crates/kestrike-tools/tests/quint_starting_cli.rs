@@ -74,6 +74,30 @@ fn a_run_that_selects_a_temporal_case_refuses_another_jar_ahead_of_its_first_cas
     assert!(outcome.files.is_empty(), "{:?}", outcome.files);
 }
 
+/// The Quint stand-in replaces the jar that the environment names and starts the checker as Quint does. The
+/// `java` stand-in keeps the class path it was given and the bytes of that path's first entry.
+#[test]
+fn a_temporal_case_s_java_loads_the_bytes_that_the_run_checked_after_the_named_jar_is_replaced() {
+    let dir = scratch(
+        "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf other > \"${0%/*}/tla2tools.jar\"\n\
+         exec java -cp apalache.jar tlc2.TLC\n",
+    );
+    let place = dir.0.to_str().expect("the scratch path is text");
+    executable(&dir.0.join("bin/git"), GIT);
+    fs::remove_file(dir.0.join("bin/java")).expect("the stand-in leaves");
+    let java = format!(
+        "#!/bin/sh\n[ \"$1\" = -cp ] || exec echo stub\nprintf %s \"$2\" > '{place}/given'\ncat \"${{2%%:*}}\" > \
+         '{place}/loaded'\n"
+    );
+    executable(&dir.0.join("bin/java"), &java);
+    let command = tool(&checkout(&dir.0));
+    let outcome = ended(start(command, &dir.0, "1", "following-progress"), &dir.0);
+    let read = |name: &str| fs::read_to_string(dir.0.join(name)).expect(name);
+    assert_eq!(read("tla2tools.jar"), "other", "{outcome:?}");
+    let given = format!("{place}/out/tla2tools.jar:apalache.jar");
+    assert_eq!((read("given"), read("loaded")), (given, String::new()));
+}
+
 /// The arguments of one recorded command: each ends in a NUL byte, so an argument keeps its spaces and two
 /// arguments never read as one.
 fn arguments(recorded: &str) -> Vec<String> {

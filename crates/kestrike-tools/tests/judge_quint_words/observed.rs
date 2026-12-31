@@ -257,7 +257,7 @@ fn bound() -> &'static BTreeMap<String, String> {
         };
         listed
             .chain(RECORDS)
-            .chain([REGISTRY])
+            .chain([REGISTRY, kestrike_tools::judge_tlc::REGISTRY])
             .map(digest)
             .collect()
     })
