@@ -1,7 +1,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -35,9 +35,11 @@ pub(crate) enum Line {
 /// When an owner left through `Stage::leave_to_join`, and the `Start::proof` it left with.
 type Left = (Instant, Receiver<DeviceStopped>);
 
-/// `park` advances the clock by `STEP_US` when it finds `read[owner]` set for every running owner. It holds the
-/// clock while an owner that left through `leave_to_join` has a thread the loop has not joined: the clock is the
-/// loop's time, and the loop reads a thread that has yet to return as an owner that runs.
+/// `park` advances the clock by `STEP_US` when it finds no owner behind. An owner that runs is behind until it
+/// reads the clock again. An owner that left through `leave_to_join` is behind from that call until the loop has
+/// joined its thread, whatever it read before it left: the clock is the loop's time, and the loop reads a thread
+/// that has yet to return as an owner that runs. `leave_to_join` stores the owner's end ahead of `runs` and `park`
+/// loads `runs` ahead of that end, so `park` reads no such owner as stopped with its end absent.
 #[derive(Default)]
 pub(crate) struct Stage {
     clock: AtomicU64,
@@ -88,12 +90,13 @@ impl Stage {
         self.now()
     }
 
-    pub(crate) fn leave(&self, owner: usize) {
+    /// Leaves with no hold: the clock steps on while this owner's thread has yet to return.
+    fn leave(&self, owner: usize) {
         self.runs[owner].store(false, Ordering::Release);
     }
 
     /// Leaves as `leave` does, with the `Start::proof` of the owner's incarnation. The loop drops that channel's
-    /// sender where it joins the incarnation's thread, so `park` counts the owner as running until `proof` reads
+    /// sender where it joins the incarnation's thread, so `park` counts the owner as behind until `proof` reads
     /// disconnected, and fails where that takes more than 60 s. `park` takes a proof that the loop sends behind
     /// this call and drops it.
     pub(crate) fn leave_to_join(&self, owner: usize, proof: Receiver<DeviceStopped>) {
@@ -119,14 +122,14 @@ impl Stage {
 
     fn park(&self) {
         let behind = |owner: &usize| {
+            let runs = self.runs[*owner].load(Ordering::Acquire);
             let left = self.unjoined(*owner);
             let stands = left.is_some_and(|left| left > Duration::from_secs(60));
             assert!(
                 !stands,
                 "owner {owner} left 60 s ago and the loop has not joined its thread"
             );
-            let runs = left.is_some() || self.runs[*owner].load(Ordering::Acquire);
-            runs && !self.read[*owner].swap(false, Ordering::AcqRel)
+            left.is_some() || runs && !self.read[*owner].swap(false, Ordering::AcqRel)
         };
         if (0..OWNERS).filter(behind).count() == 0 {
             self.clock.fetch_add(STEP_US, Ordering::AcqRel);
@@ -1020,12 +1023,11 @@ fn a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_t
 #[test]
 fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
     let stage = Stage::default();
-    // An owner's thread returns behind its last line and the loop takes its end behind that return, so the
-    // wall clock bounds the loop's turns and no count of them does.
-    let began_at = Instant::now();
     let mut script = || {
-        let stands = began_at.elapsed() > Duration::from_secs(60);
-        assert!(!stands, "the loop turns on with no owner left to run");
+        assert!(
+            stage.now() < 200 * S,
+            "the loop turns on with no owner left to run"
+        );
     };
     let (_, held) = ran_held(&stage, 2, &mut script, &|start| {
         let first = start.owner == 0;
@@ -1201,4 +1203,23 @@ fn an_owner_that_waits_for_the_drive_s_format_is_told_as_a_fault_once_the_first_
             Some(Ended::Fault)
         )
     );
+}
+
+/// A body's last `until` leaves `read[owner]` set. Once the owner has left, no step answers that read: `park`
+/// holds the clock until the loop drops the sender of the owner's proof, which it does where it joins the thread.
+#[test]
+fn park_holds_the_clock_behind_an_owner_that_read_and_left_until_the_loop_joins_its_thread() {
+    let stage = Stage::default();
+    let (running, proof) = mpsc::channel();
+    stage.until(0, |_| true);
+    stage.leave_to_join(0, proof);
+    stage.park();
+    assert_eq!(
+        stage.now(),
+        0,
+        "the clock stands while the loop has yet to join the owner that read and left"
+    );
+    drop(running);
+    stage.park();
+    assert_eq!(stage.now(), STEP_US, "the clock steps behind the join");
 }
