@@ -8,9 +8,15 @@ own keys (`RecordIdentity` in `crates/kestrike/src/bind/record_identity.rs`,
 controller alone is named by the first two, and one of an ENI alone by the
 last. The option stands beside no `--volume` and no `--detached`: a detached
 volume keeps its own form, since no PCI function is left there whose identity
-could be shown. A release without `--record` keeps each behavior it had, over
-a record of either format, but for one record that every reader refuses now:
-one that gives the controller and the ENI one PCI address.
+could be shown. That form compares the volume alone and no ENI, so it is
+another release with an approval of its own, and no remedy of the tool offers
+it behind a release that names an identity.
+
+A release without `--record` keeps each behavior it had, over a record of
+either format, but for one record: one that gives the controller and the ENI
+one PCI address. Every reader that binds, starts, releases or writes refuses
+it now. The stop of the hardware tests' cell, which only reads the record,
+still takes it.
 
 This narrows the entry of 2026-12-27 in [Decisions](../DECISIONS.md) on the
 release that names a volume. What that entry says of a release with no

@@ -250,7 +250,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
             let named = named.join(", ");
             parts.push((
                 format!("--move-kept came with {named}, which a bind or a release takes"),
-                match given.record || given.detached {
+                match given.record {
                     true => format!(
                         "drop {named} from the move, or, to release, give --release in the place of \
                          --move-kept"
@@ -301,9 +301,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
         if given.record && (given.volume || given.detached) {
             parts.push((
                 "--record came with --volume or --detached".to_owned(),
-                "give --release --record <identity>, or, for a volume that was detached, --release \
-                 --volume <id> --detached, which compares no ENI ID with the record's"
-                    .to_owned(),
+                format!("give --release --record <identity> alone; {DETACHED_RELEASE}"),
             ));
         } else if given.detached && !given.volume {
             parts.push((
@@ -1667,11 +1665,11 @@ fn root_slip(state_dir: &Path, rule: RootRule) -> Option<Slip> {
     }
 }
 
-/// What a remedy tells an identified release over a volume that was detached. `--record` stands beside neither
-/// `--volume` nor `--detached`, so the two take its place, and the directories of the release stay.
-const DETACHED_FORM: &str = "give --volume with that volume's ID and --detached in the place of \
-                             --record, with every other option of this release as it is, a form \
-                             that compares no ENI ID with the record's";
+/// What a remedy tells a release that names its record's identity over a volume that was detached. The release
+/// for a detached volume compares less of the record, so no remedy offers it in the place of `--record`.
+const DETACHED_RELEASE: &str = "a release of a detached volume compares the volume alone and no ENI: \
+                                it is another release and needs an approval of its own; stop here \
+                                and escalate";
 
 fn left_in_place(record: &str) -> String {
     kestrike::bind::left_in_place(record, GIVE)
@@ -1694,12 +1692,8 @@ fn other_owner_slip(
                 reached or its command refuses as well, escalate with this output to the owner \
                 of the host's bindings";
     let own = arguments.record();
-    let detached = match arguments.identity.as_deref() {
-        Some(identity) if identity.names_eni() => {
-            "take no other form of this release, since the one for a detached volume compares no \
-             ENI ID and restores the record's ENI by its address"
-        }
-        Some(_) => DETACHED_FORM,
+    let detached = match arguments.identity {
+        Some(_) => DETACHED_RELEASE,
         None => "run this release with --volume and --detached",
     };
     let (cause, remedy) = match record {
@@ -1864,17 +1858,20 @@ fn earlier_boot_slip(kept: &EarlierBoot, arguments: &Arguments) -> Option<Slip> 
             };
             if *kernel == "nvme" && pci.is_none() && !arguments.detached {
                 let detached = match arguments.identity {
-                    Some(_) => DETACHED_FORM,
-                    None => "give this release --volume with that volume's ID and --detached",
+                    Some(_) => DETACHED_RELEASE,
+                    None => {
+                        "give this release --volume with that volume's ID and --detached, which \
+                         clears the record where no PCI function stands at the recorded address \
+                         and no controller on nvme carries the recorded serial"
+                    }
                 };
                 remedy = format!(
                     "where the record's volume was detached from the instance and stays \
-                     detached, {detached}, which clears the record where no PCI function stands at the recorded \
-                     address and no controller on nvme carries the recorded serial; where that \
-                     volume is attached to the instance and stands at another address, bind it \
-                     again with --earlier-boot, this directory, each device that the record \
-                     names and --other-state-dir for each other owner's state directory, which \
-                     binds it where it stands over this record; {remedy}"
+                     detached, {detached}; where that volume is attached to the instance and \
+                     stands at another address, bind it again with --earlier-boot, this \
+                     directory, each device that the record names and --other-state-dir for each \
+                     other owner's state directory, which binds it where it stands over this \
+                     record; {remedy}"
                 );
             }
             format!(
@@ -3794,8 +3791,7 @@ mod tests {
                     ..Given::default()
                 },
                 "--move-kept came with --detached, which a bind or a release takes",
-                "drop --detached from the move, or, to release, give --release in the place of \
-                 --move-kept",
+                "drop --detached from the move, or drop --move-kept",
             ),
         ];
         for (given, cause, remedy) in slips {
@@ -6300,10 +6296,11 @@ mod tests {
         assert!(unread[2].contains(told), "{unread:#?}");
         let named = device("0000:00:1f.0", "nvme", None, None);
         let named = bind_lines(&named, &release_request(&["--record", WHOLE]), None);
-        let whole = "stays detached, give --volume with that volume's ID and --detached in the \
-                     place of --record, with every other option of this release as it is, a form \
-                     that compares no ENI ID with the record's, which clears the record";
+        let whole = "stays detached, a release of a detached volume compares the volume alone and \
+                     no ENI: it is another release and needs an approval of its own; stop here and \
+                     escalate; where that volume is attached";
         assert!(named[2].contains(whole), "{named:#?}");
+        assert!(!named[2].contains("--detached"), "{named:#?}");
         let detached = release_request(&["--volume", VOLUME, "--detached"]);
         let empty = || device("0000:00:1f.0", "nvme", None, None);
         let again = bind_lines(&empty(), &detached, None);
@@ -6620,8 +6617,9 @@ mod tests {
                     ..release
                 },
                 "--record came with --volume or --detached",
-                "give --release --record <identity>, or, for a volume that was detached, --release \
-                 --volume <id> --detached, which compares no ENI ID with the record's",
+                "give --release --record <identity> alone; a release of a detached volume compares \
+                 the volume alone and no ENI: it is another release and needs an approval of its \
+                 own; stop here and escalate",
             ),
             (
                 Given {
@@ -6629,8 +6627,9 @@ mod tests {
                     ..release
                 },
                 "--record came with --volume or --detached",
-                "give --release --record <identity>, or, for a volume that was detached, --release \
-                 --volume <id> --detached, which compares no ENI ID with the record's",
+                "give --release --record <identity> alone; a release of a detached volume compares \
+                 the volume alone and no ENI: it is another release and needs an approval of its \
+                 own; stop here and escalate",
             ),
             (
                 Given {
@@ -7595,22 +7594,14 @@ mod tests {
             "{lines:#?}"
         );
         let controller = "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0";
-        for (identity, advice) in [
-            (
-                controller,
-                "address is empty, give --volume with that volume's ID and --detached in the place \
-                 of --record, with every other option of this release as it is, a form that \
-                 compares no ENI ID with the record's; keep every",
-            ),
-            (
-                WHOLE,
-                "address is empty, take no other form of this release, since the one for a detached \
-                 volume compares no ENI ID and restores the record's ENI by its address; keep every",
-            ),
-        ] {
+        let advice = "address is empty, a release of a detached volume compares the volume alone and \
+                      no ENI: it is another release and needs an approval of its own; stop here and \
+                      escalate; keep every";
+        for identity in [controller, WHOLE] {
             let named = release_request(&["--record", identity]);
             let named = bind_lines(&refused(OtherRecord::Unheld { boot: boot() }), &named, None);
             assert!(named[2].contains(advice), "{identity}: {named:#?}");
+            assert!(!named[2].contains("--detached"), "{identity}: {named:#?}");
         }
         let lines = bind_lines(
             &refused(OtherRecord::Unheld { boot: boot() }),

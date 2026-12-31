@@ -42,11 +42,6 @@ impl RecordIdentity {
         })
     }
 
-    /// Whether the identity is one of a record that holds an ENI.
-    pub fn names_eni(&self) -> bool {
-        self.eni.is_some()
-    }
-
     pub(super) fn of(record: &Mappings) -> Self {
         let controller = record.nvme.as_ref();
         Self {

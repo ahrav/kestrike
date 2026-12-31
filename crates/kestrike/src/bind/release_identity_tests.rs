@@ -11,10 +11,16 @@
 //! No case binds a volume, so no process walk runs: a controller's record is written through the record's own
 //! writer (`recorded_on_vfio`), and an ENI's by a bind of the ENI alone.
 
+use std::cell::Cell;
 use std::fmt::Debug;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::thread;
+use std::time::Duration;
 
 use super::binder::{BindError, Binder, DeviceState, Left, Released, Unshown, mappings_path};
 use super::binder_tests::{
@@ -22,10 +28,12 @@ use super::binder_tests::{
 };
 use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{
-    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, owner_dir, record_at,
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, group_of, make_fifo, owner_dir,
+    record_at,
 };
 use super::host::{INSTANCE_MARK, Kernel};
 use super::identity::{ControllerIdentity, IdentityError, JUDGED};
+use super::lock::OwnerLock;
 use super::mappings::{Mappings, MappingsError, Marks};
 use super::record_identity::RecordIdentity;
 use super::replay_control::ahead_of;
@@ -223,7 +231,8 @@ fn a_record_swapped_between_a_refused_release_and_its_retry_is_refused() {
 
 /// The record that the identity names stands when the release starts, and another takes its place ahead of the
 /// read under the owner lock. The release compares the record that it acts on: it refuses the other one, leaves
-/// its bytes and writes nothing. A release that compared an earlier read would act on the other record.
+/// its bytes and writes nothing. A release that compared an earlier read would act on the other record. At the
+/// read a second acquisition of the owner lock finds it held, so a read ahead of the lock fails the case.
 #[test]
 fn a_record_swapped_ahead_of_the_locked_read_is_the_one_that_is_compared() {
     let fixture = Fixture::new(4096);
@@ -233,9 +242,17 @@ fn a_record_swapped_ahead_of_the_locked_read_is_the_one_that_is_compared() {
     assert_ne!(own, swapped, "premise: another record");
     let binder = new_binder(&fixture);
     let (at, bytes) = (record.clone(), swapped.clone());
-    let swap = ahead_of("readRecord", move || fs::write(&at, bytes).unwrap());
+    let state = binder.state_dir.clone();
+    let lock = Rc::new(Cell::new(None));
+    let second = lock.clone();
+    let swap = ahead_of("readRecord", move || {
+        second.set(OwnerLock::acquire(&state).err().map(|error| error.kind()));
+        fs::write(&at, bytes).unwrap();
+    });
     let refused = ended(release(&binder, INTERFACE));
     drop(swap);
+    let held = Some(io::ErrorKind::WouldBlock);
+    assert_eq!(lock.get(), held, "the read stands under the owner lock");
     assert_eq!(
         refused,
         Err(other(INTERFACE, "eni.id=eni-0fedcba9876543210"))
@@ -417,12 +434,7 @@ fn a_serial_that_changes_behind_the_look_is_read_on_the_function_that_the_releas
             }
             "another serial" => fs::write(entry.join("serial"), shown).unwrap(),
             "a pipe" => {
-                let file = entry.join("serial");
-                fs::remove_file(&file).unwrap();
-                let name = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()).unwrap();
-                // SAFETY: `name` is NUL-terminated and outlives the call.
-                let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
-                assert_eq!(made, 0, "premise: the pipe");
+                make_fifo(&entry.join("serial"));
             }
             _ => {
                 let named = entry.clone();
@@ -450,6 +462,50 @@ fn a_serial_that_changes_behind_the_look_is_read_on_the_function_that_the_releas
         assert_eq!(refused, (BDF.to_owned(), Unshown::Serial(read)), "{change}");
         assert_eq!(left(&fixture, &binder, &record), before, "{change}");
     }
+}
+
+/// Runs `act` and fails where it still ran behind five seconds. Writers come to `pipe` from then on, so an open of
+/// it that waits for one ends and the case reports it.
+fn without_a_wait_on<T>(pipe: &Path, act: impl FnOnce() -> T) -> T {
+    let (running, ended) = channel::<()>();
+    let pipe = pipe.to_owned();
+    let watch = thread::spawn(move || {
+        let mut bound = Duration::from_secs(5);
+        while ended.recv_timeout(bound) == Err(RecvTimeoutError::Timeout) {
+            bound = Duration::from_millis(10);
+            let writer = fs::File::options()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&pipe);
+            drop(writer);
+        }
+        bound == Duration::from_secs(5)
+    });
+    let result = act();
+    drop(running);
+    assert!(watch.join().unwrap(), "the run ends within five seconds");
+    result
+}
+
+/// A pipe stands at the serial's name from the start, so the look over every controller meets it ahead of the
+/// read on the held function. The release holds its locks there: it ends at the look, with nothing written, and
+/// waits for no writer. A look that waited fails the case at five seconds.
+#[test]
+fn a_pipe_at_the_serial_s_name_from_the_start_ends_the_look_and_holds_no_release() {
+    let fixture = Fixture::new(4096);
+    let (record, _, serial) = on_nvme_as_another(&fixture, false);
+    let file = serial_file(&fixture);
+    make_fifo(&file);
+    let binder = new_binder(&fixture);
+    let before = left(&fixture, &binder, &record);
+    let refused = unshown(without_a_wait_on(&file, || release(&binder, CONTROLLER)));
+    let end = Unshown::Look(IdentityError::Attribute("serial"));
+    assert_eq!(refused, (BDF.to_owned(), end));
+    assert_eq!(left(&fixture, &binder, &record), before);
+    fs::remove_file(&file).unwrap();
+    fs::write(&file, serial).unwrap();
+    let same = ended(release(&binder, CONTROLLER));
+    assert_eq!(same, Ok(Released::Restored), "control: the serial's file");
 }
 
 /// The controller at the recorded address shows the recorded serial, and a second controller shows the same one

@@ -2275,8 +2275,8 @@ command names, is another record. The refusal stands where that of
 byte, takes no device lock, writes no driver file and runs no command. The
 release takes the state directory's lock ahead of its read, and where that
 read finds no `mappings` it refuses with `Mappings(Io(..))` of kind
-`NotFound`, or of the kind of the sync of the directory where that sync
-fails.
+`NotFound`. Where the sync of the directory behind that read fails as
+well, the kind is `Other` and the line holds that error's text.
 
 The comparison is of the three keys and of nothing else. The option names no
 boot: that the record was written in an earlier boot, or in this one, is not
@@ -2310,10 +2310,13 @@ the record and writes no driver file for any device of the record; a
 its driver writes. An address that the release passes over, as stated above
 for a function that left the host and for one of another mark, is asked
 nothing. The clear of a record of an earlier boot writes no driver, so it
-compares the record alone and asks no device for its serial or its MAC. A
-release without `--record` compares no serial with the one that a device
-shows and restores a device under a record of format 4 by its address, its
-PCI IDs and its driver.
+compares the record alone and asks no device for its serial or its MAC. The
+ordinary restore of a controller, in a release without `--record`, compares
+no serial with the one that the controller shows, and under a record of
+format 4 it goes by the address, the PCI IDs and the driver. Three checks of
+a release stand beside that restore, as stated above: the look at another
+owner's record and the clear of a detached volume's record each read a
+serial, and an ENI on `ena` is held to its recorded MAC.
 
 The release writes the driver files of a device by its PCI address, as every
 release does, and the kernel looks the address up at each write. The release
