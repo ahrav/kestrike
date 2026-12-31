@@ -151,6 +151,10 @@ fn a_lost_controller_is_seen_in_the_pick_whichever_pair_is_empty() {
 /// A reaping pick that passed over both pairs finds the failure flag set, and its late poll of a passed pair takes
 /// one entry with the flag still set. The pick answers 1, the count that poll returned, delivers nothing, since a
 /// poll behind a set flag certifies nothing, and leaves the driver lost.
+///
+/// The script forces that poll's 1: the poll runs no callback and, under `posts`, takes no entry of the scripted
+/// completion ring, so the 1 moves the driver's place in the ring one entry past the scripted ring's. The case
+/// ends at the loss, so no later poll reads the ring from that place.
 #[test]
 fn a_reaping_pick_counts_the_entry_its_late_poll_of_a_passed_pair_took() {
     let mut pages = vec![0u8; 2 * PAGE];

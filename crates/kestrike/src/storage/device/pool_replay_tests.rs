@@ -30,9 +30,12 @@ use crate::replay_trace::{self, Trace, fixtures, n, step_line};
 const MODEL: &[u8] = include_bytes!("../../../../../quint/pool.qnt");
 /// The model's `step`, whose four choices the replay drives.
 const STEP: &str = "  action step = any {acquire, post, some, someRet}";
-/// The choices under `some`.
-const SOME: &str = "    any {drop(b), lend(b), unlend(b), give(b), handoff(b), view(b), store(b), restore(b), detach(b), discard(b), complete(b),
-      unpost(b)}";
+/// The action `some` and the choices under it.
+const SOME: (&str, &str) = (
+    "some",
+    "    any {drop(b), lend(b), unlend(b), give(b), handoff(b), view(b), store(b), restore(b), detach(b), discard(b), complete(b),
+      unpost(b)}",
+);
 const STATE: &str = "poolCase::pool::st";
 const KIND: PoolKind = PoolKind::ReadResponse;
 const LEN: u32 = 4096;
@@ -463,7 +466,7 @@ fn negative_control_a_pool_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
-/// A text of the model that keeps the choices under `some` in a comment alone, or holds them twice, is refused.
+/// A text of the model that keeps the choices under `some` in a comment or in another action alone, or holds them twice, is refused.
 #[test]
 fn negative_control_a_pool_model_whose_choices_under_some_are_a_comment_is_refused() {
     replay_trace::refuses_a_changed_wrapper(MODEL, &[SOME]);

@@ -13,18 +13,16 @@ use std::time::Duration;
 use crate::building::{MEASURE_NAME, OUT, TOOLS_NAME};
 use crate::custody::{self, Lock};
 use crate::inputs::{self, Kind, SHAPE, WORKLOAD};
-use crate::record::{Launched, RECORD as CELL_RECORD, Record};
+use crate::record::{CLOCK, Launched, RECORD as CELL_RECORD, Record};
 use crate::samples::{self, Saturation};
 use crate::{json, sha256, system, tree};
 
 /// `verify` exits `UNKNOWN` when preparation, command execution, sample processing, or a write of
-/// one of its lines to standard output returns an error.
+/// one of its lines to standard output returns an error, or when [`unknown_end`] reports signal termination,
+/// exit status 2, an exit status above 2, or exit status 1 with a record for the same launch that states exit status 0.
 pub(crate) const UNKNOWN: u8 = 128;
 
 pub(crate) const CACHE: &str = "vol-0";
-
-/// The measure takes the shipped clock provider where this word is unset, and that provider needs a daemon on the host.
-pub(crate) const CLOCK: &str = "scripted";
 
 pub(crate) const PASSED: [&str; 4] = [
     "CAMPAIGN_PERF_DEVICE",
@@ -49,6 +47,10 @@ pub(crate) const RECORD: &str = "check-commit";
 pub(crate) const GATE_WAIT: Duration = Duration::from_secs(120);
 
 pub(crate) const MAX_LIMIT_S: u64 = 604_800;
+
+const AHEAD_OF_A_RUN: i32 = 2;
+
+const REFUSED: i32 = 1;
 
 pub(crate) fn gate_wait(limit_s: u64) -> Duration {
     GATE_WAIT.min(Duration::from_secs(limit_s))
@@ -225,10 +227,6 @@ impl Host {
     }
 }
 
-/// `verified` returns an error if preparation, command construction, or measurement startup fails,
-/// if [`judged`] returns one, or if a write of one of its two lines to `out` fails. It writes the
-/// first line before it starts the measure and the last after [`judged`] returns. It panics where
-/// [`judged`] panics.
 pub(crate) fn verified(
     top: &Path,
     options: &Options,
@@ -264,23 +262,63 @@ pub(crate) fn judged(
     status: ExitStatus,
 ) -> Result<Saturation, String> {
     let name = &launched.run;
+    if let Some(end) = unknown_end(launched, state, status) {
+        return Err(format!(
+            "the measure run {name} {end}, and its outcome is unknown; its records stand in {}",
+            state.display()
+        ));
+    }
     assert!(
         status.success(),
         "the measure run {name} exited {status}; its records stand in {}",
         state.display()
     );
-    let counted = recounted(launched, state).map_err(|fault| {
-        format!("the measure run {name} exited 0 and its outcome is unknown: {fault}")
-    })?;
+    let counted = bounded_text(&state.join(CELL_RECORD))
+        .and_then(|text| recounted(launched, state, &text))
+        .map_err(|fault| {
+            format!("the measure run {name} exited 0 and its outcome is unknown: {fault}")
+        })?;
     hold(name, &counted);
     Ok(counted)
 }
 
+/// `unknown_end` returns how the measure ended where `status` gives no verdict on the run: by a signal, with
+/// exit [`AHEAD_OF_A_RUN`], with an exit above it unless the run's record of this launch states exit [`REFUSED`],
+/// or with exit [`REFUSED`] while that record states exit 0. When [`REFUSED`] or an exit above [`AHEAD_OF_A_RUN`]
+/// conflicts with a record of exit 0, [`hold`] checks samples accepted by [`recounted`] before `unknown_end` reports
+/// the conflict.
+fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<String> {
+    match status.code() {
+        Some(0) => None,
+        None => Some(format!("ended with {status}")),
+        Some(AHEAD_OF_A_RUN) => Some(format!(
+            "exited {AHEAD_OF_A_RUN}, its refusal ahead of a run"
+        )),
+        Some(code) => {
+            let text = bounded_text(&state.join(CELL_RECORD)).unwrap_or_default();
+            let stands = Record::of(&text, launched).is_ok();
+            if stands && let Ok(counted) = recounted(launched, state, &text) {
+                hold(&launched.run, &counted);
+            }
+            let refused = Record::exited(&text, launched, REFUSED.unsigned_abs().into());
+            if stands {
+                Some(format!("exited {status} over its record of exit 0"))
+            } else if code == REFUSED || refused.is_ok() {
+                None
+            } else {
+                Some(format!(
+                    "exited {status}, a status that the measure names for no end"
+                ))
+            }
+        }
+    }
+}
+
 /// `recounted` counts the samples file of the bytes that the measure's judge read, by the digest in the run's record.
-fn recounted(launched: &Launched, state: &Path) -> Result<Saturation, String> {
+fn recounted(launched: &Launched, state: &Path, text: &str) -> Result<Saturation, String> {
     let (record, samples) = (state.join(CELL_RECORD), state.join("cell-samples"));
     let stated = |fault: String| format!("{}: {fault}", record.display());
-    let record = Record::of(&bounded_text(&record)?, launched).map_err(stated)?;
+    let record = Record::of(text, launched).map_err(stated)?;
     let named = |fault: String| format!("{}: {fault}", samples.display());
     let file = custody::regular(&samples).map_err(named)?;
     let mut reader = BufReader::new(sha256::Digested::new(file));
@@ -316,6 +354,12 @@ pub(crate) fn hold(run: &str, counted: &Saturation) {
     assert!(
         counted.hits > 0,
         "the measure run {run}: the saturation's {} get rows hold no hit",
+        counted.gets
+    );
+    assert!(
+        counted.hits == counted.gets,
+        "the measure run {run}: {} of the saturation's {} get rows read refused or miss",
+        counted.gets - counted.hits,
         counted.gets
     );
 }
