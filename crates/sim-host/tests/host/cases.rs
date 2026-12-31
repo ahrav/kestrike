@@ -4277,7 +4277,27 @@ fn a_skipped_head_is_tried_again_when_verified_returns_to_it() {
     fs::write(case.dir.join("git.head"), &heads[1]).expect("the next head");
     case.wait_for("the second head", |case| published(case, &heads[1]));
     assert!(case.object(&format!("commits/{}.json", heads[0])).is_none());
-    fs::write(case.dir.join("git.head"), &heads[0]).expect("the first head again");
+    fs::write(
+        case.dir.join("git.rewind"),
+        format!("{} {}", heads[1], heads[0]),
+    )
+    .expect("the fetch that would move the tracking ref back");
+    let next = case.dir.join("next-head");
+    fs::write(&next, &heads[0]).expect("the first head again");
+    fs::rename(next, case.dir.join("git.head")).expect("the remote moves back");
+    case.wait_for("two refused rewinds", |case| {
+        case.events("git", "rewind-refused").len() >= 2
+    });
+    stop(publisher);
+    let tracking = case.dir.join("git.fetched");
+    assert_eq!(
+        fs::read_to_string(&tracking).expect("tracking ref"),
+        heads[1]
+    );
+    assert!(published(&case, &heads[1]));
+    assert!(case.object(&format!("commits/{}.json", heads[0])).is_none());
+    fs::write(tracking, &heads[0]).expect("the operator restores the checked tracking ref");
+    let publisher = publish(&case);
     case.wait_for("the first head", |case| published(case, &heads[0]));
     stop(publisher);
 }

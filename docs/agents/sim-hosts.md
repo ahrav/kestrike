@@ -293,6 +293,24 @@ part way reads as dirty; recover it as `sim` with
 `git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
 and check that `git status --porcelain` prints nothing.
 
+The publisher refuses a fetch that moves its tracking ref backwards.
+The existing `current.json` can still name a mistaken build. On a
+non-fast-forward rejection, stop `sim-host-publish.service` and pause
+new assignments. Ask the build lead to reconcile the branch and its
+publication log. Keep the service stopped until the operator checks the
+corrected tip's full record and confirms the remote still names it.
+As `sim` in `/data/sim-publish/checkout`, set `CHECKED` to that commit
+and `OLD` to the rejected local tip. Restore only the local tracking ref.
+
+```sh
+git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
+```
+
+If the object is missing or the old tip differs, stop and reconcile
+again. After a successful update, restart the service. Confirm that
+the next pass publishes the checked commit or a verified successor
+before resuming assignments.
+
 ### Prepare the watch host
 
 The watch runs on its own host of the pinned image, with a role that
