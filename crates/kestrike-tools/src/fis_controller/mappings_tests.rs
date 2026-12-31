@@ -12,6 +12,7 @@ use super::{
 };
 use crate::fixtures::close;
 use crate::json::{self, Object, Value};
+use crate::measurement_frame::test_support::Opens;
 use crate::rust_text::code;
 use crate::text::Text;
 
@@ -485,6 +486,26 @@ fn two_passes_that_differ_give_no_facts() {
         mapped_facts(Some(path.as_os_str())).map_err(|refused| refused.to_string()),
         Ok(given),
         "the launch's reader gives the facts of the file's own bytes"
+    );
+    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
+}
+
+/// The launch's reader opens the mappings file once, so the read's refusals, the record rule and
+/// the facts are of the bytes one descriptor gave. The watch of the scratch directory counts the
+/// opens of the test process alone, and across the call of `mapped_facts` that gives the facts it
+/// counts one open of the prepared file: the count the rule states. A reader that checks the file
+/// it opens first and takes its facts from a second open of the path makes two.
+#[test]
+fn the_launch_s_reader_opens_the_mappings_file_once() {
+    let scratch = scratch();
+    let path = scratch.join("mappings");
+    fs::write(&path, EBS).expect("the mappings file is written");
+    let mut opens = Opens::own(&scratch);
+    mapped_facts(Some(path.as_os_str())).expect("the record is eligible and gives facts");
+    assert_eq!(
+        opens.counted().get("mappings"),
+        Some(&1),
+        "the launch's reader opens the file once"
     );
     fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
