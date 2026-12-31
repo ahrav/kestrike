@@ -589,13 +589,10 @@ fn a_successor_s_status_published_beside_a_held_second_slot_is_accepted_and_take
     assert_eq!(cell.take(), None);
 }
 
-/// One thread publishes each incarnation's `Starting` status and then its final status, and retries each refusal,
-/// while another takes. No taken status stands behind the final status of its own incarnation, which a take that
-/// looked at the first slot ahead of its hold of the second could give. The last final status is taken last. The
-/// run samples the schedules the host produces; it explores no chosen interleaving.
-#[test]
-fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
-    const RUNS: u32 = 20_000;
+/// Publishes each of `runs` incarnations' `Starting` status and then its final status from one thread, which retries
+/// each refusal, and takes from another. No taken status stands behind the final status of its own incarnation, and
+/// the last final status is taken last.
+fn takes_beside_a_publisher(runs: u32) {
     let cell = StatusCell::default();
     let (starting, last) = starting_and_final(1);
     let deadline = std::time::Instant::now() + PATIENCE;
@@ -603,9 +600,8 @@ fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
     let read = |status: Status| (status.incarnation, status.phase);
     std::thread::scope(|scope| {
         let publisher = scope.spawn(|| {
-            for of in (1..=RUNS).map(run) {
+            for (pid, incarnation) in (1..=runs).map(run) {
                 for status in [starting, last] {
-                    let (pid, incarnation) = of;
                     let status = Status {
                         pid,
                         incarnation,
@@ -625,7 +621,7 @@ fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
         }
     });
     taken.extend([cell.take(), cell.take()].into_iter().flatten().map(read));
-    let mut ended = std::collections::BTreeSet::new();
+    let mut ended = std::collections::HashSet::new();
     for &(incarnation, phase) in &taken {
         assert!(
             !ended.contains(&incarnation),
@@ -635,7 +631,22 @@ fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
             ended.insert(incarnation);
         }
     }
-    assert_eq!(taken.last(), Some(&(incarnation(RUNS), Phase::Held)));
+    assert_eq!(taken.last(), Some(&(incarnation(runs), Phase::Held)));
+}
+
+/// A take that looked at the first slot ahead of its hold of the second could give a status behind its
+/// incarnation's final status. It goes wrong only where both are published between its two looks, so four pairs of a
+/// publisher and a taker run for each processor at once: a taker then loses its processor between the looks in most
+/// runs. The run samples the schedules the host produces; it explores no chosen interleaving.
+#[test]
+fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
+    const RUNS: u32 = 40_000;
+    let pairs = 4 * std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..pairs {
+            scope.spawn(|| takes_beside_a_publisher(RUNS));
+        }
+    });
 }
 
 #[test]

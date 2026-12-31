@@ -30,9 +30,19 @@ ended `Collided`": "A take that the final status's publication refuses returns
 nothing, as a take refused by any publication, and the next take gives what
 waits." A take that such a publication keeps out of the second slot gives the
 first slot's status, and returns nothing where none waits there or that slot is
-held. The rest of that entry stands, and so does the entry of 2026-12-27 that
-opens "The status cell holds the final status of a restart held in its lineage
-arm".
+held.
+
+It also replaces that entry's two statements on when a kept status turns the
+health bit, with the rule that `Agent::healthy` of
+`crates/kestrike/src/host/agent.rs` has. A kept row turns the bit where it reads
+held, or once its silence, counted from the row's own anchor
+(`Received::since`), is more than one restart grace old. A `Parked` or `Closing`
+row is exempt from that silence while its receipt is at most `STALE_US` old. A
+successor's first status turns the bit through the row it becomes, where that
+row reads held.
+
+The rest of that entry stands, and so does the entry of 2026-12-27 that opens
+"The status cell holds the final status of a restart held in its lineage arm".
 
 Each side still blocks on no lock. A take of an empty cell loads two flags, and
 a take beside a waiting final status tries two locks. A publication of the first
