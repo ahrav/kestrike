@@ -1,6 +1,6 @@
 //! The fill write path: write sets, their progress, the in-flight write right, and the rule that only a successful terminal completes units.
 //!
-//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, and of at most the bytes [`ReadSpan::meeting`](super::read::ReadSpan::meeting) returns where a record of one extent leaves as lists ([`Volume::lists`]), each a unit multiple at the unit offset the fill names in the extent it writes now.
+//! A fill's write set tiles each extent of its object once, in order, with commands of `min(remaining, buffer length, max_transfer)` bytes, and of at most the bytes of the fill's form ([`LargeForm`]) where a record of one extent leaves as lists ([`Volume::lists`]), each a unit multiple at the unit offset the fill names in the extent it writes now.
 //! Every fill's writes share `depth - read_commands - metadata_commands - report_commands` table slots, the write share, and each metadata slot that no staged or outstanding metadata command claims. A command is charged before its driver call and uncharged by a definite refusal, its terminal, or the proven stop after a call that unwound.
 //! WRITE-ROOM: A write may submit while `write_held` is below the write limit. The limit includes the write share and unclaimed metadata slots. Each metadata cell claims its slot from staging until its command ends. Beside other cells that claim every reserved slot, a checkpoint-unit command claims a slot of the write share (UNIT-BESIDE-JOURNAL, the `metadata` module). When `read_share` is `ReadShare::Lent`, as on the `ebs` kind, all reads are idle, and all metadata cells are unclaimed, the limit gains `read_free.saturating_sub(1)` slots, reserving one read slot for an arriving read. Admitting a read or staging metadata ends lending for later writes; submitted writes keep their slots until their terminals. A staged metadata command may submit when `write_held` plus the outstanding metadata count is below the combined write and metadata shares. [`Volume::share_full`] counts read slots held by writes against the read share.
 //! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
@@ -45,13 +45,13 @@ pub(super) const HOLD_WAIT_US: u64 = 25;
 /// With `hold_full` enabled and [`Company::Waits`], a run remains eligible for a hold for this many microseconds on the owner's clock, measured from its opening turn.
 pub(super) const HOLD_FULL_US: u64 = 1_000;
 
-/// FULL-TIME: a volume reads as full of writes where more than one part in this many of its owner's time begins so. A turn that begins full adds the time since the turn before it `FULL_PART - 1` times to a sum, and each other turn takes that time away once.
+/// FULL-TIME: the balance of a volume's score of full time. A turn that begins with the volume full adds the time since the turn before it `FULL_PART - 1` times, each other turn takes that time away once, and one turn counts [`FULL_STEP_US`] at the most. So the score rises while more than one part in `FULL_PART` of the counted time begins full, falls under that part and keeps its place at it.
 pub(crate) const FULL_PART: u64 = 5;
 
-/// The sum from which a large fill leaves in one command (WHOLE-WHERE-FULL). A burst that fills the places for less leaves each body its parts.
+/// The score from which a large fill leaves in one command (WHOLE-WHERE-FULL). A burst that fills the places for less leaves each body its parts.
 pub(crate) const FULL_FROM_US: u64 = 16_000;
 
-/// The most that the sum holds, so a volume that was full long reads as such for `FULL_MOST_US - FULL_FROM_US` more.
+/// The most that the score holds, so a volume that was full long keeps its score at [`FULL_FROM_US`] or above over `FULL_MOST_US - FULL_FROM_US` more of counted time that begins otherwise.
 pub(crate) const FULL_MOST_US: u64 = 64_000;
 
 /// The most time that one turn counts. A turn behind a pause of the owner finds the ends of that pause unread and so the places taken, which says nothing of the pause.
@@ -397,20 +397,20 @@ pub(crate) const OWING_MOST: usize = 32;
 /// The commands that a fill of the large form leaves in ([`LargeWrites`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum LargeForm {
-    /// Of `write_part` bytes.
+    /// Of `write_part` bytes, the length that [`ReadSpan::meeting`](super::read::ReadSpan::meeting) returns.
     Parts,
     /// Of `few` bytes.
     Few,
-    /// One for the whole record.
+    /// Of `write_max` bytes, which hold the whole record.
     Whole,
 }
 
-/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. WHOLE-WHERE-FULL: it leaves in one command where at most one in `whole_of` of the write commands is free and the sum of FULL-TIME ([`FULL_PART`]) stands at [`FULL_FROM_US`] or above. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
+/// FEW-OPEN: a fill whose commands do not join leaves in commands of `few` bytes where at most `others` other write commands stand open or are owed and the room holds each of its commands. WHOLE-WHERE-FULL: it leaves in one command where at most one in `whole_of` of the write commands is free and the score of FULL-TIME ([`FULL_PART`]) stands at [`FULL_FROM_US`] or above. It leaves in commands of `write_part` bytes at every other count, and always where `others` is `None`. The form is read once for a fill, ahead of its first command.
 #[derive(Debug)]
 pub(super) struct LargeWrites {
     others: Option<u32>,
     whole_of: Option<u32>,
-    /// The sum of FULL-TIME ([`FULL_PART`]), from zero to [`FULL_MOST_US`].
+    /// The score of FULL-TIME ([`FULL_PART`]), from zero to [`FULL_MOST_US`].
     full_us: u64,
     few: u32,
     /// Sets of the `few` form with a part still to submit.
@@ -1014,7 +1014,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// With `write_join == 0`, the set's command writes the bytes [`WriteCut::command_len`] gives the extent, or the ones remaining in it from `offset_units` where those are fewer, from the start of `buffer` at `offset_units`. With `write_join > 0`, [`joins`] decides by the record's units whether a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at); every other segment is its own command, and so is that of a set in [`LargeForm::Whole`].
+    /// With `write_join == 0`, the set's command writes the bytes [`WriteCut::segment`] gives the set's form from `offset_units`, from the start of `buffer` at `offset_units`. With `write_join > 0`, [`joins`] decides by the record's units whether a segment of at most `write_join` bytes joins a run through [`join_at`](Self::join_at); every other segment is its own command, and so is that of a set in [`LargeForm::Whole`].
     /// Precondition: `offset_units` is below the extent's units, so the command writes at least one unit.
     /// A command submitted with no [`write_room`](Self::write_room) refuses `TableFull` before its right is installed, and each command is charged before its driver call and uncharged by a definite refusal, its terminal or the proven stop after an unwound call.
     /// The first command of an interval with nothing outstanding installs the set's right first.
@@ -1476,7 +1476,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
     }
 
-    /// The segment spans the remaining extent bytes, at most those [`WriteCut::command_len`] gives the extent, of `buffer`. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within its bound in bytes and `write_join / IO_UNIT` members.
+    /// The segment spans the bytes of `buffer` that [`WriteCut::segment`] gives the set's form. An open run accepts it at either end when `run.token == record.authority` and the combined run fits within its bound in bytes and `write_join / IO_UNIT` members.
     /// JOIN-CLASS: The bound is `small_join`, capped at `write_join`, while `run.small` is set and the segment's record is `PutClass::Small`; otherwise it is `write_join`. `run.small` is set while every member's record is `PutClass::Small`.
     /// Opening a run requires write room and an idle record; joining an eligible open run succeeds when either is exhausted.
     /// Attach enforces `write_join <= write_max <= buffer_len`, so the receive buffer can hold the whole run after a front join.

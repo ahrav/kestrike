@@ -342,7 +342,7 @@ pub(crate) struct FewWrites {
     pub(crate) others: u32,
     pub(crate) parts: u32,
     /// The other end of the count: a large write leaves in one command where at most one in `whole_of` of the volume's
-    /// write commands is free and the volume has stood so for a time (`FULL_PART`). Every part of it would wait there
+    /// write commands is free and the volume's score of full time is high enough (`FULL_PART`). Every part of it would wait there
     /// for a place of its own, and each command costs the owner's thread its submit and its end.
     pub(crate) whole_of: Option<u32>,
 }

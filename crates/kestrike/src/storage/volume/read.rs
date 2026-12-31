@@ -1339,7 +1339,7 @@ impl ReadSpan {
         self.needed
     }
 
-    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end. A record that leaves in commands of a part of a buffer (`KindFacts::fine_cut`) has more read edges: there every edge of a write command lies on an edge of a read command.
+    /// READ-EDGES holds when reads and writes start at the record boundary, the read length is a multiple of the write length, and only the record end shortens a command: every edge of a read command then lies on an edge of a write command of its record or at the record's end. A record that leaves in commands of a part of a buffer (`KindFacts::fine_cut`) has more read edges: there every edge of a write command lies on an edge of a read command. A record that leaves in one command (`LargeForm::Whole`) has its read edges inside that command.
     ///
     /// `meeting` returns the read length in windows and the write length in bytes. When `write_max` limits the write length, `meeting` rounds the read capacity down first to whole writes, then to whole windows. The second rounding preserves the write boundary when `chunk_len` divides the whole-write byte count.
     pub(crate) fn meeting(&self, chunk_len: u32, write_max: u32) -> (u32, u32) {

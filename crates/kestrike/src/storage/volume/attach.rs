@@ -422,7 +422,7 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) read_fine: Option<(u64, u32)>,
     /// Bytes one write command may carry: `min(receive-write buffer length, max_transfer)`.
     pub(super) write_max: u32,
-    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists).
+    /// [`ReadSpan::meeting`] caps the bytes of each write command of a record that [`lists`](Self::lists) and leaves in parts.
     pub(super) write_part: u32,
     /// `pass_run` caps each checkpoint-unit command at
     /// `max(1, min(maintenance buffer length, long, io.bulk_room()) / UNIT_LEN)` units, where `long` is

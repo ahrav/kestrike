@@ -657,8 +657,8 @@ fn a_body_goes_in_one_command_beside_at_most_one_free_place_in_thirteen() {
 }
 
 /// A burst takes the places for a moment, and the volume ends one long command later than four short ones. So a body goes
-/// in one only where more than one part in five of the owner's time has begun full of late. A full turn counts its time four
-/// times, up to 64,000, any other takes it once, and 16,000 is the edge. A spell is a time and whether its turns begin full;
+/// in one only from a score of 16,000. A full turn adds its time four times, up to 64,000, and any other takes it once, so
+/// at one part in five the score keeps its place. A spell is a time and whether its turns begin full;
 /// one of no time is a pause of the owner behind which one turn begins.
 #[test]
 fn a_body_goes_in_one_command_only_where_the_places_have_stood_full_for_a_time() {
