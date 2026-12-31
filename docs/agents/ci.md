@@ -1290,9 +1290,11 @@ both sides of each change. Only regular UTF-8 text files of mode
 `100644` can qualify. Require the reviewer to confirm the scope.
 
 The build lead keeps one table of classes in the shared queue.
-Before listing a path, search the deferred suites for tests that read
-it, including directory walks. Check again at the reserved tree. Keep
-each such path on the full gate and name its reader in the table.
+Before listing a path, check which deferred tests read or include
+the file, compile it or link the code it supplies. Check directory
+walks and follow Cargo dependencies, including build and test
+dependencies. Check again at the reserved tree. Keep each such path
+on the full gate and name the dependent test in the table.
 For example, kernel tests read `docs/sizing.md`, `docs/client-host.md`
 and the activation and bind-volume runbooks. They also walk
 `crates/kestrike-tools/tests/`. A comparison on unchanged text cannot
@@ -1349,8 +1351,9 @@ Reconcile the queue with the first-parent history of `main` before every
 On readback of a short landing, start the full gate immediately on the
 reserved tip and base, even if a later batch has landed. Count each
 batch once against the limit on concurrent batches from reservation
-through its full result. The limit of three pending results can only
-reduce the number of available places.
+through its full result. [Landing](../DECISIONS.md#landing) allows up
+to six concurrent batches. The limit of three pending results applies
+to batches that have already landed.
 
 Stop all ordinary pushes at three landed batches awaiting a full result,
 any red full result or an uncertain publication. A lost worker still
@@ -1364,9 +1367,12 @@ On failure the driver sets a shared hold and tells the build lead.
 Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
 
 - For a known intermittent test, the record must name the case and
-  its open issue from before the run. Repeat only the failing command
-  once, alone on the same commit with the same inputs. Keep both
-  results. If it passes, the build lead and hold owner can clear this
+  its open issue from before the run. Check the complete first run of
+  the command. The named case must be its only failure. If any other
+  case or step failed, or the log is incomplete, keep the hold.
+  Repeat only the failing command once, alone on the same commit with
+  the same inputs. Keep both results. If it passes, the build lead
+  and hold owner can clear this
   failure. Count the full gate as passed only when all its other
   commands pass too. With no prior issue or a second failure, keep
   the hold for a repair and its full pass. Assign an owner within an
@@ -1401,8 +1407,9 @@ a message reporting a pass as the record.
 For a [known intermittent test](#publishing-and-catching-up), a full
 pass can include one command that passed only on its isolated repeat.
 Require `passed` to be true and `passed_alone_only` to name just that
-command. Check both results in the original record and require every
-other command to have passed on its first run. In the publication log,
+command. Check both results in the original record. Require the
+complete first log of that command to show only the named case failed.
+Every other command must have passed on its first run. In the publication log,
 link that record to the case, its issue open before the run and the
 clearance by the build lead and hold owner. Missing evidence or an
 unresolved hold keeps `verified` in place.
