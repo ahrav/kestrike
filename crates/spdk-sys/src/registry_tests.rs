@@ -143,11 +143,19 @@ const HUGE_PAGE_MALLOC: &str = "glibc.malloc.hugetlb=1";
 /// library dynamically, which `-Crpath` lets it find at run time, strips debug
 /// information, and runs the linker with huge-page malloc arenas; each of the
 /// three shortens a GNU ld link.
+///
+/// The object stands in a directory of the probe's own, beside an empty archive under the link
+/// name of the ENA driver's checked copy, so the registry holds the driver only where the link
+/// searches the copies' directory ahead of the object's.
 pub(crate) fn probe(plain: Option<&str>) -> String {
     let out = crate::generators_tests::output();
     let dir = crate::generators_tests::scratch("probe");
     let binary = dir.join("probe");
-    link(out, "probe.o", &binary, plain, &[]);
+    fs::copy(out.join("probe.o"), dir.join("probe.o")).unwrap();
+    let empty = format!("lib{}.a", crate::metadata::checked_name("rte_net_ena"));
+    assert!(out.join("archives").join(&empty).is_file(), "{empty}");
+    fs::write(dir.join(empty), "!<arch>\n").unwrap();
+    link(&dir, "probe.o", &binary, plain, &[]);
     let run = Command::new(&binary).output().unwrap();
     assert!(
         run.status.success(),
@@ -190,9 +198,9 @@ pub(crate) fn link(
         .arg(binary)
         .arg("-Cstrip=debuginfo")
         .args(["-Cprefer-dynamic", "-Crpath"])
+        .arg(searched(&out.join("archives")))
         .arg(searched(objects))
         .arg(searched(out))
-        .arg(searched(&out.join("archives")))
         .arg(format!("-lstatic:+verbatim={object}"))
         .args(
             wrapped
@@ -228,8 +236,9 @@ pub(crate) fn link(
             "static" => "static",
             _ => panic!("unknown link-plan line {line}"),
         };
-        // The probe names the directories that the build names: an archive's own directory only
-        // where the build handed on no digest of the install. Their order is the probe's own.
+        // The probe names the directories that the build names, the checked copies' first as
+        // there: an archive's own directory only where the build handed on no digest of the
+        // install.
         if env!("SPDK_SYS_INSTALL_PATCHES").is_empty() {
             rustc.arg(format!("-Lnative={}", path.parent().unwrap().display()));
         }
