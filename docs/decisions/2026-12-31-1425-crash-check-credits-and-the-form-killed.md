@@ -15,18 +15,21 @@ the commands.
 the command that is under judgment. The check takes it as far as the recovery
 ledger bears it out:
 
-- A count of covered ranges needs a ledger row of a refill behind it.
+- A count of covered ranges needs a ledger row of a refill behind it. Reason:
+  `reuse` appends a refill's row ahead of its question for the coverage, so a
+  coverage with no row is one that no pass obtained.
 - A record that lists a key which a later start filled first gives no evidence
-  for a failure.
+  for a failure. Reason: no pass behind the earlier start could have read that
+  key.
 - A miss that an earlier recovery's record carries counts only where the
   confirmed ready record of that recovery names the judged cycle's workload.
+  Reason: the check reads a miss by that workload, so a miss under another one
+  says nothing of the cycle.
 - A session one ledger row short of its acknowledged acts could be admitted. It
-  no longer is where the act that lacks its row is an invalidation.
-
-Reason: `reuse` appends a refill's row ahead of its question for the coverage,
-so a coverage with no row is one that no pass obtained. An acknowledged
-invalidation binds a later recovery. With no row the check has no version to
-hold a hit to, and a recovery that served the covered version could pass.
+  no longer is where the act that lacks its row is an invalidation. Reason: an
+  acknowledged invalidation binds a later recovery. With no row the check has
+  no version to hold a hit to, and a recovery that served the covered version
+  could pass.
 
 The check rests on one `reuse` and one `check` behind one start, as the guide
 orders them. It does not detect every cycle in which one of them ran twice.
@@ -42,11 +45,14 @@ record shows that the counted write was still outstanding at the signal.
 
 **The late judge.** A key whose refill the last `reuse` saw acknowledged, and
 whose refill has its ledger row, fails a late cycle where the check's first
-read misses it. Before, that miss was excused. The rule rests on the size of
-the tenure: a smaller one could evict the key for space. A count of refills
-that the ledger does not bear out lets no late cycle pass. Behind a refused
-open of a late cycle the hits that the scan had read are judged by their bytes.
-Before, they were dropped.
+read misses it. Before, that miss was excused. Reason: the owner acknowledged
+the refill in the judged tenure, and a read in the same tenure did not find the
+key. The rule rests on the size of the tenure: a smaller one could evict the
+key for space. A count of refills that the ledger does not bear out lets no
+late cycle pass, for the reason that the first rule above gives. Behind a
+refused open of a late cycle the hits that the scan had read are judged by
+their bytes. Before, they were dropped. Reason: a refused open says nothing of
+the bytes that an owner served.
 
 **The calls for a planned handoff.** The gated owner calls `gated/handoff/`
 where its duties are built, in its serving turns and in one branch of its
