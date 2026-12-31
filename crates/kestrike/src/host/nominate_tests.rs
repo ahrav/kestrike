@@ -1742,6 +1742,41 @@ fn served_with<S: Store>(
     nominated_whole(store, over, None, take, (0, 0), None).0
 }
 
+/// STORE-ORDERS beside a store that does not answer a read for the report. Neither read ends a
+/// nomination that did its work: where the store gives no value to the read behind the end, and in a
+/// second run to the read at the service, the nomination returns with no version for that read, which
+/// the report prints as `none`. A nomination that ended on such a read ends short behind its fence.
+#[test]
+fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_ends_no_nomination() {
+    use crate::failover::takeover::tests::taken;
+    use crate::storage::store::Version;
+    let (lost, unread, fired) = (served(), Cell::new(false), Cell::new(false));
+    // The first read behind the write that ends the owner's entry is the read behind the end.
+    let ended = || unread.set(volume_now(&lost).ended(owner_host()) && !fired.replace(true));
+    let over = Behind {
+        inner: FailsRead {
+            inner: lost.clone(),
+            fails: &unread,
+        },
+        wrote: &ended,
+    };
+    let first = served_with(&lost, over, &|record| taken(record, d_host()));
+    let first = first.expect("the nomination ran");
+    assert_eq!((first.ended, first.owned), (None, Version::new(6)));
+    // The first read behind the takeover's write is the read at the service.
+    let late = served();
+    let over = FailsRead {
+        inner: late.clone(),
+        fails: &unread,
+    };
+    let takes = |record: &ShardRecord| {
+        unread.set(true);
+        taken(record, d_host())
+    };
+    let second = served_with(&late, over, &takes).expect("the nomination ran");
+    assert_eq!((second.ended, second.owned), (Version::new(5), None));
+}
+
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report
 /// shows its own pair as the one registrant and the holder, its listing is its configuration's, which
 /// names its own attachment alone, and its lookup of a peer's instance names the pair's other host.

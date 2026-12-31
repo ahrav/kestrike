@@ -98,7 +98,10 @@
 //!   compare-and-swap is the one commit that changes the owner,
 //!   so it lies above the first version and at or below the second: the store's counter orders the end
 //!   ahead of the takeover with no clock of either host. Both are versions of reads and no commit's own
-//!   version, and a nomination that found the mark standing wrote no end and keeps no first read.
+//!   version, and a nomination that found the mark standing wrote no end and keeps no first read. A
+//!   read of the two that the store does not answer gives no version and ends no nomination, whose
+//!   work is done by then: the report holds none for it, and every other failure of such a read ends
+//!   the nomination.
 //! - CANDIDATE-STATED: no agent of a lab host seals a report, so the candidate report the census reads is
 //!   one the nomination states ([`candidate`]): its writer is the standby's host, its recovery gauge shows
 //!   one free slot, and every other gauge reads unavailable. It is no observation of a host.
@@ -339,7 +342,8 @@ type Stated<'f> = (
 /// `peers`, the pair's two hosts with the owner's first (FENCE-STATED): the end of that owner's attach
 /// entry, then, behind two listings a settle time apart, its mark. It writes nothing and waits for nothing
 /// where the volume's record holds that owner's mark. Returns the version of the shard's record read
-/// right behind the end's return (STORE-ORDERS), and `None` where the mark stood.
+/// right behind the end's return (STORE-ORDERS), and `None` where the mark stood and where the store
+/// did not answer that read.
 ///
 /// # Errors
 ///
@@ -372,8 +376,8 @@ fn fenced<S: Store, L: WatermarkLog>(
             reconciler.end_deposed(gate, &deposed, Some(lookup), peers, &shown, (&[], &[]))
         });
     ended.map_err(Unnominated::Fence)?;
-    let behind = reconciler.read::<ShardRecord>(Key::Shard(shard));
-    let ended = behind.map_err(Unnominated::Records)?.version();
+    let behind = for_report(reconciler.read::<ShardRecord>(Key::Shard(shard)))?;
+    let ended = behind.map(|read| read.version());
     let requested = now()?;
     // The earlier listing is dated by a reading behind its return and the later one by a reading ahead
     // of its request, as the reconciler's `Listing` asks: the two are stated a settle time apart.
@@ -401,7 +405,18 @@ fn fenced<S: Store, L: WatermarkLog>(
             reconciler.mark_deposed(gate, &deposed, peers, &listings, &[], timing, &mut *listed)
         });
     marked.map_err(Unnominated::Fence)?;
-    Ok(Some(ended))
+    Ok(ended)
+}
+
+/// A read of the shard's record that the report alone takes (STORE-ORDERS): `None` where the store did
+/// not answer, which ends no nomination whose work is done and gives the report no version, and the
+/// read's error for every other failure.
+fn for_report<T>(read: Result<T, StoreError>) -> Result<Option<T>, Unnominated> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(StoreError::Unavailable) => Ok(None),
+        Err(failed) => Err(Unnominated::Records(failed)),
+    }
 }
 
 /// Nominates `standby` through `reconciler`, under `gate` (ORDER, RECONCILER-WRITES). Returns once
@@ -517,8 +532,10 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     // STORE-ORDERS: the read once the standby's child serves, held to this host's volume as each read
     // of the target is.
     let owned = |reconciler: &mut Reconciler<S, L>| {
-        let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
-        let record = record.map_err(Unnominated::Records)?;
+        let record = for_report(reconciler.read::<ShardRecord>(Key::Shard(shard)))?;
+        let Some(record) = record else {
+            return Ok(None);
+        };
         let (named, active) = (record.value().owner, record.value().active);
         if active != volume {
             return Err(Unnominated::Volume(active));
