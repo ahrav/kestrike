@@ -1497,9 +1497,10 @@ object's absence is accounted to it.
   "if let Some((request, received_us, views, cap)) = roll.accepted {"; `perform`: "owner.resume(reason);").
   One start condition is that the duties'
   read names the viewed record's checkpoint and cut. A record that names a standby starts a roll at
-  the tenure's bound. A record that names none, of any reach, starts a roll only once
-  the tenure's open is the roll's least period old and the duties hold a composition of the next start
-  (`crates/kestrike/src/host/duties_roll.rs`, `roll_starts`).
+  the tenure's bound. A record that names none, of any reach, starts a roll only once the duties hold a
+  composition of the next start and the tenure's open is the roll's least period old. Behind a failed write of the
+  metadata area such a roll waits for no age where the supervisor started the incarnation that period or more behind
+  the start before it, or as its first (`crates/kestrike/src/host/duties_roll.rs`, `roll_starts` and `roll_ready`).
   `roll_starts` also asks the tenure's own suffix in the viewed record and room in that record for the
   restart's bump and for one attempt behind it. ROLL-START names the tenure that rolls
   (`crates/kestrike/src/host/duties_roll.rs`, the module's invariants:
