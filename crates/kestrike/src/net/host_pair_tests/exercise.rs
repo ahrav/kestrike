@@ -522,13 +522,16 @@
 //! not the one that served behind the kill, holds that child's end, or shows that it left its service
 //! or runs no more. A stop of the case's own that ends above 0 behind the kill, and a release that is
 //! refused there, print that line with the rows and ask no second stop. In the owner's case of a
-//! takeover a mask that ends above 0 stands ahead of the signal, and so do a mask that is not shown
-//! to hold and a child that the look behind the mask refuses: the case removes its marker, prints
-//! `kill skipped:` with what it read and fails, and a runtime mask that was laid stands for the
-//! running boot. A kill of the unit that ends above 0 prints `RUN signal unread` and takes the end of
-//! a cycle that is not met, as do the three reads behind the signal: a state of the unit that does not
-//! read, a unit that is not ended 60 s behind its kill, and a record or a child that does not show the
-//! kill.
+//! takeover a mask that ends above 0 sends no signal: where the unit's `LoadState` then reads, and
+//! not as `masked`, the case removes its marker, prints `kill skipped:` with what it read and
+//! fails. Neither does such a mask behind which the `LoadState` reads `masked` or does not read,
+//! a mask that ended at 0 over a unit whose `LoadState` does not read `masked`, nor a child that
+//! the look behind the mask refuses: the case then keeps its marker, since a runtime mask that was
+//! laid stands for the running boot, prints `kill skipped:` with what it read and fails. A kill of
+//! the unit that ends above 0 prints `RUN signal unread` and takes the end of
+//! a cycle that is not met, as do the four reads behind the signal: a state of the unit that does not
+//! read, a unit that is not ended 60 s behind its kill, a record or a child that does not show the
+//! kill, and a control group of the unit that holds a process or does not read.
 //!
 //! No run of either case on a host is recorded. The lab build answers each command line a case sends, and
 //! the owner program's `reset --config FILE fresh` seeds a fresh volume's records in the table its
@@ -614,7 +617,8 @@
 //!   reads the unit's `LoadState` and requires `masked`, since a mask that holds nothing down lets the
 //!   manager start the unit again behind the kill, and it looks at the child once more. An act that
 //!   does not hold behind a mask that ended at 0 sends no signal and keeps the case's marker, since
-//!   the unit may stand masked for the boot. It waits 60 s
+//!   the unit may stand masked for the boot; so does a mask that ended otherwise behind which the
+//!   `LoadState` reads `masked` or does not read. It waits 60 s
 //!   at the most for the unit to read `failed` or `inactive` and reads the record again: that child is
 //!   still the newest, with an end by signal 9 or with no end and no process that runs. It reads the
 //!   unit's control group as well, which holds no process. Only then it prints its readiness line,
