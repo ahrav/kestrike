@@ -1285,7 +1285,11 @@ Missing or inconsistent evidence leaves the reference in place. Investigate
 a failed update without delaying a fully gated landing.
 
 A reader fetches the commit, checks the record named in the log and pins
-that commit for the run. Keep existing pins. The branch can lag `main`.
+that commit for the run. The [simulation publisher](sim-hosts.md#prepare-the-publisher)
+is the exception to the reader's record check. It relies on the build
+lead's check before the branch advances. It reads neither the publication
+log nor the worker record. It pins the fetched commit for one pass.
+Keep existing pins. The branch can lag `main`.
 It reports only the landing gate. Check other required lanes separately.
 A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
 

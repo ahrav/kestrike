@@ -203,9 +203,10 @@ directory.
    enable and start it with `systemctl enable --now sim-host-publish.service`.
 
 The publisher fetches [the verified branch](ci.md#the-verified-branch)
-into `refs/remotes/origin/verified` at the start of each pass. It waits
-`--interval` seconds between passes. If the
-branch is missing or the fetch or lookup fails, the pass fails before
+into `refs/remotes/origin/verified` at the start of each pass. It relies
+on the build lead to check the worker record. It cannot detect a mistaken
+advance of that branch. It waits `--interval` seconds between passes.
+If the branch is missing or the fetch or lookup fails, the pass fails before
 building or changing `current.json`. The next pass fetches again. For a head
 with no `commits/<sha>.json` it checks the head out detached, builds
 `campaign` with `cargo build --locked --release -p campaign-supervisor`, runs
