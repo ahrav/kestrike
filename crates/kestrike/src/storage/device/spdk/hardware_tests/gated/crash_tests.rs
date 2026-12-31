@@ -28,10 +28,10 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused, STOOD,
-    Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled, filling,
-    filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled, streamed,
-    unplaced, unreached, watched,
+    AHEAD, Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused,
+    STOOD, Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled,
+    filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled,
+    streamed, unplaced, unreached, watched,
 };
 use super::hold::Arming;
 use super::instant_tests::heard;
@@ -4800,8 +4800,8 @@ fn a_check_whose_handed_report_and_the_session_s_one_open_name_different_starts_
 }
 
 #[test]
-fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a_witness_is_absent()
-{
+fn the_judged_start_is_the_selected_one_whose_record_gave_the_clock_and_unknown_where_a_witness_is_absent()
+ {
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let name = record_name("check", 2);
@@ -4826,19 +4826,34 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             format!("{report}\n")
         };
         let (own, third) = (handed(2, &standing), stating(3));
-        // The record of start 2 as the check samples it ahead of its standing check.
-        let launch = super::reading::launched(dir, 2);
-        let sampled = (2, launch.as_deref());
+        // The record of start 2 as the standing check reads it for its clock: the digest that the check
+        // leaves beside the start it selected.
+        let start_name = record_name("start", 2);
+        let record = state::read(dir, &start_name).unwrap();
+        let record = record.expect("the record of start 2");
+        let launch = super::reading::launched(dir, 2).expect("the digest of that record");
+        let selected = (2, launch.as_str());
         let read = |session: Option<u64>, handed: &Handed| {
-            super::crash::read_start(exercise, sampled, (session, false), handed).ok()
+            super::crash::read_start(exercise, selected, (session, false), handed).ok()
         };
         let adopted = |session: Option<u64>, handed: &Handed| {
-            super::crash::read_start(exercise, sampled, (session, true), handed).ok()
+            super::crash::read_start(exercise, selected, (session, true), handed).ok()
         };
         let other = sha256_of(b"the record of another launch");
-        let resampled = |launch: Option<&str>, adopted: bool| {
+        let timed = |launch: &str, adopted: bool| {
             super::crash::read_start(exercise, (2, launch), (None, adopted), &own).ok()
         };
+        // What `judge` reads while `bytes` stand under the name of the record of start 2, which takes its own
+        // bytes again behind it.
+        let over = |bytes: &[u8], judge: &dyn Fn() -> Option<u64>| {
+            state::publish(dir, &start_name, bytes).unwrap();
+            let judged = judge();
+            state::publish(dir, &start_name, record.as_bytes()).unwrap();
+            judged
+        };
+        let no_text: &[u8] = &[0xff, b'\n'];
+        let relaunched = start_record(&exercise.base, 2, FIRST_BOOT, (2_000_000, None, None), true);
+        assert_ne!(relaunched, record, "premise: the record of another launch");
         let mut rows = vec![
             ("no later start and no reply", read(None, &own), Some(2)),
             (
@@ -4862,14 +4877,33 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
                 None,
             ),
             (
-                "no later start and the record of another launch at the sample",
-                resampled(Some(&other), false),
+                "no later start and the digest of another launch's record",
+                timed(&other, false),
                 None,
             ),
             (
-                "no later start and no record at the sample where one stands now",
-                resampled(None, false),
+                "no later start and a record that does not read at the judgment",
+                over(no_text, &|| read(None, &own)),
                 None,
+            ),
+            (
+                "no later start, a record that does not read at the judgment, and the open's session",
+                over(no_text, &|| read(Some(session), &own)),
+                None,
+            ),
+            (
+                "no later start and another launch's record at the judgment",
+                over(relaunched.as_bytes(), &|| read(None, &own)),
+                None,
+            ),
+            (
+                "no later start, where other bytes stood ahead of the timed read and the timed bytes stand",
+                {
+                    state::publish(dir, &start_name, relaunched.as_bytes()).unwrap();
+                    state::publish(dir, &start_name, record.as_bytes()).unwrap();
+                    read(None, &own)
+                },
+                Some(2),
             ),
             // An adopted owner changes neither witness of the last start: the handed report and the record.
             (
@@ -4878,12 +4912,27 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
                 None,
             ),
             (
-                "no later start behind a refused open and the record of another launch at the sample",
-                resampled(Some(&other), true),
+                "no later start behind a refused open and the digest of another launch's record",
+                timed(&other, true),
                 None,
             ),
         ];
         let planted = later(exercise, (3, session + 2), false);
+        // Start 3 as a standing check selects it: its own record's digest, with its report and its session.
+        let third_start = record_name("start", 3);
+        let third_record = state::read(dir, &third_start).unwrap();
+        let third_record = third_record.expect("the record of start 3");
+        let third_launch = super::reading::launched(dir, 3).expect("the digest of that record");
+        let later_read = |session: Option<u64>, handed: &Handed| {
+            let selected = (3, third_launch.as_str());
+            super::crash::read_start(exercise, selected, (session, false), handed).ok()
+        };
+        let later_relaunched =
+            start_record(&exercise.base, 3, FIRST_BOOT, (2_000_000, None, None), true);
+        assert_ne!(
+            later_relaunched, third_record,
+            "premise: another launch's record of start 3"
+        );
         rows.extend([
             (
                 "one open names the session and the handed report is its start's",
@@ -4901,12 +4950,38 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
                 None,
             ),
             ("no reply behind a later start", read(None, &own), None),
-            // The later reply's session names start 3, whose standing check hands that start's report: no
-            // entry stands under its name, and the earlier check's entry of start 2 lies below it.
+            (
+                "a later start, the open of start 2 names the session, and its record does not read",
+                over(no_text, &|| read(Some(session), &own)),
+                None,
+            ),
+            (
+                "a later start, the open of start 2 names the session, and its record is another launch's",
+                over(relaunched.as_bytes(), &|| read(Some(session), &own)),
+                None,
+            ),
+            // The later reply's session names start 3, whose standing check selected that start and hands its
+            // report: no entry stands under its name, and the earlier check's entry of start 2 lies below it.
             (
                 "the later open names the session and the handed report is the later start's own",
-                read(Some(session + 2), &handed(3, &third)),
+                later_read(Some(session + 2), &handed(3, &third)),
                 Some(3),
+            ),
+            (
+                "the later start with its session and its report, and its record another launch's now",
+                {
+                    state::publish(dir, &third_start, later_relaunched.as_bytes()).unwrap();
+                    let judged = later_read(Some(session + 2), &handed(3, &third));
+                    state::publish(dir, &third_start, third_record.as_bytes()).unwrap();
+                    judged
+                },
+                None,
+            ),
+            (
+                "the digest of start 2 admits no start 3: the later open names the session and the handed \
+                 report is the later start's own",
+                read(Some(session + 2), &handed(3, &third)),
+                None,
             ),
             (
                 "the same two witnesses behind a refused open: the adopted owner's session names the \
@@ -4953,7 +5028,7 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             state::publish(dir, &third_name, entry.as_bytes()).unwrap();
             rows.push((
                 "the later start's handed report beside an entry of other bytes under its own name",
-                read(Some(session + 2), &handed(3, &third)),
+                later_read(Some(session + 2), &handed(3, &third)),
                 Some(3),
             ));
         }
@@ -4976,7 +5051,8 @@ fn the_judged_start_is_the_sampled_one_behind_no_later_start_and_unknown_where_a
             (session + 2, "cell-check.2 is no report of start 3,"),
         ]
         .map(|(session, names)| {
-            let refused = super::crash::read_start(exercise, sampled, (Some(session), false), &own);
+            let refused =
+                super::crash::read_start(exercise, selected, (Some(session), false), &own);
             (refused.unwrap_err(), names)
         });
         std::fs::remove_file(dir.join(&third_name)).unwrap();
@@ -15579,3 +15655,4 @@ fn kill_exits_1_behind_a_release_whose_settle_step_admitted_another_directory_th
 mod ceiling;
 mod pass;
 mod point;
+mod start;

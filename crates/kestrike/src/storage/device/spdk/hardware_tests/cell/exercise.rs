@@ -1140,11 +1140,16 @@ pub(crate) fn last_start_of_all(dir: &Path) -> std::io::Result<u64> {
     last_of(numbered(std::fs::read_dir(dir)?, "start"))
 }
 
+/// What [`started`] reads of a start's record: the boot and the clock that the record states and, in a test
+/// build, `launch`, the SHA-256 of the record's bytes as that one read took them. The gated checks alone read
+/// the digest, and a test build alone holds them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Started {
     pub(crate) boot_id: String,
     pub(crate) monotonic_us: u64,
     pub(crate) host_time: bool,
+    #[cfg(test)]
+    pub(crate) launch: String,
 }
 
 pub(crate) fn start_record(
@@ -1655,6 +1660,10 @@ pub(crate) fn unbound(ledger: &Ledger, opens: &[(u64, u64)]) -> Option<String> {
     ))
 }
 
+/// `started` reads the start record of start `ordinal` once. [`held`] takes a record only where the value it
+/// parsed, written again, is the text it read, so the digest of that rendering is the digest of the bytes of
+/// this read: `launch` names the record that gave the clock, by the digest that a later read of the same bytes
+/// gives.
 pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, String> {
     let value = held(dir, "start", ordinal, base)?.ok_or("no start record stands")?;
     let reading = |key: &str| value.get(key).is_some_and(|v| v.is_null() || v.is_u64());
@@ -1672,6 +1681,8 @@ pub(crate) fn started(dir: &Path, ordinal: u64, base: &Base) -> Result<Started, 
                 .as_bool()
                 .ok_or("the start record's time namespace")?,
         },
+        #[cfg(test)]
+        launch: super::tools::sha256_of(format!("{value}\n").as_bytes()),
     })
 }
 

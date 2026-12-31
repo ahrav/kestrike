@@ -101,13 +101,20 @@ pub(crate) struct Seam<'p> {
 
 /// What [`checked`] leaves a caller that hands [`Seam::keeping`], where it exits 0: the ledger that its
 /// judgment left, the count of that ledger's rows that the check read under the lock ahead of its judgment,
-/// and the `Book` that holds that lock. The rows from `rows` on are the ones that the judgment appended, one
+/// and the `Book` that holds that lock. The rows from `rows` on are
+/// the ones that the judgment appended, one
 /// behind each refill that its owner acknowledged, so `ledger` holds the header and the rows of the file as
-/// the lock keeps them.
+/// the lock keeps them. In a test build it also names the start that the check selected, with the digest of
+/// that start's record as the one read that gave the check its clock took it ([`started`]): the crash
+/// exercise's check alone reads the two, and a test build alone holds that check.
 pub(crate) struct Kept {
     pub(crate) ledger: Ledger,
     pub(crate) rows: usize,
     pub(crate) book: Book,
+    #[cfg(test)]
+    pub(crate) start: u64,
+    #[cfg(test)]
+    pub(crate) launch: String,
 }
 
 impl Kept {
@@ -118,6 +125,7 @@ impl Kept {
             mut ledger,
             rows,
             book,
+            ..
         } = self;
         ledger.lines.truncate(rows);
         (ledger, book)
@@ -3960,7 +3968,15 @@ pub(crate) fn checked<'p, C: Call>(
             match written {
                 Ok(()) => {
                     if let Some(kept) = kept {
-                        *kept = Some(Kept { ledger, rows, book });
+                        *kept = Some(Kept {
+                            ledger,
+                            rows,
+                            book,
+                            #[cfg(test)]
+                            start: last,
+                            #[cfg(test)]
+                            launch: start.launch,
+                        });
                     }
                     0
                 }

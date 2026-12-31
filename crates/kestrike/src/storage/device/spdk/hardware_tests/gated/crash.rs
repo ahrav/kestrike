@@ -3142,16 +3142,17 @@ impl Handed {
     }
 }
 
-/// `read_start` returns the ordinal judged by the standing check, whose report is `handed`. `start` is the last
-/// start before the check, and `launch` is the digest of that start's record as [`checking`] sampled it ahead
-/// of the check. If `start` is still the last start, `read_start` returns `start` where the record under its
-/// name still has that digest: a record that another launch wrote under the same ordinal names another start.
-/// Otherwise it returns the ordinal of the one open record, listed from `start` to the last start, that names
-/// `session`, the session of the check's first reply, where no check report stands in the state directory
-/// above that start's, up to the last start: such a report stands under a later start's name. Where that
-/// ordinal is `start`, the record under its name is held to `launch` there as well; a start that began behind
-/// the sample has no sampled record, and none is compared for it. In both cases `handed` is the returned
-/// start's report, as [`Handed::start`] reads it.
+/// `read_start` returns the ordinal judged by the standing check, whose report is `handed`. `start` is the
+/// start that check selected, and `launch` is the digest of that start's record as the check read it for its
+/// clock, which the check leaves its caller ([`commands::Kept`]). `read_start` returns `start` only where the
+/// record under its name has that digest at this read, as [`super::reading::launched`] reads it: a record
+/// that another launch wrote under the same ordinal names another start, and a record that does not read
+/// names none. It holds the record to the digest behind no later start and behind one. Where `start` is no
+/// more the last start, it returns `start` only where, beside that, the one open record, listed from `start`
+/// to the last start, that names `session`, the session of the check's first reply, is the open of `start`,
+/// and no check report stands in the state directory above that start's, up to the last start: such a report
+/// stands under a later start's name. In both cases `handed` is the returned start's report, as
+/// [`Handed::start`] reads it.
 ///
 /// `adopted` states that the standing check connected behind a refused open, so that the owner it read is one
 /// it adopted. The session of an adopted owner's reply names the start that answered and not the start the
@@ -3160,36 +3161,35 @@ impl Handed {
 /// # Errors
 ///
 /// `read_start` returns an error if `last_start` fails, and if `handed` is no report of the start the other
-/// witnesses name. If `start` is still the last start, or a later start began and the one open that names
-/// `session` is the open of `start`, it returns an error if the digest of the record under the name of `start`
-/// differs from `launch`, also where the record reads on one side of the comparison alone: the start that the
-/// standing check judged is then unknown. Where no record read at the sample and none reads now, the two
-/// agree and nothing is compared. Where that open is the open of a start that began behind the sample, no
-/// record of that start was sampled and none is compared. If a later start began, it returns an error if
-/// the check read behind a refused open, if the check read no reply, if a listed open record in the interval
-/// cannot be read as an open record or left its name behind the listing (a start with no listed open record,
-/// and an open record that reads refused, name no session and are no error), if the count of opens that
-/// name `session` is not one, if the open records or the check reports cannot be listed, or if a check report
-/// stands in the interval above the start that open names.
+/// witnesses name. It returns an error if the digest of the record under the name of `start` is another than
+/// `launch` at this read, and if that record does not read here: the record that gave the standing check its
+/// clock is then not the one that stands, and the start that check judged is unknown. If a later start began,
+/// it returns an error if the check read behind a refused open, if the check read no reply, if a listed open
+/// record in the interval cannot be read as an open record or left its name behind the listing (a start with
+/// no listed open record, and an open record that reads refused, name no session and are no error), if the
+/// count of opens that name `session` is not one, if the open records or the check reports cannot be listed,
+/// if a check report stands in the interval above the start that open names, or if that open is the open of
+/// another start than `start`: the digest is of the record of `start` and admits no other start.
 pub(super) fn read_start(
     exercise: &Exercise,
-    (start, launch): (u64, Option<&str>),
+    (start, launch): (u64, &str),
     (session, adopted): (Option<u64>, bool),
     handed: &Handed,
 ) -> Result<u64, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
     let own = handed.start();
-    // `sampled` holds the record under the name of `start` to the digest sampled ahead of the standing check.
-    let sampled = || match super::reading::launched(dir, start).as_deref() == launch {
+    // `timed` holds the record under the name of `start` to the digest of the bytes that gave the standing
+    // check its clock. A record that does not read has no digest and counts as another record.
+    let timed = || match super::reading::launched(dir, start).as_deref() == Some(launch) {
         true => Ok(()),
         false => Err(format!(
-            "{} is another record than the one that named start {start} ahead of the standing check",
+            "{} is another record than the one that gave the standing check the clock of start {start}",
             record_name("start", start)
         )),
     };
     if last == start {
-        sampled()?;
+        timed()?;
         return match own == Some(start) {
             true => Ok(start),
             false => Err(format!(
@@ -3249,15 +3249,19 @@ pub(super) fn read_start(
     if let Some(above) = listed("check")?.pop().filter(|highest| *highest > judged) {
         return Err(unnamed(&record_name("check", above)));
     }
-    // The one open that names the session is the sampled start's: its record is held to the sample, as behind
-    // no later start. A start that began behind the sample has no sampled record.
-    if judged == start {
-        sampled()?;
+    if own != Some(judged) {
+        return Err(unnamed(&handed.name));
     }
-    match own == Some(judged) {
-        true => Ok(judged),
-        false => Err(unnamed(&handed.name)),
+    // The digest is of the record of the start that the standing check selected. It admits no other start,
+    // and it holds that start's record behind a later start as behind none.
+    if judged != start {
+        return Err(format!(
+            "start {judged} opened under session {session}, which the standing check read under, and that \
+             check selected start {start}, whose record gave its clock"
+        ));
     }
+    timed()?;
+    Ok(judged)
 }
 
 /// `changed` reads what the reuse records of the cycle's starts carry to the `check` of start `last`: a hit
@@ -4717,6 +4721,9 @@ type Judging = Box<dyn FnOnce(&Ledger)>;
 
 #[cfg(test)]
 thread_local! {
+    /// `AHEAD` runs once in [`checking`], behind that command's own looks at the state directory and just ahead
+    /// of the standing check.
+    pub(super) static AHEAD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
     /// `STOOD` runs once in [`checking`], between the standing check's return and the first read of the
     /// judgment.
     pub(super) static STOOD: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
@@ -4728,11 +4735,14 @@ thread_local! {
 /// `checking` runs the standing check under its own hold of the state directory, with its connection inside a
 /// [`Tap`], its lines held back and its report handed to a publisher that keeps the record's name and the
 /// report's text in memory and writes no entry. It then judges the cycle as [`judged`] does, in the directory
-/// that hold pins and for the start that [`read_start`] names: the one the standing check judged. Ahead of the
-/// standing check it samples, in that directory, the last start and the digest of the record that names it, as
-/// [`super::reading::launched`] reads it, and where no later start began [`read_start`] holds the start it
-/// names to both. It takes that hold and that sample by [`super::check::sampled`], as the reading exercise's
-/// check does.
+/// that hold pins and for the start that [`read_start`] names: the one the standing check judged. The
+/// standing check leaves the start it selected with the digest of that start's record, taken from the one
+/// read that gave the check its clock ([`commands::Kept`]), and [`read_start`] holds the start it names to
+/// both, behind no later start and behind one: the command publishes a report, and prints the standing
+/// check's clock, only under the start whose record's bytes gave that clock. Ahead of the standing check it
+/// reads the last start of that directory, by [`super::check::sampled`], which takes the hold and the sample
+/// of the reading exercise's check as well: it reads that start for its look at a takeover's form and for
+/// the judgment behind a standing exit of 1, and holds no judged start to it.
 ///
 /// Where the standing check exits 0 it takes the ledger's lock over from that check, through
 /// [`commands::Seam::keeping`], with the ledger that check judged, and holds the lock with no release from
@@ -4754,8 +4764,9 @@ thread_local! {
 ///
 /// - none, where the standing check exits above 0, which hands no report;
 /// - none, where the start that the standing check judged is unknown: a report names the start it judges. The
-///   start is unknown too where no later start began and the record under the sampled start's name is another
-///   one behind the standing check than the one sampled ahead of it;
+///   start is unknown too where the record under the selected start's name is another one at the judgment
+///   than the one that gave the standing check its clock, or does not read there, behind no later start and
+///   behind one;
 /// - the standing report as that check handed it, ahead of the lines it passes through, where [`judged`]
 ///   returns `None`;
 /// - the report as [`judged`] returns it, where the crash's rules judged the cycle or a standing failure was
@@ -4843,7 +4854,7 @@ pub(crate) fn checking<C: Call>(
         Ok(sampled) => sampled,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
-    let (held, start, launch) = (sampled.dir, sampled.start, sampled.launch);
+    let (held, start) = (sampled.dir, sampled.start);
     exercise.base.state = commands::pinned(&held);
     if let Err(why) = takeover::judges(&exercise.base, start, form) {
         return usage(&why);
@@ -4879,6 +4890,10 @@ pub(crate) fn checking<C: Call>(
     let publisher: commands::Publish<'_> = &mut hold;
     let mut kept = None;
     let seam = commands::Seam::keeping(publisher, &mut kept);
+    #[cfg(test)]
+    if let Some(ahead) = AHEAD.take() {
+        ahead();
+    }
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed, seam);
     if unended_fill.get() {
         return 2;
@@ -4895,9 +4910,8 @@ pub(crate) fn checking<C: Call>(
             if let Some(judged) = JUDGED.take() {
                 judged(&kept.ledger);
             }
-            let sampled = (start, launch.as_deref());
             let stood = (&handed, &*printed);
-            concluded((&exercise, taking), sampled, &reads, stood, kept, out)
+            concluded((&exercise, taking), &reads, stood, kept, out)
         }
         // The standing check exits 0 only behind its publisher's answer and with the ledger's hold left to its
         // caller, so this arm judges no cycle.
@@ -4949,9 +4963,9 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// `concluded` ends a `check` whose standing check exited 0: it judges the cycle from what that check left,
 /// `reads`, the report it `handed`, the lines it `printed` and what it `kept`, the ledger it judged with the
 /// count of the rows it read ahead of its refills, publishes the one report
-/// of the command as [`checking`] states it, prints the lines and returns the exit status. `sampled` is the
-/// last start that stood
-/// ahead of the standing check with the digest of its record, as [`checking`] sampled them. Every publication
+/// of the command as [`checking`] states it, prints the lines and returns the exit status. What that check
+/// kept also names the start it selected with the digest of the record that gave it its clock, and
+/// [`read_start`] holds the judged start to both. Every publication
 /// goes under the name the report was handed under, which
 /// [`read_start`] holds to the judged start.
 ///
@@ -4961,15 +4975,20 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// judged under another form than `taking` ends it with 2 on such a way out.
 fn concluded(
     (exercise, taking): (&Exercise, Option<Taking>),
-    sampled: (u64, Option<&str>),
     reads: &Reads,
     (handed, printed): (&Handed, &str),
     kept: commands::Kept,
     out: &mut impl Write,
 ) -> i32 {
-    let commands::Kept { ledger, rows, book } = kept;
+    let commands::Kept {
+        ledger,
+        rows,
+        book,
+        start,
+        launch,
+    } = kept;
     let witnesses = (reads.session, reads.adopted);
-    let read = read_start(exercise, sampled, witnesses, handed);
+    let read = read_start(exercise, (start, &launch), witnesses, handed);
     if let Ok(read) = &read
         && let Err(why) = takeover::judges(&exercise.base, *read, taking.map(|taking| taking.form))
     {

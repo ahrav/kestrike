@@ -321,8 +321,9 @@ pub(crate) struct Sampled {
 
 /// `sampled` takes the hold `dir` of a state directory and samples the last start through that descriptor.
 /// The gated check and the crash exercise's check both take their hold and their sample by it, ahead of the
-/// cell's check. Each then holds the start that the cell's check judged to the sample by its own rule: the
-/// gated check asks a digest that stands, and the crash exercise's check takes two absent digests as equal.
+/// cell's check. The gated check then holds the start that the cell's check judged to the sample, and asks a
+/// digest that stands. The crash exercise's check reads the sampled start's number alone: it holds its
+/// judged start to the digest that the cell's check leaves of its own read of the record.
 ///
 /// # Errors
 ///
