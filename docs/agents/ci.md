@@ -6466,7 +6466,15 @@ require:
   digest before judging. A mismatch refuses the start, so the replay fails. The row passes `TMPDIR` as the
   push gives it, so a relative `TMPDIR` names a directory under the tip's
   worktree; give an absolute path to have the hook and the replay name one
-  scratch parent. A person runs it again from the tip's root with the pushing
+  scratch parent. The replay writes its lines through a second open of its
+  output pipe that does not block. Where it makes none, as for a stream that is
+  no pipe or a pipe that another user made, it writes on the stream it was
+  given, behind a wait for room (`stream::writable`): a write to a pipe that
+  another writer fills between the two can sleep until the pipe's reader takes
+  data, and a stop signal is read when that write returns. The doc of
+  `writable` names two callers with that wait; the suite tool, the TLC runner,
+  `model-links`, `probe-fence` and this replay call it as well. A person runs
+  the replay again from the tip's root with the pushing
   checkout's launcher, `bash <checkout>/scripts/tool.sh chaos-receipt-replay`,
   which builds that checkout's current sources; the tip's own
   `scripts/tool.sh` builds the tip's tool, which a tip cut before the tool
