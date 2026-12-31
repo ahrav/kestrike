@@ -433,11 +433,11 @@ struct Room {
 }
 
 /// C under its duties, cut off from the store as in [`run`], takes local fills of keys outside the seeded cut,
-/// one a round, until one is refused or [`FILLS`] are published. Ahead of each fill it reads the journal's room for
+/// one a round, until a fill fails or [`FILLS`] are published. Ahead of each fill it reads the journal's room for
 /// one more PUT as a PUT's first PREPARE reads it (`Storage::admits_prepare`): an admission admits, the room's
 /// refusal refuses, and any other reading fails the case. Behind each fill it turns once. It asserts that the room
 /// admits a PUT ahead of the cut, that it never admits one again behind its first refusal, and that no turn names
-/// an exit or records a withdrawal.
+/// an exit and neither a turn nor the fill that failed records a withdrawal.
 fn fills_inside_the_cut() -> Room {
     let mut world = World::new(OBJECTS, false);
     serve_taken(&mut world, c_host(), |world, c, _| {
@@ -461,6 +461,8 @@ fn fills_inside_the_cut() -> Room {
             );
             refused |= !admitting;
             if !cut.c.fill(world, OBJECTS + 2 + n) {
+                let withdrawal = cut.c.owner.authority_withdrawal();
+                assert_eq!(withdrawal, None, "a fill failed with no withdrawal");
                 break;
             }
             published += 1;
@@ -487,7 +489,7 @@ fn fills_inside_the_cut() -> Room {
 /// end that outranks an unavailable read. No step follows while the views are refused, the log's reserved end
 /// stands where the store last moved it, and the journal's room for one more PUT, read as a PUT's first PREPARE
 /// reads it, refuses from then
-/// on, here ahead of the last fill the storage itself still published. The serving duties name no exit behind the
+/// on, here ahead of the fill that failed. The serving duties name no exit behind the
 /// unknown write and the authority records no withdrawal; a composition whose turn reads the tally, as
 /// `host::range_serves` does, ends the tenure on it. So a load of PUTs reaches the device of a cut-off owner only for as
 /// long as the journal's room behind the last committed end lasts. A journal whose room the store's refusals did
@@ -500,7 +502,7 @@ fn the_journal_of_a_cut_off_owner_stops_admitting_puts_behind_one_step_of_unknow
     let room = fills_inside_the_cut();
     assert!(
         room.admitted > 0 && room.admitted < room.published && room.published < FILLS,
-        "the reading admitted some fills and refused ahead of the storage's own refusal: {room:?}"
+        "the room admitted some fills and refused ahead of the fill that failed: {room:?}"
     );
     assert_eq!(room.cycle, Some(CycleEnd::Unknown), "{room:?}");
 }
