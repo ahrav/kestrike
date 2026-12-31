@@ -44,6 +44,8 @@ the cache's own owner.
   the cell that ended with 0 or by a directory that holds no mappings record; a custody mark of this boot is
   no wipe's to clear, and the cell answers it with a reboot or with a `start` whose owner makes the proof of a
   quiet controller. "The crash exercise's cases" states that proof, and a `stop` that ends with 0 follows it.
+  A mark of this boot that a removal left at an aside name, `cell-unstopped.<pid>.aside`, is no wipe's to
+  clear either, and the cell answers it with a reboot: an owner's admission refuses a start beside it.
   No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds
@@ -71,10 +73,20 @@ the cache's own owner.
   its reason on the error stream, removes no entry and exits 1 where a command holds either lock, where a
   unit is active or the units do not list, where a mappings record stands or its name does not read, where
   the host's boot id does not read, and where a custody mark of this boot, or one that holds no boot's id,
-  stands. Otherwise it removes each other entry, a directory with its tree and a link as the link itself,
+  stands. It looks for the mark at its own name, `cell-unstopped`, and then asks the judgment of an owner's
+  admission (`OwnerLock::unmarked_boot` of `crates/kestrike/src/bind/boot_mark.rs`), which lists the
+  directory for each name that a removal of the mark sets its entry aside to, `cell-unstopped.<pid>.aside`
+  in any ASCII case, and judges each entry there and then the mark's own name. A removal that ended between
+  its rename and its unlink leaves the mark at such a name. An entry there that holds this boot's id or no
+  boot's id, or that does not read as a regular file, refuses the wipe, and the reason, behind
+  `a custody mark stands: `, opens with the entry's name. The admission's judgment holds each entry it reads
+  to the state directory's own mount, so a mark of an earlier boot on another mount, as a file mounted over
+  its name is, refuses the wipe as well. The judgment changes no entry. Otherwise it removes each other
+  entry, a directory with its tree and a link as the link itself,
   syncs the directory, releases both locks, prints one line, `WIPED` and a JSON object of `removed`, the
   count of entries, and `kept`, the three names, and exits 0. A custody mark of an earlier boot is removed
-  with the other entries. It exits 1 as well where a removal or the sync fails, with the entries behind that
+  with the other entries, at the mark's own name and at an aside name alike. It exits 1 as well where a
+  removal or the sync fails, with the entries behind that
   one left, and where its line does not print. It exits 2 with the usage text for a word it cannot take, for
   a caller that is not root or whose PID namespace does not read as the host's, and for a state directory
   the cell's rule or the case's hold refuses, as `prepare` does. Taking the locks can create

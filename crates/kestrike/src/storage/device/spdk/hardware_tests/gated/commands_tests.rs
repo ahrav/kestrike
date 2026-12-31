@@ -3816,6 +3816,183 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     drop(acquired_once_free(dir).unwrap());
 }
 
+/// What stands at one name of a made state directory: a regular file's bytes, a directory, or a link's target.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    File(Vec<u8>),
+    Directory,
+    Link(std::path::PathBuf),
+}
+
+/// The entries of `dir` in the order of their names, each with what stands at its name.
+fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
+    let mut entries: Vec<(String, Standing)> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let stands = match (kind.is_dir(), kind.is_symlink()) {
+                (true, _) => Standing::Directory,
+                (_, true) => Standing::Link(std::fs::read_link(entry.path()).unwrap()),
+                _ => Standing::File(std::fs::read(entry.path()).unwrap()),
+            };
+            (entry.file_name().to_string_lossy().into_owned(), stands)
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, the
+/// reason of the wipe's checks where they refuse, the wipe's exit and output, and what the directory holds behind
+/// it.
+struct Wipe {
+    before: Vec<(String, Standing)>,
+    why: Option<String>,
+    exit: i32,
+    out: String,
+    behind: Vec<(String, Standing)>,
+}
+
+impl Wipe {
+    /// Wipes a state directory that holds `planted` beside a host-local record and the two lock files a wipe
+    /// takes. No command holds either lock, no unit is active and no mappings record stands, so the wipe's
+    /// answer is the one of its look at the custody mark.
+    fn beside(planted: &[(&str, Standing)]) -> Self {
+        use super::super::cell::binding::OwnerLock;
+        use super::super::cell::commands::lifecycle;
+        use super::commands::{unused, wiped};
+        let _live = crate::bind::fixture::Live::enter();
+        let cycle = custody::Cycle::new();
+        let (base, dir) = (cycle.base(), cycle.state.as_path());
+        std::fs::remove_file(dir.join("mappings")).unwrap();
+        std::fs::write(dir.join("authority"), b"the local record").unwrap();
+        for (name, stands) in planted {
+            let path = dir.join(name);
+            match stands {
+                Standing::File(bytes) => std::fs::write(path, bytes).unwrap(),
+                Standing::Directory => std::fs::create_dir(path).unwrap(),
+                Standing::Link(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+            }
+        }
+        drop(lifecycle(dir).unwrap());
+        drop(OwnerLock::acquire(dir).unwrap());
+        let held = std::fs::File::open(dir).unwrap();
+        let before = standing(dir);
+        let mut idle = Shown(Ok(Vec::new()));
+        let boot = Some(FIRST_BOOT);
+        let why = unused(&held, &base, &mut idle, boot).err();
+        let mut out = Vec::new();
+        let exit = wiped(&held, &base, &mut idle, boot, &mut out);
+        Self {
+            before,
+            why,
+            exit,
+            out: String::from_utf8(out).unwrap(),
+            behind: standing(dir),
+        }
+    }
+
+    /// The names the directory holds behind the wipe.
+    fn left(&self) -> Vec<&str> {
+        (self.behind.iter().map(|(name, _)| name.as_str())).collect()
+    }
+
+    /// The wipe ended at 1 over a custody mark, by a reason that opens with `entry`, printed no line and left
+    /// every entry as it stood.
+    fn refused(&self, entry: &str) {
+        let why = self.why.as_deref().unwrap_or("no check refused");
+        assert_eq!(self.exit, 1, "{why}: the wipe left {:?}", self.left());
+        let named = format!("a custody mark stands: {entry}");
+        assert!(why.starts_with(&named), "{why}: {named}");
+        assert_eq!(self.out, "", "{why}: no line");
+        assert_eq!(self.behind, self.before, "{why}: every entry left");
+    }
+
+    /// The wipe ended at 0, left the two lock files alone and printed the count of every other entry.
+    fn removed(&self) {
+        use super::super::cell::commands::LIFECYCLE;
+        use super::super::cell::exercise::OWNER_LOCK;
+        assert_eq!(self.exit, 0, "{:?}", self.why);
+        assert_eq!(self.left(), [OWNER_LOCK, LIFECYCLE]);
+        let line = format!(
+            "\nWIPED {{\"kept\":[\"{LIFECYCLE}\",\"{OWNER_LOCK}\",\"cell-node.lock\"],\"removed\":{}}}\n",
+            self.before.len() - 2
+        );
+        assert_eq!(self.out, line);
+    }
+}
+
+/// A removal that ends between its rename and its unlink leaves the mark at its process's name. A wipe that
+/// removed such a mark of the running boot would open the directory to a start in a boot whose stop was never
+/// proven, so the wipe refuses beside it, also where every other mark of the directory is stale.
+#[test]
+fn a_wipe_removes_nothing_beside_a_mark_of_this_boot_at_an_aside_name() {
+    use super::super::cell::measure::UNSTOPPED;
+    let aside = "cell-unstopped.41.aside";
+    let current = Standing::File(FIRST_BOOT.into());
+    let stale = Standing::File(SECOND_BOOT.into());
+    let alone = vec![(aside, current.clone())];
+    let beside_stale_marks = vec![
+        (aside, current),
+        ("cell-unstopped.42.aside", stale.clone()),
+        (UNSTOPPED, stale),
+    ];
+    for planted in [alone, beside_stale_marks] {
+        Wipe::beside(&planted).refused(&format!("{aside} holds this boot's id"));
+    }
+}
+
+/// The wipe takes a name as an aside name of the mark where an owner's admission does: in any ASCII case, and
+/// with a process's number above 0 between the mark's name and the suffix. An entry whose name only opens with
+/// the mark's name is removed with the rest, whatever it holds.
+#[test]
+fn a_wipe_reads_an_aside_name_of_the_mark_as_an_owner_s_admission_does() {
+    let current = || Standing::File(FIRST_BOOT.into());
+    let cased = "Cell-Unstopped.41.ASIDE";
+    Wipe::beside(&[(cased, current())]).refused(&format!("{cased} holds this boot's id"));
+    let others = [
+        ("cell-unstopped.0.aside", current()),
+        ("cell-unstopped.tmp", current()),
+    ];
+    Wipe::beside(&others).removed();
+}
+
+/// A mark of an earlier boot at an aside name is stale as one at the mark's own name is: the wipe removes it
+/// with the other entries and counts it.
+#[test]
+fn a_wipe_removes_and_counts_a_mark_of_an_earlier_boot_at_an_aside_name() {
+    let stale = Standing::File(SECOND_BOOT.into());
+    Wipe::beside(&[("cell-unstopped.41.aside", stale)]).removed();
+}
+
+/// An entry at an aside name that does not read as a file, or that holds no boot's id, shows no earlier boot, so
+/// the wipe refuses beside it as beside such an entry at the mark's own name. The link's target holds an earlier
+/// boot's id: the entry is judged as it stands at its name.
+#[test]
+fn a_wipe_removes_nothing_beside_an_entry_at_an_aside_name_that_is_unread_or_holds_no_boot_s_id() {
+    let aside = "cell-unstopped.41.aside";
+    let (unread, unformed) = (
+        format!("{aside}: read: "),
+        format!("{aside} holds no boot's id"),
+    );
+    let linked = vec![
+        ("earlier", Standing::File(SECOND_BOOT.into())),
+        (aside, Standing::Link("earlier".into())),
+    ];
+    let rows = [
+        (vec![(aside, Standing::Directory)], &unread),
+        (linked, &unread),
+        (vec![(aside, Standing::File(Vec::new()))], &unformed),
+        (
+            vec![(aside, Standing::File(b"no boot's id".to_vec()))],
+            &unformed,
+        ),
+    ];
+    for (planted, reason) in rows {
+        Wipe::beside(&planted).refused(reason);
+    }
+}
+
 #[test]
 fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_reads_held_once_and_free_asked_again()
  {
