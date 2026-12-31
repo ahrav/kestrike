@@ -608,9 +608,10 @@ impl Pinned {
     ///
     /// # Errors
     ///
-    /// The error of a record's read, and `InvalidData` for a `/proc` of another PID namespace and
-    /// for a `held` that is no pidfd or whose process has another id or is reaped. A refusal
-    /// closes `held` and sends its process no signal.
+    /// The error of a record's read, an error for an `id` that `pid_t` does not hold, and
+    /// `InvalidData` for a `/proc` of another PID namespace and for a `held` that is no pidfd or
+    /// whose process has another id or is reaped. A refusal closes `held` and sends its process no
+    /// signal.
     pub(crate) fn handed(id: u32, held: OwnedFd) -> io::Result<Self> {
         let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
         let root = proc_root()?;
