@@ -26,6 +26,9 @@ mod scratch;
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/core_limit.rs"]
+mod core_limit;
+
 #[path = "../../kestrike/tests/support/version.rs"]
 #[allow(
     dead_code,
@@ -56,6 +59,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use core_limit::{CORE_AT_ZERO, hard_core_limit};
 use fixture::Scratch;
 use kestrike::failover::attachments::Unlisted;
 use kestrike::failover::loss::Health;
@@ -202,19 +206,6 @@ fn core_limit_child(limited: &mut Command, soft: libc::rlim_t, hard: libc::rlim_
     };
 }
 
-fn hard_core_limit() -> libc::rlim_t {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is a valid `rlimit`, which `getrlimit` fills.
-    assert_eq!(
-        unsafe { libc::getrlimit(libc::RLIMIT_CORE, &raw mut limit) },
-        0
-    );
-    limit.rlim_max
-}
-
 fn raises_a_zero_core_limit() -> bool {
     let mut probe = Command::new("/bin/true");
     core_limit_child(&mut probe, 0, 0);
@@ -256,19 +247,10 @@ fn command(name: &str, config: &Path) -> Output {
     binary(&[name.as_ref(), "--config".as_ref(), config.as_os_str()])
 }
 
-/// A `run` writes this line first when its hard core limit stays at zero.
-const CORE_AT_ZERO: &str = "kestrike-reconciler: core limit: the hard limit of 0 bytes stays, since this process may \
-                            not raise it: where the core pattern pipes to a collector, the kernel still hands \
-                            it this process's memory\n";
-
-/// When this process's hard core limit is zero, a child inherits that limit, and the text returned begins
-/// after a leading [`CORE_AT_ZERO`].
+/// The child's standard error behind the line of a hard core limit that stays at zero
+/// ([`core_limit::behind_core_line`]).
 fn stderr(output: &Output) -> String {
-    let text = raw_stderr(output);
-    match text.strip_prefix(CORE_AT_ZERO) {
-        Some(rest) if hard_core_limit() == 0 => rest.to_owned(),
-        _ => text,
-    }
+    core_limit::behind_core_line(raw_stderr(output))
 }
 
 fn raw_stderr(output: &Output) -> String {

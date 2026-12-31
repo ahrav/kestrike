@@ -11,6 +11,13 @@ mod scratch;
 #[path = "../../kestrike/src/bind/local_fs.rs"]
 mod local_fs;
 
+#[path = "support/core_limit.rs"]
+#[allow(
+    dead_code,
+    reason = "this target compares no line of the core limit by itself"
+)]
+mod core_limit;
+
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -443,7 +450,8 @@ fn a_refused_directory_or_status_key_file_is_named_by_its_path() {
 }
 
 /// Standard error and the exit status of `word` over `config`. `report` takes the path of a report file behind
-/// its configuration, which a refused load does not read.
+/// its configuration, which a refused load does not read. A `run` whose hard core limit stays at zero writes
+/// one line ahead of its refusal, and the text of a `run` begins behind it.
 fn worded(word: &str, config: &Path) -> (Option<i32>, String) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
     command.args([word, "--config"]).arg(config);
@@ -453,6 +461,10 @@ fn worded(word: &str, config: &Path) -> (Option<i32>, String) {
     let output = command.output().unwrap();
     let printed = String::from_utf8(output.stderr).unwrap();
     assert!(output.stdout.is_empty(), "{word}: {printed}");
+    let printed = match word {
+        "run" => core_limit::behind_core_line(printed),
+        _ => printed,
+    };
     (output.status.code(), printed)
 }
 
