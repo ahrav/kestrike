@@ -1,9 +1,9 @@
 //! One peer without the turns of a link: what moves its route, what ends a dial, and what comes back from a path that fails.
 
 use super::caller::{Event, Fault, Stream};
-use super::frame::{Ask, FAMILY, FrameId, HEADER, Reject};
+use super::frame::{Ask, FAMILY, FrameId, HEADER, Reject, Seat};
 use super::frame_tests::{LOCAL, ONE, RUN, TWO, answer, format, frame, question};
-use super::peer::{HIGHER, LOWER, Peer, ROUTE};
+use super::peer::{HIGHER, LOWER, Peer};
 use super::queue::Pass;
 use super::queue_tests::Script;
 use std::io;
@@ -24,8 +24,24 @@ fn peer() -> Peer<Script> {
     Peer::new(ONE, 0, LOWER, banks, 2, span).unwrap()
 }
 
-/// Reads the route, each trial and the route once more, and writes on the trials, under a clock that stands at `at`. Where `late` holds, the look behind the first read alone is at the cutoff, so that nothing but the frame that it holds back keeps the visit from its next read.
-fn visit(peer: &mut Peer<Script>, at: Instant, late: bool, hear: &mut impl FnMut(Event<'_>)) {
+/// One visit in the order of a turn, under a clock that stands at `at`. Where `late` holds, the look behind the first read alone is at the cutoff, so that nothing but the frame that it holds back keeps the turn from its next read.
+fn visit(
+    peer: &mut Peer<Script>,
+    at: Instant,
+    late: bool,
+    hear: &mut impl FnMut(Event<'_>),
+) -> bool {
+    visit_with(peer, at, late, 4, hear)
+}
+
+/// The same with so many places. Returns whether a dial is asked for.
+fn visit_with(
+    peer: &mut Peer<Script>,
+    at: Instant,
+    late: bool,
+    places: usize,
+    hear: &mut impl FnMut(Event<'_>),
+) -> bool {
     let (format, last, mut looks) = (format(LOCAL), &mut 100, 0);
     let mut pass = Pass {
         cutoff: at + Duration::from_nanos(1),
@@ -39,12 +55,14 @@ fn visit(peer: &mut Peer<Script>, at: Instant, late: bool, hear: &mut impl FnMut
         looks += 1;
         at + Duration::from_nanos(u64::from(late && looks == 2))
     };
-    peer.room = 4;
+    peer.room = places;
     peer.release(format, last, &mut pass, &mut now, hear);
-    for i in [ROUTE, LOWER, HIGHER, ROUTE] {
-        peer.visit(i, format, last, &mut pass, &mut now, hear);
-    }
+    peer.receive(format, last, &mut pass, &mut now, hear);
+    peer.flush(format, hear);
+    peer.succeed(format, hear);
     peer.speak(format, at, hear);
+    peer.seek(format, last, &mut pass, &mut now, hear);
+    peer.overdue(format, OWED, at, last)
 }
 
 fn send(stream: &Script, bytes: &[u8]) {
@@ -181,6 +199,40 @@ fn a_frame_that_the_route_brought_goes_ahead_of_the_connection_that_takes_it() {
     assert_eq!(new.0.borrow().got, question(LOCAL, 2));
 }
 
+/// The first write takes nine bytes and the second one fails. The last words of the peer come behind that.
+#[test]
+fn a_route_that_fails_returns_each_body_once_and_is_read_until_it_is_empty() {
+    let (at, mut peer) = (Instant::now(), peer());
+    let stream = route(&mut peer, HIGHER, at);
+    for (serial, body) in [(2, &b"torn"[..]), (3, b"kept")] {
+        let id = FrameId { run: RUN, serial };
+        let head = format(LOCAL).header(FAMILY, id, body);
+        peer.tx.push(serial, head, body);
+    }
+    stream.0.borrow_mut().takes = [Some(9), None].into();
+    let (mut back, mut heard, mut ends) = (Vec::new(), Vec::new(), 0);
+    for turn in 0..5 {
+        if turn == 2 {
+            let last = [frame(ONE, 21, b"last"), frame(ONE, 22, b"words")].concat();
+            send(&stream, &last);
+        }
+        visit(&mut peer, at, false, &mut |event| match event {
+            Event::PartialSend(ticket, 9) => assert_eq!(ticket.id.serial, 2),
+            Event::NotSent(ticket, n, body) => back.push((ticket.id.serial, n, body.to_vec())),
+            Event::SendsEnd(Seat(1), Fault::Write(_)) => ends += 1,
+            Event::Packet(p) => heard.push(p.id.serial),
+            other => panic!("{other:?}"),
+        });
+    }
+    assert_eq!(back, [(2, 9, b"torn".to_vec()), (3, 0, b"kept".to_vec())]);
+    assert_eq!((heard, ends), (vec![21, 22], 1));
+    assert!(peer.stream.is_none() && peer.spent.is_none());
+    assert_eq!(
+        stream.0.borrow().got,
+        [&question(LOCAL, 1)[..], &frame(LOCAL, 2, b"torn")[..9]].concat()
+    );
+}
+
 /// One bit of a length is off, so that a frame with a body of one byte ends ahead of it. The next
 /// frame is sound, and by that length it begins one byte too soon. Behind a sound frame of another
 /// seat it begins where it should.
@@ -240,11 +292,15 @@ fn a_failed_seal_ends_its_connection_and_a_misfit_of_the_route_costs_itself_alon
 #[test]
 fn a_route_that_does_not_answer_for_the_bound_gives_way_to_a_dial() {
     let ms = Duration::from_millis(1);
-    for (answered, moves) in [(None, true), (Some(99), false), (Some(101), false)] {
+    for (answered, dials, moves) in [
+        (None, true, true),
+        (Some(99), false, false),
+        (Some(101), true, false),
+    ] {
         let (at, mut peer) = (Instant::now(), peer());
         let old = route(&mut peer, LOWER, at);
         send(&old, &question(ONE, 9));
-        visit(&mut peer, at, false, &mut |_| {});
+        assert!(!visit(&mut peer, at, false, &mut |_| {}));
         let new = Script::default();
         let mut told = Vec::new();
         for slot in [99, 100, 101, 102] {
@@ -252,7 +308,7 @@ fn a_route_that_does_not_answer_for_the_bound_gives_way_to_a_dial() {
             if answered == Some(slot) {
                 send(&old, &answer(ONE, 101));
             }
-            visit(
+            let dial = visit(
                 &mut peer,
                 at + ms * slot as u32,
                 false,
@@ -264,6 +320,7 @@ fn a_route_that_does_not_answer_for_the_bound_gives_way_to_a_dial() {
                     other => panic!("{other:?}"),
                 },
             );
+            assert_eq!(dial, dials && slot == 100, "{answered:?}, {slot}");
             if slot == 100 {
                 let ends = at + ms * slot as u32 + OWED;
                 peer.candidate(LOWER, new.clone(), Ask(200), ends, None);
@@ -271,6 +328,39 @@ fn a_route_that_does_not_answer_for_the_bound_gives_way_to_a_dial() {
                 send(&new, &answer(ONE, 200));
             }
         }
+        let asked = [question(LOCAL, 1), question(LOCAL, 101), answer(LOCAL, 9)];
+        assert!(old.0.borrow().got.starts_with(&asked.concat()));
         assert_eq!(told, Vec::from_iter(moves.then_some(102)), "{answered:?}");
+    }
+}
+
+/// The peer asks on the route, with six frames of 49 bytes behind that, and the answer to the ask of
+/// this end comes behind those or stays out. The caller has no place for three bounds, and then one
+/// for each turn. A read ends one byte ahead of the second frame that it could bring whole, so the
+/// first five leave something there and the sixth nothing.
+#[test]
+fn an_answer_that_waits_for_a_place_is_not_missed() {
+    let ms = Duration::from_millis(1);
+    for answered in [true, false] {
+        let (at, mut peer) = (Instant::now(), peer());
+        let stream = route(&mut peer, LOWER, at);
+        send(&stream, &question(ONE, 9));
+        for serial in 11..=16 {
+            send(&stream, &frame(ONE, serial, b"on"));
+        }
+        visit_with(&mut peer, at, false, 1, &mut |_| {});
+        if answered {
+            send(&stream, &answer(ONE, 101));
+        }
+        let mut dials = Vec::new();
+        for turn in 0..=8 {
+            let (when, places) = (at + 3 * OWED + ms * turn, usize::from(turn != 0));
+            if visit_with(&mut peer, when, false, places, &mut |event| {
+                assert!(matches!(event, Event::Packet(_)), "{event:?}");
+            }) {
+                dials.push(turn);
+            }
+        }
+        assert_eq!(dials, Vec::from_iter((!answered).then_some(6)));
     }
 }

@@ -2,6 +2,10 @@
 //!
 //! The route moves only to a connection on which the answer to this end's own ask came, and behind every whole frame that is here from the old one. The caller's frames go out on the route alone, but for the beat of a dial.
 
+mod turns;
+
+pub use turns::LAST_TURNS;
+
 use super::caller::{Event, Fault, OpenError, Stream};
 use super::frame::{Ask, Format, HEADER, Kind, Reject, Seat, next_serial};
 use super::queue::{Control, Entry, Left, Pass, Path, Receive, SendQueue, bank, put, reserve};

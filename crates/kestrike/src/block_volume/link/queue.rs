@@ -241,9 +241,33 @@ pub struct Control {
     /// Bytes that the stream has taken of the control under way, and which of the two that is.
     pub sent: usize,
     pub answering: bool,
+    /// Whether a frame waits in the queue, and whether an ask and an answer have gone ahead of it. A send at
+    /// once that came back does not count: its caller may never offer it again, and an answer that goes
+    /// ahead of an ask for its sake makes the peer ask anew, without end where both hosts do so.
+    pub waits: bool,
+    pub ahead: [bool; 2],
 }
 
 impl Control {
+    /// A frame waits in the queue from here on, where none did.
+    pub fn hold(&mut self) {
+        if !self.waits {
+            (self.waits, self.ahead) = (true, [false; 2]);
+        }
+    }
+
+    /// The head of the queue went out whole. Another one waits behind it or not.
+    pub fn went(&mut self, waits: bool) {
+        (self.waits, self.ahead) = (waits, [false; 2]);
+    }
+
+    /// Whether the next bytes of the stream are a control's: of one that is half written, or of one
+    /// whose kind has not gone ahead of the frame that waits.
+    pub fn first(&self) -> bool {
+        let of = |control: Option<Ask>, ahead| control.is_some() && !(self.waits && ahead);
+        self.sent != 0 || of(self.ask, self.ahead[0]) || of(self.answer, self.ahead[1])
+    }
+
     /// Books the answer to an ask of the peer. An ask that it sent again while the answer is
     /// still here takes the place of the older one, but for an answer that is half written.
     pub fn reply(&mut self, ask: Ask) {
@@ -264,7 +288,8 @@ impl Control {
         format: Format,
     ) -> Result<Option<bool>, Fault> {
         if self.sent == 0 {
-            self.answering = self.ask.is_none();
+            let passed = self.waits && self.ahead[0] && self.answer.is_some();
+            self.answering = self.ask.is_none() || passed;
         }
         let (slot, family) = if self.answering {
             (&mut self.answer, ANSWER)
@@ -283,6 +308,7 @@ impl Control {
         if self.sent == HEADER {
             *slot = None;
             self.sent = 0;
+            self.ahead[usize::from(self.answering)] = true;
             return Ok(Some(!self.answering));
         }
         Ok(None)
