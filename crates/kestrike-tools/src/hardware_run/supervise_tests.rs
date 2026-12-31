@@ -2633,6 +2633,87 @@ fn a_readiness_line_on_standard_error_is_noted() {
     held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
 }
 
+/// A turn searches the bytes of a stream that stand behind the turn before it, with that turn's
+/// last bytes kept ahead of them. The role prints nothing to standard error, and the case writes
+/// that stream between the turns. Three texts stand there that no turn may note: `READY` written
+/// in place over bytes a turn has passed, which a search from the stream's first byte notes; the
+/// same text at the head of a stream cut to less than the search's place, which a search that
+/// starts over at a shorter stream notes; and the stream's own growth up to that place. The
+/// text that is noted is the one two turns cut, `REA` behind the place and `DY` a turn later,
+/// which a search of a turn's new bytes alone never notes.
+#[test]
+fn a_turn_searches_the_bytes_behind_the_turn_before_it_and_notes_a_text_two_turns_cut() {
+    let place = Place::new("run-ready-turns");
+    let interrupt = Interrupt::new();
+    let run = Run::new(&place, "wait");
+    let noted = || observer_events(&place, "ready") > 0;
+    let (passed, cut, grown, whole) = (
+        Cell::new(false),
+        Cell::new(false),
+        Cell::new(false),
+        Cell::new(None),
+    );
+    let append = |text: &str| {
+        let stream = fs::OpenOptions::new().append(true).open(place.stderr());
+        wrote(stream.expect("the stream opens"), text);
+    };
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.on_sleep = Box::new(|slept| match slept {
+        0 => {
+            assert!(run.armed(), "the role runs");
+            fs::write(place.stderr(), "0123456789").expect("the stream is written");
+        }
+        1 => {
+            let stream = fs::OpenOptions::new().write(true).open(place.stderr());
+            let written = stream.and_then(|stream| stream.write_all_at(b"READY", 0));
+            written.expect("the passed bytes are written over");
+        }
+        2 => {
+            passed.set(noted());
+            fs::write(place.stderr(), "READY\n").expect("the stream is cut");
+        }
+        3 => {
+            cut.set(noted());
+            append("abcdREA");
+        }
+        4 => {
+            grown.set(noted());
+            append("DY\n");
+        }
+        turn => {
+            if noted() && whole.get().is_none() {
+                whole.set(Some(turn));
+            }
+            if whole.get().is_some() || turn == 12 {
+                interrupt.record(libc::SIGTERM);
+            }
+        }
+    });
+    let declared = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = live(&place, &place.observer, declared, &interrupt, clocks);
+    let mut entry = entry();
+    let mut reaped = started(&mut lane, &place, &run, "60", &mut entry);
+    let stop = Ended::Stopped(Text::from("lane signal 15"));
+    assert_eq!(ended(&reaped, Held::Running), stop);
+    assert!(!passed.get(), "a text in bytes a turn has passed is noted");
+    assert!(
+        !cut.get(),
+        "a text ahead of the place in a cut stream is noted"
+    );
+    assert!(!grown.get(), "half of the text is noted");
+    assert_eq!(
+        whole.get(),
+        Some(5),
+        "the turn behind the text's second half"
+    );
+    let Some(Value::Object(ready)) = entry.get("ready") else {
+        panic!("the text that two turns cut is recorded");
+    };
+    assert_eq!(member(ready, "kind"), string("ready"));
+    assert_eq!(observer_events(&place, "ready"), 1);
+    held_at_the_end(&mut lane, &mut reaped, &mut entry, (&place, &run), "T");
+}
+
 #[test]
 fn one_file_for_both_streams_relays_its_observation_once() {
     let place = Place::new("run-one-stream");
@@ -3971,8 +4052,7 @@ fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_r
     assert_eq!(super::withheld(&start), None);
     let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
     let hole = fs::File::options().write(true).open(place.stdout());
-    let sized = hole.and_then(|hole| hole.set_len(past));
-    sized.expect("the hole is made");
+    crate::hit_gate::test_support::sparse(&hole.expect("the stream opens"), past);
     let unread = "kill withheld: the case's output cannot be read";
     assert_eq!(super::withheld(&start), Some(unread));
 }
