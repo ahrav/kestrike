@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-start-takes-its-tenure-behind-its-closing-write-in-the-tenure-model",
+  "kind": "contract-change",
+  "changed": "The tenure model holds the fence of coverage page 0 and the closing write of a start as steps of their own under a pause schedule, with a start that pauses at its fencing boundary while its registration is gone. The record tenure-paused-start-yields-to-successor-model states the two new properties, PausedStartYieldsToSuccessor and UntenuredWritesActivationOnly. The invariant of tenure-no-predecessor-effect-after-fb-model now speaks of the writes of an ended incarnation that held a tenure: the resume follows a start that ended between its fresh Report and its fence of page 0 with no Preempt-and-Abort, so that start's activation record can land behind the resume's boundary, and the record names ACTIVATION-INERT and the two cases of the code that hold it. The record stated the bound for every write of an ended incarnation. The invariant of tenure-resume-unfenced-model now states the admission's page-0 term over the page: the admission refuses from an attempt's fence of page 0 on, where the record stated it from that attempt's fencing boundary on, as the model then read it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-paused-start-yields-to-successor-model",
+    "reason": "The pause schedule's search, eight directed runs and two reach cases hold the new properties, and four controls break them."
+  }
+}

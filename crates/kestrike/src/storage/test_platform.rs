@@ -822,6 +822,77 @@ impl super::Storage<TestPlatform> {
     }
 }
 
+#[cfg(test)]
+pub(crate) use super::recovery::delta_replay::LOADS;
+
+#[cfg(test)]
+pub(crate) fn plant_checkpoint(
+    medium: &mut [u8],
+    layout: &crate::failover::records::Layout,
+    write: super::device::BlockWrite,
+    (checkpoint, slot): (super::checkpoint::Checkpoint, u32),
+    entries: &[super::CaptureEntry],
+) -> u32 {
+    use super::recovery::checkpoint::{Counted, encode_counted};
+    let seal = (super::Crc32c::detect(), write);
+    let members = (entries, Counted::of(entries));
+    let units = encode_counted(
+        seal,
+        checkpoint,
+        members,
+        layout.slot_units,
+        &mut Vec::new(),
+    );
+    let units = units.expect("the entries encode");
+    for (unit, encoded) in (0..).zip(&units) {
+        let at = layout.prefix_unit(slot, unit).expect("a unit of the slot") as usize;
+        medium[at * super::IO_UNIT..(at + 1) * super::IO_UNIT].copy_from_slice(&encoded[..]);
+    }
+    units.len() as u32
+}
+
+#[cfg(test)]
+pub(crate) fn plant_journal(
+    medium: &mut [u8],
+    (layout, write): (&crate::failover::records::Layout, super::device::BlockWrite),
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    (seq, changes): (u64, &[(super::CaptureEntry, super::CaptureEntry)]),
+) {
+    use super::recovery::delta::{Block, Cause, Record, blocks, identity_of};
+    use super::recovery::delta_tests::{packed_at, packed_sectored_at};
+    let first = Block {
+        shard,
+        session,
+        lsn,
+    };
+    let replaced = |(old, new): &(super::CaptureEntry, super::CaptureEntry)| Record::Replace {
+        old: identity_of(old),
+        cause: Cause::Evict,
+        new: new.clone(),
+    };
+    let records: Vec<Record> = changes.iter().map(replaced).collect();
+    let units = match write {
+        super::device::BlockWrite::Atomic => packed_at(first, (seq..).zip(&records)),
+        super::device::BlockWrite::Sealed => packed_sectored_at(first, seq, &records),
+    };
+    let [unit] = &units[..] else {
+        panic!("{} records take {} blocks", records.len(), units.len());
+    };
+    let region = blocks(layout);
+    let at = (layout.units - region + lsn % region) as usize * super::IO_UNIT;
+    medium[at..at + super::IO_UNIT].copy_from_slice(&unit[..]);
+}
+
+#[cfg(test)]
+pub(crate) fn replayed_live<D: super::device::Disk>(
+    volume: &mut super::Volume<'_, '_, TestPlatform, D>,
+) {
+    use super::readiness::State;
+    if super::store_tests::replay_fixture(volume) == Ok(State::Replaying) {
+        assert_eq!(volume.complete_replay(), Ok(State::Live));
+    }
+}
+
 /// The first holes that a start's replay finds at or above LSN `from` in `medium`, a volume's bytes, by the shard
 /// record `record` over `layout`: the LSNs of those that end a suffix as its unflushed tail, and of those that are
 /// damage.

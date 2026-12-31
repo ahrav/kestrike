@@ -785,14 +785,31 @@ impl Sessions {
     ) -> Result<Admitted, SessionReject> {
         let (peer, header) = (frame.peer(), frame.header());
         let admitted = self.named(peer, &header)?;
-        let at = usize::from(peer.0);
+        self.mark_sequence(usize::from(peer.0), header.sequence)?;
+        Ok(admitted)
+    }
+
+    /// [`admit_checked`](Self::admit_checked) for a frame whose header names the session that `admit_checked` just admitted another frame of the same peer under: the sequence and the replay window alone.
+    ///
+    /// # Errors
+    ///
+    /// As for the sequence in [`admit_checked`](Self::admit_checked).
+    pub(super) fn admit_further(
+        &mut self,
+        frame: &Authenticated<'_, '_>,
+    ) -> Result<(), SessionReject> {
+        self.mark_sequence(usize::from(frame.peer().0), frame.header().sequence)
+    }
+
+    #[inline(always)]
+    fn mark_sequence(&mut self, at: usize, sequence: u64) -> Result<(), SessionReject> {
         let Some(active) = self.peers[at].active.as_mut() else {
             return Err(SessionReject::Mismatch);
         };
         let bits = &mut self.bits[at * self.words..][..self.words];
-        match accept(bits, &mut active.newest, header.sequence) {
-            Ok(()) => Ok(admitted),
-            Err(SessionReject::Stale) if header.sequence != 0 => Ok(admitted),
+        match accept(bits, &mut active.newest, sequence) {
+            Ok(()) => Ok(()),
+            Err(SessionReject::Stale) if sequence != 0 => Ok(()),
             Err(reject) => Err(self.refused(reject)),
         }
     }

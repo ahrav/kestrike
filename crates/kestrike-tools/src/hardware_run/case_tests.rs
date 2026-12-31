@@ -409,7 +409,11 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
 }
 
 /// With the variable that the profile names for the abrupt-death evidence unset, the case is
-/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. A lane that
+/// unrun and its entry holds no `evidence`: the recorded row holds the entry whole. With the
+/// variable set and empty, as an assignment with no value in the role's environment file sets
+/// it, the case ends with the recorded row's failure and entry: an empty value names no path. A
+/// lane that takes the empty text for a relative path fails the role by other words and leaves
+/// an entry with no `unrun`. A lane that
 /// opens a path of its own for the unset variable leaves the same entry where no regular file
 /// stands there, so the case shows the absence of that open by the source: outside its comments
 /// the module spells no path from the root, the literal closing behind each `"/` of it, as in
@@ -427,6 +431,13 @@ fn a_profile_s_evidence_gate_runs_a_case_only_with_a_regular_file_and_records_it
 fn an_unset_evidence_variable_leaves_the_case_unrun_and_the_module_spells_no_path_to_open() {
     let ran = replayed("evidence-unnamed");
     assert_eq!(ran.entry.get("evidence"), None);
+    let blank = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "")];
+    let empty = went("evidence-empty", gated(), &blank, |_| {});
+    assert_eq!(
+        (empty.halt, &empty.failure, &empty.entry),
+        (ran.halt, &ran.failure, &ran.entry),
+        "an empty value ends the case as the recorded row of the unset variable does"
+    );
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/hardware_run/case.rs");
     let file = fs::read_to_string(&source).expect("the module's file reads");
     let code = crate::rust_text::code_text(&file, &source).expect("the file's comments close");
@@ -1020,6 +1031,14 @@ fn a_closing_line_in_the_output_of_a_passing_case_fails_the_case() {
 
 const CLOSING: &str = "close requested by SIGTERM";
 
+/// Gives the lane a handle of what stands at `out` and at `err`, as a start leaves it one of each
+/// transcript, for a case that calls `after_case` with no start ahead of it.
+fn handed(execution: &mut Execution<'_>, out: &Path, err: &Path) {
+    let open = |path: &Path| File::open(path).expect("the transcript's entry opens");
+    let lane = execution.lane.as_mut().expect("the lane stands");
+    lane.transcripts = Some([open(out), open(err)]);
+}
+
 /// A profile whose role declares [`CLOSING`] as its closing line.
 fn closing() -> Object {
     profile(&format!(r#"{{"closing":"{CLOSING}"}}"#), "{}")
@@ -1108,6 +1127,7 @@ fn an_unread_transcript_fails_the_role_ahead_of_the_kill_s_and_the_stop_s_verdic
         let id = Text::from("the::case");
         let (out, err) = (bench.at("out"), bench.at("unread"));
         fs::create_dir(&err).expect("the directory is made");
+        handed(&mut execution, &out, &err);
         let ended = execution.after_case(&case, &id, &mut entry, status, &out, &err, false);
         assert!(ended.is_ok(), "{role}");
         let failure = execution.first_failure().map(ToString::to_string);
@@ -1244,6 +1264,7 @@ fn a_case_whose_group_the_lane_stopped_behind_its_end_fails_the_role() {
             }
             let id = Text::from("the::case");
             let (out, err) = (bench.at("out"), bench.at("err"));
+            handed(&mut execution, &out, &err);
             let ended =
                 execution.after_case(&case, &id, &mut entry, Some(status), &out, &err, false);
             assert!(ended.is_ok(), "{role}");
@@ -2035,4 +2056,222 @@ fn each_recorded_row_gives_the_recorded_verdict_entry_events_and_markers() {
         }
     }
     assert_eq!(ran, FAMILIES[0].rows - 4);
+}
+
+/// The path of a file of the run directory, as a failure's sentence writes it under `{root}`.
+const RUN: &str = "{root}/artifacts/ci-7-1-hardware-host-pair-owner";
+
+/// The stand-in puts a FIFO at the name of its own first listing and exits 0, so the lane's
+/// reader does not return that listing. The role fails by a sentence that names the listing, and
+/// the entry records neither count and no command. A lane that takes the unread listing as an
+/// empty one records `listed` as 0 and fails by the count it did not establish.
+#[test]
+fn a_listing_the_lane_cannot_read_fails_the_case_unstarted_and_records_no_count() {
+    let ran = went("listing-unread", plain(), &[], |bench| {
+        let listing = format!("{}/the-case.listed", RUN.replace("{root}", bench.root()));
+        let replace =
+            format!("#!/bin/sh\n/usr/bin/unlink '{listing}' && /usr/bin/mkfifo '{listing}'\n");
+        crate::fixtures::tests::script(&bench.at("exe"), &replace);
+    });
+    ran.failed(&format!(
+        "the::case has a listing at '{RUN}/the-case.listed' that cannot be read"
+    ));
+    assert_eq!(
+        ran.names(),
+        ["expected", "id", "registry_cause", "restoration"]
+    );
+}
+
+/// A profile whose evidence the variable `KESTRIKE_ABRUPT_DEATH_EVIDENCE` names.
+fn gated() -> Object {
+    let mut gated = plain();
+    gated.insert("evidence", text("KESTRIKE_ABRUPT_DEATH_EVIDENCE"));
+    gated
+}
+
+/// The evidence variable holds `Cargo.toml`, which names a regular file from the directory the
+/// cases run in. The role fails by the words of a relative path input, and the entry holds no
+/// `evidence` and no input. A lane that opens the text as it stands digests the package's
+/// manifest and records it under a path that names no file without the lane's directory.
+#[test]
+fn a_relative_evidence_path_fails_the_case_unstarted_and_is_not_opened() {
+    let named = Path::new("Cargo.toml");
+    assert!(named.is_file(), "the cases run in the package's directory");
+    let variable = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "Cargo.toml")];
+    let ran = went("evidence-relative", gated(), &variable, |_| {});
+    ran.failed(
+        "the::case names a relative KESTRIKE_ABRUPT_DEATH_EVIDENCE 'Cargo.toml'; the lane takes an \
+         absolute path",
+    );
+    let unstarted = [
+        "expected",
+        "id",
+        "ignored",
+        "listed",
+        "registry_cause",
+        "restoration",
+    ];
+    assert_eq!(ran.names(), unstarted);
+}
+
+/// The SHA-256 of no byte, as FIPS 180-4 gives it for the empty message.
+const NO_BYTE_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+/// The digest reads up to the length the evidence file's descriptor reports when it begins, and
+/// no further. This process's `stat` record under `/proc` reports a length of 0 and gives bytes
+/// to a read, so its digest is that of no byte: a digest that reads to the end of the file gives
+/// another. The kernel's list of online processors under `/sys` reports more bytes than a read
+/// gives, so its read ends short of the captured length and the digest is refused with the count
+/// it reached. With a signal recorded in the role's interrupt, the digest of a file of three
+/// blocks ends ahead of its first block and gives the signal, where a digest that asks no
+/// interrupt gives the file's digest; with none recorded it gives the digest of the bytes the
+/// case wrote.
+#[test]
+fn the_evidence_digest_reads_to_the_length_it_captured_and_ends_at_a_recorded_signal() {
+    let quiet = Interrupt::new();
+    let open = |path: &str| File::open(path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    let (grown, short) = ("/proc/self/stat", "/sys/devices/system/cpu/online");
+    let held = |path: &str| fs::read(path).expect("the file reads").len();
+    let reported = |file: &File| file.metadata().expect("the status reads").len();
+    assert!(held(grown) > 0 && reported(&open(grown)) == 0);
+    let digest = super::evidence_digest(&open(grown), &quiet).expect("the digest ends");
+    assert_eq!(digest, Ok(NO_BYTE_SHA256.to_owned()));
+    let (file, held) = (open(short), held(short));
+    let reported = reported(&file);
+    assert!(u64::try_from(held).is_ok_and(|held| held < reported));
+    let refused = super::evidence_digest(&file, &quiet).expect_err("a short file is refused");
+    let ended = format!("it ended at {held} of {reported} bytes");
+    assert_eq!(refused.to_string(), ended);
+    let scratch = crate::paths::tests::Scratch::new("evidence-digest");
+    let (evidence, bytes) = (scratch.0.join("evidence"), vec![0x5a; 3 << 20]);
+    fs::write(&evidence, &bytes).expect("the evidence is written");
+    let file = File::open(&evidence).expect("the evidence opens");
+    let whole = super::evidence_digest(&file, &quiet).expect("the digest ends");
+    assert_eq!(whole, Ok(crate::python::hexdigest(&bytes)));
+    let signalled = Interrupt::new();
+    signalled.record(libc::SIGTERM);
+    let file = File::open(&evidence).expect("the evidence opens");
+    let stopped = super::evidence_digest(&file, &signalled).expect("the digest ends");
+    assert_eq!(stopped, Err(libc::SIGTERM));
+}
+
+/// A signal recorded while the lane digests the evidence ends the digest and leaves the case
+/// unstarted: the role fails by the words of a signal ahead of a start, and the entry holds no
+/// `evidence`, no input and no command. The evidence file is a hole of 4 GiB, and a second thread
+/// records the signal once a descriptor of this process names that file, which the lane opens for
+/// the digest alone. A lane whose digest asks no interrupt reads the hole to its end, records the
+/// evidence and the inputs, and meets the signal only at its check ahead of the start.
+#[test]
+fn a_signal_recorded_during_the_evidence_digest_leaves_the_case_unstarted() {
+    let bench = Bench::new("evidence-signal", gated());
+    let evidence = bench.at("evidence");
+    let hole = File::create(&evidence).expect("the evidence file is made");
+    crate::hit_gate::test_support::sparse(&hole, 4 << 30);
+    drop(hole);
+    let wanted = fs::metadata(&evidence).expect("the evidence file's status reads");
+    let open = || {
+        let entries = fs::read_dir("/proc/self/fd").expect("this process's descriptors list");
+        let same = |entry: fs::DirEntry| {
+            fs::metadata(entry.path())
+                .is_ok_and(|held| (held.dev(), held.ino()) == (wanted.dev(), wanted.ino()))
+        };
+        entries.filter_map(Result::ok).any(same)
+    };
+    let host = bench.host();
+    let variable = [("KESTRIKE_ABRUPT_DEATH_EVIDENCE", "{root}/evidence")];
+    let mut execution = bench.execution(&host, &variable, Path::new("/proc"));
+    let interrupt = &bench.interrupt;
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            until("the lane opens the evidence file", open);
+            interrupt.record(libc::SIGTERM);
+        });
+        run(&mut execution, &bench)
+    });
+    ran.failed("interrupted by signal 15 before the::case started");
+    let unstarted = [
+        "expected",
+        "id",
+        "ignored",
+        "listed",
+        "registry_cause",
+        "restoration",
+    ];
+    assert_eq!(ran.names(), unstarted);
+}
+
+/// The stand-in prints the role's closing line on one stream and the passing summary on the
+/// other, takes the name of the first stream's transcript away, writes a regular file there that
+/// holds no closing line, and exits 0. The lane holds a handle of the file it made for the case,
+/// so the file it opens at that name behind the case is another: the role fails by a sentence
+/// that names the transcript, and the entry holds none of `summary`, `executed`,
+/// `witness_counts`, `missing_witnesses` and `closed`. A lane that reads a transcript by its name
+/// alone takes the planted file, records `closed` as null and fails nothing.
+#[test]
+fn a_file_put_at_a_transcript_s_name_fails_the_case_and_is_not_read_as_the_transcript() {
+    for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
+        let ran = went(&format!("replaced-{stream}"), closing(), &[], |bench| {
+            let run = RUN.replace("{root}", bench.root());
+            let transcript = format!("{run}/the-case.{stream}");
+            bench.set(printed, &format!("{CLOSING}\n"));
+            bench.set(other, PASSED);
+            let replace = format!(
+                "/usr/bin/unlink '{transcript}' && echo planted > '{transcript}'\nexit 0\n"
+            );
+            bench.set("then", &replace);
+        });
+        ran.failed(&format!(
+            "the::case has a transcript at '{RUN}/the-case.{stream}' that is not the file the lane \
+             gave the case"
+        ));
+        let members = [
+            "command",
+            "end",
+            "exit",
+            "expected",
+            "id",
+            "ignored",
+            "inputs",
+            "listed",
+            "mappings",
+            "mappings_after",
+            "registry_cause",
+            "restoration",
+            "seconds",
+            "start",
+        ];
+        assert_eq!(ran.names(), members, "{stream}");
+        assert_eq!(ran.get("exit"), integer(0), "{stream}");
+    }
+}
+
+/// A transcript of one byte more than the budget of a transcript fails the role behind the case
+/// by a sentence with its path and the budget, and the entry holds none of the five members read
+/// from a transcript: no part of the file is read as what the case printed. The transcript is
+/// the passing summary with a hole behind it. A lane that reads a transcript to its end records
+/// that summary and fails nothing.
+#[test]
+fn a_transcript_past_the_budget_fails_the_case_and_no_part_of_it_is_read() {
+    let bench = Bench::new("transcript-budget", plain());
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let case = object(&cases(execution.role())[0]).clone();
+    let mut entry = parsed(r#"{"id":"the::case"}"#);
+    let id = Text::from("the::case");
+    let (out, err) = (bench.at("out"), bench.at("err"));
+    let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
+    let hole = OpenOptions::new().write(true).open(&out);
+    let sized = hole.and_then(|hole| hole.set_len(past));
+    sized.expect("the hole is made");
+    handed(&mut execution, &out, &err);
+    let ended = execution.after_case(&case, &id, &mut entry, Some(0), &out, &err, false);
+    assert!(ended.is_ok());
+    let failure = execution.first_failure().map(ToString::to_string);
+    let long = format!(
+        "the::case has a transcript at '{}/out' that is longer than 67108864 bytes",
+        bench.root()
+    );
+    assert_eq!(failure, Some(long));
+    assert!(entry.remove("end").is_some());
+    assert_eq!(entry, parsed(r#"{"id":"the::case","exit":0}"#));
 }

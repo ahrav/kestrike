@@ -307,3 +307,31 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
         assert_eq!(refused, "an argument holds a control character", "{line:?}");
     }
 }
+
+/// `running-file` takes `--kept <file>` any number of times and keeps the paths in the command line's order:
+/// no path, one path, and three paths named against their sorted order, which a parse that sorted them would
+/// list otherwise.
+#[test]
+fn running_file_keeps_each_kept_path_in_the_command_line_s_order() {
+    let parsed = |words: &[&str]| {
+        let args: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        parse(&args)
+    };
+    let command = |paths: &[&str]| {
+        let kept = paths.iter().map(PathBuf::from).collect();
+        Ok(Command::RunningFile { kept })
+    };
+    assert_eq!(parsed(&["running-file"]), command(&[]));
+    let one = ["running-file", "--kept", "/kept/one"];
+    assert_eq!(parsed(&one), command(&["/kept/one"]));
+    let three = [
+        "running-file",
+        "--kept",
+        "/kept/c",
+        "--kept",
+        "/kept/a",
+        "--kept",
+        "/kept/b",
+    ];
+    assert_eq!(parsed(&three), command(&["/kept/c", "/kept/a", "/kept/b"]));
+}

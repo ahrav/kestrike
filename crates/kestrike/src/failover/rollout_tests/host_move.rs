@@ -1645,6 +1645,68 @@ fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_t
     assert_eq!(gate.unreleased().count(), 1);
 }
 
+/// During a host move, a store hold takes precedence over the wave's earlier `Done` result when inventory becomes
+/// unverified and a transfer remains unreleased.
+#[test]
+fn a_wave_that_read_done_is_held_store_by_a_later_move_beside_a_withheld_delivery() {
+    const C: Color = Color(3);
+    let mut world = ownerless();
+    world.records.remove(&shard(5));
+    world.hosts.get_mut(&host(2)).unwrap().placement = placed(2, C);
+    world.unenrolled.push(shard(2));
+    let mut gate = gate_with(2, 2);
+    let mut release = release(1, NEW);
+    release.colors = vec![C];
+    let installed = tick(&mut gate, &mut world, vec![start(C, release)]);
+    assert_eq!(installed.decisions, [Decision::Accepted]);
+    world.later(1);
+    let transfer = Action {
+        kind: ActionKind::Transfer { target: host(3) },
+        ..logged(&world, 8, 1)
+    };
+    let listed = [(host(4), first(4))];
+    assert_eq!(gate.rebuild([transfer], listed, None, world.now_us), Ok(()));
+    world.records.remove(&shard(2));
+    world.inputs.inventory = false;
+    let store = (State::Held, Some(Reason::Store));
+    let done = (State::Done, Some(Reason::HitsUnread));
+    let command = removal(&world, 2);
+    let recorded = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!((recorded.state, recorded.reason), store, "premise");
+    world.later(1);
+    let ended = tick(&mut gate, &mut world, vec![host_moved(4)]);
+    assert_eq!(
+        (ended.state, ended.reason),
+        done,
+        "premise: the color reads Done once the first move ends"
+    );
+    assert_eq!(gate.unreleased().count(), 1, "premise");
+    world.later(1);
+    let second = MoveId::new([0x44; 16]);
+    world.inputs.inventory = true;
+    let moving = tick(&mut gate, &mut world, vec![host_move_as(4, second)]);
+    assert_eq!(moving.decisions, [Decision::Accepted]);
+    assert_eq!(
+        (moving.state, moving.reason),
+        done,
+        "premise: a move beside a verified inventory holds nothing"
+    );
+    world.later(1);
+    world.inputs.inventory = false;
+    let unverified = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(
+        (unverified.state, unverified.reason),
+        store,
+        "the wrong form is a settled wave that answers Done from its record alone while a store hold stands"
+    );
+    let withheld = gate.deliverable(transfer.id, &world.observation());
+    assert_eq!(withheld, Err(Reason::Store));
+    world.later(1);
+    let freed = tick(&mut gate, &mut world, vec![host_moved_as(4, second)]);
+    assert_eq!(freed.decisions, [Decision::Accepted]);
+    assert_eq!((freed.state, freed.reason), done);
+}
+
 #[test]
 fn a_shard_that_returns_inside_a_store_hold_is_restarted_before_its_color_reads_done() {
     const C: Color = Color(3);

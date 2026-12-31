@@ -1215,43 +1215,33 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
         ),
     );
     let (pipe, mut held) = fifo(&fx);
-    let env = fx.environment(&[(name, path.as_str())]);
-    let args = fx.args(&["p-stale"], &[], None);
-    let repo = fx.repo.clone();
-    let mut child = fx
-        .command(&args, &env, &repo)
-        .stdout(std::process::Stdio::null())
-        .stderr(
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(&pipe)
-                .expect("the FIFO opens for the tool's writes"),
-        )
-        .spawn()
-        .expect("the tool starts");
-    marked(&mut child, &arrived, &|| true);
+    let mut run = fx.spawn_with(&["p-stale"], &[], false, |command| {
+        command
+            .env(name, &path)
+            .stdout(std::process::Stdio::null())
+            .stderr(
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&pipe)
+                    .expect("the FIFO opens for the tool's writes"),
+            );
+    });
+    marked(&mut run.child, &arrived, &|| true);
     let fill = filled(&pipe);
     assert!(fill > 0, "the pipe took the fill");
     std::fs::write(&gate, "").expect("the gate opens");
-    let pid = child.id();
-    marked(&mut child, &checked, &|| childless(pid));
-    // The line waits on a second open of the pipe, while the descriptor that the case gave blocks.
+    let pid = run.child.id();
+    marked(&mut run.child, &checked, &|| childless(pid));
+    // The line waits on a second open of the pipe, while the descriptor that the case gave blocks. The
+    // runner ends the tool where the look fails.
     crate::chaos_receipt_replay::streams::waits_on_a_second_open(pid, 2);
     let tree = fx.work.join("plants/p-stale/tree");
     assert!(
         tree.exists(),
         "the plant's worktree stands while the line waits"
     );
-    // SAFETY: `kill` takes two integers and touches no memory of the caller; the child is held
-    // unreaped, so its process id names it alone.
-    let sent = unsafe {
-        libc::kill(
-            libc::pid_t::try_from(pid).expect("a pid fits"),
-            libc::SIGTERM,
-        )
-    };
-    assert_eq!(sent, 0, "the signal is sent");
-    let status = ended(&mut child, "the tool ends after the signal");
+    run.signal(libc::SIGTERM, false);
+    let status = ended(&mut run.child, "the tool ends after the signal");
     assert_eq!(status.code(), Some(143), "{status:?}");
     assert!(!tree.exists(), "the run removed its worktree");
     let listed = fx.git(&["worktree", "list", "--porcelain"]);

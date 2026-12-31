@@ -59,7 +59,8 @@
 //!    timeout markers behind them, and the suite's status, ARCH
 //!    being what `uname -m` prints, which the tool starts behind the listings with the null device as
 //!    its standard input. Once the judgment returns, the tool writes the judge's report to
-//!    standard output as one line, and the judge's diagnostic lines to standard error; where the
+//!    standard output as one line, on one line with the last stream's text where that text leaves its
+//!    last line open, and the judge's diagnostic lines to standard error; where the
 //!    judge refuses its own words, as for an architecture that `uname -m` names and the judge does
 //!    not know, it writes no report, and the closing line names its status. A listing holds
 //!    the targets of `kestrike-tools` ahead of every other package's, which is not the order of one
@@ -194,8 +195,10 @@
 //! that is not the last has ended, and its text holds a byte and ends at no line feed, the tool
 //! writes one line feed behind it, on standard output and in the judge's text alike and ahead of the
 //! stream's standard-error section, so the next stream's first line starts at a line's start. The
-//! calls of one stream, and the calls of one listing, share one file, and the tool ends an open last
-//! line there as well: once it has read a call's end, and ahead of the next call's start, it writes
+//! calls of one stream, and the calls of one listing, share one file, which is open for appending, so
+//! what a call appends there through an open of its own stands ahead of the next call's text. The tool
+//! ends an open last line there as well: once it has read a call's end, and ahead of the next call's
+//! start, it writes
 //! one line feed into that file where the file holds a byte and its last byte is no line feed, so
 //! each call's first line starts at a line's start for the judge and wherever the file is printed.
 //! The join of the build step's two calls, whose text is not judged, stays as they wrote it. The tool
@@ -345,7 +348,8 @@
 //! tool's descriptors have no entry under `/proc`, and where the open is refused, as of a pipe that
 //! another user made. The tool then writes on the caller's descriptor, where a write behind the `poll`
 //! can wait until the stream's reader takes data,
-//! and a stop signal that arrives during such a write is read when the write returns. A stop gives up
+//! and a stop signal that arrives during such a write is read at the tool's next look at the stop
+//! record. A stop gives up
 //! what is left to write: it reaches the commands that run as above, and where it arrives behind the last
 //! command it ends the tool the same way. The tool reads the stop record at three places alone: a
 //! pass over the commands that run, a write, and the wait behind a fault. A caller that has stopped
@@ -353,9 +357,10 @@
 //! waits for the caller the tool reads no call's end and starts no chain's next call. A stop that
 //! arrives behind the tool's last write, while it
 //! removes its directory, changes nothing: the commands have ended and their line is written, and
-//! the tool ends with the status that line names. A stream that reports an error or a hang-up, a `poll`
-//! that fails, and a stream opened for reading alone do not wait: the write that follows fails, with the
-//! end stated below.
+//! the tool ends with the status that line names. A stream that reports an error or a hang-up and a
+//! stream opened for reading alone do not wait: the write that follows fails, with the
+//! end stated below. A `poll` that fails does not wait either, and says nothing of the write behind it:
+//! that write takes the piece, fails, or finds a second open full and is tried again behind a pause.
 //!
 //! The one line of a refusal, of a stop, of a fault and of a failed removal is written to standard error
 //! in pieces of at most `PIPE_BUF` bytes, each where the stream takes data at once and through the same
@@ -442,7 +447,8 @@ mod linux {
     const PIECE: usize = 1 << 16;
     /// The time between two looks at the files of the commands that run and at the stop record.
     const TICK: Duration = Duration::from_millis(100);
-    /// The pause between two polls of the commands that run inside one [`TICK`].
+    /// The pause between two polls of the commands that run inside one [`TICK`], and between two tries of
+    /// a write that a full pipe refused.
     const PAUSE: Duration = Duration::from_millis(5);
     const PREFIX: &str = "suite-with-selection.";
 
@@ -523,11 +529,12 @@ mod linux {
     /// The file that the calls of one stream or of one listing share.
     pub(super) struct Shared {
         path: PathBuf,
-        /// The open file that the calls hold as both of their streams, not opened for appending: a
-        /// write here lands at the calls' common position, behind what they wrote.
+        /// The open file that the calls hold as both of their streams, opened for appending: a write
+        /// here lands at the file's end, behind what a call wrote, also what it appended through an open
+        /// of its own.
         sink: File,
-        /// The same file opened for reading, read at a place that the read names: such a read moves
-        /// neither that common position nor the one that a copy of the file reads from.
+        /// The same file opened for reading, read at a place that the read names: such a read does not
+        /// move the position that a copy of the file reads from.
         written: File,
     }
 
@@ -871,8 +878,8 @@ mod linux {
     }
 
     /// The descriptor through which the tool writes the caller's stream `own`, standard output or
-    /// standard error: a [`second_open`] of its pipe, on which no write waits, or `own` where none is
-    /// made. The open is made at the stream's first write and kept for the tool's life.
+    /// standard error: a [`second_open`] of its pipe, on which no write waits for room, or `own` where
+    /// none is made. The open is made at the stream's first write and kept for the tool's life.
     fn outlet(own: BorrowedFd<'_>) -> BorrowedFd<'_> {
         static SECOND: [OnceLock<Option<File>>; 2] = [OnceLock::new(), OnceLock::new()];
         SECOND[usize::from(own.as_raw_fd() == ERR)]
@@ -896,12 +903,13 @@ mod linux {
     /// Writes `data` to the descriptor `sink`, one of the caller's two streams, through its [`outlet`],
     /// and returns [`End::Stop`] where a stop signal has arrived before the stream took all of it. A piece
     /// is at most `PIPE_BUF` bytes and is written once [`writable`] returns, which waits until the stream
-    /// can take a write and returns at once for a stream that reports an error or a hang-up, a failed poll
-    /// and a stream opened for reading alone: the write that follows then reports the failure. A pipe
-    /// takes such a piece whole or, where another writer has filled it behind the poll, not at all, and
-    /// `put` polls it again behind a look for a stop. On a caller's own descriptor, where the outlet is no
-    /// second open, the write can wait until the stream's reader takes data, and a stop signal that
-    /// arrives during such a write is read when the write returns.
+    /// can take a write. It returns at once for a stream that reports an error or a hang-up and for one
+    /// opened for reading alone, whose write then reports the failure, and where the poll itself fails,
+    /// which says nothing of the write behind it. A pipe takes such a piece whole or, where another writer
+    /// has filled it behind the poll, not at all, and `put` tries it again behind a [`PAUSE`], a look for
+    /// a stop and a poll. On a caller's own descriptor, where the outlet is no second open, the write can
+    /// wait until the stream's reader takes data. A stop signal that arrives during such a write is read
+    /// ahead of the next piece, and `put` looks for none behind the last.
     fn put(sink: libc::c_int, data: &[u8]) -> Result<(), End> {
         let (out, err) = (io::stdout(), io::stderr());
         let through = outlet(if sink == OUT {
@@ -929,6 +937,9 @@ mod linux {
                         return Err(End::Fault(format!(
                             "cannot write to descriptor {sink}: {error}"
                         )));
+                    }
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        thread::sleep(PAUSE);
                     }
                 }
             }
@@ -1356,11 +1367,11 @@ mod linux {
         End::Fault(format!("cannot write the judge's text: {error}"))
     }
 
-    /// Makes the work file `path` and returns it opened for writing. The name holds no entry before:
+    /// Makes the work file `path` and returns it opened for appending. The name holds no entry before:
     /// an entry that stands there, a link among them, is a fault, and is neither followed, opened nor
     /// cut.
     fn made(path: &Path) -> Result<File, End> {
-        made_by(File::options().write(true), path)
+        made_by(File::options().append(true), path)
     }
 
     /// [`made`] with `options` as what the open of the new file is for.
@@ -1392,7 +1403,8 @@ mod linux {
 
     /// Makes the file `path`, gives each call of `calls` that file as both of its streams, and returns
     /// the calls with the file opened for reading and with the [`Shared`] file as [`ended`] takes it.
-    /// The calls share one open file, so each writes behind what the call ahead of it wrote.
+    /// The calls share one open file, opened for appending, so each writes behind what the call ahead of
+    /// it wrote, also what that call appended through an open of its own.
     fn chain(path: &Path, mut calls: Vec<Command>) -> Result<(Vec<Command>, File, Shared), End> {
         let sink = made(path)?;
         for call in &mut calls {
@@ -1492,7 +1504,7 @@ mod linux {
             streams.push(((calls, Some(shared)), Text { written, apart }));
         }
         let path = under("markers.txt");
-        let mut spool = made_by(File::options().read(true).write(true), &path)?;
+        let mut spool = made_by(File::options().read(true).append(true), &path)?;
         let markers = Markers::new(&mut spool);
         let text = &mut *judged;
         let status = first(&shown(streams, Some(Judged { text, markers }))?);
@@ -1628,7 +1640,8 @@ mod linux {
     }
 
     /// Writes `line` to standard error in pieces of at most `PIPE_BUF` bytes, each where the stream takes
-    /// data at once, through the [`outlet`] that [`put`] writes through: no write to a pipe waits, also
+    /// data at once, through the [`outlet`] that [`put`] writes through: no write to a pipe waits for
+    /// room, also
     /// where another writer fills the pipe between the `poll` and the `write`. Where the outlet is no
     /// second open, the caller's own descriptor, that write can wait until the stream's reader takes data.
     /// `say` looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
@@ -1796,7 +1809,9 @@ mod linux {
     ///
     /// It installs handlers of SIGXFSZ, SIGTERM,
     /// SIGINT and SIGHUP that stay behind its return, unblocks the three stop signals in the calling
-    /// thread, and keeps a stop signal that the process ignored at its start ignored. Where SIGXFSZ
+    /// thread, and keeps a stop signal that the process ignored at its start ignored. It keeps the second
+    /// open of each of its two streams that it wrote as a pipe, so such a pipe has a writer until the
+    /// process ends. Where SIGXFSZ
     /// cannot be caught, it returns 1 and writes no line. It sets no
     /// disposition of SIGPIPE: the calling process is to ignore that signal, as the startup of a Rust
     /// binary does, so that a write to a pipe with no reader fails and is the fault the module

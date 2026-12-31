@@ -25,7 +25,7 @@ use super::super::super::recovery::delta::{
 };
 use super::super::super::recovery::delta_replay::Hole;
 use super::super::super::recovery::delta_tests::{
-    packed_as, packed_at, packed_sectored_at, remove,
+    fed, packed_as, packed_at, packed_sectored_at, remove,
 };
 use super::super::super::recovery::suffix_tests::effects;
 use super::super::super::recovery::{CaptureEntry, LoadCause, LoadRefusal};
@@ -486,7 +486,9 @@ const WIDE_BLOCKS: u64 = 18;
 /// The key pair every [`wide`] storage hashes its index under, so each run routes the wide keys alike.
 const WIDE_HASH: (u64, u64) = (0x5749_4445_5F4B_3030, 0x5749_4445_5F4B_3031);
 
-fn wide(limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits)) -> Storage<TestPlatform> {
+pub(crate) fn wide(
+    limits: impl FnOnce(&mut super::super::helpers::RecoveryLimits),
+) -> Storage<TestPlatform> {
     wide_with(|volume| limits(&mut volume.recovery))
 }
 
@@ -546,7 +548,7 @@ pub(super) fn wide_key(n: u16) -> crate::index::Key {
 
 /// `wide_tenure` checkpoints [`WIDE`] objects with [`WIDE_LAYOUT`] and appends [`WIDE_BLOCKS`] suffix blocks. It
 /// returns the keys the suffix blocks remove as the fourth tuple element.
-fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
+pub(crate) fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
     use super::super::super::recovery::delta::Block;
     let objects = (1..=WIDE as u16).map(|n| (wide_key(n), vec![n as u8; 40]));
     let (store, entries, named, layout, session, _) =
@@ -580,19 +582,19 @@ fn wide_tenure() -> (Media, NamedCheckpoint, Suffix, Vec<crate::index::Key>) {
 
 /// When `reserving` is true, the driver reserves the command share from [`limits`](super::super::gate_fixture::limits).
 #[derive(Debug, Clone, Copy)]
-struct Table {
-    depth: u16,
-    reserving: bool,
-    staggered: bool,
+pub(crate) struct Table {
+    pub(crate) depth: u16,
+    pub(crate) reserving: bool,
+    pub(crate) staggered: bool,
 }
 
 /// `held` measures peak outstanding reads at the device; `peak` comes from `recovery_report().warm_reads_peak`.
 /// `inversions` counts the slot reads the device released at an earlier tick than the read submitted just before
 /// them. `served` lists each `n` whose [`wide_key`] a lookup at `Live` finds, with the bytes its read completed with.
 #[derive(Debug, PartialEq, Eq)]
-struct Deep {
-    held: usize,
-    peak: u32,
+pub(crate) struct Deep {
+    pub(crate) held: usize,
+    pub(crate) peak: u32,
     inversions: usize,
     installed: u64,
     resident: usize,
@@ -605,22 +607,25 @@ struct Deep {
 /// The device holds each slot read for at least `HELD_TICKS` ticks after submission.
 const HELD_TICKS: u32 = 3;
 
-/// During warm open, the device holds each slot read for [`HELD_TICKS`] ticks after submission, and a staggered
-/// table's read for up to two ticks more.
-fn held_open(
-    storage: Storage<TestPlatform>,
-    (store, named, suffix): (&Media, NamedCheckpoint, Suffix),
-    maintenance: u32,
-    table: Table,
-) -> Deep {
-    use super::super::super::device::sim::SimConfig;
-    let buffers = super::super::super::volume_fixture::pools_maintained(
+fn maintained(maintenance: u32) -> crate::storage::BufferArena<TestPlatform> {
+    super::super::super::volume_fixture::pools_maintained(
         TestPlatform::heap(4096),
         (4, BUFFER),
         (9, BUFFER),
         (maintenance, 4096),
         2,
-    );
+    )
+}
+
+/// During warm open, the device holds each slot read for [`HELD_TICKS`] ticks after submission, and a staggered
+/// table's read for up to two ticks more.
+pub(crate) fn held_open(
+    storage: Storage<TestPlatform>,
+    (store, named, suffix): (&Media, NamedCheckpoint, Suffix),
+    buffers: &crate::storage::BufferArena<TestPlatform>,
+    table: Table,
+) -> Deep {
+    use super::super::super::device::sim::SimConfig;
     let mut authority = crate::storage::ServingAuthority::fixture();
     let record = manifest(named, 0, &[suffix], authority.session.generation().get());
     let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));
@@ -634,10 +639,10 @@ fn held_open(
     let deep = if table.reserving {
         let share = super::super::gate_fixture::limits().commands();
         let (disk, _registry) = super::super::gate_fixture::reserving(disk);
-        let volume = attached(&storage, &buffers, disk, authority, table.depth);
+        let volume = attached(&storage, buffers, disk, authority, table.depth);
         held(volume, &control, &storage, (share, table.staggered))
     } else {
-        let volume = attached(&storage, &buffers, disk, authority, table.depth);
+        let volume = attached(&storage, buffers, disk, authority, table.depth);
         held(volume, &control, &storage, (0, table.staggered))
     };
     PARK.with(|park| park.set(false));
@@ -785,7 +790,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         reserving: false,
         staggered: false,
     };
-    let one = held_open(wide(|_| {}), tenure, 1, plain);
+    let one = held_open(wide(|_| {}), tenure, &maintained(1), plain);
     assert_eq!(
         (one.held, one.peak, one.inversions),
         (1, 1, 0),
@@ -818,8 +823,29 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         (20, 24, 24, deep, "READ_DEPTH"),
         (12, 20, 20, shared, "the reservation share"),
         (3, 20, 20, plain, "the buffers"),
-        (12, 20, 5, plain, "the output bound"),
-        (12, 4, 20, plain, "the input bound"),
+        (
+            12,
+            20,
+            2,
+            plain,
+            "the table's depth over two windows of output",
+        ),
+        (
+            12,
+            2,
+            20,
+            plain,
+            "the table's depth over two windows of input",
+        ),
+        (3, 2, 2, plain, "the buffers over two windows"),
+        (20, 2, 2, deep, "READ_DEPTH"),
+        (
+            12,
+            2,
+            2,
+            staggered,
+            "the table's depth over two windows, reads landing out of order",
+        ),
         (
             12,
             20,
@@ -829,7 +855,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
         ),
     ] {
         let room = usize::from(table.depth) - if table.reserving { share } else { 0 };
-        let mut bounds = [READ_DEPTH, room, maintenance as usize, input, output];
+        let mut bounds = [READ_DEPTH, room, maintenance as usize];
         bounds.sort_unstable();
         assert!(
             bounds[0] < bounds[1],
@@ -851,7 +877,7 @@ fn a_warm_open_keeps_the_least_of_its_bounds_in_reads_outstanding_and_installs_w
             storage.recovery.jobs as usize > input.max(output),
             "{bound}"
         );
-        let deep = held_open(storage, tenure, maintenance, table);
+        let deep = held_open(storage, tenure, &maintained(maintenance), table);
         assert_eq!(
             (deep.held, deep.peak as usize),
             (least, least),
@@ -906,13 +932,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         storage.metadata_commands < maintenance,
         "premise: the buffers carry more reads than the metadata share of the table"
     );
-    let buffers = super::super::super::volume_fixture::pools_maintained(
-        TestPlatform::heap(4096),
-        (4, BUFFER),
-        (9, BUFFER),
-        (maintenance, 4096),
-        2,
-    );
+    let buffers = maintained(maintenance);
     let mut authority = crate::storage::ServingAuthority::fixture();
     let record = manifest(named, 0, &[suffix], authority.session.generation().get());
     let source = WarmSource::new(&record, WIDE_LAYOUT, &authority.session, &fenced(&[]));
@@ -3668,15 +3688,18 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
                     held.input
                 );
                 let reads = prefix_reads(control).len();
-                assert!(reads <= 1, "tick {now}: {reads} slot reads issued");
+                assert!(
+                    reads <= 2,
+                    "tick {now}: {reads} slot reads issued over two buffers"
+                );
                 if held.input == filled {
                     reached = reached.or(Some(now));
                 }
                 if let Some(at) = reached {
                     assert_eq!(
                         (held.input, reads),
-                        (filled, 1),
-                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with one slot read issued"
+                        (filled, 2),
+                        "tick {now}: the pool held a window and the guard at tick {at} and holds them with two slot reads issued"
                     );
                 }
                 assert!(
@@ -9499,9 +9522,75 @@ fn control_a_report_read_without_its_first_damage_or_hole_fails_the_attach_table
     }
 }
 
+pub(crate) use super::super::super::recovery::checkpoint_tests::canonical;
+
+/// The checkpoint row of each present member of `storage`, in [`canonical`] order, with a capture pass in flight or
+/// none. The read leaves the pool's count of gate holds as it was, by which the owner's maintenance wakes. It panics
+/// where the capture mutex is held.
+pub(crate) fn member_rows(storage: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
+    let pool = storage.pool();
+    let capture = pool.capture_lock().expect("the capture mutex is free");
+    let mut access = pool.lock().expect("the pool gate is sound");
+    let mut tables = access.tables();
+    let members = (0..pool.records().len()).filter(|slot| pool.capture_step(&capture, *slot) != 0);
+    let rows = members.map(|slot| {
+        pool.capture_entry(&mut tables, slot)
+            .expect("a member's row")
+            .0
+    });
+    canonical(rows.collect())
+}
+
+/// The counter of the pass in flight and the first slot that its walk has not visited: `None` with no pass in flight
+/// and behind an abandoned one.
+pub(crate) fn walk_at(storage: &Storage<TestPlatform>) -> Option<(u32, usize)> {
+    let capture = storage
+        .pool()
+        .capture_lock()
+        .expect("the capture mutex is free");
+    let cursor = capture.cursor().ok()?;
+    Some((capture.counter(), cursor))
+}
+
+/// Whether the side list of the pass in flight holds `rows`, in the order of their removal, and no other row.
+pub(crate) fn side_list_holds(storage: &Storage<TestPlatform>, rows: &[CaptureEntry]) -> bool {
+    let capture = storage.pool().capture_lock();
+    let capture = capture.expect("the capture mutex is free");
+    *capture.side_kept() == rows.to_vec().into()
+}
+
+/// `Ok` where `bytes`, one unit, decode as delta block `lsn` of `session` with each record that stands whole in it. A
+/// pad passes, and so does a block that opens or ends inside a record.
+pub(crate) fn block_decodes(bytes: &[u8], session: u64, lsn: u64) -> Result<(), BlockHole> {
+    use super::super::super::recovery::delta::{Assembler, decode};
+    let block = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), block, session, bytes, Vec::new())?;
+    let mut assembler = Assembler::default();
+    let mut parts = parts.into_iter();
+    parts.try_for_each(|part| fed(&mut assembler, part).map(drop))
+}
+
+/// The delta block `lsn` of `session` that continues the session's log at record number `seq` with `record`.
+pub(crate) fn next_block(session: u64, (lsn, seq): (u64, u64), record: &Record) -> Vec<u8> {
+    let first = Block {
+        shard: shard(),
+        session,
+        lsn,
+    };
+    let blocks = packed_at(first, [(seq, record)]);
+    assert_eq!(blocks.len(), 1, "the record fits one block");
+    blocks[0].to_vec()
+}
+
 #[path = "warm_lost_unit_tests.rs"]
 mod lost_unit_tests;
 
+#[path = "warm_read_ahead_tests.rs"]
+mod ahead;
 #[path = "warm_read_last_unit_tests.rs"]
 mod last_unit;
 #[path = "warm_wrong_read_tests.rs"]
