@@ -41,8 +41,8 @@ use kestrike_tools::tools::suite_with_selection::refused;
 use crate::chaos_receipt_replay::streams::{
     Asleep, asleep, reopened, sleeps_and_wakes, status_flags,
 };
-use crate::pre_push_checks::push::filled;
-use crate::process_support::polls_refused;
+use crate::pre_push_checks::push::{filled, subreaper};
+use crate::process_support::{Stat, polls_refused};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -693,6 +693,17 @@ fn control() -> String {
     runnable[0].clone()
 }
 
+/// Has the build of `targets` ignore the library's test `name`: both listings name it and the run
+/// reports it ignored, so a suite that runs `targets` passes and the judge refuses the run.
+fn skip(targets: &mut [Target], name: &str) {
+    let library = targets
+        .iter_mut()
+        .find(|(target, _, _)| target == LIBRARY)
+        .expect("the library is a target");
+    library.1.retain(|runnable| runnable != name);
+    library.2.push(name.to_owned());
+}
+
 fn closing(code: i32, statuses: [i32; 4]) -> String {
     format!(
         "suite-with-selection: exit {code}: the suite ended {}, the listing {}, the ignored listing {}, the \
@@ -749,6 +760,23 @@ impl Drop for Case {
 /// the child running kills and reaps it here, and a stand-in suite that waits for the tool then ends
 /// itself.
 struct Tool(Child);
+
+impl Tool {
+    /// Starts `command`, and refuses to where this process cannot wait for a child: under an ignored
+    /// SIGCHLD, or one set with `SA_NOCLDWAIT`, the kernel reaps the child by itself, and the kill of a
+    /// drop could then reach another process that has the child's number.
+    fn start(command: &mut Command) -> Self {
+        let program = command.get_program().to_owned();
+        let program = program.display();
+        crate::restart::waitable()
+            .unwrap_or_else(|reason| panic!("{program} is not started: {reason}"));
+        Self(
+            command
+                .spawn()
+                .unwrap_or_else(|error| panic!("{program} does not start: {error}")),
+        )
+    }
+}
 
 impl std::ops::Deref for Tool {
     type Target = Child;
@@ -912,7 +940,12 @@ impl Case {
     }
 
     /// The tool's command over the top `top` and the stand-in Cargo's plan `planned`, which this writes.
+    /// This process becomes the subreaper of what it starts, so a call that the tool leaves behind at
+    /// its end is this process's child then, as [`ends_behind_calls`] asks. The attribute stays with the
+    /// process, as cases of other modules set it too, and so does a child that another case adopted. No
+    /// case of this file meets one: each asks for a process by the id that its own record gives.
     fn command(&self, top: &Path, planned: &Plan, arguments: &[&str]) -> Command {
+        subreaper();
         let place = self.dir.join("plan");
         let _ = fs::remove_dir_all(&place);
         planned.write(&place);
@@ -942,12 +975,10 @@ impl Case {
     /// Starts the tool over the top `top` and the stand-in Cargo's plan `planned`, its two streams two
     /// pipes.
     fn start_in(&self, top: &Path, planned: &Plan, arguments: &[&str]) -> Tool {
-        Tool(
+        Tool::start(
             self.command(top, planned, arguments)
                 .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .expect("the tool starts"),
+                .stderr(Stdio::piped()),
         )
     }
 
@@ -963,18 +994,12 @@ impl Case {
         // async-signal-safe system calls alone, touches no memory the parent shares, and returns a refusal
         // of the kernel's, which `spawn` then reports here.
         unsafe { command.pre_exec(setup) };
-        Tool(command.spawn().expect("the tool starts"))
+        Tool::start(&mut command)
     }
 
     /// Starts the tool with the write ends `out` and `err` as its two streams.
     fn start_on(&self, planned: &Plan, out: File, err: File) -> Tool {
-        Tool(
-            self.command(&tree(), planned, &[])
-                .stdout(out)
-                .stderr(err)
-                .spawn()
-                .expect("the tool starts"),
-        )
+        Tool::start(self.command(&tree(), planned, &[]).stdout(out).stderr(err))
     }
 
     /// The process ids of the first call of each stream, in the table's order, and the file that the
@@ -1166,7 +1191,51 @@ fn takes(end: &impl AsRawFd) -> bool {
         revents: 0,
     };
     // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
-    unsafe { libc::poll(&raw mut state, 1, 0) > 0 }
+    let polled = unsafe { libc::poll(&raw mut state, 1, 0) };
+    assert!(
+        polled >= 0,
+        "the pipe is polled: {}",
+        io::Error::last_os_error()
+    );
+    polled > 0
+}
+
+/// Waits until the pipe that a tool fills and nobody reads reports no room, by the loss of `POLLOUT`,
+/// which is what the tool waits on, and returns the bytes it then holds. The kernel takes that report
+/// back once each buffer of the pipe is taken, though a small write could still join the last one. That
+/// can be short of the pipe's
+/// size: a buffer that a write left partly empty counts as taken. So a case compares with this count
+/// and not with [`pipe_size`]. `write` is a duplicate of the write end, which this asks what the tool
+/// asks, without a write, and closes at its return, so that a later read of the pipe comes to an end.
+/// Two looks in a row have to find the refusal at one count, so that a write which fills the last
+/// buffer during the first has ended.
+fn refused_at(output: &File, write: File) -> usize {
+    let mut before = None;
+    until(
+        || {
+            let held = (!takes(&write)).then(|| unread(output));
+            let still = held.filter(|_| held == before);
+            before = held;
+            still
+        },
+        "the pipe did not refuse more data",
+    )
+}
+
+/// The bytes at which the empty pipe between `output` and `write` refuses more data where it is filled
+/// as the tool fills it, in pieces of `PIPE_BUF` bytes, each once the pipe reports room. The pipe is
+/// empty again at the return.
+fn holds(mut output: &File, mut write: &File) -> usize {
+    while takes(write) {
+        write
+            .write_all(&[0; libc::PIPE_BUF])
+            .expect("the pipe takes a piece");
+    }
+    let held = unread(output);
+    output
+        .read_exact(&mut vec![0; held])
+        .expect("the pipe is read empty");
+    held
 }
 
 /// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
@@ -1216,7 +1285,7 @@ fn pending(pid: u32, number: i32) -> bool {
 }
 
 /// Whether the process `pid` has ended: no process has the number, or the one that has it waits to be
-/// reaped, state `Z` in `/proc/PID/stat`.
+/// reaped, state `Z` in `/proc/PID/stat`. It is no sign that the tool read the process's end.
 fn gone(pid: u32) -> bool {
     if !signal(pid, 0) {
         return true;
@@ -1282,6 +1351,26 @@ fn ends(started: &mut Child, what: &str) -> i32 {
     finished(started, &format!("the tool did not end behind {what}"))
         .code()
         .expect("the tool ends with a status")
+}
+
+/// [`ends`] for a tool that is to have waited for each of `calls`, which it started. A process whose end
+/// the tool has read is gone from the process table. One that it left behind, whether that process runs
+/// or has ended, is a child of this process once the tool has ended, since this process is its subreaper
+/// by [`Case::command`]. The case fails with the id and the state of each call that was left so.
+fn ends_behind_calls<const N: usize>(started: &mut Child, what: &str, calls: [u32; N]) -> i32 {
+    let code = ends(started, what);
+    let id = |pid: u32| libc::pid_t::try_from(pid).expect("a process id");
+    let left: Vec<(libc::pid_t, char)> = calls
+        .into_iter()
+        .filter_map(|call| Stat::read(id(call)).expect("the call's record is read"))
+        .filter(|stat| stat.parent == id(std::process::id()))
+        .map(|stat| (stat.pid, char::from(stat.state)))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the tool ended behind {what} and did not wait for the calls {left:?}"
+    );
+    code
 }
 
 /// The tool's exit status and what it printed on standard output and on standard error, both pipes, each
@@ -1524,7 +1613,7 @@ fn a_suite_that_ran_every_required_test_ends_0_behind_its_text_and_the_judge_s_r
         .env("TMPDIR", "/proc/self/cwd/../tmp")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!(ended.code, 0, "{}", ended.err);
     let judged = report(&planned, &ended.out);
     assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
@@ -1735,7 +1824,7 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
         .env("TMPDIR", relative)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!(ended.code, 0, "{}", ended.err);
     assert!(
         ended.out.starts_with(&planned.printed()),
@@ -1825,13 +1914,11 @@ fn each_call_gets_its_row_s_words_and_the_caller_s_and_a_package_word_reaches_th
 /// case fails with `what` where the command has not ended at a deadline, and `Tool` then kills and
 /// reaps it.
 fn ran(mut command: Command, what: &str) -> (ExitStatus, String, String) {
-    let mut child = Tool(
+    let mut child = Tool::start(
         command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the tools binary starts"),
+            .stderr(Stdio::piped()),
     );
     let (printed, errors) = drained(
         child.stdout.take().expect("standard output is a pipe"),
@@ -2170,9 +2257,9 @@ fn standard_output_holds_each_stream_s_text_whole_in_the_table_s_order_ahead_of_
 ///
 /// A line written while the tool's last copy of a stream's file runs stays out as well: that copy ends
 /// where the file ended when it began. In the second run the caller reads nothing at first. The first
-/// stream prints twice the pipe's size and waits. Once the pipe is full and the tool has read more of
-/// the stream's file than the pipe holds, the tool stands inside a copy that it cannot end. The stream
-/// then prints its text and four times the pipe's size more and ends, and leaves the process behind.
+/// stream prints twice the pipe's size and waits. Once the pipe refuses more data and the tool has read
+/// more of the stream's file than the pipe holds, the tool stands inside a copy that it cannot end. The
+/// stream then prints its text and four times the pipe's size more and ends, and leaves the process behind.
 /// The case now reads the stream's first chunk and one byte more. The copy that printed that byte began
 /// in a pass behind the tool's read of the end of the stream's call, so it is the stream's
 /// last, and the pipe holds less than what is left of it. The process left behind writes its line, and
@@ -2225,6 +2312,9 @@ fn the_judge_reads_what_the_tool_printed_of_a_stream_and_no_byte_written_behind_
     let [write, written, released, kept] =
         ["write-late", "late-written", "released", "judged"].map(|name| case.dir.join(name));
     let (output, sink) = pipe();
+    let duplicate = sink
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
     let size = pipe_size(&output);
     let (errors, second) = pipe();
     let unread_line = "the first stream prints a line that nobody reads\n";
@@ -2242,11 +2332,11 @@ fn the_judge_reads_what_the_tool_printed_of_a_stream_and_no_byte_written_behind_
     first.late = Some((write.clone(), late.to_owned(), written.clone()));
     let mut started = case.start_on(&planned, sink, second);
     let (calls, file) = case.stream_calls();
-    let full = u64::try_from(size).expect("a file position");
+    let held = u64::try_from(refused_at(&output, duplicate)).expect("a file position");
     until(
         || {
-            let ahead = position(started.id(), &file).is_some_and(|read| read > full);
-            (unread(&output) == size && ahead).then_some(())
+            let ahead = position(started.id(), &file).is_some_and(|read| read > held);
+            ahead.then_some(())
         },
         "the tool did not stop inside its copy of the first chunk",
     );
@@ -2997,9 +3087,6 @@ fn the_guard_of_the_runner_s_case_refuses_a_misdirected_word_before_any_write() 
     untouched("the case's own word");
 }
 
-/// The words [`answered`] fails with where its bound passes with no answer.
-const BOUND_PASSED: &str = "the guard waited for a reader of a FIFO at the expected file's name";
-
 /// What the guard's thread sent on `wait` within `bound`, for the row of a FIFO at `fifo`. The
 /// row fails at once where that thread ended with no answer: no writer then waits in an open of the
 /// FIFO, so nothing opens it, and an open for reading would wait for a writer that never comes.
@@ -3032,7 +3119,7 @@ fn answered<T>(
                 // gone, so is the writer that held it.
                 let _ = kept.send(reader);
             }
-            panic!("{BOUND_PASSED}");
+            panic!("the guard waited for a reader of a FIFO at the expected file's name");
         }
     }
 }
@@ -3049,52 +3136,67 @@ fn fifo_of(case: &Case) -> PathBuf {
 
 /// The words that [`answered`] fails with for `wait` and the FIFO `fifo` under `bound`, with
 /// `keep` for the reader it leaves, or `None` where it took an answer. The wait runs on a thread
-/// of its own inside the bound of the cases, so a wait that does not end fails the case there.
+/// of its own, and one that does not end in [`LIMIT`] fails the case there. Such a wait can stand in
+/// an open of the FIFO that waits for a writer, so this then opens both ends of the FIFO, an open that
+/// waits for nobody and ends that one, and gives the thread as long again to end.
 fn unanswered(
     wait: mpsc::Receiver<()>,
     fifo: PathBuf,
     bound: Duration,
     keep: mpsc::Sender<File>,
 ) -> Option<String> {
-    within("the wait for the guard's answer did not end", move || {
+    let named = fifo.clone();
+    let (done, ended) = mpsc::channel();
+    let waiting = std::thread::spawn(move || {
         let wait = std::panic::AssertUnwindSafe(|| answered(&wait, &fifo, bound, &keep));
-        let failed = std::panic::catch_unwind(wait).err()?;
-        let said = failed
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| failed.downcast_ref::<&str>().map(|said| (*said).to_owned()));
-        Some(said.unwrap_or_default())
-    })
+        let _ = done.send(std::panic::catch_unwind(wait).err());
+    });
+    let Ok(failed) = ended.recv_timeout(LIMIT) else {
+        let _both = OpenOptions::new().read(true).write(true).open(named);
+        let ended = ended.recv_timeout(LIMIT).is_ok() && waiting.join().is_ok();
+        panic!(
+            "the wait for the guard's answer did not end in {} seconds; behind an open of the FIFO \
+             its thread ended: {ended}",
+            LIMIT.as_secs()
+        )
+    };
+    waiting.join().expect("the wait's thread ends");
+    let failed = failed?;
+    let said = failed
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| failed.downcast_ref::<&str>().map(|said| (*said).to_owned()));
+    Some(said.unwrap_or_default())
 }
 
 /// The FIFO row of the guard's case fails at once where the guard's thread ended with no answer, as
 /// behind a panic in the guard, and opens no FIFO for it. The wait is given a channel whose sender
-/// is gone and a FIFO that no process has open: it fails inside the bound of the cases. A wait
-/// that opens the FIFO for reading there waits for a writer that never comes, and this case then
-/// fails at that bound.
+/// is gone and a FIFO that no process has open: it fails inside the bound of the cases, by the words
+/// of the ended thread, and hands no reader on. A wait that opens the FIFO for reading there waits
+/// for a writer that never comes, and this case then fails at that bound.
 #[test]
 fn the_fifo_row_s_wait_fails_at_once_where_the_guard_s_thread_ended_with_no_answer() {
     let case = Case::new();
     let fifo = fifo_of(&case);
     let (done, wait) = mpsc::channel::<()>();
     drop(done);
-    let (keep, _kept) = mpsc::channel();
-    assert!(
-        unanswered(wait, fifo, LIMIT, keep).is_some(),
-        "the wait took an answer from a thread that sent none"
-    );
+    let (keep, kept) = mpsc::channel();
+    let failed = unanswered(wait, fifo, LIMIT, keep);
+    let ended = "the guard's thread ended with no answer for a FIFO at the expected file's name";
+    assert_eq!(failed.as_deref(), Some(ended));
+    assert!(kept.try_recv().is_err(), "the wait opened the FIFO");
 }
 
 /// Where its bound passes, the FIFO row's wait leaves a reader on the FIFO, so a writer that
 /// reaches its open of the FIFO only behind the bound ends that open, as one that waits in it
 /// when the bound passes does. The wait is given a channel whose sender stands and sends nothing,
-/// a FIFO that no process has open and a bound of no time: it fails by the words of the bound
-/// that passed. Only behind its return the case starts the writer, a shell that opens the FIFO
-/// for writing and writes nothing, with no delay between the two: the writer's open is reached
-/// behind the wait's end whatever the host's load. The open ends, by the shell's status 0,
-/// inside the bound of the cases. The case opens no reader of its own, and holds the receiver of
-/// the wait's reader until the writer has ended. A wait that closes its reader at once leaves
-/// that writer in its open: the case then fails at its bound, and kills and reaps the writer.
+/// a FIFO that no process has open, for writing or for reading, and a bound of no time. It fails by
+/// the words of the bound that passed, which a wait that read the thread as ended does not say, and
+/// inside the bound of the cases, where a wait whose own open waits for a writer does not return.
+/// The case takes the reader that the wait handed on. Only behind that it starts the writer, a shell
+/// that opens the FIFO for writing and writes nothing: the writer's open is reached behind the wait's
+/// end whatever the host's load. The open ends, by the shell's status 0, inside the bound of the
+/// cases. The case opens no reader of its own, and holds the wait's until the writer has ended.
 #[test]
 fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound() {
     let case = Case::new();
@@ -3103,7 +3205,9 @@ fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound(
     let (keep, kept) = mpsc::channel();
     let failed = unanswered(wait, fifo.clone(), Duration::ZERO, keep);
     drop(live);
-    assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+    let passed = "the guard waited for a reader of a FIFO at the expected file's name";
+    assert_eq!(failed.as_deref(), Some(passed));
+    let reader = kept.try_recv().expect("the wait hands its reader on");
     let mut writer = Command::new("sh");
     writer.args(["-c", ": > \"$1\"", "sh"]).arg(&fifo);
     let (status, printed, errors) = ran(writer, "the open that waited for a reader did not end");
@@ -3112,25 +3216,7 @@ fn the_fifo_row_s_wait_leaves_a_reader_for_a_writer_that_opens_behind_its_bound(
         (Some(0), "", ""),
         "{status:?}"
     );
-    drop(kept);
-}
-
-/// Where its bound passes and no writer has opened the FIFO, the FIFO row's wait still fails
-/// inside the bound of the cases: its open of the FIFO for reading waits for no writer. The wait
-/// is given a channel whose sender stands until the wait has returned and sends nothing, a FIFO
-/// that no process has open, for writing or for reading, and a bound of no time. It fails by the
-/// words of the bound that passed, which a wait that read the thread as ended does not say. A
-/// wait whose open waits for a writer does not return there: the case then fails at the bound of
-/// the cases, and the one thread left in that open ends with the failed test process.
-#[test]
-fn the_fifo_row_s_wait_fails_at_its_bound_where_no_writer_has_opened_the_fifo() {
-    let case = Case::new();
-    let fifo = fifo_of(&case);
-    let (live, wait) = mpsc::channel::<()>();
-    let (keep, _kept) = mpsc::channel();
-    let failed = unanswered(wait, fifo, Duration::ZERO, keep);
-    drop(live);
-    assert_eq!(failed.as_deref(), Some(BOUND_PASSED));
+    drop(reader);
 }
 
 /// The made program of the runner's case. By the path its first argument gives, it records its
@@ -3588,7 +3674,7 @@ fn uname_that_prints_more_than_256_bytes_and_runs_on_gets_sigterm_and_ends_the_t
         .env("UNAME_SIGNALS", &signals)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!(ended.code, 1, "{}", ended.err);
     assert_eq!(
         ended.err,
@@ -3612,12 +3698,7 @@ fn one_skipped_required_test_ends_with_the_judge_s_status_and_line() {
     let case = Case::new();
     let skipped = control();
     let mut targets = workspace(committed());
-    let library = targets
-        .iter_mut()
-        .find(|(target, _, _)| target == LIBRARY)
-        .expect("the library is a target");
-    library.1.retain(|name| name != &skipped);
-    library.2.push(skipped.clone());
+    skip(&mut targets, &skipped);
     let planned = plan(&targets, &[], 0);
     let ended = case.judged(&planned, &[]);
     assert_eq!(ended.code, 1, "{}", ended.err);
@@ -3739,18 +3820,25 @@ fn a_listing_the_judge_cannot_read_ends_with_the_judge_s_status() {
 /// which stands ahead of the ignored listing's. In the fifth the suite ends 101 beside two failed
 /// listings, each line of it passing, so the judge refuses the run for that status: the tool ends
 /// with the suite's status, ahead of the listings' and of the judge's, and the closing line names the
-/// four, each another number.
+/// four, each another number. In the last two the suite ends 0 and reports a required test ignored, so
+/// the judge refuses the run with its status 1: beside a failed call of the listing in one, and of the
+/// ignored listing in the other, the tool ends with that listing's status, ahead of the judge's.
 #[test]
 fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
-    for (suite, exits, status, statuses) in [
-        (0, [7, 0, 0, 0], 7, [0, 7, 0, 0]),
-        (0, [8, 7, 0, 0], 8, [0, 8, 0, 0]),
-        (0, [0, 0, 0, 9], 9, [0, 0, 9, 0]),
-        (0, [0, 7, 9, 8], 7, [0, 7, 9, 0]),
-        (101, [0, 7, 0, 9], 101, [101, 7, 9, 4]),
+    let complete = workspace(committed());
+    let mut skipping = complete.clone();
+    skip(&mut skipping, &control());
+    for (targets, suite, exits, status, statuses) in [
+        (&complete, 0, [7, 0, 0, 0], 7, [0, 7, 0, 0]),
+        (&complete, 0, [8, 7, 0, 0], 8, [0, 8, 0, 0]),
+        (&complete, 0, [0, 0, 0, 9], 9, [0, 0, 9, 0]),
+        (&complete, 0, [0, 7, 9, 8], 7, [0, 7, 9, 0]),
+        (&complete, 101, [0, 7, 0, 9], 101, [101, 7, 9, 4]),
+        (&skipping, 0, [7, 0, 0, 0], 7, [0, 7, 0, 1]),
+        (&skipping, 0, [0, 0, 0, 9], 9, [0, 0, 9, 1]),
     ] {
         let case = Case::new();
-        let mut planned = plan(&workspace(committed()), &[], suite);
+        let mut planned = plan(targets, &[], suite);
         let mut printed = String::new();
         for (listing, exits) in [(LIST, &exits[..2]), (IGNORED, &exits[2..])] {
             for (step, exit) in listing.into_iter().zip(exits) {
@@ -3769,7 +3857,7 @@ fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
         assert_eq!(ended.code, status, "{exits:?}: {}", ended.err);
         assert_eq!(
             field(&report(&planned, &ended.out), &["credited"]),
-            &Value::Bool(suite == 0),
+            &Value::Bool(statuses[3] == 0),
             "{exits:?}"
         );
         assert!(ended.err.starts_with(&printed), "{exits:?}");
@@ -3929,13 +4017,14 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
 /// On SIGTERM, SIGINT or SIGHUP the tool sends the signal once to each Cargo it runs, waits for each,
 /// starts no further call of a stream and no listing, removes its files and ends 128 plus the signal.
 /// The three streams run when the signal comes. The first call of each records each signal it gets and
-/// ends 0 half a second after one, where it would run ten minutes: each got one, and the processes that
-/// were the three are gone when the tool ends, so the tool waited for each.
+/// ends 0 half a second after one, where it would run ten minutes: each got one, and the tool leaves none
+/// of the three behind when it ends, so it waited for each.
 ///
 /// A stop that comes behind the streams, while the first call of the first listing runs, reaches that
 /// call once and ends the tool: the record holds the calls of the streams, that one call of the listing
 /// and its one signal, and no second call of the listing and no call of the ignored listing. Standard
-/// output holds the run's text and no report. A tool that waited for a listing's call with no look at
+/// output holds the run's text and no report. The tool leaves that call behind neither. A tool that
+/// waited for a listing's call with no look at
 /// the stop record would send it nothing, and the case's wait for the tool's end would reach its limit.
 #[test]
 fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
@@ -3952,8 +4041,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
         let reader = led(reader, &planned.lead());
         let (streams, _) = case.stream_calls();
         assert!(signal(started.id(), number), "{name}");
-        let code = ends(&mut started, name);
-        assert!(streams.into_iter().all(gone), "{name}");
+        let code = ends_behind_calls(&mut started, name, streams);
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
         assert_eq!((code, rest(reader).as_str()), (128 + number, ""), "{err}");
         assert_eq!(err, stopped(number));
@@ -3974,8 +4062,13 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
     let err = started.stderr.take().expect("standard error is a pipe");
     let read = std::thread::spawn(move || drained(out, err));
     until(|| listing.exists().then_some(()), "no listing started");
+    let called = case.records().into_iter().find_map(|record| match record {
+        Record::Call { step, pid, .. } if step == "list-tools" => Some(pid),
+        _ => None,
+    });
+    let called = [called.expect("the listing's call is recorded")];
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(&mut started, "TERM while a listing runs");
+    let code = ends_behind_calls(&mut started, "TERM while a listing runs", called);
     let (out, err) = read.join().expect("the tool's streams are read");
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
     assert!(out == planned.printed(), "the run's text and no report");
@@ -4015,8 +4108,7 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
     );
     std::thread::sleep(Duration::from_millis(300));
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(&mut started, "TERM behind an ignored INT");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(&mut started, "TERM behind an ignored INT", streams);
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!(
         (code, rest(reader).as_str()),
@@ -4029,40 +4121,60 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
 
 /// A caller that has stopped reading leaves the tool with a full pipe on standard output, and a stop
 /// signal then still reaches each of the three streams once and ends the tool 128 plus the signal, with
-/// no file left. This case reads nothing and sends a stop signal once the pipe holds all it can and the
-/// tool has more of the first stream's text to write. Each form sends a signal of its own, and the first
-/// call of each stream records the one it got: the tool sends on the signal that came. The build step
-/// prints nothing here, so the pipe holds the first stream's text alone, from a page's start. In the
-/// first two forms the first stream prints four times the pipe's size at once. In the third it prints
-/// the pipe's size, then one line more once the pipe is full, and the case sends the signal when the
-/// tool's position on the stream's file stands behind that line: the tool has read the line and has a
+/// no file left. This case reads nothing and sends a stop signal once the pipe refuses more data and the
+/// tool has more of the first stream's text to write. The first three forms send a signal each, and the
+/// first call of each stream records the one it got: the tool sends on the signal that came. The build
+/// step prints nothing here, so the tool writes the first stream's text alone. In the first two forms
+/// the first stream prints four times the pipe's size at once. In the third it prints the bytes at
+/// which the pipe refuses more, then one line more once the pipe does, and the case sends the signal when
+/// the tool's position on the stream's file stands behind that line: the tool has read the line and has a
 /// write to start that could move nothing. Where standard error is a pipe of its own the tool's line
 /// stands there; where both streams are the one full pipe the tool ends without it. The pipe is this
-/// case's own, made ahead of the plan, so the size the plan fills is the size of the pipe the tool
-/// writes: a host gives a pipe 64 KiB or, past its user's limit, 8 KiB.
+/// case's own, made ahead of the plan, so the bytes the plan fills are those the pipe takes from the
+/// tool: a host gives a pipe 64 KiB or, past its user's limit, 8 KiB.
+///
+/// The fourth form is the first with one byte of the case's in the pipe ahead of the tool's start. Where
+/// a page is 4096 bytes no piece of the tool shares a buffer with that byte, so a pipe of 64 KiB refuses
+/// at 61,441 bytes and never holds its size: a case that waits for the size waits there to its limit.
+///
+/// Each form sends its signal behind the tool's first read of the first stream, which prints behind the
+/// traps of all three calls: a pipe of one buffer refuses by the case's byte alone, ahead of them.
 #[test]
 fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
-    for (form, one_pipe, flood, number, name) in [
-        ("two pipes", false, true, libc::SIGTERM, "TERM"),
-        ("one pipe", true, true, libc::SIGINT, "INT"),
+    for (form, one_pipe, flood, ahead, number, name) in [
+        ("two pipes", false, true, "", libc::SIGTERM, "TERM"),
+        ("one pipe", true, true, "", libc::SIGINT, "INT"),
         (
-            "a pipe filled to its size",
+            "a pipe filled to its refusal",
             false,
             false,
+            "",
             libc::SIGHUP,
             "HUP",
+        ),
+        (
+            "a pipe that holds one byte ahead of the tool's start",
+            false,
+            true,
+            "+",
+            libc::SIGTERM,
+            "TERM",
         ),
     ] {
         let case = Case::new();
         let released = case.dir.join("released");
-        let (output, write) = pipe();
+        let (output, mut write) = pipe();
         let size = pipe_size(&output);
         let more = "one line more\n";
         let mut planned = passing();
         planned.held(&case.dir);
         planned.quiet_build();
         let mut first = "the suite prints a line that nobody reads\n".repeat(size);
-        first.truncate(if flood { 4 * size } else { size });
+        first.truncate(if flood {
+            4 * size
+        } else {
+            holds(&output, &write)
+        });
         let stream = planned.step("tools");
         if flood {
             stream.chunks.insert(0, out(first.clone()));
@@ -4081,29 +4193,39 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             let (errors, second) = pipe();
             (Some(errors), second)
         };
+        write
+            .write_all(ahead.as_bytes())
+            .expect("the empty pipe takes a byte");
+        let duplicate = write
+            .try_clone()
+            .expect("the pipe's write end is duplicated");
         let mut started = case.start_on(&planned, write, second);
         assert_eq!(pipe_size(&output), size, "{form}");
-        until(
-            || (unread(&output) == size).then_some(()),
-            "the pipe did not fill",
-        );
+        let held = refused_at(&output, duplicate);
         let (streams, file) = case.stream_calls();
+        until(
+            || position(started.id(), &file).filter(|read| *read > 0),
+            "the tool read nothing of the first stream",
+        );
         if !flood {
+            assert_eq!(held, first.len(), "{form}");
             File::create(&released).expect("the release is made");
-            let behind = u64::try_from(size + more.len()).expect("a file position");
+            let behind = u64::try_from(held + more.len()).expect("a file position");
             until(
                 || (position(started.id(), &file) == Some(behind)).then_some(()),
                 "the tool did not read the released line",
             );
         }
         assert!(signal(started.id(), number), "{form}");
-        let code = ends(&mut started, &format!("{name} under a full pipe"));
-        assert!(streams.into_iter().all(gone), "{form}");
+        let code = ends_behind_calls(&mut started, &format!("{name}, {form}"), streams);
         let err = errors.map(rest);
         assert_eq!(code, 128 + number, "{form}: {err:?}");
-        let held = rest(output);
-        assert_eq!(held.len(), size, "{form}");
-        assert!(held == first[..size], "{form}");
+        let text = rest(output);
+        assert_eq!(text.len(), held, "{form}");
+        assert!(
+            text == format!("{ahead}{}", &first[..held - ahead.len()]),
+            "{form}"
+        );
         assert_eq!(err, (!one_pipe).then(|| stopped(number)), "{form}");
         assert_eq!(
             sorted_steps(&case.checked()),
@@ -4181,8 +4303,8 @@ fn contended(mut output: &File, mut filler: &File, pid: u32) -> Asleep {
 /// [`contended`] does, while the first stream's text is longer than the pages it frees. It is reached
 /// where the tool sleeps in such a write, or where it polls a second open of the pipe that does not
 /// block behind every page. Then nobody reads, and SIGTERM goes to the tool: the tool ends 143 with its
-/// line on standard error, each of the three calls that ran has got the signal once and is gone, and no
-/// file is left. The descriptor that the case gave the tool keeps its file status flags: another
+/// line on standard error, each of the three calls that ran has got the signal once and been waited for,
+/// and no file is left. The descriptor that the case gave the tool keeps its file status flags: another
 /// process can hold the same open pipe, and its writes would fail under a flag of the tool's.
 #[test]
 fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
@@ -4210,11 +4332,11 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
         "not reached: no page of {PAGES} was taken between the tool's poll and its write"
     );
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(
+    let code = ends_behind_calls(
         &mut started,
         "TERM beside another writer of its output pipe",
+        streams,
     );
-    assert!(streams.into_iter().all(gone));
     let err = rest(errors);
     assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
     assert_eq!(status_flags(&kept), flags, "the caller's descriptor");
@@ -4253,11 +4375,11 @@ fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
             "the tool did not pause behind a write that the full pipe refused",
         );
         assert!(signal(started.id(), libc::SIGTERM));
-        let code = ends(
+        let code = ends_behind_calls(
             &mut started,
             &format!("TERM behind a poll that another writer outran, packets: {packets}"),
+            streams,
         );
-        assert!(streams.into_iter().all(gone));
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
         // The line of a stop is written where a `poll` reports room, and here none does.
         assert_eq!((code, err.as_str()), (128 + libc::SIGTERM, ""));
@@ -4327,8 +4449,11 @@ fn a_stop_signal_ends_the_tool_that_is_refused_a_second_open_of_its_output_pipe(
     );
     assert_eq!(at, Asleep::OnGiven);
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(&mut started, "TERM with no second open of its output pipe");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(
+        &mut started,
+        "TERM with no second open of its output pipe",
+        streams,
+    );
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
     assert!(rest(output) == ahead + &text[..size - libc::PIPE_BUF]);
@@ -4374,7 +4499,7 @@ fn a_reader_of_an_output_pipe_in_packet_mode_gets_the_tool_s_pieces_apart() {
 /// it ends itself: it sends each SIGTERM once, waits for each, removes its files and ends 1 behind the
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
 /// standard output and lets that stream print its next chunk, which the tool cannot write. The three
-/// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
+/// streams' calls would run ten minutes more, and the tool leaves none of them behind when it ends.
 ///
 /// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
 /// succeed while a forked child holds a copy of the read end.
@@ -4400,8 +4525,7 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
         "the pipe did not lose its last reader",
     );
     File::create(&released).expect("the release is made");
-    let code = ends(&mut started, "a closed standard output");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(&mut started, "a closed standard output", streams);
     let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
@@ -4487,8 +4611,7 @@ fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
         std::thread::sleep(Duration::from_millis(300));
         File::create(&leave).expect("the calls' leave is made");
     }
-    let code = ends(&mut started, "a stop behind a fault");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(&mut started, "a stop behind a fault", streams);
     let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
@@ -4663,7 +4786,7 @@ fn a_stand_in_call_ends_96_where_no_regular_file_stands_for_a_test_program_s_sta
             .stdin(Stdio::null())
             .stdout(sink)
             .stderr(second);
-        let mut started = Tool(command.spawn().expect("the stand-in starts"));
+        let mut started = Tool::start(&mut command);
         let status = finished(&mut started, "the stand-in did not end");
         let held = fs::read_to_string(&stream).expect("the call's file is read");
         (status.code(), held)
@@ -4974,12 +5097,15 @@ fn default_sigxfsz() -> io::Result<()> {
 /// of the signal, which then stands pending, with the signal at its default action: the state in
 /// which a program starts that inherits the signal blocked and pending.
 ///
-/// The caller is the one thread of its process. The block is the calling thread's alone and
-/// the instance is the process's: in a process of more threads the kernel can hand the instance
-/// to a thread that leaves the signal unblocked, where the default action ends the process. A
-/// case calls this between `fork` and `execve` of a process it starts, which has one thread,
-/// and from no thread of the test process.
-fn pend_sigxfsz() -> io::Result<()> {
+/// The block is the calling thread's alone and the instance is the process's: in a process of more
+/// threads the kernel can hand the instance to a thread that leaves the signal unblocked, where the
+/// default action ends the process.
+///
+/// # Safety
+///
+/// The caller is the one thread of its process. A case calls this between `fork` and `execve` of a
+/// process it starts, and from no thread of the test process.
+unsafe fn pend_sigxfsz() -> io::Result<()> {
     dispose(libc::SIGXFSZ, Action::Default)?;
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: `sigemptyset` initializes the set that `set` names, `sigaddset` adds one signal to that
@@ -5206,7 +5332,7 @@ fn a_tmpdir_whose_path_does_not_resolve_ends_the_tool_1_ahead_of_its_work_direct
             .env("TMPDIR", named)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+        let ended = case.ended(Tool::start(&mut command));
         assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
         assert_eq!(
             ended.err,
@@ -5311,6 +5437,40 @@ fn a_start_with_sigchld_ignored_is_refused_before_any_command() {
     assert_eq!(case.checked(), []);
 }
 
+/// A process that ignores SIGCHLD starts no child of a case. The case starts the test executable again
+/// with the signal ignored, and there [`Tool::start`] refuses a program that would start. A fixture that
+/// starts it holds a child that the kernel reaps by itself, whose number its kill can find with another
+/// process.
+#[test]
+fn a_case_starts_no_child_where_the_kernel_would_reap_it() {
+    const ROLE: &str = "KESTRIKE_TOOLS_SUITE_UNWAITABLE";
+    if crate::restart::started_again(ROLE).is_some() {
+        let started = std::panic::catch_unwind(|| Tool::start(&mut Command::new("true")));
+        let refused = started.err().expect("the fixture started a child");
+        let refused = refused.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(
+            refused,
+            Some("true is not started: SIGCHLD is ignored, so the kernel reaps the child")
+        );
+        return;
+    }
+    let mut command = Command::new(std::env::current_exe().expect("the test executable"));
+    command.arg("--exact").arg(crate::case_id(
+        module_path!(),
+        "a_case_starts_no_child_where_the_kernel_would_reap_it",
+    ));
+    // SAFETY: `ignore_sigchld` makes one async-signal-safe system call and touches no memory the parent
+    // shares.
+    unsafe { command.pre_exec(ignore_sigchld) };
+    let start = crate::restart::Start::of(&mut command, ROLE);
+    let output = crate::restart::bounded(command, LIMIT);
+    assert!(
+        output.status.success() && start.taken(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
 /// A command that cannot be started is a fault: the tool ends 1 behind one line that names the
 /// program and the system's error, with its directory removed. The tool here runs with a `PATH` of
 /// one directory that holds no entry, so its first command, the build step's first call, finds no
@@ -5326,7 +5486,7 @@ fn a_command_that_cannot_be_started_ends_the_tool_1_behind_a_line_that_names_it(
         .env("PATH", &empty)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let ended = case.ended(Tool(command.spawn().expect("the tool starts")));
+    let ended = case.ended(Tool::start(&mut command));
     assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{}", ended.err);
     assert_eq!(
         ended.err,
@@ -5373,14 +5533,17 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 /// A write to the judge's text that fails is a fault: the tool ends 1 behind the error's line and
 /// starts no listing and no judge. The tool runs under a soft file size limit, with standard
 /// output a pipe that the case reads, so no write to it fails; each stream's own file and the
-/// stand-in's record pass the limit in none of the runs. In the first run the three streams' texts hold 30,000
+/// stand-in's record pass the limit in none of the runs. The case holds the record under it: a
+/// record at the limit takes the line of no further call, so it names no listing that starts. In
+/// the first run the three streams' texts hold 30,000
 /// bytes each: the judge's text, which takes each piece behind the write that prints it, passes
 /// the limit in the last stream's. In the second the three texts hold 64,000 bytes together,
 /// under the limit, and a test program of the first stream wrote one cancel marker of some 2,000
 /// bytes to standard error: the marker's append behind the streams' texts alone passes the limit.
 /// In the third the first stream's text holds as many bytes as the limit and ends at no line feed,
 /// and the two later streams write nothing: the line feed that the tool writes behind that text
-/// alone passes the limit.
+/// alone passes the limit. Standard output holds that line feed: the tool prints each byte ahead of
+/// its write to the judge's text, and one that writes the judge's text first leaves the line open.
 /// A tool that drops the error of one of the three writes goes on to the listings.
 #[test]
 fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
@@ -5412,21 +5575,29 @@ fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
         .step("tools")
         .chunks
         .push(chunk(Writer::Out, "z".repeat(limit % line.len())));
+    let built = passed.text(&BUILD);
+    let ended_line = joined.text(&[BUILD[0], BUILD[1], "tools"]) + "\n";
     let runs = [
-        (passed, "the streams' texts"),
-        (marked, "a marker"),
-        (joined, "the line feed between two streams' texts"),
+        (passed, "the streams' texts", built.clone()),
+        (marked, "a marker", built),
+        (
+            joined,
+            "the line feed between two streams' texts",
+            ended_line,
+        ),
     ];
-    for (planned, what) in runs {
+    for (planned, what, printed) in runs {
         let case = Case::new();
         let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
+        let recorded = fs::metadata(case.dir.join("calls")).expect("the stand-in's record stands");
+        assert!(recorded.len() < FILE_LIMIT, "{what}: {recorded:?}");
         assert_eq!(ended.code, 1, "{what}: {}", ended.err);
         assert_eq!(
             ended.err,
             "suite-with-selection: cannot write the judge's text: File too large (os error 27)\n",
             "{what}"
         );
-        assert!(ended.out.starts_with(&planned.text(&BUILD)), "{what}");
+        assert!(ended.out.starts_with(&printed), "{what}");
         let listed = ended.records.iter().any(|record| {
             matches!(record, Record::Call { step, .. } if LIST.contains(&step.as_str())
                 || IGNORED.contains(&step.as_str()))
@@ -5539,7 +5710,7 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
         .env("UNAME_SIGNALS", &signals)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut started = Tool(command.spawn().expect("the tool starts"));
+    let mut started = Tool::start(&mut command);
     let out = started.stdout.take().expect("standard output is a pipe");
     let err = started.stderr.take().expect("standard error is a pipe");
     let read = std::thread::spawn(move || drained(out, err));
@@ -5581,7 +5752,7 @@ fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
             .env("UNAME_FILE", &named)
             .stdout(File::create(&printed).expect("the output file is made"))
             .stderr(Stdio::piped());
-        let mut started = Tool(command.spawn().expect("the tool starts"));
+        let mut started = Tool::start(&mut command);
         let file = until(
             || {
                 let text = fs::read_to_string(&named).ok()?;
@@ -5627,14 +5798,15 @@ fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
 }
 
 /// The runner's entry returns its status where its one line cannot be written. Given a program that
-/// is absent, it ends 126 where its standard error is a pipe with no reader, and where it is a
-/// file that stands at the file size limit of the entry's process: the write fails, and no signal
-/// ends the entry. The standard library sets SIGPIPE to its default ahead of the try to start the
+/// is absent, it ends 126 in three runs: where its standard error is a pipe with no reader, where it is
+/// a file that stands at the file size limit of the entry's process, and where it is a full pipe with a
+/// reader, on a descriptor that does not block. The write fails, and no signal ends the entry. The
+/// standard library sets SIGPIPE to its default ahead of the try to start the
 /// program, and SIGXFSZ ends a process by default. The case starts the entry with each signal at
 /// its default action and unblocked, and the first once no copy of the pipe's read end stands: an
 /// entry that does not ignore SIGPIPE then ends by it, whatever the test runner blocks or ignores
 /// and whatever another thread of this process starts meanwhile. It waits for each entry no longer
-/// than [`LIMIT`].
+/// than [`LIMIT`]: an entry that tries its line again until the full pipe takes it does not end.
 #[test]
 fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
     let case = Case::new();
@@ -5654,7 +5826,7 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         // SAFETY: `setup` is `default_sigpipe` or `limit_file_size` of this file, each of which
         // makes async-signal-safe system calls alone and touches no memory the parent shares.
         unsafe { command.pre_exec(setup) };
-        let mut entry = Tool(command.spawn().expect("the entry starts"));
+        let mut entry = Tool::start(&mut command);
         finished(&mut entry, "the entry did not end")
     };
     let (read_end, write_end) = pipe();
@@ -5676,11 +5848,16 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         .open(&full)
         .expect("the file at the limit is opened");
     let limited = entry(at_limit, limit_file_size);
+    let (kept, write_end) = pipe();
+    let full_pipe = second_open(&write_end);
+    let held = filled(&full_pipe);
+    let refused = entry(full_pipe, default_sigpipe);
     assert_eq!(
-        (unread.code(), limited.code()),
-        (Some(126), Some(126)),
-        "{unread:?} {limited:?}"
+        (unread.code(), limited.code(), refused.code()),
+        (Some(126), Some(126), Some(126)),
+        "{unread:?} {limited:?} {refused:?}"
     );
+    assert_eq!(self::unread(&kept), held, "the pipe holds the case's bytes");
     let length = fs::metadata(&full).expect("the file is read").len();
     assert_eq!(length, FILE_LIMIT);
     assert_eq!(fs::read(&file).expect("the stream's file is read"), b"");
@@ -5897,13 +6074,17 @@ fn recorder_ran(command: Command) -> (ExitStatus, String, String) {
 /// file holds a byte and its last ends no line, the entry appends a line feed ahead of the start. The
 /// stream's file takes every test program of its stream, and a marker that a program writes first,
 /// such as `Terminated`, is a marker only as a whole line. This case starts a program through the
-/// entry eight times over one file, six times with SIGXFSZ at its default action and then twice with
-/// it ignored. The first leaves `.` with no line end; the second writes
+/// entry ten times: over one file six times with SIGXFSZ at its default action and then twice with
+/// it ignored, and then twice at the default action over files of their own. The first leaves `.` with
+/// no line end; the second writes
 /// `Terminated` and its line end, which then stands on a line of its own; the third writes a line
 /// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. The
 /// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at
 /// a line feed: the sixth's `Killed` stands behind it with no byte between, where an entry that
-/// knows the line feed alone appends one. Each
+/// knows the line feed alone appends one. The last two starts go over a file of one byte and one of two
+/// that end at a line feed, fewer bytes than the entry reads of a longer file, and add the program's
+/// line alone: an entry that looks at three bytes whatever the file holds finds no line break at
+/// their end and appends one. Each
 /// program records the signals it ignores, from its own status and through no other program,
 /// and each record equals that of the program started
 /// with no entry: the entry, which writes its line feed with SIGXFSZ blocked in its thread and
@@ -5983,6 +6164,41 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
     assert_eq!(ignored(Some(&file), "open", Some(ignore_sigxfsz)), kept);
     assert_eq!(ignored(Some(&file), "closed\n", Some(ignore_sigxfsz)), kept);
     assert_eq!(stands(), format!("{held}open\nclosed\n"));
+    for short in ["\n", "a\n"] {
+        fs::write(&file, short).expect("the stream's file is written");
+        assert_eq!(ignored(Some(&file), "Killed\n", plain), direct);
+        assert_eq!(stands(), format!("{short}Killed\n"));
+    }
+}
+
+/// A program that the entry starts holds its stream's file as its standard error and under no other
+/// descriptor: the entry's own opens of the file, the one for appending and the one that reads the
+/// file's last bytes, close as the program takes the entry's place. A program that held one more could
+/// close its standard error and keep the file. The program here is a shell that has `readlink` name
+/// what each of its descriptors is; the file ends in an open line, so the entry has made both opens.
+/// Descriptors that the test runner handed down can stand beside the three streams, and the case reads
+/// of them that they are not the file.
+#[test]
+fn a_program_that_the_entry_starts_holds_its_stream_s_file_as_its_standard_error_alone() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "open").expect("the stream's file is made");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .arg(&file)
+        .args(["sh", "-c", "readlink /proc/$$/fd/2 /proc/$$/fd/*; exit 7"]);
+    let (status, printed, errors) = ran(command, "the program did not end");
+    assert_eq!(
+        (status.code(), errors.as_str()),
+        (Some(7), ""),
+        "{status:?}"
+    );
+    let named = file.to_str().expect("a UTF-8 path");
+    let mut held = printed.lines();
+    assert_eq!(held.next(), Some(named), "{printed}");
+    assert_eq!(held.filter(|held| *held == named).count(), 1, "{printed}");
 }
 
 /// What a program recorded in the file at `path`, as text. A case reads the record once the
@@ -6220,8 +6436,18 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
 /// entry that leaves the signal blocked behind its write hands the program another mask: a
 /// write of that program past its file size limit then fails where the default action would
 /// end the program.
+///
+/// The case runs once as it is and once where the kernel refuses each `rt_sigpending` of the started
+/// process, and the program starts all the
+/// same: the entry asks for no set of pending signals. An entry that asks for one ahead of its write
+/// and takes the refusal for a failure starts no program.
 #[test]
 fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_entry_had_it() {
+    sigxfsz_stays_unblocked(false);
+    sigxfsz_stays_unblocked(true);
+}
+
+fn sigxfsz_stays_unblocked(denied: bool) {
     let case = Case::new();
     let file = case.dir.join("stream.err");
     fs::write(&file, "open").expect("the stream's file is made");
@@ -6235,24 +6461,30 @@ fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_e
         .arg("a line\n")
         .arg(&record);
     // SAFETY: `default_sigxfsz` and `unblock` make async-signal-safe system calls alone, set no
-    // handler and touch no memory the parent shares.
+    // handler and touch no memory the parent shares. `call_answered` makes two system calls and
+    // allocates nothing where the kernel takes the filter; where the kernel refuses it, the helper's
+    // panic aborts the started process.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             default_sigxfsz()?;
-            unblock(libc::SIGXFSZ)
+            unblock(libc::SIGXFSZ)?;
+            if denied {
+                crate::process_support::call_answered(libc::SYS_rt_sigpending, libc::EPERM);
+            }
+            Ok(())
         });
     }
     let (status, printed, errors) = recorder_ran(command);
     assert_eq!(
         (status.code(), printed.as_str(), errors.as_str()),
         (Some(0), "", ""),
-        "{status:?}"
+        "{status:?}, rt_sigpending refused: {denied}"
     );
     let recorded = record_at(&record);
     assert_eq!(
         mask_of(&recorded, "SigBlk:") & (1 << (libc::SIGXFSZ - 1)),
         0,
-        "SIGXFSZ is blocked in the program: {recorded:?}"
+        "SIGXFSZ is blocked in the program: {recorded:?}, rt_sigpending refused: {denied}"
     );
     assert_eq!(ending(&file, 13), b"open\na line\n");
 }

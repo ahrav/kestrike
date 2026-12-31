@@ -740,6 +740,12 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
 /// then no UTF-8 text as a whole: the last byte of U+00E9 ahead of U+0085, and the last two bytes
 /// of U+4E2D ahead of a line feed, end a line all the same, where a reading of the three bytes as
 /// one text finds no line break in them.
+///
+/// White space that breaks no line leaves the line open, that of one byte, U+001F among it, and that of
+/// two and three, where a reading that takes each white space for a line's end ends it. A line break in
+/// more bytes than its form has, a line feed in two or three and U+0085 in three, leaves the line open
+/// as well: such bytes are no UTF-8 text, and the reader of the markers reads replacement characters
+/// there.
 #[test]
 fn the_entry_reads_a_line_s_end_at_each_whole_line_break_and_at_no_part_of_a_character() {
     let ended: [&[u8]; 12] = [
@@ -759,7 +765,7 @@ fn the_entry_reads_a_line_s_end_at_each_whole_line_break_and_at_no_part_of_a_cha
     for tail in ended {
         assert!(ends_line(tail), "{tail:?}");
     }
-    let open: [&[u8]; 9] = [
+    let open: [&[u8]; 18] = [
         b"",
         b"a",
         b"\x85",
@@ -769,6 +775,15 @@ fn the_entry_reads_a_line_s_end_at_each_whole_line_break_and_at_no_part_of_a_cha
         b"\xe2\x80",
         b"\x80\xa8",
         b"\n.",
+        b"a ",
+        b"\t",
+        b"\x1f",
+        "\u{a0}".as_bytes(),
+        "\u{2003}".as_bytes(),
+        "\u{3000}".as_bytes(),
+        b"\xc0\x8a",
+        b"\xe0\x80\x8a",
+        b"\xe0\x82\x85",
     ];
     for tail in open {
         assert!(!ends_line(tail), "{tail:?}");
@@ -860,27 +875,36 @@ fn the_bound_counts_a_line_up_to_each_line_break_of_the_judge_s_reader() {
 /// What two test programs write to one standard-error file is two lines for the bound where the
 /// first ends at a line break of more bytes than one. The runner's entry writes no line feed
 /// behind such an end, which the case reads from [`ends_line`], so the two outputs meet with no
-/// byte between them. The first is a line of 10 bytes and U+2028, the second the marker
+/// byte between them. The first is a line of 10 bytes and U+0085, U+2028 or U+2029, the second the marker
 /// `Terminated` and its line feed, and the bound is 10 bytes: each line is within it, and the
-/// two outputs together hold 24 bytes. The reader takes them as one piece and as two pieces cut
-/// at each place, those inside the three bytes of the line break among them, and finds the
+/// two outputs together hold 23 or 24 bytes. The reader takes them as one piece and as two pieces cut
+/// at each place, those inside the bytes of the line break among them, and finds the
 /// marker each time. A reader that ends a counted line at a line break of one byte alone holds
-/// the two outputs as one line and returns the fault.
+/// the two outputs as one line and returns the fault. It takes them once more a byte at a time, which
+/// cuts a line break of three bytes into three pieces: a reader that holds apart the last bytes of one
+/// piece alone, and not those it held apart ahead of it, finds no line break there.
 #[test]
 fn two_outputs_that_meet_at_a_line_break_of_more_bytes_are_two_lines_for_the_bound() {
-    let (first, second) = ("a warning.\u{2028}", "Terminated\n");
-    assert!(
-        ends_line(first.as_bytes()),
-        "the entry writes a line feed behind the first output"
-    );
-    let joined = [first.as_bytes(), second.as_bytes()].concat();
-    for at in 0..=joined.len() {
-        let mut spool = Vec::new();
-        let mut markers = Markers::within(10, &mut spool);
-        markers.take(&joined[..at]).unwrap();
-        markers.take(&joined[at..]).unwrap();
-        markers.close().unwrap();
-        assert_eq!(found(&spool), ["Terminated"], "two pieces cut at {at}");
+    for wide in ["\u{85}", "\u{2028}", "\u{2029}"] {
+        let first = format!("a warning.{wide}");
+        assert!(
+            ends_line(first.as_bytes()),
+            "the entry writes a line feed behind the first output"
+        );
+        let joined = [first.as_bytes(), b"Terminated\n"].concat();
+        let mut cuts: Vec<Vec<&[u8]>> = (0..=joined.len())
+            .map(|at| vec![&joined[..at], &joined[at..]])
+            .collect();
+        cuts.push(joined.chunks(1).collect());
+        for cut in cuts {
+            let mut spool = Vec::new();
+            let mut markers = Markers::within(10, &mut spool);
+            for piece in &cut {
+                markers.take(piece).unwrap();
+            }
+            markers.close().unwrap();
+            assert_eq!(found(&spool), ["Terminated"], "{wide:?} in {cut:?}");
+        }
     }
 }
 
@@ -921,10 +945,10 @@ fn bytes_that_open_a_character_at_a_piece_s_end_are_held_to_the_bound_once_they_
 /// U+2028 in its whole UTF-8 form, one byte of such a form alone, or nothing, and the reader takes
 /// the text as two pieces cut at each place. It finds as many markers as the whole text holds
 /// lines that are `Killed`, once the text's bytes that are no UTF-8 text read as the replacement
-/// character and it is cut at each line break that the crate's `text::is_line_break` names,
-/// which are the lines of the judge's reader. A reader that takes a part of a line break's form
-/// for a line's end, that misses a line break which two pieces hold between them, or that drops
-/// a byte it held apart finds another count.
+/// character and it is cut at each line break that the crate's `text::is_line_break` names. Those
+/// are the lines of the judge's reader where the text is UTF-8 text; that reader refuses any other.
+/// A reader that takes a part of a line break's form for a line's end, that misses a line break
+/// which two pieces hold between them, or that drops a byte it held apart finds another count.
 #[test]
 fn the_reader_finds_in_two_pieces_the_markers_of_the_whole_text() {
     let parts: [&[u8]; 10] = [
