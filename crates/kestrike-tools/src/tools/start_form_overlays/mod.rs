@@ -1,5 +1,5 @@
-//! The tool `start-form-overlays` compiles each overlay of the tree over its start commit. Two
-//! directories of the tree are built a second time for a baseline's measure: laid over an old start
+//! The tool `start-form-overlays` compiles each overlay of the tree over its start commit. The
+//! module `io2` is built a second time for a baseline's measure: laid over an old start
 //! commit with one file exchanged for its start form. A file of such a directory that names an item
 //! the start commit lacks compiles in the tree of `HEAD` and passes every other check, and this
 //! tool is the one that refuses it: for each row of its table (`table.rs`) it makes the start tree
@@ -12,8 +12,8 @@
 //! `ROW: no verdict: CAUSE` for a row the tool could not judge. The tool exits 0 where every row
 //! compiles, 1 where a row has an error in a laid file, 3 where a row got no verdict and none has
 //! such an error, 2 behind its usage line, 128 plus the signal's number behind a recorded SIGINT,
-//! SIGTERM or SIGHUP, and 120 where standard output takes no line. A pass says that both library
-//! test targets compile in both passes: the tool generates no code, links nothing and runs no case.
+//! SIGTERM or SIGHUP, and 120 where standard output takes no line. A pass says that the library
+//! test target compiles in both passes: the tool generates no code, links nothing and runs no case.
 
 pub const NAME: &str = "start-form-overlays";
 
@@ -21,8 +21,6 @@ pub const NAME: &str = "start-form-overlays";
 mod check;
 #[cfg(target_os = "linux")]
 mod install;
-#[cfg(target_os = "linux")]
-mod lock;
 #[cfg(target_os = "linux")]
 mod messages;
 #[cfg(target_os = "linux")]

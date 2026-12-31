@@ -8,7 +8,7 @@
 //! verdict ahead of any write. Every other row gets a directory of its own under the scratch
 //! directory, with the start tree inside it, laid by `overlay::laid` from `HEAD`'s blobs; then the
 //! refusal of a configured build target of another platform than the host's; then the
-//! install's digest in the scratch tree's record, the lock where the start commit tracks none, and
+//! install's digest in the scratch tree's record, and
 //! two passes of `cargo check` over the package's library test target under the supervisor, the
 //! first with the test profile's debug assertions on and the second, behind a first that compiled,
 //! with them off, as the measured release build compiles. The JSON messages of the first pass
@@ -32,25 +32,23 @@
 //! the directory then stays. The delivery confirms no stop: a supervisor that did not end the
 //! build at the tool's own SIGTERM is sent the same signal again. The tool reads the record of
 //! signals behind the lay and behind each step ahead of the build, the reads of the Cargo
-//! configuration and of the host, the install's reads and the lock, and starts nothing further
-//! behind a signal. A child of such a step, a read of Cargo's, a digest script, a query of the
-//! install or `cargo
-//! metadata`, is waited for under the record: a signal ends it by SIGKILL, and the tool reaps it
-//! ahead of the removal; a process that child started is not waited for. The lay's Git calls,
-//! and the Git read of `HEAD`'s lock, run to their end. Ahead of the build a SIGKILL of the tool
+//! configuration and of the host and the install's reads, and starts nothing further
+//! behind a signal. A child of such a step, a read of Cargo's, a digest script or a query of the
+//! install, is waited for under the record: a signal ends it by SIGKILL, and the tool reaps it
+//! ahead of the removal; a process that child started is not waited for. The lay's Git calls
+//! run to their end. Ahead of the build a SIGKILL of the tool
 //! leaves the directory and the worktree, a Git of the lay, which runs to its end, and the child
-//! of the step in hand, which nothing stops: `cargo metadata` can wait on a registry for minutes
-//! and write `Cargo.lock` in the tree that stays.
+//! of the step in hand, which nothing stops.
 //!
 //! The check takes no refusal of a Cargo configuration file outside the start tree: it publishes
 //! no executable, so it holds no flag of one, and it reads the operator's own configuration as it
 //! stands, but for one value: a `build.target` that names another platform than the host's own
-//! gives the row no verdict, since the two overlays stand in modules that compile on 64-bit Linux
-//! alone and a build for another platform reads neither. Three settings it makes itself, as the
+//! gives the row no verdict, since the overlay stands in a module that compiles on 64-bit Linux
+//! alone and a build for another platform reads nothing of it. Three settings it makes itself, as the
 //! cell's recipe does for its builds: the target directory, the intermediate build directory and
 //! the lock's path of each Cargo start of a row
 //! name places inside the row's start tree, so no configuration moves the build's files out of the
-//! directory that is removed or hands Cargo another lock than the one the tool compared. What
+//! directory that is removed or hands Cargo another lock than the start commit's. What
 //! another user could configure is refused ahead of every row: Cargo and rustup read their
 //! configuration from each directory above the start tree, so the scratch directory is held to
 //! `ownership::foreign_toolchain_paths`, the rule the crate's other worktree runners hold their
@@ -67,9 +65,8 @@ use std::time::Duration;
 
 use super::NAME;
 use super::install;
-use super::lock;
 use super::messages::{Place, faults};
-use super::table::{Lock, Row};
+use super::table::Row;
 use crate::environ::{Environ, get, set};
 use crate::json::Value;
 use crate::ownership::foreign_toolchain_paths;
@@ -282,7 +279,7 @@ fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String>
 }
 
 /// `uncommitted` returns the cause for which the row is not judged on `HEAD`'s blobs, read over
-/// the paths the row takes from `HEAD`: a laid path, the lock for a row that takes `HEAD`'s, and
+/// the paths the row takes from `HEAD`: the module and
 /// the directory of the install's digest script. The first path that Git's status names there
 /// gives `PATH is changed and not committed`, a file Git does not track and no ignore rule covers
 /// among them. The first entry of the index there that carries a mark, assume-unchanged or
@@ -290,10 +287,7 @@ fn ahead(run: &Run<'_>, children: &Environ) -> Result<(String, PathBuf), String>
 /// status passes over a change of such a file. Both reads refuse a Git that warned beside its
 /// answer, by [`whole`].
 fn uncommitted(run: &Run<'_>, row: &Row<'_>, children: &Environ) -> Result<Option<String>, String> {
-    let mut paths: Vec<&str> = row.overlay.laid.to_vec();
-    if row.lock == Lock::Head {
-        paths.push("Cargo.lock");
-    }
+    let mut paths = vec![row.overlay.module];
     let script = row
         .install
         .as_ref()
@@ -597,8 +591,8 @@ fn pass(
 /// of the host among them: `children` with the target directory,
 /// the intermediate build directory and the lock's path at places inside the row's start tree, as
 /// the cell's recipe exports the three for its builds. A configuration of the host's that names
-/// another place for one of them is so passed over, and the lock the tool compares is the lock
-/// Cargo reads. Cargo reads the last two values as templates, which is why [`ahead`] refuses a
+/// another place for one of them is so passed over, and the lock Cargo reads is the start
+/// commit's. Cargo reads the last two values as templates, which is why [`ahead`] refuses a
 /// scratch directory that holds a brace.
 fn pinned(children: &Environ, tree: &Path) -> Environ {
     let mut cargo = children.clone();
@@ -686,7 +680,7 @@ fn host(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<String, S
 /// one that names the host's own platform alone: a text that is the host's triple, as [`host`]
 /// returns it, or `host-tuple`, or a list that holds a member and whose members are each such a
 /// text. The build names no target itself, so under a configured target of another platform it
-/// would compile neither overlay, whose modules compile on 64-bit Linux alone, and under an empty
+/// would compile no file of the overlay, whose module compiles on 64-bit Linux alone, and under an empty
 /// list no unit at all, and the row would pass unread. The JSON form of the configuration leaves
 /// out the environment; the tool refuses a `CARGO_BUILD_TARGET` of its caller ahead of every row
 /// and sets none. The host is asked for only where a target is configured, and the tool reads no
@@ -734,7 +728,7 @@ fn hosted(cargo: &Environ, tree: &Path, interrupt: &Interrupt) -> Result<(), Str
 }
 
 /// `built` lays the row's overlay of `head` into the row's directory, refuses a configured build
-/// target that is not the host's own ([`hosted`]), readies the install's record and the lock, and
+/// target that is not the host's own ([`hosted`]), readies the install's record, and
 /// compiles. It reads the record of signals behind the lay and behind each of those steps, and
 /// starts nothing further behind a recorded signal: the row ends with no build. The lay's Git
 /// calls run to their end; each child of a later step is waited for under the record, by
@@ -773,14 +767,6 @@ fn built(
                 }
             }
         }
-    }
-    if signalled() {
-        return ends();
-    }
-    if row.lock == Lock::Head
-        && let Err(cause) = lock::adapted(run.top, head, &place.tree, &cargo, run.interrupt)
-    {
-        return no_verdict(cause);
     }
     if signalled() {
         return ends();

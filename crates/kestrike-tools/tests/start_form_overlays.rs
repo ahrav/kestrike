@@ -1,11 +1,11 @@
 #![cfg(target_os = "linux")]
 
 //! The built tool `start-form-overlays` by its command line: the usage fault, the rows of a
-//! checkout that holds neither start commit, and a standard output that refuses the lines. The
+//! checkout that lacks the start commit, and a standard output that refuses the lines. The
 //! cases of the tool's own directory hold the lay, the build's reads and the signals over a
-//! scratch checkout with rows of its own, which the built tool cannot take: its two rows name
-//! start commits that a scratch checkout does not hold. So no case here builds a start form, and
-//! the built tool's two real rows are run on a checkout of the repository alone.
+//! scratch checkout with rows of its own, which the built tool cannot take: its one row names a
+//! start commit that a scratch checkout does not hold. So no case here builds a start form, and
+//! the built tool's real row is run on a checkout of the repository alone.
 
 use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
@@ -16,7 +16,6 @@ use crate::paths::tests::Scratch;
 use crate::scratch_support::scratch_root;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
-const CELL: &str = "a6887b8829ef52ac6262eb9e3ec8a1675a2bddf3";
 const IO2: &str = "430275f9df4520fac3c0244232bde336efae994f";
 
 /// `git` runs Git in `top` in a cleared environment: the test process's `PATH`, `top` as `HOME`
@@ -98,16 +97,13 @@ fn an_argument_gives_the_usage_line_and_exit_2() {
     assert_eq!(ran(tool(&scratch, &["--help"])), usage);
 }
 
-/// In a checkout that holds neither start commit, as a clone of depth 1 does, each row gets `no
+/// In a checkout that lacks the start commit, as a clone of depth 1 does, the row gets `no
 /// verdict` with its commit named and the tool exits 3: a missing start commit reads neither as a
 /// pass nor as a broken form. Nothing is made in the scratch directory.
 #[test]
-fn a_checkout_without_the_start_commits_gets_no_verdict_for_each_row_and_exit_3() {
+fn a_checkout_without_the_start_commit_gets_no_verdict_for_its_row_and_exit_3() {
     let scratch = shallow();
-    let lines = format!(
-        "cell: no verdict: the start commit {CELL} is not in this checkout\n\
-         io2: no verdict: the start commit {IO2} is not in this checkout\n"
-    );
+    let lines = format!("io2: no verdict: the start commit {IO2} is not in this checkout\n");
     assert_eq!(ran(tool(&scratch, &[])), (Some(3), lines, String::new()));
     let made = fs::read_dir(scratch.0.join("tmp")).unwrap().count();
     assert_eq!(made, 0, "nothing is made in the scratch directory");

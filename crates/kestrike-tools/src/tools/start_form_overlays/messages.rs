@@ -6,7 +6,7 @@
 //! fails with no such message gives no error here and its caller words the failure by the exit.
 //!
 //! A file is known by where it stands and not by its path's text: each path a span names is
-//! brought to one form ([`formed`]) ahead of every match with the row's laid paths, and a row's
+//! brought to one form ([`formed`]) ahead of every match with the row's module, and a row's
 //! line prints that form.
 
 use std::path::{Component, Path};
