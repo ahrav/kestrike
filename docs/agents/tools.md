@@ -6222,8 +6222,8 @@ record size that the bound on a throughput line reads.
 A volume's file of the first unit's form gives pilot lines alone. `lines` knows the form from the file
 where a failed page line holds no `state`, and from the call's `--page-lines first-unit-form`, which an
 order takes from the build record of the volume case, where every page read returned; it refuses, at
-exit 1, that word beside a failed page line with a `state` and beside a file whose first part holds no
-page line. For a
+exit 1, that word beside a failed page line with a `state` and beside a file with no page line behind
+its header, where the open reading of its first part stands. For a
 file of that form `lines` prints no line and creates no record, at exit 1, unless the call states
 `--purpose pilot`; with it, the lines are those of the file's rows and the record names the form. A call
 without `--page-lines first-unit-form` beside a first unit's file whose every page read returned reads it
@@ -6236,8 +6236,9 @@ such a file `lines` prints no line and creates no record, at exit 1 with one sen
 that names the file and the missing page lines, unless the call states `--purpose pilot`; with it, the
 lines are those of the file's rows and the record states each reading as failed. Like the refusal of the
 first unit's form it stands behind the reads of both files, so a pair that is refused for another cause
-keeps that cause's sentence. An order that offers a volume's file for a run of record so has the form
-read by `lines` itself.
+keeps that cause's sentence. An order that offers a volume's file for a run of record so no longer has
+to check that the file holds page lines. That a file whose every page read returned is of the second
+unit's form stays the order's to state, from the build record of the volume case.
 
 The tool exits 0 once its output is written whole, 1 for an input that is unread or refused, for a
 reservation that finds no memory and for a record that is not created, a path that holds an entry among

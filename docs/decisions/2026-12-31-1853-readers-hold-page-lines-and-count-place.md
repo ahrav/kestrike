@@ -35,15 +35,21 @@ This narrows three earlier records, and each of them stays as it is.
   `--purpose pilot` one use, a file of the first unit's form. The word
   now admits a file with no page line as well. Under
   `--page-lines first-unit-form` the refusal of a file whose first part
-  holds no reading says what was read, that the file holds no page line
-  at its first part, where it said that the file holds no page line; the
-  exit stays 1.
+  holds no open reading says what was read, that the file holds no page
+  line behind its header, where the open reading of its first part
+  stands, where it said that the file holds no page line; the exit stays
+  1.
 - The decision of 2026-12-31 in
   `docs/decisions/2026-12-31-0930-driver-file-poll-turns.md` asks the
-  count at both bounds of each phase. A line that names `poll_turns`
-  inside `handle_counters` alone was refused under it as a line that
-  states no count; it is now refused for the place of the name, and so
-  is a line that states the count in both places, which was taken.
+  count at both bounds of each phase and none of the read-back's two
+  lines, and that stays. Three files read otherwise than under it. A
+  line of `load`, `steady` or `saturation` that names `poll_turns`
+  inside `handle_counters` alone was refused as a line that states no
+  count; it is now refused for the place of the name. A line of the
+  read-back with the name inside the map alone was taken; it is now
+  refused, and the read-back's lines still need no count. A line that
+  states the count beside the maps and names it inside the map, on any
+  of the eight lines, was taken; it is now refused.
 
 Reason: `verification/measurement/targets/value-rules-io2-served.md`
 seals the kind `io2-served` only at a head whose measuring programs keep
@@ -54,5 +60,8 @@ with no page line comes from neither head and stands for no run of
 record. It asks for `poll_turns` on each phase opening and closing line
 "beside `counters` and `handle_counters` and not inside either map".
 Until this decision the run's order alone kept both sentences: an order
-that offered a file for a run of record read the file's form itself
-ahead of the reader.
+that offered a file for a run of record checked ahead of the reader that
+the volume's file holds page lines and that no `handle_counters` of a
+phase line names `poll_turns`. One duty stays the order's: a first
+unit's file whose every page read returned holds no line that shows its
+form, so the order names it from the build record of the volume case.
