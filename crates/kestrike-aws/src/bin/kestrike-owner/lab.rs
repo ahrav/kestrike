@@ -77,8 +77,9 @@
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the three forms above and for a configuration that the loader refuses,
 //! whose places are not
-//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's plan
-//! refuses, and for a `format-set`
+//! admitted, a host whose user or mount table the admission cannot read among them, that a seed's plan
+//! refuses, whose own host names another instance than the seed word's host reads as, or whose keys have
+//! no coverage pages that the shard record's create admits, and for a `format-set`
 //! whose executable could not be read or whose set could not be written; [`FAILED`] for a command that
 //! ended short behind a configuration it accepted, a seed that the table refused behind its reset among
 //! them.
