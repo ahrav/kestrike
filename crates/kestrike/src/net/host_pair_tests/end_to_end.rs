@@ -24,17 +24,23 @@
 //! the targets file that the pair program printed no line for fails the case behind the
 //! comparison, which names the row.
 //!
-//! The inputs are the variables `KESTRIKE_END_TO_END_` with the names of [`INPUTS`]: the
-//! built program; its settings file, which holds the credential and which the case never
-//! opens; the path that the settings file gives for the samples file; `OWNER`, the two
-//! digests of the owner's patch set as the run's order states them, with one space between,
-//! or `none`; the tools binary; the kind's sealed workload and targets files; the client
-//! class's sustained rate; the record; and a directory for the case's files, which the case
-//! also names as the top level that the tools binary takes and that neither tool reads. The
-//! case reads the record, the workload file and the targets file ahead of its first child and
-//! names them to the tools by path, with no copy made: WORKLOAD HELD and ROWS HELD hold for
-//! the bytes of that read, and INPUTS HELD reads the three again behind the last child's end,
-//! on a run that failed nowhere before.
+//! The inputs are the variables `KESTRIKE_END_TO_END_` with the names of [`INPUTS`], eleven
+//! in all: the built program; its settings file, which holds the credential and which the
+//! case never opens; the path that the settings file gives for the samples file; `PLAN`, the
+//! path that the settings file gives for the plan file, which the program read; `OWNER`, the
+//! two digests of the owner's patch set as the run's order states them, with one space
+//! between, or `none`; the tools binary; the kind's sealed workload and targets files; the
+//! client class's sustained rate; the record; and a directory for the case's files, which the
+//! case also names as the top level that the tools binary takes and that neither tool reads.
+//! The case never opens the plan file. It names the file to the pair program as `--plan`, and
+//! the pair program holds it line by line to the plan that the workload file yields for the
+//! run and states its SHA-256 in its record as `plan_sha256`: the kind's value rules refuse a
+//! driver's record without that member. No read of the case holds `PLAN` to the path in the
+//! settings file: the operator names the one file in both. The case reads the record, the
+//! workload file and the targets file ahead of its first child and names them to the tools by
+//! path, with no copy made: WORKLOAD HELD and ROWS HELD hold for the bytes of that read, and
+//! INPUTS HELD reads the three again behind the last child's end, on a run that failed
+//! nowhere before.
 //!
 //! Invariants owned by this module:
 //!
@@ -116,8 +122,8 @@ use crate::bind::fixture::{executable_beside, spawn_quiet, temp_base};
 use crate::net::ena_hardware_tests::hex;
 
 /// The case's inputs, each the name behind `KESTRIKE_END_TO_END_`, in the manifest's order.
-const INPUTS: &str =
-    "PROGRAM SETTINGS SAMPLES OWNER TOOLS WORKLOAD TARGETS SUSTAINED_BITS BASELINE DIRECTORY";
+const INPUTS: &str = "PROGRAM SETTINGS SAMPLES PLAN OWNER TOOLS WORKLOAD TARGETS SUSTAINED_BITS \
+                      BASELINE DIRECTORY";
 
 /// The shares of the case's deadline in seconds: the program's, the pair program's and the
 /// comparison's. No run has measured them.
@@ -321,7 +327,7 @@ fn read(path: &str) -> Result<(Vec<u8>, String), String> {
 /// The sentence of each failure that the module's text states, with the program where the
 /// case left it standing.
 fn held(
-    inputs: &[String; 10],
+    inputs: &[String; 11],
     shares: [Duration; 3],
     relay: &mut dyn FnMut(&str),
 ) -> Result<(), Failed> {
@@ -329,6 +335,7 @@ fn held(
         program,
         settings,
         samples,
+        plan,
         owner,
         tools,
         workload,
@@ -399,6 +406,8 @@ fn held(
     ];
     pair.arg(dir).args(words).args(["--samples-sha256", digest]);
     pair.args([
+        "--plan",
+        plan,
         "--sustained-bits-per-second",
         rate,
         "--targets",
@@ -462,7 +471,7 @@ fn the_client_holds_a_measured_run_against_the_baseline() {
         std::env::var(&name).unwrap_or_else(|_| panic!("{name} is not set"))
     });
     let inputs: Vec<String> = inputs.collect();
-    let inputs = inputs.try_into().expect("the case reads ten inputs");
+    let inputs = inputs.try_into().expect("the case reads eleven inputs");
     let shares = SHARES.map(Duration::from_secs);
     if let Err(failed) = held(&inputs, shares, &mut |line| eprintln!("{line}")) {
         panic!("{}", failed.said);
@@ -520,12 +529,14 @@ const WIDE: [u64; 3] = [120_000; 3];
 /// of the body `program`, a stand-in tools binary whose pair program and comparison are the
 /// bodies `pair` and `compare` and whose comparison keeps a copy of its lines file as
 /// `compared`, `baseline` as the record where one is given, `workload` as the workload file,
-/// `targets` as the targets file and `owner` as the owner's digests.
+/// `targets` as the targets file and `owner` as the owner's digests. No file stands at the
+/// paths of the settings file, the samples file and the plan file, which the case hands on
+/// and never opens.
 fn laid(
     [program, pair, compare]: [&str; 3],
     (baseline, workload, targets): (Option<&str>, &str, &str),
     owner: &str,
-) -> (PathBuf, [String; 10]) {
+) -> (PathBuf, [String; 11]) {
     let dir = crate::scratch::own_dir(&temp_base(), "end-to-end", 0o700);
     let tools = format!(
         "#!/bin/sh\ncase \"$2\" in\nmeasure-pair)\n{pair};;\nmeasure-compare)\n\
@@ -544,11 +555,12 @@ fn laid(
         fs::remove_file(dir.join("baseline.json")).unwrap();
     }
     fs::create_dir(dir.join("files")).unwrap();
-    let names = "program settings samples - tools workload.json targets.json - baseline.json files";
+    let names =
+        "program settings samples plan - tools workload.json targets.json - baseline.json files";
     let at = |name: &str| dir.join(name).display().to_string();
     let mut inputs: Vec<String> = names.split(' ').map(at).collect();
-    (inputs[3], inputs[7]) = (owner.to_owned(), "3750000000".to_owned());
-    let inputs: [String; 10] = inputs.try_into().expect("ten inputs");
+    (inputs[4], inputs[8]) = (owner.to_owned(), "3750000000".to_owned());
+    let inputs: [String; 11] = inputs.try_into().expect("eleven inputs");
     (dir, inputs)
 }
 
@@ -557,7 +569,7 @@ fn laid(
 /// of the stand-ins' starts.
 fn run(
     dir: &Path,
-    inputs: &[String; 10],
+    inputs: &[String; 11],
     shares: [u64; 3],
 ) -> (Result<(), Failed>, Vec<String>, String) {
     let mut relayed = Vec::new();
@@ -595,9 +607,9 @@ const HELD: (Option<&str>, &str, &str) = (
 );
 
 /// A passing run starts the program with the owner's two digests as two words, the pair
-/// program on the samples file with the digest the program printed, and the comparison on a
-/// file of the pair program's lines, each with the count of words its line opens with, and
-/// relays each line of the three in its order.
+/// program on the samples file with the digest the program printed and with the plan file as
+/// `--plan`, and the comparison on a file of the pair program's lines, each with the count of
+/// words its line opens with, and relays each line of the three in its order.
 #[test]
 fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
     let report = recorded!("passing.out");
@@ -619,9 +631,9 @@ fn a_passing_run_starts_its_three_children_in_turn_and_relays_each_line() {
     let (top, started) = (dir.display(), started.lines().collect::<Vec<_>>());
     let digest = &PROGRAM.lines().last().unwrap()["samples_sha256 ".len()..];
     let pair = format!(
-        "15 {top}/files measure-pair lines --workload {top}/workload.json --samples {top}/samples \
-         --samples-sha256 {digest} --sustained-bits-per-second 3750000000 --targets \
-         {top}/targets.json --record {top}/files/measure-pair-record."
+        "17 {top}/files measure-pair lines --workload {top}/workload.json --samples {top}/samples \
+         --samples-sha256 {digest} --plan {top}/plan --sustained-bits-per-second 3750000000 \
+         --targets {top}/targets.json --record {top}/files/measure-pair-record."
     );
     let compare = format!("9 {top}/files measure-compare rows --lines {top}/files/measure-lines.");
     let inputs = format!(" --baseline {top}/baseline.json --targets {top}/targets.json");
