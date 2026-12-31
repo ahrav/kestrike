@@ -266,6 +266,7 @@ impl Control {
 /// What the visits of one turn share.
 pub struct Pass {
     pub cutoff: Instant,
+    /// How long the reads of a stream may bring no sound frame, or no answer to this end's ask, before it counts as silent. The owner sets it for the turn and holds `Receive::coming` against it.
     pub owed: Duration,
     /// No whole frame waits anywhere, so a stream may be read.
     pub open: bool,
