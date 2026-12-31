@@ -22,6 +22,7 @@ use super::shards::{judge, judge_shards, shard_manifest, shard_pins};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal};
 use crate::json::{self, Object, Value};
+use crate::judge_tlc;
 use crate::ownership::{is_dir, is_file};
 use crate::paths::pure_bytes;
 use crate::python::hexdigest;
@@ -296,9 +297,11 @@ fn texts(lines: impl IntoIterator<Item = Text>) -> Vec<Value> {
 
 /// `second_turn` fills `taken` in the order the receipt binds: the evidence files, then, once the
 /// listing of the bound files stands, the three records, the registry, each listed file and each
-/// source of the judge the listing lacks, then the provenance lines and the runner's constants. The evidence files enter `taken` together, so
+/// source of the judge the listing lacks, then the provenance lines, the TLC registry that declares the TLA+
+/// tools jar and the runner's constants. The evidence files enter `taken` together, so
 /// an error in the evidence-file loop leaves `taken.inputs` unchanged.
 fn second_turn(
+    view: &impl RunnerView,
     evidence: &Path,
     judged: &Judged,
     runner: Runner<'_>,
@@ -396,6 +399,11 @@ fn second_turn(
             }
         }
     }
+    if regular_below(top, Path::new(judge_tlc::REGISTRY))? {
+        let digest = view.tools_jar()?.registry;
+        let digest = Value::String(Text::from(digest));
+        taken.inputs.insert(judge_tlc::REGISTRY, digest);
+    }
     taken.constants = runner
         .constants
         .map_err(|refusal| Error::Refusal(refusal.clone()))?
@@ -478,7 +486,9 @@ pub fn derive(
         provenance: Vec::new(),
         constants: Value::Null,
     };
-    let turned = second_turn(evidence, &judged, runner, &mut bound, &reads, &mut taken);
+    let turned = second_turn(
+        view, evidence, &judged, runner, &mut bound, &reads, &mut taken,
+    );
     let ending = match turned {
         Ok(()) => judged.ending,
         Err(Error::Refusal(refusal)) => Ending::refused(&refusal),

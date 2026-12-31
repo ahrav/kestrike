@@ -17,6 +17,7 @@ use std::path::Path;
 use super::readers::{finite, read_below};
 use crate::genmc::refusal::{self, Code, Error, Refusal, listed, lookup, tool_failure, unordered};
 use crate::json::{Integer, Object, Value};
+use crate::judge_tlc::DeclaredJar;
 use crate::python::{ascii_digits, equal, hexdigest, int, less, repr, sorted, str_of, truthy};
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines};
@@ -56,8 +57,8 @@ pub trait RunnerView {
         Ok(("constants", self.constants(case)?))
     }
 
-    /// Returns the SHA-256 that the TLC registry declares for the TLA+ tools jar.
-    fn tools_jar(&self) -> Result<Value, Error> {
+    /// Returns what the TLC registry declares for the TLA+ tools jar, from one read a judgment.
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
         Err(tool_failure("the view declares no TLA+ tools jar".into()))
     }
 
@@ -225,8 +226,10 @@ pub fn common_checks(
             declared.repr()
         )));
     }
-    let jar = match fields.temporal {
-        Some(_) => view.tools_jar()?,
+    // The runner of the judged revision writes the member over the copy that it made, so the member stands as the
+    // run's logs, counts and exit do.
+    let jar = match fields.temporal() {
+        Some(_) => Value::String(view.tools_jar()?.sha256.into()),
         None => Value::Null,
     };
     if !equal(member("tools_jar"), &jar) {

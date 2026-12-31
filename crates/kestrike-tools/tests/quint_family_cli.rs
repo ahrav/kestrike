@@ -326,6 +326,8 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         let passed = usize::from(!results.contains("\"results\": []"));
         assert_eq!(results.matches(&jar).count(), passed, "{name}: {results}");
         *results = results.replace(&jar, "");
+        let copy = found.files.remove("out/tla2tools.jar");
+        assert_eq!(copy.as_deref(), Some(""), "{name}");
     }
     found
 }

@@ -804,7 +804,7 @@ fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
     let real = scratch.0.join("jdk");
     fs::create_dir(&real).unwrap();
     let told = b"#!/bin/sh\nprintf '%s\\n' \"PATH=$PATH\" \"$@\"\n";
-    write_new(&real.join("java"), told, true).unwrap();
+    write_new(&real.join("java"), told, Some(0o755)).unwrap();
     let inherited = format!("{}:/usr/bin:/bin", real.display());
     let environ: Environ = vec![("PATH".into(), inherited.clone().into())];
     let directory = scratch.0.join("case");
@@ -840,7 +840,7 @@ fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
 }
 
 #[test]
-fn a_run_takes_the_jar_that_its_checkout_declares_and_no_other() {
+fn a_run_copies_the_jar_that_its_checkout_declares_and_no_other() {
     let scratch = Scratch::new("quint-jar");
     let held = |name: &str, bytes: &str| {
         let path = scratch.0.join(name);
@@ -855,12 +855,16 @@ fn a_run_takes_the_jar_that_its_checkout_declares_and_no_other() {
     let digest = "5b3975651c3cab92d044c096dc30a1c2d9525497457472de48c51ecb363d1f4a";
     let declared = format!("{{\"jar\": {{\"sha256\": \"{digest}\"}}}}\n");
     fs::write(registry.join("expected.json"), declared).unwrap();
+    let output = scratch.0.join("out");
+    fs::create_dir(&output).unwrap();
+    let copy = output.join("tla2tools.jar");
     let taken = |jar: Option<&Path>| {
         let named = jar.map(|jar| ("TLA_TOOLS_JAR".into(), jar.as_os_str().to_owned()));
         let environ: Environ = named.into_iter().collect();
-        ToolsJar::pinned(&scratch.0, &environ).map(|jar| (jar.path, jar.digest))
+        let copied = ToolsJar::copied(&scratch.0, &environ, &output);
+        assert_eq!(copied.is_ok(), copy.exists(), "{jar:?}");
+        copied.map(|jar| (jar.path, jar.digest))
     };
-    assert_eq!(taken(Some(&own)), Ok((own.clone(), digest.to_owned())));
     let unnamed = "TLA_TOOLS_JAR names no tla2tools.jar".to_owned();
     assert_eq!(taken(None), Err(unnamed.clone()));
     assert_eq!(taken(Some(&absent)), Err(unnamed));
@@ -874,6 +878,9 @@ fn a_run_takes_the_jar_that_its_checkout_declares_and_no_other() {
         other.display()
     );
     assert_eq!(taken(Some(&other)), Err(differs));
+    assert_eq!(taken(Some(&own)), Ok((copy.clone(), digest.to_owned())));
+    assert_eq!(fs::read(&copy).unwrap(), b"own");
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o444);
 }
 
 #[test]
@@ -884,7 +891,7 @@ fn a_temporal_case_with_no_checked_jar_starts_nothing_and_another_tlc_case_asks_
     let quint = scratch.0.join("quint");
     let started = scratch.0.join("started");
     let body = format!("#!/bin/sh\necho >> '{}'\nexit 3\n", started.display());
-    write_new(&quint, body.as_bytes(), true).unwrap();
+    write_new(&quint, body.as_bytes(), Some(0o755)).unwrap();
     let environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
     for (name, starts) in [("tail-progress", false), ("tail-safety", true)] {
         let mut cases = loaded.cases().iter();

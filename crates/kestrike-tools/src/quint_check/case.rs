@@ -111,6 +111,11 @@ impl CaseFields {
             deadline: None,
         }
     }
+
+    /// The temporal property the case checks. An empty name counts as unset.
+    pub fn temporal(&self) -> Option<&str> {
+        self.temporal.as_deref().filter(|name| !name.is_empty())
+    }
 }
 
 /// One validated run, identified by its family and name.

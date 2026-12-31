@@ -254,6 +254,28 @@ fn made_view(words: &str, witnesses: usize) -> (Scratch, PathBuf, NativeView) {
     (scratch, path, view)
 }
 
+#[test]
+fn the_view_reads_the_declared_jar_once_and_refuses_a_digest_that_is_no_string() {
+    let declared = |text: &str| {
+        let (scratch, _, view) = made_view("", 0);
+        let registry = scratch.0.join("verification/tlc/expected.json");
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        fs::write(&registry, text).unwrap();
+        (scratch, registry, view)
+    };
+    let text = r#"{"jar": {"sha256": "aa"}}"#;
+    let (_scratch, registry, view) = declared(text);
+    let first = view.tools_jar().unwrap();
+    let digest = crate::python::hexdigest(text.as_bytes());
+    assert_eq!((first.sha256.as_str(), &first.registry), ("aa", &digest));
+    fs::write(&registry, r#"{"jar": {"sha256": "bb"}}"#).unwrap();
+    assert_eq!(view.tools_jar().unwrap(), first);
+    let (_scratch, _, view) = declared(r#"{"jar": {"sha256": null}}"#);
+    let refused = view.tools_jar().unwrap_err().to_string();
+    let words = "verification/tlc/expected.json declares the jar's SHA-256 as None, no string";
+    assert!(refused.contains(words), "{refused}");
+}
+
 fn sentence(copied: Result<Vec<String>, Error>) -> Result<usize, String> {
     match copied {
         Ok(names) => Ok(names.len()),
