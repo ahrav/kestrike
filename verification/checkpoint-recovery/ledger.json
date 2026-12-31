@@ -1102,41 +1102,6 @@
       "status": "open"
     },
     {
-      "id": "d-ended-fill-keeps-its-accepted-writes",
-      "property": {
-        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
-        "agreed": "owner",
-        "source": {
-          "kind": "owner",
-          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
-        }
-      },
-      "kind": "harness",
-      "artifact": "source",
-      "statement": {
-        "path": "crates/kestrike/src/net/put_tests.rs",
-        "text": "fn a_cancel_during_writes_keeps_the_fill_until_its_writes_end() {"
-      },
-      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-ended-fill-keeps-its-accepted-writes --job workspace --record fill-end-disposes-then-departs-under-revocation-and-loss",
-      "bounds": "class simulation result; the 9 tests of the record fill-end-disposes-then-departs-under-revocation-and-loss in the record's order, 3 of the library and 6 of net::put_tests, with its 1 control in the live run and not under the mutant; abort, cancel, invalidation, publish refusal and volume loss of a fill with writes in flight, over the simulated device; the six tests of net::put_tests read, outside the fill, the simulated device's accepted and held write tokens, the owner's live census and a GET through a fresh session; the three library tests read the reserved partition and the attempt records behind a revocation, the slot's state behind a revoked attempt's refused publication and behind service, and a write set's counts with the slot's right from an unwound submit to the proven stop, and none of them takes a reservation against an extent under a write in flight; under the mutant the run shows a request released with writes in flight and no extent reused under a write; limit, in the record's words: the census cannot show whether a buffer or an extent was reused while a write was in flight; the failing assertion reads the owner's census, which counts one draining upload behind the cancel, and three of the 9 tests fail, each at a count of that census: so the row shows that the ended upload stands until its writes end, and no assertion on the custody of a buffer or on the reuse of an extent fails under the mutant",
-      "assumptions": [
-        "the simulated device stands for the device below the Disk seam"
-      ],
-      "strength": "sampled",
-      "witness": {
-        "check": "record fill-end-disposes-then-departs-under-revocation-and-loss, job workspace: the record's 9 tests and its 1 control, net::put_tests::negative_control_a_cancel_after_the_writes_ended_keeps_no_fill_live, ran and passed in the lane's run",
-        "expect": "net::put_tests::a_cancel_during_writes_keeps_the_fill_until_its_writes_end ... ok"
-      },
-      "mutant": {
-        "path": "crates/kestrike/src/net/put.rs",
-        "old": "Some(Stage::Draining(..)) if put.commands == 0 => {",
-        "new": "Some(Stage::Draining(..)) => {",
-        "expect": "the fill drains its writes"
-      },
-      "oracle": "Record fill-end-disposes-then-departs-under-revocation-and-loss of verification/obligations.json, whose invariant reads: \"an ended fill keeps each accepted write until its terminal\". The expected count of one draining upload is the test's own, for the one upload that it cancels with both its writes at the device.",
-      "status": "open"
-    },
-    {
       "id": "d-held-write-extent-refuses-reservation",
       "property": {
         "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
@@ -1189,7 +1154,7 @@
         "text": "fn a_write_terminal_after_a_withdrawal_counts_nothing_written_and_publishes_nothing() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-late-terminal-leaves-recovery-unchanged --job workspace --record a-late-terminal-counts-publishes-and-delivers-nothing",
-      "bounds": "class simulation result; the 2 tests of the record a-late-terminal-counts-publishes-and-delivers-nothing, with its 1 control in the live run and not under the mutant, over a volume on the simulated device whose serving machine withdraws for a flipped shard record, a newer page fence or a deposing 0x83 status, or withdraws and then closes; the property is stated at the publication step: the write arm of the record; no recovery runs; the control and the mutant stand on the write alone: both are rejected at the count the terminal adds, ahead of the judgments of the publisher's answer and of the look-up, which neither reaches; by a reading of the code and by no run, the mutant changes that count alone, since publication refuses a withdrawn fill on its authority ahead of its readiness, so the mutant shows that the count is judged and shows nothing of the publisher's answer or of the look-up; the record's test of a read's terminal is selected beside it; the write's bytes still land on the media, which the record does not judge",
+      "bounds": "class simulation result; the failing assertion reads two counters of the volume, writes_done and writes_failed: the clause is a premise of invariant 4, and the row does not show 4 broken; the 2 tests of the record a-late-terminal-counts-publishes-and-delivers-nothing, with its 1 control in the live run and not under the mutant, over a volume on the simulated device whose serving machine withdraws for a flipped shard record, a newer page fence or a deposing 0x83 status, or withdraws and then closes; the property is stated at the publication step: the write arm of the record; no recovery runs; the control and the mutant stand on the write alone: both are rejected at the count the terminal adds, ahead of the judgments of the publisher's answer and of the look-up, which neither reaches; by a reading of the code and by no run, the mutant credits the terminal to the fill's progress beside that count; publication refuses the withdrawn fill on its authority ahead of its readiness, so in this test the count alone shows the mutant, and behind a closed window that the same tenure renews the fill could publish, which no test of the record runs; the mutant shows nothing of the publisher's answer or of the look-up; the record's test of a read's terminal is selected beside it; the write's bytes still land on the media, which the record does not judge",
       "assumptions": [
         "the simulated device stands for the device below the Disk seam"
       ],
@@ -1714,41 +1679,6 @@
       "status": "open"
     },
     {
-      "id": "b-a-coverage-fence-refuses-a-saturated-page-that-holds-entries",
-      "property": {
-        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
-        "agreed": "owner",
-        "source": {
-          "kind": "owner",
-          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
-        }
-      },
-      "kind": "harness",
-      "artifact": "source",
-      "statement": {
-        "path": "crates/kestrike/src/storage/cache/coverage/crash_tests.rs",
-        "text": "fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {"
-      },
-      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row b-a-coverage-fence-refuses-a-saturated-page-that-holds-entries --job workspace --record a-coverage-fence-refuses-a-saturated-page-that-holds-entries",
-      "bounds": "class simulation result; the 3 tests of the record a-coverage-fence-refuses-a-saturated-page-that-holds-entries, which names no control, over the store double, with fixed rows and no seed swept: six planted values of one coverage page under a shard record of two pages and an interval bound of 4, each read by the fence of a later tenure; of the invariant the row states the refusal at the fence: no coverage write of the tree makes a page whose saturation flag stands beside entries, and a tenure that took it would exclude every version of every key of the page on that flag, so its load would omit eligible objects on a damaged page's word; the row shows the refusal and no such omission, since no restart, takeover or warm load runs over the page; limits, by the record: one shard record of two pages with a page cap of 4096 bytes, one planted key with one interval and two under row six; the page is planted by the store client's exact-version write; under the mutant, which leaves the clause out of the form check, row one's fence is taken, and the record's two other tests and one standing case of the same module fail beside it",
-      "assumptions": [
-        "the store double stands for the store below its seam"
-      ],
-      "strength": "sampled",
-      "witness": {
-        "check": "record a-coverage-fence-refuses-a-saturated-page-that-holds-entries, job workspace: the record's 3 tests, with no control in the record, ran and passed in the lane's run",
-        "expect": "storage::cache::coverage::crash_tests::fence_refusing_a_saturated_page_that_holds_entries_writes_nothing ... ok"
-      },
-      "mutant": {
-        "path": "crates/kestrike/src/storage/cache/coverage.rs",
-        "old": "&& !(value.saturated && !value.entries.is_empty())",
-        "new": "&& true",
-        "expect": "row one: the fence of the planted page"
-      },
-      "oracle": "Record a-coverage-fence-refuses-a-saturated-page-that-holds-entries of verification/obligations.json, whose invariant reads: \"Row one: the later tenure's fence of page 0 returns Withdraw::Malformed for page 0\". The answer of each row is a value that the test's table states for the planted flag, entries and fence.",
-      "status": "open"
-    },
-    {
       "id": "c-damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version",
       "property": {
         "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
@@ -1803,11 +1733,11 @@
         "text": "fn a_certificate_handed_from_certifier_to_reclaimers_releases_once() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-mc-certificate-handoff --job loom --module grace_model --record mc-certificate-handoff",
-      "bounds": "class bounded check; the 1 test of the record mc-certificate-handoff, with its 5 controls in the live run and not under the mutant, over the handoff kernel of the module grace_model at preemption bound 2, on loom 0.7.2: one slot, a certifier, a retiring writer, a reader whose right outlives its interval, and two reclaimers at the production pool gate over a loom word, the first with two attempts and the second with one; of the invariant the row states the gate's part in a slot's reuse: a holder of the gate reads and writes the table behind it only after the previous holder's access; limits: the kernel's service and reclaimers are the module's own code, so the row judges the release of the production gate and no call of the production service; no buffer, no extent and no device command stands in the kernel; by the record, the count of returns covers the returns of the gate-held reclaimer attempts of one execution and not the service pass behind the joins; under the mutant, which releases the gate with no ordering, two holders' writes of the table race; the order of the certificate's publication and acquisition, the slot's one return and its reuse are what the record states beside it, and the mutant leaves them unshown; the control that plants a second return of the slot rests on a fault of the model alone, and the row shows nothing about it",
+      "bounds": "class bounded check; the 1 test of the record mc-certificate-handoff, with its 5 controls in the live run and not under the mutant, over the handoff kernel of the module grace_model over every schedule of its five loom threads within preemption bound 2, on loom 0.7.2: one slot, a certifier, a retiring writer, a reader whose right outlives its interval, and two reclaimers at the production pool gate over a loom word, the first with two attempts and the second with one; of the invariant the row states the gate's part in a slot's reuse: a holder of the gate reads and writes the table behind it only after the previous holder's access; limits: the kernel's service and reclaimers are the module's own code, so the row judges the release of the production gate and no call of the production service; no buffer, no extent and no device command stands in the kernel; by the record, the count of returns covers the returns of the gate-held reclaimer attempts of one execution and not the service pass behind the joins; under the mutant, which releases the gate with no ordering, two holders' writes of the table race; the order of the certificate's publication and acquisition, the slot's one return and its reuse are what the record states beside it, and the mutant leaves them unshown; the control that plants a second return of the slot rests on a fault of the model alone, and the row shows nothing about it",
       "assumptions": [
         "loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record, the claimed bound and the gate's word, and the strength Model stands in for the production Sequential"
       ],
-      "strength": "sampled",
+      "strength": "exhaustive-within-bounds",
       "witness": {
         "check": "record mc-certificate-handoff, job loom, module grace_model: the record's 1 test and its 5 controls ran and passed in the lane's run",
         "expect": "storage::grace_model::a_certificate_handed_from_certifier_to_reclaimers_releases_once ... ok"
@@ -1838,12 +1768,12 @@
         "text": "fn pinned_readers_never_observe_a_released_anchor_or_a_reused_slot() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-mc-cas-result-reclamation --job loom --module grace_model --record mc-cas-result-reclamation",
-      "bounds": "class bounded check; the 2 tests of the record mc-cas-result-reclamation, with its 5 controls in the live run and not under the mutant, over two kernels of the module grace_model on loom 0.7.2, the grace kernel at preemption bound 3 and the handoff kernel at 2: one slot, its readers, of which one holds its right past its interval, a retiring writer, and the service that reuses the slot at a zero count; of the invariant the row states the count that the reuse waits for: once every reader has released its right and the service the anchor, the count is zero and the slot is reused as the next incarnation; limits: the kernels' service and reclaimers are the module's own code over the production transitions of the slot's word, so the row judges those transitions and no call of the production service; the slot's record stands for the locator and the extent's bytes, and no device command stands in either kernel; by the record, the count of returns covers the returns of the gate-held reclaimer attempts of one execution, and neither the service pass behind the joins nor the grace kernel; under the mutant, which counts a right twice where it is taken beside another reader's, the grace kernel's slot keeps a count that no reader holds and is never reused, so the mutant shows a reuse held back and none that comes early, and the handoff kernel, which has one reader, passes; that a reader's payload read precedes the reuse and that the slot returns once are what the record states beside it, and the mutant leaves both unshown; the control that plants a second return of the slot rests on a fault of the model alone, and the row shows nothing about it",
+      "bounds": "class bounded check; the 2 tests of the record mc-cas-result-reclamation, with its 5 controls in the live run and not under the mutant, over two kernels of the module grace_model on loom 0.7.2, each over every schedule within its preemption bound, the grace kernel's four loom threads at 3 and the handoff kernel's five at 2: one slot, its readers, of which one holds its right past its interval, a retiring writer, and the service that reuses the slot at a zero count; of the invariant the row states the count that the reuse waits for: once every reader has released its right and the service the anchor, the count is zero and the slot is reused as the next incarnation; limits: the kernels' service and reclaimers are the module's own code over the production transitions of the slot's word, so the row judges those transitions and no call of the production service; the slot's record stands for the locator and the extent's bytes, and no device command stands in either kernel; by the record, the count of returns covers the returns of the gate-held reclaimer attempts of one execution, and neither the service pass behind the joins nor the grace kernel; under the mutant, which counts a right twice where it is taken beside another reader's, the grace kernel's slot keeps a count that no reader holds and is never reused, so the mutant shows a reuse held back and none that comes early, and the handoff kernel, which has one reader, passes; that a reader's payload read precedes the reuse and that the slot returns once are what the record states beside it, and the mutant leaves both unshown; the control that plants a second return of the slot rests on a fault of the model alone, and the row shows nothing about it",
       "assumptions": [
         "loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record, the claimed bound and the gate's word, and the strength Model stands in for the production Sequential",
         "for a reuse behind a right that outlives its reader's interval, and for one from a count sighted behind the last right's release, no GenMC case and no RC11 shape stands, so the orderings of the two rest on loom's model with the record's controls"
       ],
-      "strength": "sampled",
+      "strength": "exhaustive-within-bounds",
       "witness": {
         "check": "record mc-cas-result-reclamation, job loom, module grace_model: the record's 2 tests and its 5 controls ran and passed in the lane's run",
         "expect": "storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot ... ok"
@@ -2690,6 +2620,16 @@
       "property": "d: The slot returns once per incarnation: no two visits of the handoff kernel's gate-held reclaimers each report a return of incarnation one.",
       "reason": "no-mutant",
       "detail": "A check of this work, cited and given no row of its own; the row d-mc-cas-result-reclamation stands over another clause of the same record. Record mc-cas-result-reclamation of verification/obligations.json; lane loom, module grace_model; class bounded check; bound: the handoff kernel at preemption bound 2, whose count covers the returns of the gate-held reclaimer attempts of one execution, and neither the service pass behind the joins nor the grace kernel; control: the record's fifth, a service visit that releases the anchor last, reports the slot's return and skips the reuse, so a later visit reuses the slot and reports the return again, and the count fails with 'protection violated: the slot returned twice'. That visit is the kernel's own code, so the control plants a fault that no line of the product holds. Three one-line changes of the product were tried, and none makes the count the first assertion that fails: a release of the anchor that keeps the anchor's flag (unanchored in storage/word.rs) stops both kernels at 'protection violated: anchor released twice'; a release of the pool gate with no ordering (GateGuard::release in storage/gate.rs) stops the handoff kernel at loom's check of the table behind the gate; and an incarnation two that reads as one (incarnation in storage/word.rs) stops both kernels at 'protection violated: a right was lost and the slot never reused'. What would bring a row: a kernel whose service visit is the product's own, in which one changed line can report a return and leave the slot as it was."
+    },
+    {
+      "property": "b: At the fence of a tenure's start a stored coverage page that reads saturated and holds entries is refused as malformed, and nothing of it is adopted or written.",
+      "reason": "hypothesis",
+      "detail": "A check of this work, cited and given no row. Record a-coverage-fence-refuses-a-saturated-page-that-holds-entries of verification/obligations.json; lane workspace; class simulation result; bound: six planted values of one coverage page under a shard record of two pages, each read by the fence of a later tenure over the store double, with fixed rows and no seed swept; control: none, as the record's no_control says; assumptions: the store double stands for the store below its seam. Under a one-line change that leaves the clause out of the form check the record's three tests fail, the first at the answer of the fence. No number of the six invariants fits what that answer shows: the refused page is one that no coverage write of the tree makes, and a stored page whose checksum holds is no fault of the device or of the store. What would bring a row: an agreed property that says what a tenure's start owes over a stored page that no correct writer makes."
+    },
+    {
+      "property": "d: An upload that ended keeps its fill until each of its accepted writes has reached its terminal or the proven stop.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record fill-end-disposes-then-departs-under-revocation-and-loss of verification/obligations.json; lane workspace; class simulation result; the changed line that was tried lets a draining upload depart with its writes in flight. The record's failing assertions under the changed line count the owner's draining uploads. The write set keeps the slot's right and the command table keeps the buffers until each terminal or the proven stop, so no buffer and no extent could be reused under a write by that line, and the row would show nothing of invariant 5. The record stays cited in the catalog."
     }
   ]
 }
