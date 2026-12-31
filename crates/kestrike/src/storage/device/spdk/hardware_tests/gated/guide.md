@@ -1807,7 +1807,8 @@ only its matching header; even a partial row contradicts the empty history. The 
 no refill. Any hit fails rule 1, even the exact bytes of the first fill. The second open still owes rule 3:
 a cold open needs an explicit negative checkpoint note and no clean stop or owner file. The held unit is judged
 as below. On either verdict the command prints one `RESULT` and exits 0; missing or contradictory evidence of
-the pre-open hold leaves the missing-pattern refusal in place (exit 2, no `RESULT`).
+the pre-open hold leaves the missing-pattern refusal in place, and a ledger that holds a row or a part of one
+is refused by name; either ends at exit 2 with no `RESULT`.
 
 A status other than 0 of the cell's check passes through, and the case then prints no line. The case reads
 the two words as the writes record's reader does: an arm's word that is neither `event` nor `control` exits 2
