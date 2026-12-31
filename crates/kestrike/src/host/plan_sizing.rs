@@ -45,8 +45,9 @@ pub struct Sizing {
 }
 
 impl Sizing {
-    /// `engine_bytes` is the key's value, `None` for a file that omits it. `rates` are the operations and the bytes a
-    /// second that the owner's file states of its volume, `None` for a file that states neither.
+    /// The figures of the plan with no mapped device, which the command prints with no kind and which no owner's
+    /// start makes. `engine_bytes` is the key's value, `None` for a file that omits it. `rates` are the operations
+    /// and the bytes a second that the owner's file states of its volume, `None` for a file that states neither.
     pub fn of(
         volume_bytes: u64,
         keys_max: u64,
@@ -64,6 +65,8 @@ impl Sizing {
         )
     }
 
+    /// The figures of the plan that an owner's start makes over the mapped device `kind`, of every kind alike, and
+    /// those of [`Sizing::of`] for `None`.
     pub fn on_kind(
         volume_bytes: u64,
         keys_max: u64,
@@ -79,8 +82,7 @@ impl Sizing {
             volume_bytes_per_sec,
             ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
         };
-        let mapped = kind.filter(|entry| entry.kind != AttachShape::UNMAPPED);
-        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), mapped)?)
+        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), kind)?)
     }
 
     fn planned(config: &Config, plan: Plan) -> Result<Self, Refused> {

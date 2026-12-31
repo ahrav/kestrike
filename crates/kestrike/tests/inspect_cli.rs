@@ -3305,9 +3305,9 @@ mod plan_word {
 
     const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
-  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
-  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
-  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
+  --kind is the kind that the mappings of the owner's host record of its device: with it the plan is that of an owner's start on a mapped device of that kind; nvme and hdd take neither rate, so a rate beside either is refused by both keys, as at a start; without it the plan is of kind ebs with no mapped device, which no start makes: it keeps fewer slots and units free for removals than a start on ebs, so its line rest counts more objects than an owner rests
+  builds the start plan of the values and opens no device, store or port, and prints a first line, sizing, with the values and, last, the plan it is of: kind= with the kind where --kind is given, device=none where it is not
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages: exit 0 judges these values for the plan that the first line names alone
   for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
@@ -3375,7 +3375,7 @@ mod plan_word {
     #[test]
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
-            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
+            "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456 device=none\n\
              layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456 kept_places=1156 tails_lack_bytes=-\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
@@ -3438,7 +3438,7 @@ mod plan_word {
             assert_eq!(
                 lines[0],
                 format!(
-                    "sizing volume_bytes=8589934592 keys_max={keys} object_bytes=20000 engine_bytes=268435456{stated}"
+                    "sizing volume_bytes=8589934592 keys_max={keys} object_bytes=20000 engine_bytes=268435456{stated} device=none"
                 )
             );
             assert_eq!(lines[6..], [format!("arena {arena}")], "{keys} keys");
@@ -3455,7 +3455,7 @@ mod plan_word {
         };
         assert_eq!(
             asked,
-            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000 engine_bytes=268435456"
+            "sizing volume_bytes=21474836480 keys_max=1830691 object_bytes=20000 engine_bytes=268435456 device=none"
         );
         let opens = "the values of volume_bytes, keys_max, object_bytes, engine_bytes are refused: storage: \
             EngineBudgetExceeded { limit: 268435456, used: 0, requested: ";
@@ -3464,7 +3464,7 @@ mod plan_word {
             refusal.contains("needs more than one owner or a larger `engine_bytes`"),
             "{refusal}"
         );
-        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615 engine_bytes=268435456\n\
+        let typed = "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=18446744073709551615 engine_bytes=268435456 device=none\n\
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
@@ -3473,7 +3473,7 @@ mod plan_word {
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
         );
-        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096 engine_bytes=268435456\n\
+        let unheld = "sizing volume_bytes=0 keys_max=1024 object_bytes=4096 engine_bytes=268435456 device=none\n\
             the values of volume_bytes, keys_max, object_bytes are refused: layout: TooWide { units: 4220, max: 0 }\n";
         assert_eq!(
             plan("0", "1024", "4096"),
@@ -3550,7 +3550,7 @@ mod plan_word {
         let lines: Vec<&str> = printed.lines().collect();
         assert_eq!(
             lines[0],
-            "sizing volume_bytes=2147483648 keys_max=1835008 object_bytes=1024 engine_bytes=536870912"
+            "sizing volume_bytes=2147483648 keys_max=1835008 object_bytes=1024 engine_bytes=536870912 device=none"
         );
         assert!(lines[1].ends_with(" delta_blocks=16387"), "{}", lines[1]);
         let engine = lines[2].split_once(" budget_bytes=");
@@ -3732,10 +3732,10 @@ mod plan_word {
             .each_ref()
             .map(|text| text.lines().collect::<Vec<_>>());
         let asked = "sizing volume_bytes=68719476736 keys_max=600000 object_bytes=1024 engine_bytes=268435456";
-        assert_eq!(bare[0], asked);
+        assert_eq!(bare[0], format!("{asked} device=none"));
         assert_eq!(
             rated[0],
-            format!("{asked} volume_iops=256000 volume_bytes_per_sec=4000000000")
+            format!("{asked} volume_iops=256000 volume_bytes_per_sec=4000000000 device=none")
         );
         assert_eq!(
             (bare[1], rated[1]),
@@ -3773,9 +3773,24 @@ mod plan_word {
             printed
         });
         let [bare, ebs, nvme, hdd] = &printed;
-        let figures = bare.strip_prefix(&format!("{asked}\n"));
-        let figures = figures.expect("the first line names no kind where none is given");
-        assert_eq!(*ebs, format!("{asked} kind=ebs\n{figures}"));
+        // A start on a mapped `ebs` device keeps 11,082 of these 4,007,080 slots free: its share of 1,024 and the
+        // 10,058 objects of 68,400 bytes that 4,000,000,000 bytes a second retire in 172 ms. The plan with no
+        // device keeps the 7,080 above the keys. Each count over 132 ms is the line's fills a second.
+        let [plain, started] = [bare, ebs].map(|text| text.lines().collect::<Vec<_>>());
+        assert_eq!(plain[0], format!("{asked} device=none"));
+        assert_eq!(
+            plain[4],
+            "rest objects=4000000 placed_bytes=1088 fills_a_second=53636"
+        );
+        assert_eq!(
+            started[4],
+            "rest objects=3995998 placed_bytes=1088 fills_a_second=83954"
+        );
+        assert_eq!(
+            (&plain[1..4], &plain[5..]),
+            (&started[1..4], &started[5..]),
+            "the mapped device moves the line rest alone"
+        );
         for (kind, text, blocks, megabytes) in [
             ("ebs", ebs, 65_539, 4_793_u64),
             ("nvme", nvme, 262_147, 7_252),
@@ -3820,7 +3835,9 @@ mod plan_word {
         let bare = of_kind(&rates);
         let named = of_kind(&[&["--kind", "ebs"], &rates[..]].concat());
         assert_eq!((bare.0, named.0), (Some(0), Some(0)), "{bare:?} {named:?}");
-        assert_eq!(named.1.replacen(" kind=ebs\n", "\n", 1), bare.1);
+        // Under these two rates the slots bind, and the stated bytes ask more room for removals than a mapped
+        // device's kind: the start's figures are those of the plan with no device.
+        assert_eq!(named.1.replacen(" kind=ebs\n", " device=none\n", 1), bare.1);
     }
 
     #[test]

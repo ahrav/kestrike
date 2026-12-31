@@ -197,10 +197,6 @@ fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_
     let mut starts = 0;
     for row in crate::bind::IDENTITIES {
         let kind = NvmeBinding::of_kind(row.kind.name()).expect("the kind's word");
-        if row.kind == DeviceKind::Ebs {
-            assert_eq!(sized(Some(&kind)), sized(None));
-            continue;
-        }
         let mapped = NvmeBinding {
             pci: row.identity.pci,
             ..crate::host::recover_reach_tests::mapped(row.kind)
@@ -210,8 +206,59 @@ fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_
         assert_eq!(sized(Some(&kind)), start.unwrap(), "{row:?}");
         starts += 1;
     }
-    assert_eq!(starts, 3, "one controller of `nvme` and two of `hdd`");
+    assert_eq!(
+        starts, 4,
+        "one controller of `ebs`, one of `nvme` and two of `hdd`"
+    );
     assert_eq!(NvmeBinding::of_kind("ssd"), None);
+}
+
+/// A sizing of kind `ebs` rests what a start on a mapped `ebs` device rests: the lesser of the slots that the
+/// start's free-slot floor leaves and of the objects that its units hold above the low-unit mark. The three
+/// sizings are one where the slots bind, one where the units bind, and one under both stated rates where the
+/// units bind: under two rates the start keeps the room of the plan with no device wherever the slots bind.
+#[test]
+fn a_sizing_of_kind_ebs_is_that_of_a_start_on_a_mapped_ebs_device_where_the_slots_bind_where_the_units_bind_and_under_both_rates()
+ {
+    let word = NvmeBinding::of_kind("ebs").expect("the kind's word");
+    let mapped = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
+    for (volume, keys, object, rates, slots_bind) in [
+        (64 * GIB, 1_048_576, 1_000, None, true),
+        (16 * GIB, 1_000_000, 20_000, None, false),
+        (16 * GIB, 1_000_000, 20_000, RATES, false),
+    ] {
+        let (volume_iops, volume_bytes_per_sec) = rates.unzip();
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec,
+            ..configured(volume, keys, object, ENGINE_BYTES).expect("the sizing configures")
+        };
+        let start = Plan::starting(&config, CpuSet::empty(), Some(&mapped));
+        let start = start.expect("the start plans");
+        let marks = start.storage.volume().maintenance;
+        let marks = marks.expect("the start's watermarks");
+        let slots = (start.storage.volume().slot_count - marks.min_free_slots) as u64;
+        let units = (start.storage.geometry().payload_units() - marks.low_units)
+            / start.storage.largest_geometry().units(0);
+        assert_eq!(
+            slots < units,
+            slots_bind,
+            "{keys} keys of {object} bytes under {rates:?}: the floor leaves {slots} slots and the units hold \
+             {units} objects"
+        );
+        let sizing = Sizing::on_kind(volume, keys, object, ENGINE_BYTES, rates, Some(&word));
+        let sizing = sizing.expect("the sizing plans");
+        assert_eq!(
+            sizing.rest,
+            slots.min(units),
+            "{keys} keys of {object} bytes under {rates:?}"
+        );
+        let started = Sizing::planned(&config, start).expect("the start's figures");
+        assert_eq!(
+            sizing, started,
+            "{keys} keys of {object} bytes under {rates:?}"
+        );
+    }
 }
 
 #[test]
@@ -2941,11 +2988,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let sizing = Sizing::on_kind(24 * GIB, 956_874, 1_000, ENGINE_BYTES, None, Some(&mapped));
         sizing.expect("the sizing plans").fills
     };
-    // One in 16 of 956,938 slots, 59,808, on `nvme`; the mark alone on the others: 64 and 7,016 slots on `ebs`, 3,738
-    // and 7,016 on `hdd`.
+    // One in 16 of 956,938 slots, 59,808, on `nvme`; on `ebs` its share of 934 slots and the 10,058 of its
+    // removals; the mark alone on `hdd`, 3,738 and 7,016 slots.
     assert_eq!(
         [DeviceKind::Nvme, DeviceKind::Ebs, DeviceKind::Hdd].map(fills),
-        [59_808, 7_080, 10_754].map(|slots| slots * 1_000 / 132)
+        [59_808, 10_992, 10_754].map(|slots| slots * 1_000 / 132)
     );
     let second = AttachShape::rest_over(DeviceKind::Nvme, 1_000, u64::MAX, usize::MAX);
     page.states(&format!(
