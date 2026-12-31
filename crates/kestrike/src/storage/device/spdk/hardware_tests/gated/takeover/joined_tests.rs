@@ -358,9 +358,10 @@ fn missing(exercise: &Exercise, arm: Arm, key: u64) -> (Option<Value>, Value) {
 }
 
 /// One verdict holds the two hosts' halves. The second host's half: with no fence record, with a fence that names no
-/// preempt and with no reuse record behind the hold's range the cycle has none, whatever the former's records show, and
-/// under the arm `control` it has none either. The first host's half: a fill that the former acknowledged and owed at its
-/// kill, and that the second host misses, fails the same verdict behind a good fence, also where the arm withholds a pass.
+/// preempt and with no reuse record behind the hold's range the cycle has none, whatever the former's records show. It has
+/// none with no reuse record behind a hold that names no range, and none under the arm `control`. The first host's half: a
+/// fill that the former acknowledged and owed at its kill, and that the second host misses, fails the same verdict behind a
+/// good fence, also where the arm withholds a pass.
 #[test]
 fn one_verdict_holds_the_killed_former_and_the_second_host() {
     let (step, (halves, whole, misses)) = joined(Instant::PayloadWrite, |exercise| {
@@ -373,10 +374,17 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
             fence["commands"].as_array_mut().unwrap().remove(2);
             Some(format!("{fence}\n"))
         };
+        let unranged = |text: &str| {
+            let mut hold: Record = serde_json::from_str(text).unwrap();
+            hold.ranges.clear();
+            Some(super::super::instants::line(&hold))
+        };
+        let unread = || without(dir, ("reuse", 2), &|_| None, judges);
         let halves = [
             without(dir, ("fence", 2), &|_| None, judges),
             without(dir, ("fence", 2), &unfenced, judges),
-            without(dir, ("reuse", 2), &|_| None, judges),
+            unread(),
+            without(dir, ("instant", 1), &unranged, unread),
             checked(exercise, Arm::Control, Some(FORM), 2),
         ];
         let misses = [Arm::Event, Arm::Control].map(|arm| missing(exercise, arm, key));
@@ -386,6 +394,7 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
         "cell-fence.2 does not stand",
         "cell-fence.2 is no record",
         "the reuse covers 0 of the 1 ranges",
+        "cell-reuse.2 does not stand",
         "KESTRIKE_CELL_ARM is control",
     ];
     for ((exit, result, report), reason) in halves.iter().zip(reasons) {
@@ -405,7 +414,7 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
         );
     }
     let refused = control.1["refused"].as_str().unwrap();
-    assert!(refused.contains(reasons[3]), "{refused}");
+    assert!(refused.contains(reasons[4]), "{refused}");
 }
 
 /// `successor` prints no line and leaves neither an ask nor a fence record where the carried records show no hold of the

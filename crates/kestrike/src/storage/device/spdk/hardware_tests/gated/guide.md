@@ -1022,7 +1022,8 @@ Report that does not show the former's pair holding fails it. Such a cycle is no
 premise that a detach keeps the registration.
 
 **The check.** With no such fence, or no such hold, it gives no result: exit 1 with no `RESULT`, but `check:1` and
-`check:2` stand ahead of that. It asks no pending record and no readback record; an `overwrite` or `readback` record that
+`check:2` stand ahead of that. It gives none either with no `cell-reuse` record of the start that took over, whether the
+hold names a range or not. It asks no pending record and no readback record; an `overwrite` or `readback` record that
 stands is held to its rules as in the form `self`. Behind the fence each failing verdict is told ahead of a reason that
 withholds a pass. A fill that the killed former owed and that misses is `check:missed-fill`; one that its journal had not
 persisted at the hold is not owed, as behind every kill. The arm `control` gives no pass.

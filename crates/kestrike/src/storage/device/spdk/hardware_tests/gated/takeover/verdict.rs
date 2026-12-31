@@ -40,8 +40,9 @@
 //! In the form `joined` the former is the interrupted start whose records the caller laid into this directory, so the
 //! crash's rules judge it as this cell's own. The prerequisites are the carried record of its hold and a fence that shows
 //! the second host's preempt of it ([`joined::displaced`]). The former ran no stream, so no pending record and no readback
-//! is asked: the held write stands in the place of the stream. The arm `control` gives no verdict that holds, and a failing
-//! verdict stands ahead of each reason that withholds a pass, as in the two forms above.
+//! is asked: the held write stands in the place of the stream. The record of a `reuse` is asked, since the two commands
+//! give one verdict. The arm `control` gives no verdict that holds, and a failing verdict stands ahead of each reason that
+//! withholds a pass, as in the two forms above.
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -66,6 +67,9 @@ use super::pairing::Pairing;
 use super::records::{Answer, Of, Overwrite, Pending, Readback, Reread};
 use crate::failover::evidence::Pair;
 
+/// The kind of the record that the step of the same name leaves.
+const REUSE: &str = "reuse";
+
 /// The records of one kind that the starts of the cycle left, up to the judged one and in their order, each with its
 /// refusal where it is no evidence ([`taken`]), or the failure of their listing.
 type Listed<T> = Result<Vec<Result<T, String>>, String>;
@@ -84,7 +88,8 @@ pub(crate) struct Taking {
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
 /// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the forms that
 /// have one, and is `None` for the arm `control` of another event than `successor`: that is the check of one tenure.
-/// `joined` is the pair of the killed former in the form `joined`, and `None` where `pairing` would be.
+/// `joined` is the pair of the killed former in the form `joined`, and `None` where `pairing` would be. `reused` is whether
+/// an entry stands at the name of that start's reuse record, which the crash's rules read.
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
@@ -92,6 +97,7 @@ pub(crate) struct Taken {
     former: Result<u64, String>,
     pairing: Option<Pairing>,
     joined: Option<Result<Issuer, String>>,
+    reused: bool,
     fence: Result<Option<Fence>, String>,
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
@@ -181,6 +187,10 @@ impl Taken {
             former: former(base, ordinal),
             pairing: (crossed && form.made()).then(|| Pairing::of(exercise, ordinal, form)),
             joined: (crossed && form == Form::Joined).then(killed),
+            reused: !matches!(
+                state::read(&base.state, &record_name(REUSE, ordinal)),
+                Ok(None)
+            ),
             fence,
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
@@ -260,7 +270,7 @@ impl Taken {
             pairing
                 .and_then(|pairing| pairing.unmet(&result, self.reads()))
                 .or_else(|| pairing.and_then(|_| self.unformed()))
-                .or_else(|| self.uncontrolled())
+                .or_else(|| self.unjudged())
                 .or_else(|| {
                     refusal(&self.overwrite)
                         .or(refusal(&self.readback))
@@ -351,16 +361,17 @@ impl Taken {
         (!own && self.joined.is_none()).then(|| absent(Readback::KIND, self.ordinal, "readback"))
     }
 
-    /// Why the arm `control` gives no verdict of a cycle of the form `joined` that holds: it is the arm of one tenure.
-    fn uncontrolled(&self) -> Option<String> {
-        let judged = self.joined.is_some() && self.arm == Arm::Control;
-        judged.then(|| {
-            format!(
-                "{} is control: that arm judges no former of the form {}",
-                Reader::name("ARM"),
-                self.taking.form.word()
-            )
-        })
+    /// Why a cycle of the form `joined` gets no pass whatever its records prove: under the arm `control`, which is the arm of
+    /// one tenure, and with no `reuse`. The crash's rules ask for one only behind a hold that names a range.
+    fn unjudged(&self) -> Option<String> {
+        self.joined.as_ref()?;
+        if self.arm == Arm::Control {
+            let (name, form) = (Reader::name("ARM"), self.taking.form.word());
+            return Some(format!(
+                "{name} is control: that arm judges no former of the form {form}"
+            ));
+        }
+        (!self.reused).then(|| absent(REUSE, self.ordinal, REUSE))
     }
 
     /// The refusal of the first readback, of any start, that began ahead of its asked wait ([`Readback::early`]).
