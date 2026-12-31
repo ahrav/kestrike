@@ -158,6 +158,16 @@ mod sealed {
     const USAGE: &str = "sealed --config <file> [--field <name>]";
     const EXPECTED: &str =
         "expected `--config <file>` and an optional `--field <name>` after sealed";
+    const STAMP_LINES: [(&str, &str); 5] = [
+        ("sealed_at_us", "1750000000000000\n"),
+        ("sequence", "1\n"),
+        ("writer.boot", "\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\"\n"),
+        ("writer.host", "723685415333072913\n"),
+        (
+            "writer",
+            "{\"boot\":\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"host\":723685415333072913}\n",
+        ),
+    ];
 
     fn contract() -> Value {
         serde_json::from_str(STATUS_CONTRACT).unwrap()
@@ -296,6 +306,7 @@ mod sealed {
         for case in ["one-zone", "held-raised", "two-zones"] {
             let view = &contract["cases"][case]["view"];
             publish(&scratch, &sealed_bytes(&contract["cases"][case]), 0o600);
+            document(&scratch, &observing(&view["zones"][0]));
             for name in stamp {
                 let (code, printed, errors) = ended(&sealed(&scratch, &config, &["--field", name]));
                 assert_eq!((code, errors.as_str()), (Some(0), ""), "{case} {name}");
@@ -311,17 +322,7 @@ mod sealed {
                 assert_eq!(&printed, member, "{case} {name}");
             }
         }
-        let lines = [
-            ("sealed_at_us", "1750000000000000\n"),
-            ("sequence", "1\n"),
-            ("writer.boot", "\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\"\n"),
-            ("writer.host", "723685415333072913\n"),
-            (
-                "writer",
-                "{\"boot\":\"3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c\",\"host\":723685415333072913}\n",
-            ),
-        ];
-        for (name, line) in lines {
+        for (name, line) in STAMP_LINES {
             let output = sealed(&scratch, &config, &["--field", name]);
             assert_eq!(
                 ended(&output),
@@ -362,13 +363,14 @@ mod sealed {
             tick: 41,
             ..ZonePart::blank(Zone(1))
         };
-        let (old, fresh) = (1_750_000_000_000_000_u64, 1_798_729_600_000_000_u64);
+        let (old, fresh) = (1_750_000_000_000_001_u64, 1_798_729_600_000_002_u64);
         let mut boots = Vec::new();
         for (sealed_at_us, elapsed_us, sequence) in [(old, 0, 1), (fresh, 10_000_000, 2)] {
             let bytes = sealer
                 .seal(core::slice::from_ref(&part), sealed_at_us, elapsed_us)
                 .unwrap();
             publish(&scratch, &bytes, 0o600);
+            document(&scratch, &observing(&json!({ "tick": 42 })));
             let field = |name: &str| ended(&sealed(&scratch, &config, &["--field", name]));
             let printed = |text: String| (Some(0), text, String::new());
             assert_eq!(field("zones.tick"), printed("41\n".to_owned()));
@@ -378,18 +380,21 @@ mod sealed {
                 field("writer.host"),
                 printed("723685415333072913\n".to_owned())
             );
-            let (code, boot, errors) = field("writer.boot");
-            assert_eq!((code, errors.as_str()), (Some(0), ""));
-            let digits = boot
-                .strip_prefix('"')
-                .and_then(|boot| boot.strip_suffix("\"\n"))
-                .unwrap_or_else(|| panic!("{boot:?}"));
-            let hexadecimal = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+            let (magic, schema, host) = (4, 2, 8);
+            let boot = &bytes[magic + schema + host..][..16];
             assert!(
-                digits.len() == 32 && digits.bytes().all(hexadecimal),
-                "{boot:?}"
+                boot.iter().ne(boot.iter().rev()),
+                "the boot {boot:02x?} reads the same in both byte orders"
             );
-            boots.push(boot);
+            let digits: String = boot.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(field("writer.boot"), printed(format!("\"{digits}\"\n")));
+            assert_eq!(
+                field("writer"),
+                printed(format!(
+                    "{{\"boot\":\"{digits}\",\"host\":723685415333072913}}\n"
+                ))
+            );
+            boots.push(digits);
         }
         assert_eq!(boots[0], boots[1]);
     }
@@ -599,6 +604,19 @@ mod sealed {
         write_with_mode(&path, document.to_string().as_bytes(), 0o600);
     }
 
+    /// Distinct timestamps let a case detect when `--field sealed_at_us` prints the document's `observed_at_us`.
+    const OBSERVED_AT_US: u64 = 1_750_000_000_000_003;
+
+    fn observing(part: &Value) -> Value {
+        json!({
+            "format": 14,
+            "zone": 1,
+            "tick": part["tick"],
+            "observed_at_us": OBSERVED_AT_US,
+            "part": part,
+        })
+    }
+
     /// Under a configuration of zone 2, over the contract's status of two zones, the word prints the part of
     /// zone 2, the second part of the contract's view, and `--field zones.zone` prints 2. The two parts carry
     /// one tick and differ in their zone, so a word that printed the first part a status holds prints the part
@@ -649,16 +667,21 @@ mod sealed {
         let mut other = part.clone();
         other["tick"] = json!(78);
         other["gate"]["state"] = json!("held");
-        document(
-            &scratch,
-            &json!({ "format": 13, "zone": 1, "tick": 78, "part": other }),
-        );
+        document(&scratch, &observing(&other));
         let (code, printed, errors) = ended(&sealed(&scratch, &config, &[]));
         assert_eq!((code, errors.as_str()), (Some(0), ""), "{printed}");
         let printed: Value = serde_json::from_str(&printed).unwrap();
         assert_eq!(&printed, part);
         let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
         assert_eq!(ended(&output), (Some(0), "77\n".to_owned(), String::new()));
+        for (name, line) in STAMP_LINES {
+            let output = sealed(&scratch, &config, &["--field", name]);
+            assert_eq!(
+                ended(&output),
+                (Some(0), line.to_owned(), String::new()),
+                "{name}"
+            );
+        }
     }
 
     /// A seal that the reader refuses prints no named field: with `--field zones.tick` the word ends 1 with
@@ -675,24 +698,34 @@ mod sealed {
         let mut changed = sealed_bytes(case);
         changed[60] ^= 1;
         publish(&scratch, &changed, 0o600);
-        let field = ["--field", "zones.tick"];
+        let names = [
+            "zones.tick",
+            "sealed_at_us",
+            "sequence",
+            "writer",
+            "writer.boot",
+            "writer.host",
+        ];
         let refused = "kestrike-reconciler: the state directory's status.sealed does not verify as a status of \
                        this run's writer (Tag)\n";
-        let ends = |line: &str| (Some(1), String::new(), line.to_owned());
-        let output = sealed(&scratch, &config, &field);
-        assert_eq!(ended(&output), ends(refused), "no document");
+        let ends_on = |line: &str, state: &str| {
+            for name in names {
+                let output = sealed(&scratch, &config, &["--field", name]);
+                assert_eq!(
+                    ended(&output),
+                    (Some(1), String::new(), line.to_owned()),
+                    "{state}: {name}"
+                );
+            }
+        };
+        ends_on(refused, "no document");
         let part = case["view"]["zones"][0].clone();
         assert_eq!(part["tick"], json!(77));
-        document(
-            &scratch,
-            &json!({ "format": 13, "zone": 1, "tick": 77, "part": part }),
-        );
-        let output = sealed(&scratch, &config, &field);
-        assert_eq!(ended(&output), ends(refused), "beside a document");
+        document(&scratch, &observing(&part));
+        ends_on(refused, "beside a document");
         fs::remove_file(scratch.path().join("state").join("status.sealed")).unwrap();
         let absent = "kestrike-reconciler: the state directory holds no status.sealed\n";
-        let output = sealed(&scratch, &config, &field);
-        assert_eq!(ended(&output), ends(absent), "a document and no seal");
+        ends_on(absent, "a document and no seal");
     }
 }
 
