@@ -319,8 +319,8 @@ configuration, and no command ends by that signal.
   file and checks no other value. It reads the `format` of each of its three
   files ahead of that file's shape, the configuration's first, then the
   candidate's, then the compared file's: a file of another format reads
-  `configuration file: format N, expected 2` behind the configuration's
-  path, with the words on `replacement` behind it for format 1
+  `configuration file: a format other than 2` behind the configuration's
+  path, or the sentence on `replacement` for format 1
   ([Configuration file](#configuration-file)), and
   `format N, expected 2 or 3` for a directory file, behind
   `failed a check of the directory file: ` for the candidate and at the end
@@ -910,7 +910,11 @@ opening words alone. From this build on the `configuration file: ...` line
 quotes no value of the file that `--config` names: it states a data error
 by its kind and its place, as `a value of the wrong type at line 3 column 14`,
 and names an unknown field by the name the file gives it, so a path that
-names the wrong file makes the line print a member's name of that file. A
+names the wrong file makes the line print a member's name of that file. Its
+line on a file of another format and each `zone configuration refused:`
+line print no number of the file, and
+[Configuration file](#configuration-file) states what a line still takes
+from the file. A
 name that holds a control character, such as a line feed, or that takes the
 text past 4,096 bytes, is not printed: the line reads
 `an unknown field at line L column C`. The command line is held to the
@@ -2781,11 +2785,34 @@ format, with
 behind the file's path, whether it states the field or not, and a file of
 format 2 that still states `replacement` is refused as an unknown field, by
 that name. A file of any other format reads
-`configuration file: format N, expected 2` and no more. A build that reads
+`configuration file: a format other than 2` and no more: the line leaves
+the file's number out. A build that reads
 format 1 refuses a file of format 2 by its format as well, with
 `configuration file: format 2, expected 1`, so neither build starts
 on the other's file, and the file changes with the executable, in the order
 that [Deployment](#deployment) states for an upgrade and for a way back.
+
+Three refusals of the file print no value that it gives. A parse error
+states the kind of its fault with its line and column, as
+`a value of the wrong type at line 3 column 14`, or keeps the parser's
+text where that quotes nothing, for a syntax error and for a missing or
+repeated field, which it names. A file of another format reads one of the
+two sentences above. A refused zone value reads the name of its check and
+the requirement of that check, with the fields' names and no number of
+the file; the paragraph behind the table of fields shows such lines. The
+rule covers nothing else of a line. An unknown field is named as the file
+spells it, where the name holds no control character and the text stays
+inside 4,096 bytes, since a repair goes by that name. The line of an input
+in the state directory names the `state` path. The lines on the directory
+file and on the status key file name the paths this file gives, and the
+line on a directory file of another zone prints both zone numbers. So the
+opening words of a line do not show that the rest of it holds nothing of
+the file.
+A line that an earlier build wrote can hold more: the parser's message,
+which can quote a value, the file's own number in `format N, expected 2`,
+and in the two window refusals the window the file gave with the bound or
+the settle time beside it, as `WindowSettle { window: ..., ... }` and
+`Bounds(WindowTooShort { window: ..., ... })`.
 
 | Field | Meaning |
 | --- | --- |
@@ -2798,7 +2825,7 @@ that [Deployment](#deployment) states for an upgrade and for a way back.
 | `zone`, `name` | The zone's number and its EC2 availability-zone name, such as `us-east-1a`. The service holds `name` to its form alone: 1 to 63 lowercase letters, digits and hyphens that extend `region` in the shape of a zone name. No check reads whether the account holds a zone of that name, or whether it is the zone of the directory file's instances. Under the name of another zone the zone listings return that zone's volumes and instances, and under a name the account lacks they return none; both read as complete listings. What a person then sees: `init`'s line of the times and the first line of each run print the configured name as `name=<name>`, between the zone's number and the `writer`; the ticks print `complete=instances,volumes,store` as under the zone's own name; and each `status.json` reads `part.volumes.available` 0 and `part.volumes.unknown` at the count of the shards the tick read, one for each shard's active volume. A volume that fails in the zone the file was written for stays under `unknown` and never reaches `part.volumes.lost`, the signal of the page `volume-lost`. The ticket `volume-unjudged` fires at the thirty-sixth such status in a row, and it names no volume and no cause. Under such a listing no host of the zone reads `live` and none is confirmed lost, so the loop takes over no lost host: a shard whose owner died stays without an owner until a start under the right name. No other row of the alarm catalog fires for the name itself, and behind a lost host `shard-unserved` is the next that does. So read the printed name against the zone in which the directory file's instances run, at `init`, at each start and in the first line of a `verdict`. |
 | `directory` | The absolute path of the fleet directory file, which holds no control character, such as a line feed. `run` and `check` print this path in their lines. |
 | `report_period_us` | The host report producers' sealing period. The loop reads each host's newest report once a survey, and a report that the next one replaces ahead of that read is read by nobody: the alarm rows that fire on the rise of a count then take the report behind it as their first reading. At a `tick_us` equal to the period and a read whose place in the tick moves by up to one second from tick to tick, that is one report in 60 in the mean with no failed read, 0.7 to 1.8 in 100 by the hosts' clocks and phases, in virtual time over the loop's own reads; at half the period it is none, and one in 100 where one tick in 100 takes 15 s. This service's report source answers `Unreachable` for every host, so the figures are for the source that takes its place. A file with a period of 3000000, three seconds, or less is refused with `zone configuration refused: ReportPeriod`. The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period. A period that an earlier build admitted can be refused so: change it here before the new executable starts, by the repair that [RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) gives for this refusal. On a zone that holds a shard of shared reach, the loop names a standby one step a shard a survey, behind a report of the candidate that advanced at or behind the first survey of that tenure, and each step carries the shard record's `(g, owner, E)` and refuses `Stale` at another: at one `E`, one tick to read the tenure, a report period and a tick to reserve, and a tick to designate, three ticks and one report period in all. A rise of `E` between two surveys, as a roll or a restart of the owner makes, delays that by no tick while the in-flight limit leaves the shard a unit and `writes_per_tick` covers every step of the tick's plan with the shard's step added: the plan then reserves a standby need's census slot again at the record's `E` and holds the step its host is due behind that reservation (`Start::next` in `crates/kestrike/src/failover/zone_loop/plan.rs`; the entry of 2026-12-29 on a reservation at a later attempt in `docs/DECISIONS.md`), so the reservation, the attach record and the attach request each take the tick they take at one `E`. On a tick whose plan holds `writes_per_tick` steps or more the reservation stands alone, behind the other steps, and the shard's step waits for a tick that covers it. The designation waits, as at one `E`, for a report of the candidate that advanced at or behind the first survey of the record's tenure (`Zone::undated`): beside an owner whose `E` rises ahead of each survey that is a survey on which the candidate's report advances, one report period later at the most. A rise between a survey and its actuation refuses that tick's reservation `Stale`, the step behind it waits, and the next survey goes on. A fresh need's slot, and a slot of another generation or owner, take the reservation alone and their next step on the survey behind it. A zone of single-reach shards, which take no standby, runs at any period the other checks admit. |
-| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort { window: 1500000, needed_above: 2000000 })`. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. The loop reads `report_period` for that check and prints it; no other rule acts on it. Each owner's own loader refuses a `report_period_us` below 10000 (`DEVICE_REPORT_PERIOD_FLOOR_US` in `crates/kestrike/src/host/config.rs`), so state here what the owners' files state. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle { window: 189396412, detach_settle_us: 300000000 }`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. The owner's own loader refuses a `window_us` of 75758565 or more and a `registrant_max` below 3, whatever this file states, so a window below that and above `window` is what is left for the operator to compare. |
+| `owner` | The owners' serving bounds: `registrant_max`, `retry_max`, `window`, `report_deadline`, `report_period`, `clock_error`. `window` is above the larger of `report_period` and `report_deadline`, plus `report_deadline` plus `clock_error`: a file with `report_period` 100000, `report_deadline` 1000000, `clock_error` 0 and `window` 1500000 is refused with `zone configuration refused: Bounds(WindowTooShort)`: such a file needs a `window` above 2000000, a number the line does not print. A `window` that an earlier build admitted can be refused where `report_deadline` is above `report_period`: raise it here and at the owners before the new executable starts. The loop reads `report_period` for that check and prints it; no other rule acts on it. Each owner's own loader refuses a `report_period_us` below 10000 (`DEVICE_REPORT_PERIOD_FLOOR_US` in `crates/kestrike/src/host/config.rs`), so state here what the owners' files state. A longer `window` also lengthens the time in which a displaced owner on a path with no device fence can answer. The service holds `window` to `detach_settle_us`, both read as microseconds, the unit of an owner's `window_us`: `window` times 1226000 stays below `detach_settle_us` times 774000, which takes the window on a clock 226,000 parts per million slow and the settle time on a clock 226,000 parts per million fast (`CLOCK_RATE_PPM` in `crates/kestrike/src/failover/single_reach.rs`; WINDOW-BELOW-SETTLE at the field `detach_settle_us` of `ZoneConfig` states what a window that reaches the settle time leaves open). The default `detach_settle_us` of 300 s admits a `window` up to 189396411, and a file with a `window` of 189396412 is refused with `zone configuration refused: WindowSettle`: raise `detach_settle_us`, or lower `window_us` at each owner and `window` with it. A file that an earlier build admitted can be refused so. The service reads `window` as this file states it and opens no owner's file, so it stays with the operator to keep `window` at the longest `window_us` of the zone's owners: an owner whose own file states a longer window serves under it, and no check of the service reads that. The owner's own loader refuses a `window_us` of 75758565 or more and a `registrant_max` below 3, whatever this file states, so a window below that and above `window` is what is left for the operator to compare. |
 
 A whole file follows, this guide's one example of it, with the paths of
 [Deployment](#deployment). It states the twelve fields that every file
@@ -2861,14 +2888,21 @@ on a `debt_max_us` of zero, with
 Each `zone configuration refused:` line states, behind the name of the
 first failed check, the requirement of that check: each field of it
 between backquotes, as this file spells it, and each fixed bound by its
-value. This guide quotes such a line by its opening, up to the name of
-the check, wherever it names one.
+value. Neither half holds a number of the file: the two window refusals,
+`Bounds(WindowTooShort)` and `WindowSettle`, state the relation that the
+owners' `window` fails and the fields to change, and print neither the
+window nor the bound or the settle time it was held to. This guide quotes
+such a line by its opening, up to the name of the check, wherever it
+names one.
 
 ```text
 zone configuration refused: Tick: `tick_us` must be at most `report_period_us`
+zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and `owner.window` with it
+zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and `owner.window` with it
 ```
 
-The owners' bounds print their own refusal behind `owner`, as
+A zero or an overflow of the owners' bounds prints its own refusal behind
+`owner`, as
 ``zone configuration refused: Bounds(Zero(Window)): `owner` refused: Zero(Window)``.
 A line that names `population_cap` beside a file with no such field
 names the directory file's shard count, which an absent `population_cap`
@@ -6371,8 +6405,9 @@ The line reads `family=configuration reads=1-1` from a build that reads
 format 1 and `family=configuration reads=2-2` from a build that reads
 format 2. Where the two lines are equal, the file stays as it is and the
 order above is whole. Where they differ, neither build starts on the
-other's file: the start ends at exit 2 with
-`configuration file: format N, expected M`, and the unit does not start
+other's file: the start ends at exit 2 on the line that
+[Configuration file](#configuration-file) gives for a file of another
+format, and the unit does not start
 again behind exit 2. The order is then the one below, in which each
 build's file is kept and the unit is stopped while the two files change
 places:

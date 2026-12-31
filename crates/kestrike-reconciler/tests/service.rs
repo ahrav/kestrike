@@ -1058,28 +1058,104 @@ mod init {
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
     /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
     /// A refused command prints nothing on standard output, and on standard error the one line that names the
-    /// configuration's path and its first failed check, and nothing more.
+    /// configuration's path and its first failed check, and nothing more. NO-FILE-VALUE at the process: the
+    /// line of a marked string in `pages` and of a file that is the bare marked string is the fault's kind
+    /// and its place, the closing quote of the mark on the file's one line, and the line of a planted
+    /// `format`, of a window too short and of a window that reaches its settle time is the name of the check
+    /// with its requirement. No line holds the mark or the planted number.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
+        const MARK: &str = "zq7-marked-by-the-case";
+        const NUMBER: u32 = 3_062_911_577;
         let scratch = Scratch::new("refused-config");
-        let config = scratch.config(|config| config["tick_us"] = json!(0));
+        let written = |edit: &dyn Fn(&mut Value)| {
+            fs::read_to_string(scratch.config(|config| edit(config))).unwrap()
+        };
+        let marked = written(&|config| config["pages"] = json!(MARK));
+        let wrong = "configuration file: a value of the wrong type at line 1 column";
+        let number = NUMBER.to_string();
+        let rows: [(&str, String, Option<&str>, String); 6] = [
+            (
+                "a zero tick",
+                written(&|config| config["tick_us"] = json!(0)),
+                None,
+                "zone configuration refused: Zero(TickUs): `tick_us` must be above 0".to_owned(),
+            ),
+            (
+                "a marked string in `pages`",
+                marked.clone(),
+                Some(MARK),
+                format!(
+                    "{wrong} {}",
+                    marked.find(MARK).unwrap() + MARK.len() + 1
+                ),
+            ),
+            (
+                "a bare marked string",
+                format!("\"{MARK}\""),
+                Some(MARK),
+                format!("{wrong} {}", MARK.len() + 2),
+            ),
+            (
+                "a planted format",
+                written(&|config| config["format"] = json!(NUMBER)),
+                Some(&number),
+                "configuration file: a format other than 2".to_owned(),
+            ),
+            (
+                "a window too short",
+                written(&|config| {
+                    config["owner"]["window"] = json!(NUMBER);
+                    config["owner"]["report_deadline"] = json!(NUMBER);
+                }),
+                Some(&number),
+                "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger \
+                 of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                 `owner.clock_error`: raise each owner's window and `owner.window` with it"
+                    .to_owned(),
+            ),
+            (
+                "a window that reaches its settle time",
+                written(&|config| {
+                    config["owner"]["window"] = json!(NUMBER);
+                    config["detach_settle_us"] = json!(NUMBER);
+                }),
+                Some(&number),
+                "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
+                 `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
+                 `owner.window` with it"
+                    .to_owned(),
+            ),
+        ];
         let inputs = || {
             ["config.json", "directory.json", "status.key"]
                 .map(|name| fs::read(scratch.path().join(name)).unwrap())
         };
-        let original = inputs();
-        let line = format!(
-            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs): `tick_us` must be above 0\n",
-            config.display()
-        );
-        for name in ["init", "run", "verdict"] {
-            let output = command(name, &config);
-            assert_eq!(output.status.code(), Some(2), "{name}");
-            assert!(output.stdout.is_empty(), "{name}: {output:?}");
-            assert_eq!(stderr(&output), line, "{name}");
-            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
-            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
-            assert!(inputs() == original, "{name}: a fixture file changed");
+        for (place, file, planted, refusal) in rows {
+            let config = scratch.write("config.json", &file);
+            let original = inputs();
+            let line = format!("kestrike-reconciler: {}: {refusal}\n", config.display());
+            for name in ["init", "run", "verdict"] {
+                let output = command(name, &config);
+                assert_eq!(output.status.code(), Some(2), "{place}, {name}");
+                assert!(output.stdout.is_empty(), "{place}, {name}: {output:?}");
+                let printed = stderr(&output);
+                assert!(
+                    planted.is_none_or(|planted| !printed.contains(planted)),
+                    "{place}, {name}: standard error holds the planted value"
+                );
+                assert_eq!(printed, line, "{place}, {name}");
+                let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+                assert_eq!(
+                    absent.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{place}, {name}"
+                );
+                assert!(
+                    inputs() == original,
+                    "{place}, {name}: a fixture file changed"
+                );
+            }
         }
     }
 
@@ -4765,15 +4841,15 @@ mod runs {
     #[test]
     fn a_file_of_another_format_put_under_a_running_loop_ends_its_next_start_at_exit_2() {
         let rows = [
-            (libc::SIGTERM, "rewritten-stop", 3, ""),
+            (libc::SIGTERM, "rewritten-stop", 3, "a format other than 2"),
             (
                 libc::SIGKILL,
                 "rewritten-kill",
                 1,
-                ", which states no `replacement`",
+                "format 1, expected 2, which states no `replacement`",
             ),
         ];
-        for (signal, name, format, clause) in rows {
+        for (signal, name, format, refusal) in rows {
             let scratch = Scratch::new(name);
             let mut child = spawn(&scratch, "directory");
             let config = scratch.path().join("config.json");
@@ -4831,7 +4907,7 @@ mod runs {
             let before = held();
             let output = command("run", &config);
             let line = format!(
-                "kestrike-reconciler: {}: configuration file: format {format}, expected 2{clause}\n",
+                "kestrike-reconciler: {}: configuration file: {refusal}\n",
                 config.display()
             );
             assert_eq!(output.status.code(), Some(2), "{name}");

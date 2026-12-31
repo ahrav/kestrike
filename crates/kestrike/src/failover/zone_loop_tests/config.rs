@@ -1025,16 +1025,28 @@ fn a_window_whose_scaled_product_passes_64_bits_is_refused() {
     }
 }
 
+/// A refusal's text is the requirement of its check and holds no value of the configuration: the two window
+/// refusals, whose variants carry the window they judged, print neither that window nor the bound or the
+/// settle time beside it.
 #[test]
-fn the_window_refusal_prints_both_values_and_the_fields_to_change() {
-    let refusal = ConfigRefusal::WindowSettle {
+fn the_window_refusals_state_their_relation_and_the_fields_to_change_and_no_value() {
+    let settle = ConfigRefusal::WindowSettle {
         window: 250_000_000,
         detach_settle_us: 300_000_000,
     };
     assert_eq!(
-        refusal.to_string(),
-        "`owner.window`, 250000000, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
-         raise `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+        settle.to_string(),
+        "`owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise \
+         `detach_settle_us`, or lower each owner's window and `owner.window` with it"
+    );
+    let short = ConfigRefusal::Bounds(BoundsError::WindowTooShort {
+        window: 250_000_000,
+        needed_above: 300_000_000,
+    });
+    assert_eq!(
+        short.to_string(),
+        "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus \
+         `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and `owner.window` with it"
     );
 }
 

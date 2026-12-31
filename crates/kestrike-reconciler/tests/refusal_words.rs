@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 27] = [
+    let rows: [(&[&str], Value, &str, &str); 28] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -83,6 +83,13 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             json!(0),
             "Bounds(Zero(Window))",
             "`owner` refused: Zero(Window)",
+        ),
+        (
+            &["owner", "window"],
+            json!(35),
+            "Bounds(WindowTooShort)",
+            "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus \
+             `owner.report_deadline` plus `owner.clock_error`: raise each owner's window and `owner.window` with it",
         ),
         (
             &["owner", "registrant_max"],
@@ -165,9 +172,9 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
         (
             &["owner", "window"],
             json!(189_396_412),
-            "WindowSettle { window: 189396412, detach_settle_us: 300000000 }",
-            "`owner.window`, 189396412, times 1226000 must be below `detach_settle_us`, 300000000, times 774000: \
-             raise `detach_settle_us`, or lower each owner's window and `owner.window` with it",
+            "WindowSettle",
+            "`owner.window` times 1226000 must be below `detach_settle_us` times 774000: raise \
+             `detach_settle_us`, or lower each owner's window and `owner.window` with it",
         ),
         (
             &["debt_max_us"],
