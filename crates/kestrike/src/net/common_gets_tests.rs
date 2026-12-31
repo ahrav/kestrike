@@ -477,7 +477,7 @@ fn a_turn_asks_the_draining_records_once_for_its_get_frames_and_again_behind_an_
             let census = scene.owner.peer_census(PeerId(0));
             assert_eq!((census.active, census.draining), (1, 2), "premise");
             let now = scene.turn * 100;
-            let mut get = |scene: &mut Scene<'_, '_>| {
+            let get = |scene: &mut Scene<'_, '_>| {
                 let id = scene.clients[1].get(key(1), 0, 1 << 20, now, LONG_US);
                 assert!(id.is_ok(), "premise: a free slot");
                 let _ = scene.clients[1].poll(now);
