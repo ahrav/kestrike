@@ -372,16 +372,16 @@ fn an_owner_cut_off_from_the_store_withdraws_first_on_the_status_of_its_held_wri
 }
 
 /// The control: the same history over a reach that is never cut. C's view in the window reads the record D's
-/// takeover wrote, and C's first cause stands ahead of the preempt and is no device status, in either order: the
-/// record of the store deposed the owner, and its held write was never submitted. So the witness's label is the
-/// cut's doing and not the harness's.
+/// takeover wrote, and C's first cause stands ahead of the preempt under the label `Flipped`, in either order: the
+/// shard record of the store deposed the owner, since this history retires no volume, and its held write was never
+/// submitted. So the witness's label is the cut's doing and not the harness's.
 #[test]
 fn control_an_owner_that_still_reads_the_store_withdraws_on_its_record_ahead_of_the_preempt() {
     for (order, name) in ORDERS {
         let ran = run(order, Status::Conflict, false);
-        let device = [Withdrawal::Conflict, Withdrawal::PreemptAborted];
-        assert!(
-            ran.ahead && ran.label.is_some_and(|label| !device.contains(&label)),
+        assert_eq!(
+            (ran.label, ran.ahead),
+            (Some(Withdrawal::Flipped), true),
             "{name}: {ran:?}"
         );
         assert_eq!((ran.views.stopped, ran.cycle), (0, None), "{name}");
