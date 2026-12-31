@@ -6188,7 +6188,10 @@ or 4, or that step's unit and service-manager journal reads leave the ending of
 its last ended run unread, and no record there names that run as settled, by
 that step's repair or start or by the settling party's ruling. A unit that
 never ran on this host, or whose first run is still active, has no ended run.
-Otherwise read the escalation: the disable of that step
+Otherwise run neither command until a ruling in `{evidence_store}` covers this
+act and, if that step's live restart bar is present, its removal has passed
+that step's final read; read the escalation, or make it to `{escalation_owner}`
+where none stands: the disable of that step
 writes no hold, but it bars this act until the party that settles the file has
 recorded its leave for this act, also where the step found the unit disabled or
 left its boot protection unproved. Where you are unsure, do not act: escalate.
