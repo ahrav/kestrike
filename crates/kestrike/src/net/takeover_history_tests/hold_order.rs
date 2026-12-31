@@ -34,6 +34,7 @@
 
 use super::*;
 use crate::failover::records::{CoveragePage, PageFormat};
+use crate::failover::takeover::tests::rewrite_volume;
 use crate::oracle::{Rule, without};
 use crate::storage::page_coverage::{Interval, encode_entries, page_of};
 use crate::storage::store::{Outcome as Wrote, Write};
@@ -451,6 +452,38 @@ fn control_a_saturated_page_with_its_rule_taken_out_fails_as_lost_on_host_loss()
     let judged = without(Rule::SaturatedPage, || world.judged());
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(violated(judged), (Obligation::Restart, lost));
+}
+
+/// A load that refuses its cut for its entries ends ahead of the conversion, and the world has no row of such a
+/// refusal: the history shows the activation and no restore, as one of a load that omitted every member does. Each
+/// member's page was stored saturated ahead of the load, so only the missing row of the load's end tells the two
+/// apart, and the oracle fails the history as a loss.
+#[test]
+fn a_load_refused_for_its_entries_hands_no_end_and_its_members_are_lost() {
+    let mut world = World::new(50, false);
+    let tenure = Tenure::INITIAL;
+    (world.events).extend((1..=50).map(|n| Event::PageSaturated { n, tenure }));
+    rewrite_volume(&world.records, |volume| volume.layout.entries = 49);
+    let ended = serve_taken(&mut world, c_host(), |_, serving, outcome| {
+        (outcome, serving.owner.recovery_report().warm.installed)
+    });
+    let refused = MetadataOutcome::Unloadable(LoadRefusal::Entries);
+    assert_eq!(ended, (refused, 0), "premise: 50 entries pass a cap of 49");
+    let told = |event: &Event| {
+        matches!(
+            event,
+            Event::Restore { .. } | Event::LoadRefused { .. } | Event::Dropped { .. }
+        )
+    };
+    assert!(
+        !world.events.iter().any(told),
+        "premise: no row tells of it"
+    );
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(
+        violated(world.judged_history()),
+        (Obligation::Restart, lost)
+    );
 }
 
 /// A form of a stored version of object 1's page.

@@ -1,15 +1,16 @@
 //! Retention and preservation read a `PageSaturated` row by its hypothesis,
 //! its key and its place: ahead of an activation of its hypothesis it accounts
 //! for each retained member of the key that no live row of the activated
-//! tenure shows resident, where the load did not give its cut up. The account
-//! counts such a member as omitted where it is unserved and recorded damage
-//! does not excuse it. The row accounts for no other member.
+//! tenure shows resident, where a `Loaded` row says that the tenure's load
+//! ended with the cut converted and no row says that the tenure gave the cut
+//! up. The account counts such a member as omitted where it is unserved and
+//! recorded damage does not excuse it. The row accounts for no other member.
 
 use super::checker::check;
 use super::evidence::{DurableFact, Evidence};
 use super::golden::*;
 use super::history::History;
-use super::ids::{ClockSample, KeyId, Label, OpId, Tenure};
+use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
@@ -38,9 +39,10 @@ fn saturated(s: &mut Script, key: KeyId) {
     s.page_saturated(RECOVERED, Tenure::INITIAL, key);
 }
 
-/// `tenure` activates `CUT` and restores the entries of `restored`.
+/// `tenure` activates `CUT`, and its load ends with the cut converted and restores the entries of `restored`.
 fn loaded(s: &mut Script, tenure: Tenure, restored: &[(KeyId, Label)]) {
     s.activate(RECOVERED, Some(tenure), Some(CUT));
+    s.load_ended(RECOVERED, (tenure, CUT));
     for &(key, label) in restored {
         s.restore(key, label, CUT);
     }
@@ -266,6 +268,7 @@ fn a_member_that_its_tenure_shows_resident_is_no_omission() {
                 saturated(&mut s, K);
             }
             s.activate(RECOVERED, Some(T1), Some(CUT));
+            s.load_ended(RECOVERED, (T1, CUT));
             rows(&mut s);
             assert_lost(&s.finish(), rule, first, &format!("{what}, {on_page}"));
         }
@@ -314,6 +317,7 @@ fn a_saturated_page_row_counts_under_the_hypothesis_of_its_activation_alone() {
         let [first, _] = captured(&mut s);
         s.page_saturated(row, Tenure::INITIAL, K);
         s.activate(load, Some(T1), Some(CUT));
+        s.load_ended(load, (T1, CUT));
         s.restore(J, C, CUT);
         s.lookup(K, MISSING, None);
         hit(&mut s, J, C);
@@ -335,6 +339,7 @@ fn a_saturated_page_row_takes_no_hypothesis_of_a_restart_that_activated_nothing(
     s.without_information_next();
     let unread = s.activate(RECOVERED, Some(T1), Some(CUT));
     let restart = s.activate(B_OR_MISS, Some(T1), Some(CUT));
+    s.load_ended(B_OR_MISS, (T1, CUT));
     s.restore(J, C, CUT);
     s.lookup(K, MISSING, None);
     hit(&mut s, J, C);
@@ -346,7 +351,9 @@ fn a_saturated_page_row_takes_no_hypothesis_of_a_restart_that_activated_nothing(
 }
 
 /// A load that refused or dropped its cut converted no entry, so it omitted none for a saturated page, also where the
-/// pages of all its members are saturated and where the tenure served behind the drop.
+/// pages of all its members are saturated and where the tenure served behind the drop. Both histories hold a row of
+/// the load's end as well. No load of the takeover world makes such a history, since one that gave its cut up ended
+/// with nothing converted: the arms guard against a recorder that writes both rows of one load.
 #[test]
 fn a_load_that_gave_its_cut_up_omitted_no_member() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
@@ -364,6 +371,80 @@ fn a_load_that_gave_its_cut_up_omitted_no_member() {
         saturated(&mut s, K);
         saturated(&mut s, J);
         s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.load_ended(RECOVERED, (T1, CUT));
+        rows(&mut s);
+        assert_lost(&s.finish(), lost, first, what);
+    }
+}
+
+/// `CUT` with the pages of both its members saturated, activated by `T1`. Returns the first capture.
+fn activated_on_saturated_pages(s: &mut Script) -> OpId {
+    let [first, _] = captured(s);
+    saturated(s, K);
+    saturated(s, J);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    first
+}
+
+/// A load that omits every member and a load that ended short of its cut restore nothing alike. The row of the load's
+/// end alone tells the first one, and it needs no restore beside it: with the row both members are omitted, and with
+/// none both are lost.
+#[test]
+fn a_load_that_restored_nothing_omitted_its_members_only_where_the_history_holds_its_end() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let first = activated_on_saturated_pages(&mut s);
+    let mut ended = s.clone();
+    assert_lost(&s.finish(), lost, first, "no row of the load's end");
+
+    ended.load_ended(RECOVERED, (T1, CUT));
+    let both = vec![(K, A), (J, C)];
+    assert_eq!(accounts(&ended.finish()), [(T1, 2, 0, both)]);
+}
+
+/// A takeover history holds the drop of a cut as a row with no information where its tenure answered a lookup, so the
+/// history shows neither a refusal nor a drop. The members are lost all the same, since no row shows that the load
+/// ended with the cut converted.
+#[test]
+fn a_drop_that_lost_its_information_leaves_its_members_lost() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let first = activated_on_saturated_pages(&mut s);
+    s.without_information_next();
+    s.dropped(RECOVERED, (T1, CUT), LoadCause::Saved);
+    s.lookup(K, MISSING, None);
+    assert_lost(&s.finish(), lost, first, "a used drop");
+}
+
+/// A row of a load's end counts for the activation of its own tenure, cut and hypothesis, in the activation's span,
+/// and where it carries information. With each other row in its place `T1` loses its members, also where the next
+/// tenure's load of the cut has a row of its own.
+#[test]
+fn a_row_of_a_loads_end_counts_for_its_own_activation_alone() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    type Rows = fn(&mut Script);
+    let cases: [(&str, Rows); 5] = [
+        ("another tenure", |s| {
+            s.load_ended(RECOVERED, (Tenure::INITIAL, CUT));
+        }),
+        ("no information", |s| {
+            s.without_information_next();
+            s.load_ended(RECOVERED, (T1, CUT));
+        }),
+        ("behind the next activation", |s| {
+            loaded(s, T2, &[]);
+            s.load_ended(RECOVERED, (T1, CUT));
+        }),
+        ("another cut", |s| {
+            s.load_ended(RECOVERED, (T1, CutId(CUT.0 + 1)));
+        }),
+        ("another hypothesis", |s| {
+            s.load_ended(B_OR_MISS, (T1, CUT));
+        }),
+    ];
+    for (what, rows) in cases {
+        let mut s = Script::new();
+        let first = activated_on_saturated_pages(&mut s);
         rows(&mut s);
         assert_lost(&s.finish(), lost, first, what);
     }

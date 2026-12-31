@@ -202,10 +202,13 @@
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 //!
 //! A `PageSaturated` row records that a tenure stored the coverage page of the row's key saturated. A later tenure's
-//! warm load omits every version of a key on such a page, so a retained member of the key is an omission where the load
-//! kept its cut and no live row of the tenure shows the member resident: retained and eligible at the cut,
+//! warm load omits every version of a key on such a page, so a retained member of the key is an omission where a
+//! `Loaded` row says that the load ended with the cut converted, no row says that the tenure gave the cut up, and no
+//! live row of the tenure shows the member resident: retained and eligible at the cut,
 //! omitted at the warm load for the saturated page, and counted ([`omitted`]). The entry stays in the retained set. A
 //! member that the tenure restored, read or ended is judged as it is with no row.
+//! The `Loaded` row is the one witness of the conversion: a load that ended short of it restores nothing and may leave
+//! no row of its own, as a load that omitted every member does, so where the row is missing the members are lost.
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
@@ -765,41 +768,52 @@ pub(super) fn damages(
         })
 }
 
+/// Whether `row` stands under the hypothesis of the row that activated `tenure`. A row of qualified evidence stands
+/// under none: this does not ask what the recovery ledger asks of a qualified write.
+fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Row) -> bool {
+    let activated = |of: &&Row| {
+        of.kind == ActionKind::Restart
+            && (log.activations().iter())
+                .any(|by| by.tenure == tenure && of.responded == Some(by.at))
+    };
+    matches!(row.evidence, Evidence::Abstract(_))
+        && (rows.iter().copied().filter(activated)).any(|of| of.evidence == row.evidence)
+}
+
 /// Whether `activation`'s load omitted captured `entry` for its saturated
 /// coverage page: a `PageSaturated` row of the entry's key, under the
-/// hypothesis of the row that activated the tenure, stands ahead of the
-/// activation, and so names an earlier tenure. No row of the activated tenure
-/// says that the load gave its cut up, by a refusal or a drop, since such a
-/// load converted no entry. And no live row of the tenure shows the entry
+/// hypothesis of the row that activated the tenure ([`under_activation`]),
+/// stands ahead of the activation, and so names an earlier tenure. A `Loaded`
+/// row of the activated tenure and its cut, under the same hypothesis and in
+/// the activation's span, says that the load ended with the cut converted.
+/// No row of the tenure in that span says that it gave the cut up, by a
+/// refusal or a drop. And no live row of the tenure shows the entry
 /// resident: a restore of it from the cut, a hit or an expired lookup of it,
-/// or an end of it, as an eviction is. A row of qualified evidence counts for
-/// no activation: this does not ask what the recovery ledger asks of a
-/// qualified write.
+/// or an end of it, as an eviction is.
 pub(super) fn omitted(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
 ) -> bool {
-    let activated = rows
-        .iter()
-        .find(|row| row.kind == ActionKind::Restart && row.responded == Some(activation.at));
-    let Some(Evidence::Abstract(hypothesis)) = activated.map(|row| row.evidence) else {
-        return false;
-    };
+    let scoped = |row: &Row| under_activation(rows, log, activation.tenure, row);
     let saturated = rows.iter().any(|row| {
         row.kind == ActionKind::PageSaturated
             && row.records_event()
             && row.key() == entry.key()
             && row.responded < Some(activation.at)
-            && row.evidence == Evidence::Abstract(hypothesis)
+            && scoped(row)
     });
-    let given_up = rows.iter().any(|row| {
-        matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped)
-            && row.records_event()
+    let of_the_load = |row: &Row| {
+        row.records_event()
             && row.tenure == Some(activation.tenure)
             && row.cut == activation.cut
             && in_span(row, log, activation)
+    };
+    let converted =
+        (rows.iter()).any(|row| row.kind == ActionKind::Loaded && of_the_load(row) && scoped(row));
+    let given_up = rows.iter().any(|row| {
+        matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped) && of_the_load(row)
     });
     let resident = rows.iter().any(|row| {
         let shown = match row.kind {
@@ -815,7 +829,7 @@ pub(super) fn omitted(
             && row.label == entry.label
             && log.tag(row) == activation.tenure
     });
-    holds(Rule::SaturatedPage) && saturated && !given_up && !resident
+    holds(Rule::SaturatedPage) && saturated && converted && !given_up && !resident
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
