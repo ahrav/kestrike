@@ -673,7 +673,6 @@ impl SuffixLog {
         self.region.2
     }
 
-    #[cfg(test)]
     pub fn capacity(&self) -> u64 {
         self.capacity
     }
