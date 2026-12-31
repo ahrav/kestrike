@@ -7,12 +7,13 @@ use std::sync::atomic::AtomicBool;
 use super::owners::{Over, Owned, Owners, Ran};
 use super::range_serves::{Opened, RangeServes};
 use super::several::{
-    Frames, Linux, Parts, Places, Ports, Ranged, Serves, Several, Unstarted, guarded,
+    Frames, Linux, Parts, Places, Ports, Ranged, Serves, Several, Unstarted, guarded, silenced,
 };
 use super::several_start::Readied;
 use super::supervise::Policy;
 use super::time_namespace::Source;
 use crate::bind::Host;
+use crate::failover::report::Ended;
 use crate::native::{Asked, LentDrive, OwnerPorts, SeveralEnded, Stays};
 use crate::storage::device::Native;
 use crate::storage::store::{Store, WatermarkLog};
@@ -36,6 +37,7 @@ pub struct Process<'p, Q, S> {
 
 pub struct Pace<'p> {
     pub policy: Policy,
+    pub ended: Option<Ended>,
     pub time: &'p Source<'p>,
     pub now_us: &'p mut dyn FnMut() -> u64,
     pub park: &'p mut dyn FnMut(),
@@ -83,6 +85,7 @@ where
         holder: guarded(drive, ranged.serial(), said),
         ranges: process.ranges,
         policy: pace.policy,
+        ended: pace.ended,
         time: pace.time,
         stop: process.stop,
         now_us: pace.now_us,
@@ -145,13 +148,18 @@ impl Finished {
                 (Way::Refused, line)
             }
             Ok(over) => {
-                let (way, why) = match over {
-                    Over::Requested => (Way::Asked, "a stop was asked"),
-                    Over::Closed | Over::Kept => {
-                        (Way::Faulted, "the drive closed for a cause of its own")
-                    }
-                    Over::Full => (Way::Spent, "the host has no room for a further start"),
-                    Over::Done => (Way::Spent, "no owner starts again in this process"),
+                let (way, why): (Way, String) = match over {
+                    Over::Requested => (Way::Asked, "a stop was asked".into()),
+                    Over::Closed | Over::Kept => (
+                        Way::Faulted,
+                        "the drive closed for a cause of its own".into(),
+                    ),
+                    Over::Silent(owner) => (Way::Faulted, silenced(owner)),
+                    Over::Full => (
+                        Way::Spent,
+                        "the host has no room for a further start".into(),
+                    ),
+                    Over::Done => (Way::Spent, "no owner starts again in this process".into()),
                 };
                 (way, format!("the owners of the drive ended: {why}"))
             }
