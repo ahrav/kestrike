@@ -1109,6 +1109,7 @@ fn laid_volume(
     volume.alloc_search_words = super::work_bound(units as u64, slots, 63);
     volume.write_join = write_join;
     volume.payload_parts = parts;
+    volume.best_fit = std::env::var_os("TRIAL_BEST_FIT").is_some();
     let mut config = StorageConfig {
         engine_budget: (1 << 28).max(keys << 8),
         body_cap: 253_888,
