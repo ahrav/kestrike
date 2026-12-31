@@ -676,18 +676,15 @@ On an EBS volume and on a rotating disk the same pace bounds the fills
 beside a pass. A tenure of 8,000,000 keys holds at most the 65,539 blocks
 of its delta region above its last settled cut ([How a tenure
 ends](#how-a-tenure-ends)), past that room each PUT waits for room in the
-journal. Ahead of its upload it waits for `run_wait_us` behind its
-client's last ask at the longest (`journal_until` in
-`crates/kestrike/src/net/put.rs`), and both ahead of its upload and behind
-it until 3 ms ahead of its own deadline at the latest. It ends failed
-where it has no room by then. A pass's publication and a suffix step free
-room, and a PUT goes on once there is enough for its own record beside
-those already granted. At the bound of the tenure itself a PUT ends failed
-at once, and the next tenure takes a new one. A roll starts only while no
-pass runs (`Duties::roll_starts` in
-`crates/kestrike/src/host/duties_roll.rs`). So the fills past the room
-wait for a pass that is open at the room's end, or for a suffix step, to
-free it, and those whose wait ends first end failed. A pass spans as many
+journal, up to a bound of its own (`journal_until` in
+`crates/kestrike/src/net/put.rs`), and ends failed where it has none by
+then. A pass's publication, a suffix step, a journal write that completes
+and another PUT that gives its grant back can each free some. At the bound
+of the tenure itself a PUT ends failed at once, and the next tenure takes
+a new one. A roll starts only while no pass runs (`Duties::roll_starts` in
+`crates/kestrike/src/host/duties_roll.rs`). So where the region itself is
+full, the fills past it wait for the pass that is open at that moment to
+settle, and those whose wait ends first end failed. A pass spans as many
 blocks of the room as the log writes in its time, and it spans half the
 room, 32,769 blocks, from that count over the pass's time: 1,375 blocks a
 second at 8,000,000 keys, whose pass takes 23.8 s, which is 1,375 fills a
