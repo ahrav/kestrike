@@ -270,7 +270,12 @@
 //! shows its newest child's end as an exit at status 0, and the unit reads as loaded, under the
 //! invocation that the word read ahead of its request, as inactive with the result `success` and a main
 //! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows no
-//! process in the unit's control group. Then `systemctl mask --runtime kestrike-owner@<i>.service` holds
+//! process in the unit's control group. Ahead of its stop request the word names the unit under
+//! `multi-user.target` for the running boot (`systemctl add-wants --runtime`): the service manager
+//! unloads a stopped unit that no loaded unit names, and its results with it, and the proof would then
+//! read a unit loaded anew. The link lies under `/run`, enables nothing and ends with the boot, and no
+//! case removes it; a later start of that target's wants would start a unit that is stopped and not
+//! masked. Then `systemctl mask --runtime kestrike-owner@<i>.service` holds
 //! the unit down, and one read more holds it `inactive` with no process in its group. The proof stands
 //! ahead of the mask, since a masked unit does not read as loaded. The service manager starts no process
 //! of a unit behind a stop that was asked for, so nothing starts the unit between the two; the kill form
@@ -4155,9 +4160,12 @@ fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_chil
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
     let line =
         "stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200 result=success";
-    let proof = format!("stop unit=u state=inactive\n{line} group=/g\n");
+    let proof = format!("stop unit=u state=inactive\n{line} group=/g kept=multi-user.target\n");
     let restart = "start-kept volume=vol-0a incarnation=4 serving_us=9150 tenure=3.6 above=3.4\n";
-    let lines = (format!("{line} group=/g"), restart.trim_end());
+    let lines = (
+        format!("{line} group=/g kept=multi-user.target"),
+        restart.trim_end(),
+    );
     let held = one_stop(serving, &proof, restart);
     assert_eq!(held, Some((lines.0.as_str(), lines.1)));
     let another = proof.replace("incarnation=2", "incarnation=3");

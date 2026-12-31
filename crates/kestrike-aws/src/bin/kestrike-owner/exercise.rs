@@ -30,7 +30,8 @@
 //!   as `start` reads it, and prints that child.
 //! - `stop --config FILE`: it asks the unit to stop and ends at 0 once the unit reads `inactive`, inside a
 //!   stated bound. It releases nothing: the volume's binding stays as `start` left it.
-//! - `stop-proven --config FILE`: it reads its unit's invocation and control group, runs `stop`, and
+//! - `stop-proven --config FILE`: it reads its unit's invocation and control group, names the unit under
+//!   [`KEPT`] for the running boot (LOADED-BEHIND-ITS-STOP), runs `stop`, and
 //!   ends at 0 only with the proof of an orderly end (ORDERLY-BY-PROOF), which its line names. Without
 //!   the proof it ends at [`UNPROVEN`] and names what it read: the stop is no event of the exercise, and
 //!   the host is held until its next boot. It sends no signal, releases nothing and starts nothing.
@@ -141,6 +142,13 @@
 //!   the group is gone. The state `inactive` alone is no proof, since a unit reads so behind a forced
 //!   kill, and neither is the result alone: a unit that the service manager has dropped prints
 //!   `success` and status 0 as its defaults, under no invocation.
+//! - LOADED-BEHIND-ITS-STOP: the service manager unloads a unit that is inactive, not failed and named
+//!   by no loaded unit, and its results with it, so behind a stop that ended in order the proof would
+//!   read a unit loaded anew. Ahead of its stop request `stop-proven` therefore asks
+//!   `systemctl add-wants --runtime` of [`KEPT`] for its unit: a loaded target then names the unit, and
+//!   the manager keeps its state. The link lies under `/run`: it is of the running boot alone and enables
+//!   nothing, and the word removes nothing. A later start of that target's wants would start a unit that
+//!   is stopped and not masked. A refused act ends the word with the unit not asked to stop.
 //! - BIND-AHEAD-OF-THE-UNIT holds for `start` as it reads. `start-kept` asks for the unit with no bind,
 //!   and requires in the bind's place what an earlier `start` left: the mappings record of the state
 //!   directory, as the kernel crate rules it, and a newest child with an end, so no owner runs.
@@ -284,14 +292,25 @@ the record it prints `supervised-restart volume=V serving=N` once the newest chi
 reads it: no end of it in the record, its last status line that this build reads of the phase Serving, \
 and its process running at that look.
 stop prints `stop unit=U state=inactive`.
-stop-proven reads the unit's InvocationID and ControlGroup, runs stop, whose line it prints first, and \
-prints `stop-proven unit=U invocation=I volume=V incarnation=N end_us=T result=success group=G` only \
+stop-proven reads the unit's InvocationID and ControlGroup, asks \
+`systemctl add-wants --runtime multi-user.target` of the unit, runs stop, whose line it prints first, and \
+prints `stop-proven unit=U invocation=I volume=V incarnation=N end_us=T result=success group=G \
+kept=multi-user.target` only \
 with the proof of an orderly end: the record's newest child, N, has an end line of exit 0, at T; and \
 the unit reads loaded, under the invocation I, inactive, with the result success and a main process \
 that exited by its own code at status 0 with a stamp of that exit, and the kernel's cgroup.events of \
 the group G reads `populated 0`, or the group is gone. Without the proof it ends at status 6 and names \
-what it read: the stop is no event of the exercise, and the host is held until its next boot. It \
-sends no signal, releases nothing and starts nothing.
+what it read: the stop is no event of the exercise, and the host is held until its next boot. From its \
+stop request on the word ends at status 0 or at status 6, and at status 1 only where standard output \
+refused its report: behind each such end but 0 its caller holds the host. It \
+sends no signal, releases nothing and starts nothing. The service manager unloads a stopped unit that \
+no loaded unit names, and its results with it: the want keeps the unit loaded behind its stop, and a \
+refused want ends the word at status 1 with the unit not asked to stop. Its link, \
+/run/systemd/system/multi-user.target.wants/kestrike-owner@<i>.service, is of the running boot alone \
+and enables nothing, and the word removes nothing: a later start of that target's wants would start a \
+unit that is stopped and not masked, and a removal of the link and `systemctl daemon-reload` take it \
+away. A second stop-proven in one boot finds the link standing; the manager's documentation states no \
+exit of the want over a link that stands.
 start-kept runs no bind command. Where the state directory's mappings record stands and the record's \
 newest child has an end, it asks for the unit and prints \
 `start-kept volume=V incarnation=N serving_us=T tenure=G.A above=G.A` once a child started behind that \
@@ -332,6 +351,9 @@ pub(crate) fn usage() -> String {
 pub(crate) const UNITS: &str = "/etc/kestrike-owner";
 /// The directory under which the kernel shows each control group at its path.
 pub(crate) const GROUPS: &str = "/sys/fs/cgroup";
+/// The target under which `stop-proven` names its unit for the running boot (LOADED-BEHIND-ITS-STOP): it
+/// is loaded and active for the whole boot of a host that runs units.
+pub(crate) const KEPT: &str = "multi-user.target";
 /// The properties of its unit that `stop-proven` reads in one run of `systemctl show`, which prints each
 /// as a line `NAME=VALUE`.
 pub(crate) const SHOWN: &str = "--property=LoadState,ActiveState,InvocationID,Result,ExecMainCode,\
@@ -835,6 +857,12 @@ impl Exercise<'_> {
             return self.ended(word, FAILED, line);
         };
         let events = (self.groups.join(group.trim_start_matches('/'))).join("cgroup.events");
+        // LOADED-BEHIND-ITS-STOP: a loaded unit names the unit ahead of its stop.
+        if let Err(error) = (self.systemctl)(&["add-wants", "--runtime", KEPT, unit]) {
+            let act = format!("systemctl add-wants --runtime {KEPT} {unit}");
+            let line = format!("{act}: {error}; the unit is not asked to stop");
+            return self.ended(word, FAILED, line);
+        }
         // From the request of `stop` on, the word ends with the proof or as a stop that is no event. A
         // read of the unit or of the record that fails reads nothing, which is no proof.
         let proven = match self.stop(unit) {
@@ -850,7 +878,7 @@ impl Exercise<'_> {
                 let unit = format!("unit={unit} invocation={invocation}");
                 self.told(
                     word,
-                    format!("{word} {unit} {child} result=success group={group}"),
+                    format!("{word} {unit} {child} result=success group={group} kept={KEPT}"),
                 )
             }
             Err(read) => {

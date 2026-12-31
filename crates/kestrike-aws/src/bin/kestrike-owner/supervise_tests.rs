@@ -2187,7 +2187,8 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     );
 }
 
-/// `stop-proven` reads its unit's invocation and control group, runs `stop`, whose line it prints, and
+/// `stop-proven` reads its unit's invocation and control group, names the unit under `multi-user.target`
+/// for the running boot, runs `stop`, whose line it prints, and
 /// reads the proof behind it: it ends at 0 with its line only where [`exercise::orderly`] holds for the
 /// record, for the unit under the invocation read ahead of the request, and for the kernel's events of
 /// the group read there. It ends at 6, with what it read and the sentence on what such a stop is, over
@@ -2195,7 +2196,10 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// where a word that read the unit alone would print the proof, over a unit that is not loaded behind
 /// its stop, over one of another invocation, where a word that held the proof to the invocation of its
 /// second read would print it, over a group that holds a process, and behind a look that failed. Each
-/// of those runs asks the one stop beside its reads: no start, no signal and no bind command. A unit
+/// of those runs asks the want and the one stop beside its reads: no start, no signal and no bind
+/// command. The want stands ahead of the stop (LOADED-BEHIND-ITS-STOP): a word that asked the stop first,
+/// or no want, would leave the manager free to unload the stopped unit ahead of the proof's read. A
+/// refused want ends the word at 1 by the act's name, with the unit not asked to stop. A unit
 /// with no invocation or no control group ahead of the request is not asked to stop, and a report that standard output
 /// refuses ends the word at 1.
 #[test]
@@ -2233,7 +2237,7 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     let printed = format!(
         "stop unit={OWNER_UNIT} state=inactive\nstop-proven unit={OWNER_UNIT} \
          invocation={INVOCATION} volume=vol-0a incarnation=2 end_us=5200 result=success \
-         group={group}\n"
+         group={group} kept=multi-user.target\n"
     );
     assert_eq!(
         (done.status, done.out.as_str(), done.err.as_str()),
@@ -2241,10 +2245,12 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     );
     let read = format!("systemctl show {} {OWNER_UNIT}", exercise::SHOWN);
     let stop = format!("systemctl stop --no-block {OWNER_UNIT}");
+    let want = format!("systemctl add-wants --runtime multi-user.target {OWNER_UNIT}");
     assert_eq!(
         done.ran,
         [
             read.as_str(),
+            want.as_str(),
             stop.as_str(),
             SHOW,
             SHOW,
@@ -2259,7 +2265,8 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
         assert_eq!(stood.status, Some(6), "{read}");
         assert!(!stood.out.contains("stop-proven"), "{}", stood.out);
         assert!(stood.err.ends_with(&line), "{}", stood.err);
-        let asked = |ran: &String| ran.starts_with("systemctl show ") || *ran == stop;
+        let asked =
+            |ran: &String| ran.starts_with("systemctl show ") || *ran == stop || *ran == want;
         assert!(stood.ran.iter().all(asked), "{:?}", stood.ran);
     };
     let signalled = "end volume=vol-0a incarnation=2 at_us=5200 signal=15 label=none\n";
@@ -2308,7 +2315,26 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     );
     assert_eq!(
         (unnamed.status, unnamed.err.as_str(), unnamed.ran),
-        (Some(1), line.as_str(), vec![read])
+        (Some(1), line.as_str(), vec![read.clone()])
+    );
+    std::fs::write(&record, SERVED).expect("the record");
+    let refused = Stand {
+        shown: &[&ahead],
+        unasked: true,
+        ..BOUND
+    };
+    let unkept = self::stood(
+        &files,
+        &record,
+        &refused,
+        &["stop-proven", "--config", config],
+    );
+    let line = format!(
+        "kestrike-owner: stop-proven: {want}: Failed to connect to bus; the unit is not asked to stop\n"
+    );
+    assert_eq!(
+        (unkept.status, unkept.err.as_str(), unkept.ran),
+        (Some(1), line.as_str(), vec![read, want])
     );
     let unread = run(&[&ahead, ORDERLY], STOPPED_END, &stopping, 1);
     let line =
