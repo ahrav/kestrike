@@ -142,7 +142,9 @@ bounds that the plan asks of the volume (`shape=`), the kind, the checking
 threads, the bytes that the tables of shared tail pages lack
 (`tails_lack_bytes=`) and, for kind `hdd`, `open_writes_at_64_entries=`. For a file
 of several owners add `--owner K`, the number in the name of its directory
-`owner.<k>`: the line is then the plan of that owner's range. An owner alone on
+`owner.<k>`: the line is then the plan of that owner's range and ends in the
+range's bytes of the device. The plan is over a new volume or a new range. It
+shows no fit with the records of one that stands, and none with the host. An owner alone on
 its device prints the bounds it runs under the same names once it is open. They are lower where its driver keeps fewer commands than the plan asks.
 The kind is its operator's statement of
 the device, and an owner reads no volume type: `ebs` states an `io2` volume

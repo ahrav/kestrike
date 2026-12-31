@@ -4680,7 +4680,8 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   with `kestrike-inspect plan --config <file>` on that host, as the user the owner runs as. It loads the file by the
   owner's loader and makes the start's plan, and starts no owner. For a file that states several owners,
   run it once for each with `--owner <k>`, from 0, since the file alone is refused with exit 1. Exit 0 with one line that opens `shape=` is a file
-  that loads and plans. Exit 1 is the plan's refusal. Exit 2 names what was not read or was refused: the file
+  that loads and plans over a new volume or a new range: it says nothing of a volume that stands, of the build's gate
+  or of the host's processors and pages, and the start can still refuse each. Exit 1 is the plan's refusal. Exit 2 names what was not read or was refused: the file
   (`--config`) or the host's mappings; `unknown argument --config` is an earlier build's answer and says nothing of
   the file. The command does not hold `window_us` to 10,000,000. The parked process then
   has to end, since a process reads the file at its start alone. It holds no tenure and serves nothing, so step T2's proofs of a
