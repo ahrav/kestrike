@@ -720,13 +720,13 @@ Pull requests and pushes to `main` run, in dependency order:
    runner starts that one program so. Every other program keeps the four
    of the workflow's `RUST_TEST_THREADS`, among them the five test
    processes whose peaks the lane bounds. The simulation host's `host`
-   executable reads those four as threads and holds more cases than
-   threads: it has no libtest harness, so the runner passes it no word,
-   and its own runner holds eight cases side by side for each thread,
-   thirty-two in the lane, since a case sleeps through the stints and
-   gaps it plays in whole seconds, as [Tests](sim-hosts.md#tests)
-   states. A build's `campaign` in its cases is a launcher of four
-   lines. In the frame of
+   executable takes those four as its caller's count and holds more
+   cases than that: it has no libtest harness, so the runner passes it
+   no word, and its own runner holds eight cases side by side for each
+   of the four, thirty-two in the lane, each on a thread of its own,
+   since a case sleeps through the stints and gaps it plays in whole
+   seconds, as [Tests](sim-hosts.md#tests) states. A build's `campaign`
+   in its cases is a launcher of four lines. In the frame of
    2026-12-19 a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
