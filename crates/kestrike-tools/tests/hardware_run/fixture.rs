@@ -458,7 +458,8 @@ impl State {
 /// `unlocks_refused` makes each `flock` of this thread and of its children that unlocks fail
 /// with `ENOLCK`, and leaves each `flock` that locks to the kernel: [`fs::File::unlock`] is
 /// that call with `LOCK_UN` as its operation, the call's second argument. A lock whose unlock
-/// failed ends with its descriptor's close. The function then takes a lock on a file of its
+/// failed ends with the last close of its open file description, which a copy of the
+/// descriptor, as a child holds one, keeps open. The function then takes a lock on a file of its
 /// own under `state` and panics where the unlock of it does not fail so: a filter that
 /// refuses nothing would leave a role under it showing nothing of a failed unlock.
 fn unlocks_refused(state: &Path) {

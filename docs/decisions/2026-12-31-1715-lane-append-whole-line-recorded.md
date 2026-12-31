@@ -16,7 +16,7 @@ through that function ahead of what its caller stores, under
 - The `killed` event (`killed` of `kill.rs`). The entry's `killed` is
   the event. The object with the member `unrecorded`, and the role's
   failure `<case> could not record its kill: <error>`, stand only where
-  the append leaves no whole line.
+  the append ends with an error that `failure` takes.
 - A relayed observation (`relay` of `lane.rs`). The entry's `observed`
   gains the event, in the watch and behind a kill.
 - The start event (`supervised_case` of `ending.rs`). The entry's
@@ -31,15 +31,32 @@ through that function ahead of what its caller stores, under
 
 Reason: `failure` of `lane.rs` took `Written` as the error it holds, so
 each of the first six treated the event as one that was not recorded,
-beside a line that stands. A whole run lost its credit for a failed
-unlock or close, and its receipt said that an event could not be
-recorded which the log holds. Behind the exit event the receipt's last
-case recorded no `end`, so the role's `end` event named no exit event.
-Behind the readiness event a role that waits for this one acknowledged
-the `ready` event in the log and started its case beside a case that
-the lane was closing. A failed unlock or close behind a whole line is
-rare, and no run has shown one of the six: they were read from the
-code.
+beside a line that stands. What that cost differs by the append:
+
+- The exit event: the role halted with the status 2, uncredited, with
+  no transcript read, and the receipt's last case recorded no `end`, so
+  the role's `end` event named no exit event.
+- The `killed` event: the role ended uncredited by `could not record
+  its kill`, and the entry held the `unrecorded` object.
+- An observation in the watch: the entry took the stop `observer
+  failure: <error>`, a case that still ran was closed, and the role
+  ended uncredited by `could not record an observation`. Behind a kill the
+  relay's error was passed over and the role's verdict went on: there
+  the credit did not change, and the entry's `observed` lacked an event
+  that the log holds. In both places the lines behind that one in the
+  same read were not relayed.
+- The start event: the role halted with the status 2, uncredited, and
+  the case did not start.
+- The readiness event: the entry took the same stop, a case that still
+  ran was closed, and the role ended uncredited by `could not record
+  its readiness`, while a role that
+  waits for this one acknowledged the `ready` event in the log and
+  started its case beside a case that the lane was closing.
+- The acknowledgement: the role halted with the status 2, uncredited,
+  and the case did not start, beside an `ack` event in the log.
+
+A failed unlock or close behind a whole line is rare, and no run has
+shown one of the six: they were read from the code.
 
 The event comes from the variant. The observer builds the event, writes
 its line and returns it, and the variant holds that same event where
@@ -47,8 +64,11 @@ the step behind the write fails. A read of the log back from the lane
 takes a new descriptor and a new lock, whose unlock can fail as the
 append's did. The lane makes no second append for such an event: a
 second line would be a second event under another ordinal. Behind a
-failed unlock the lock ends when the observer closes the descriptor on
-its return; behind a failed close it was released.
+failed unlock the lock ends with the last close of the log's open file
+description: the observer closes its own descriptor on its return, and
+a copy of that descriptor, as a child forked meanwhile holds one until
+its exec, keeps the lock until it is closed as well. Behind a failed
+close the unlock had released the lock.
 
 Only `Written` says that the whole line stands. `ObserverError::Write`,
 a failure within the write, can leave a part of a line, and each of the
@@ -75,9 +95,10 @@ object holds `ended` as that object did, and a `killed` that holds
 
 What a reader of a receipt sees differently, only for a role one of
 whose appends failed at its unlock or its close behind the whole line:
-the role is credited where it ended uncredited, by the statuses 2 or 1,
-and its entry holds the event where it held none, or held the
-`unrecorded` object.
+its entry holds the event where it held none, or held the `unrecorded`
+object, and the role is credited where it ended uncredited by the
+status 2 or 1. The one place where the credit stood before is the
+relay behind a kill, where the entry alone changes.
 
 Limits. `Written` says nothing of a sync, or of what stood in the log
 ahead of the line. The fault controller's own marks of a fault's start
@@ -92,4 +113,7 @@ This replaces words of the entry of 2026-12-30 in
 had ended is no kill at the declared point": in the sentence on the
 `unrecorded` object, the words "also where the event's line stands in
 the log behind a failed unlock or close". Where that line stands, the
-lane stores the `killed` event.
+lane stores the `killed` event. The words behind them in that sentence,
+"every other error of the append ends the lane's call with that error
+and stores nothing", hold for every error but `Written`: for it the
+lane's call goes on and stores the event.

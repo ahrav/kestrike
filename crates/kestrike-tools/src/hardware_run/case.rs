@@ -540,8 +540,9 @@ impl Execution<'_> {
     /// `after_case` records the case's exit and its exit event, then what its two transcripts
     /// print. The entry's `end` is the exit event that the log holds: the event of an append
     /// that returned, and the event of one whose unlock or close failed behind its whole line,
-    /// as [`recorded`] reads it. An append that leaves no whole line ends the role as a fault,
-    /// with `exit` and no `end` in the entry and no transcript read. It reads each transcript
+    /// as [`recorded`] reads it. An append error other than `Written` ends the role as a
+    /// fault, with `exit` and no `end` in the entry and no transcript read, and a lane with
+    /// no observer log, whose append is no error, stores a null `end`. It reads each transcript
     /// by its name and holds the file it opens there to the
     /// handle the lane kept of the file it made for the case: a transcript that the host module's
     /// reader does not return, one longer than the budget of a transcript, and one whose name

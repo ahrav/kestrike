@@ -504,8 +504,8 @@ impl<'a, C: Clocks> Lane<'a, C> {
     ///
     /// # Errors
     ///
-    /// `relay` returns [`Error::Observer`] on the first append that leaves no whole line of its
-    /// event, with the offset already past every complete line of that read.
+    /// `relay` returns [`Error::Observer`] on the first append error other than `Written`,
+    /// with the offset already past every complete line of that read.
     pub(super) fn relay(
         &mut self,
         case: &Case,

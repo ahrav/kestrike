@@ -16,8 +16,7 @@ impl Execution<'_> {
     /// and before calling `lane.supervise`. The entry's `start` is the start event that the log
     /// holds: the event of an append that returned, and the event of one whose unlock or close
     /// failed behind its whole line, as [`recorded`] reads it, and the case starts behind
-    /// either. An append that leaves no whole line of the event, or a supervision refusal,
-    /// returns `Err`.
+    /// either. An append error other than `Written`, or a supervision refusal, returns `Err`.
     /// For a started case, `Ok(Some(status))` carries the exit code or negated signal of an exit,
     /// `None` for a close, and the leader's status behind a kill. Where the entry holds `stop`,
     /// `reaped` records the wait status of an ended leader, including one that a held group keeps
