@@ -296,11 +296,11 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
-    /// `writev` calls `spdk_nvme_ns_cmd_writev` with I/O flags `0`.
+    /// `writev` submits each accepted list as one NVMe Write command.
     ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+    /// The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
     unsafe fn writev(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
@@ -695,9 +695,9 @@ unsafe impl Native for Spdk {
             sys::spdk_nvme_req_next_sge_cb,
         ),
     ) -> i32 {
-        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
         unsafe {
-            sys::spdk_nvme_ns_cmd_writev(ns, qpair, lba, count, callback, arg, 0, reset, next)
+            sys::spdk_sys_nvme_ns_writev_whole(ns, qpair, lba, count, callback, arg, reset, next)
         }
     }
 

@@ -1728,7 +1728,7 @@ unsafe impl Native for Scripted {
 ///
 /// Both reap alike. Where the script retries, the layer takes the completion entry of the oldest finished
 /// commands, runs no callback for them and writes each command again, unrung, as the library does for a status it
-/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns every unrung command to
+/// retries; each counts in the poll's result. A [`Call::Poll`] then rings: it returns unrung commands to
 /// the queued ones, for a later poll to finish, and notes how many it released. A [`Call::Reap`] rings nothing.
 /// Either poll takes entries from the pair's scripted completion ring. With `posts` set it reaps no more
 /// commands than the ring holds posted entries and takes one entry for each, so the ring and the driver's place,
@@ -1810,7 +1810,9 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     }
     if call == Call::Poll {
         SCRIPT.with_borrow_mut(|script| {
-            let released = std::mem::take(&mut script.unrung);
+            let (released, kept): (Vec<usize>, Vec<usize>) = (script.unrung.drain(..))
+                .partition(|&submission| script.submits[submission].qpair == polled);
+            script.unrung = kept;
             script.rings.push(released.len());
             script.queued.extend(released);
         });

@@ -39,9 +39,8 @@ use crate::args::{Parsed, Values};
 use crate::environ::{self as environment, Environ};
 use crate::json::{self, Text, Value};
 use crate::measurement_frame::tracked_tree::{self, environ, git, repository};
-use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
-use crate::temp_dir::make_temp_dir;
+use crate::python::hexdigest;
 
 /// An inventory of three packages: one with a library, a binary and an integration test, one
 /// whose name holds a `-`, and one that lists an integration test of the first one's name.
@@ -613,7 +612,7 @@ fn the_judge_s_module_reaches_the_read_only_path_of_credit() {
             },
             reported: None,
         };
-        live(&run, arm, Some(stored), &[], false)
+        live(&run, arm, Some(stored), &[], false).map(|(verdict, _)| verdict)
     };
     let absent = evidence.join("absent");
     let accepting = Between(|_, _| Ok(None));
@@ -731,7 +730,7 @@ fn a_verdict_of_a_stored_run_is_held_to_the_digest_of_the_record_that_row_read()
     };
     let ended = |bound: fn(&str, &Path) -> Result<Option<String>, Fault>, mutated: bool| {
         live(&run, &Between(bound), Some(evidence), &[], mutated)
-            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map(|(verdict, _)| (verdict.outcome.exit(), verdict.detail))
             .map_err(|refused| refused.reason().to_string())
     };
     let leaves = |commit: &str, evidence: &Path| {
@@ -964,16 +963,9 @@ fn a_tlc_run_with_no_receipt_and_no_report_says_how_its_first_step_ended() {
     let repository = repository("row-tlc-no-receipt", &files);
     let top = repository.0.as_path();
     let head = tracked_tree::commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = make_temp_dir("row-tlc-tmp-", beside).expect("a directory beside it");
-    let scratch = Temporary(scratch);
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-tlc-tmp-") else {
         return;
-    }
+    };
     let programs = Scratch::new("row-tlc-programs");
     let cargo = programs.0.join("cargo");
     fs::write(&cargo, "#!/bin/sh\necho '{}'\n").expect("the stand-in Cargo is written");
@@ -1061,12 +1053,16 @@ impl Arm for Stating {
         true
     }
 
+    /// The search stands behind the read of the saved receipt, and here it puts another
+    /// receipt in that one's place.
     fn search(
         &self,
-        _evidence: &Path,
+        evidence: &Path,
         _receipt: &Value,
         clean_tree: bool,
     ) -> Result<Option<String>, Fault> {
+        let saved = evidence.join("receipt.json");
+        fs::write(saved, "a receipt of another run").expect("the receipt is replaced");
         let road = match clean_tree {
             true => CLEAN,
             false => STORED,
@@ -1100,6 +1096,12 @@ impl Arm for Stating {
     }
 }
 
+/// `live` asks the arm's search and tells it whether the run stood in a clean copy. Beside the
+/// verdict it gives the digest of the saved receipt that it judged, of a stored run and of one
+/// from a clean tree, whose evidence goes with its copy: the two lane runs of the case leave equal receipts, and
+/// the search replaces each behind its read. The case refuses a digest taken behind the arm's
+/// search and one that a clean-tree run takes of anything else than its receipt; that the import
+/// itself reads the file once shows here in nothing.
 #[test]
 fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_copy() {
     let own = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1113,18 +1115,11 @@ fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_co
     let repository = repository("row-search-live", &files);
     let top = repository.0.as_path();
     let head = tracked_tree::commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = make_temp_dir("row-search-tmp-", beside).expect("a directory beside it");
-    let scratch = Temporary(scratch);
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
-        return;
-    }
+    let scratch = Temporary::private("row-search-tmp-");
     let mut environ = environ();
-    environment::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    if let Some(scratch) = &scratch {
+        environment::set(&mut environ, "TMPDIR", scratch.0.clone().into());
+    }
     let checkout = Checkout::read(top).expect("the fixture's committed files are read");
     let judge = Judge {
         ledger: "verification/e/ledger.json",
@@ -1155,18 +1150,23 @@ fn a_judgment_asks_the_arm_s_search_and_says_whether_the_run_stood_in_a_clean_co
     };
     let stated = |stored: Option<&Path>| {
         live(&run, &Stating, stored, &[], false)
-            .map(|verdict| (verdict.outcome.exit(), verdict.detail))
+            .map(|(verdict, saved)| (verdict.outcome.exit(), verdict.detail, saved))
             .map_err(|refused| refused.reason().to_string())
     };
     let stored = Scratch::new("row-search-stored");
     lane_run(&run, &stored.0).expect("the lane's receipt step saves the run's receipt");
+    let saved = fs::read(stored.0.join("receipt.json")).expect("the saved receipt reads");
+    let saved = Some(hexdigest(&saved));
     let unmet = "kestrike lib: loom missing-result: a::test_the_run_lacks has no ok outcome under the target \
                  kestrike of the lane's run";
     assert_eq!(
         stated(Some(&stored.0)),
-        Ok((1, format!("{unmet}; {STORED}")))
+        Ok((1, format!("{unmet}; {STORED}"), saved.clone()))
     );
-    assert_eq!(stated(None), Ok((1, format!("{unmet}; {CLEAN}"))));
+    let Some(scratch) = scratch else {
+        return;
+    };
+    assert_eq!(stated(None), Ok((1, format!("{unmet}; {CLEAN}"), saved)));
     let copies = fs::read_dir(&scratch.0).expect("the temporary directory lists");
     assert_eq!(copies.count(), 0, "the run leaves no scratch copy");
 }

@@ -5,13 +5,16 @@ use std::cell::Cell;
 use std::fs::File;
 use std::io::Write as _;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::super::tests::until;
-use super::{Next, finish, next, pipe, relay, sink, write};
+use super::{
+    Next, OFFERS, RELAY, Relayed, finish, finish_each, next, pipe, relay, relay_each, sink, write,
+};
 use crate::exact_child;
 use crate::failover::records::VolumeId;
-use crate::failover::report::{ENTRY_16, ENTRY_LEN, Phase};
+use crate::failover::report::{ENTRY_16, ENTRY_LEN, Ended, Phase};
+use crate::host::gone::{Gone, Named};
 use crate::host::link::{
     Inbound, Incarnation, LinkError, PEER_LEN, READS, STATUS_LEN, STATUS_MOST, Status, StatusCell,
     VERSION, encode, encode_status,
@@ -308,4 +311,128 @@ fn the_last_frames_carry_both_statuses_a_cell_holds_at_its_publisher_s_end() {
     assert_eq!(framed(), Some(held), "the hold's final status");
     assert_eq!(framed(), None);
     assert!(!cell.waiting(), "a status is left in the cell");
+}
+
+fn relayed_of(cells: &[StatusCell]) -> Vec<Relayed<'_>> {
+    let named = |at: u32| Named {
+        shard: Shard::new(at + 1).unwrap(),
+        volume: VolumeId::new(&format!("vol-0123456789abcd2{at}")).unwrap(),
+        process: Incarnation::new(3).unwrap(),
+    };
+    let relayed = |(at, cell)| Relayed {
+        cell,
+        named: named(at),
+    };
+    (0..).zip(cells).map(relayed).collect()
+}
+
+fn own(relayed: &Relayed<'_>, phase: Phase) -> Status {
+    let run = (7, Incarnation::new(5).unwrap());
+    Status::idle(relayed.named.shard, relayed.named.volume, run, phase)
+}
+
+#[test]
+fn the_relay_of_two_owners_offers_the_end_of_one_again_each_period_and_never_as_serving() {
+    let (mut read, mut pipe) = piped();
+    let cells = [StatusCell::default(), StatusCell::default()];
+    let owners = relayed_of(&cells);
+    let (publishing, published) = std::sync::mpsc::channel();
+    let mut framed = |what: &str| {
+        until(what, || match next(&mut read) {
+            Next::Frame(status) => Some(*status.unwrap()),
+            Next::Empty => None,
+            Next::Closed => panic!("{what}: the pipe closed"),
+        })
+    };
+    std::thread::scope(|scope| {
+        let (owners, pipe) = (&owners, &mut pipe);
+        let relaying = scope.spawn(move || relay_each(owners, pipe, published));
+        for (cell, relayed) in cells.iter().zip(owners) {
+            published_to(cell, own(relayed, Phase::Serving));
+            assert_eq!(framed("a first frame"), own(relayed, Phase::Serving));
+        }
+        let ended = Instant::now();
+        cells[0].leave(Some(Gone {
+            label: Some(Ended::Fault),
+            incarnation: None,
+        }));
+        for (offer, least) in [(1, 1_900), (2, 2_900), (3, 3_900)] {
+            let status = framed("the ended owner's frame");
+            assert!(
+                ended.elapsed() >= Duration::from_millis(least),
+                "offer {offer} at {:?}",
+                ended.elapsed()
+            );
+            assert_eq!(
+                (status.volume, status.phase, status.ended),
+                (owners[0].named.volume, Phase::Parked, Some(Ended::Fault))
+            );
+        }
+        cells[0].leave(None);
+        published_to(&cells[0], own(&owners[0], Phase::Recovering));
+        let later = framed("the next start's frame");
+        assert_eq!(later, own(&owners[0], Phase::Recovering));
+        drop(publishing);
+        relaying.join().unwrap();
+    });
+}
+
+#[test]
+fn the_last_frames_of_eight_owners_all_reach_a_reader_that_comes_late() {
+    let (mut read, mut pipe) = piped();
+    let cells: Vec<StatusCell> = (0..8).map(|_| StatusCell::default()).collect();
+    let owners = relayed_of(&cells);
+    let mut stood = 0;
+    while write(&own(&owners[0], Phase::Serving), &mut pipe).is_ok() {
+        stood += 1;
+    }
+    for (cell, relayed) in cells.iter().zip(&owners) {
+        assert!(cell.publish(own(relayed, Phase::Closing)));
+    }
+    let refused = std::thread::scope(|scope| {
+        let (owners, pipe) = (&owners, &mut pipe);
+        let finishing = scope.spawn(move || finish_each(owners, pipe));
+        std::thread::sleep(Duration::from_millis(100));
+        let mut frames = Vec::new();
+        until("every frame", || {
+            if let Next::Frame(status) = next(&mut read) {
+                frames.push(*status.unwrap());
+            }
+            (frames.len() == stood + 8).then_some(())
+        });
+        let last: Vec<Status> = frames.split_off(stood);
+        let wanted: Vec<Status> = owners.iter().map(|one| own(one, Phase::Closing)).collect();
+        assert_eq!(last, wanted);
+        finishing.join().unwrap()
+    });
+    assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn the_last_frames_stop_at_their_bound_and_name_each_owner_whose_frame_was_not_taken() {
+    let bound = RELAY * OFFERS;
+    for (gone, kind) in [
+        (false, std::io::ErrorKind::WouldBlock),
+        (true, std::io::ErrorKind::BrokenPipe),
+    ] {
+        let (read, mut pipe) = piped();
+        let cells = [StatusCell::default(), StatusCell::default()];
+        let owners = relayed_of(&cells);
+        while write(&own(&owners[0], Phase::Serving), &mut pipe).is_ok() {}
+        for (cell, relayed) in cells.iter().zip(&owners) {
+            assert!(cell.publish(own(relayed, Phase::Closing)));
+        }
+        let kept = (!gone).then_some(read);
+        let began = Instant::now();
+        let refused = finish_each(&owners, &mut pipe);
+        let took = began.elapsed();
+        let refused: Vec<_> = refused
+            .iter()
+            .map(|(at, error)| (*at, error.kind()))
+            .collect();
+        assert_eq!(refused, [(0, kind), (1, kind)]);
+        assert_eq!(took >= bound, !gone, "{took:?}");
+        assert!(took < 4 * bound, "{took:?}");
+        drop(kept);
+    }
 }

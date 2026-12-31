@@ -390,6 +390,29 @@ fn a_reaping_pick_counts_the_ends_it_takes_and_not_the_end_a_full_sink_leaves_po
 }
 
 #[test]
+fn a_reaping_pick_counts_each_part_of_a_read_it_takes_and_hands_over_the_read_with_the_last() {
+    let arena = arena();
+    let (mut table, control) = parted(&arena);
+    let token = read(&mut table, &arena).unwrap();
+    let parts = control.parts(token);
+    assert_eq!(parts.len(), 4, "premise: one pending record a part");
+    let mut seen = Vec::new();
+    for posted in [&parts[..1], &parts[1..3], &[], &parts[3..]] {
+        for &part in posted {
+            end(&control, part);
+        }
+        let mut out = Vec::with_capacity(4);
+        let (report, taken) = table.poll_arrived(&mut out);
+        seen.push((taken, report.delivered, out.len()));
+    }
+    assert_eq!(
+        seen,
+        [(1, 0, 0), (2, 0, 0), (0, 0, 0), (1, 1, 1)],
+        "(the entries each pick took, the terminals it delivered, the terminals handed over)"
+    );
+}
+
+#[test]
 fn a_read_whose_one_part_never_ends_keeps_its_buffer_and_its_slot_until_the_stop_is_proven() {
     for silent in 0..4 {
         let arena = arena();

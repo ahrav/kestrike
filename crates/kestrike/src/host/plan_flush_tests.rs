@@ -4,11 +4,11 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    AskedTwice, BlockAChange, CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, STORE_STOPPED, Stage,
-    Status, Stepping, Volume, VolumeRecord, configured, created, first_generation, fresh_tests,
-    get, hosted, journal_at_rest, laid, media, nvme_facts, opened, planned, planned_on, put,
-    recorded_on, shared_table, single, single_reach_served, single_reach_serving, tenure,
-    tenure_under, topped, uploads, volume_record,
+    AskedTwice, BlockAChange, CEILING_ROUNDS, LAB, PUTS, Plan, Reach, Round, SLOTS, STORE_STOPPED,
+    Stage, Status, Stepping, Volume, VolumeRecord, configured, created, first_generation,
+    fresh_tests, get, hosted, journal_at_rest, laid, media, nvme_facts, opened, planned,
+    planned_on, put, recorded_on, shared_table, single, single_reach_served, single_reach_serving,
+    tenure, tenure_under, topped, uploads, volume_record,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, delta_blocks};
@@ -2182,4 +2182,88 @@ fn large_puts_that_stand_behind_a_store_step_of_20_milliseconds_leave_the_journa
         gathered.blocks * 10 <= each.blocks * 6,
         "{gathered:?} beside {each:?}"
     );
+}
+
+/// Runs `clients` clients on an `nvme` owner of `keys_max` keys. The first `silent` of them take each grant of their
+/// share for uploads that state 40 s, and then send nothing. From one second on the last client keeps one PUT of 8,076
+/// bytes in flight, for 33 s. Returns the longest time between two of its published PUTs and the time of the second, both
+/// in milliseconds, counted from the first round.
+fn longest_pause_beside((keys_max, clients, silent): (u64, usize, usize)) -> (u64, u64) {
+    const SECOND: u64 = 1_000_000;
+    let mut config = Config {
+        endpoint: OWNER.endpoint,
+        keys_max,
+        ..configured()
+    };
+    for more in 2..clients {
+        let mut next = config.clients[1];
+        next.principal = 11 + more as u32;
+        next.address = format!("10.0.0.{}:4102", 11 + more).parse().unwrap();
+        config.put.push(next.principal);
+        config.clients.push(next);
+    }
+    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let record = VolumeRecord {
+        layout: plan.layout(),
+        ..volume_record()
+    };
+    let shard = first_generation(single(fresh_tests::shard_record(0), Reach::Instance));
+    let volume = Volume {
+        store: created(shard, |shared| fresh_tests::store(shared, record)),
+        media: media(config.volume_bytes),
+        registry: shared_table(Vec::new()),
+    };
+    let object = vec![0x5A_u8; 8_076];
+    let mut grants: Vec<Vec<(RequestId, bool)>> = vec![Vec::new(); silent];
+    let (mut from, mut upload, mut sent) = (None, None, 0);
+    let (mut last, mut longest) = (SECOND, (0, 0));
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let since = round.now - *from.get_or_insert(round.now);
+        if since < SECOND {
+            for (peer, grants) in grants.iter_mut().enumerate() {
+                let client = &mut round.clients[peer];
+                let mut key = [0x20 + peer as u8; 32];
+                key[0] = grants.len() as u8;
+                let begun = client.put(key, CacheVersion(1), round.now, 40 * SECOND);
+                grants.extend(begun.ok().map(|id| (id, false)));
+                for (id, prepared) in grants {
+                    let asks = !*prepared && client.prepare(*id, 0, 8_076, 60_000).is_ok();
+                    *prepared |= asks;
+                }
+            }
+            return;
+        }
+        let client = &mut round.clients[clients - 1];
+        let named = (start_key(1_000 + sent % 200), sent);
+        if let Some(ended) = put(client, &mut upload, named, &object, round.now).0 {
+            sent += 1;
+            if ended == UploadOutcome::Published {
+                longest = longest.max(((since - last) / 1_000, since / 1_000));
+                last = since;
+            }
+        }
+        if since >= 34 * SECOND {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    SLOTS.set(Some(32));
+    let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+    let held = (config.volume_bytes, &volume);
+    let exit = single_reach_serving(device, &plan, held, (clients, Some(LAB)), script);
+    SLOTS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    longest
+}
+
+/// Under 256 keys the grants of clients that died hold the journal's room until the owner's bound on an upload's wait,
+/// 30 s, though the clients stated 40. Two such clients of three stop the third from its first PUT, a second in, and one of
+/// two stops the other once the journal has come to its capacity. At 256 keys no PUT waits. `docs/sizing.md` states these
+/// figures.
+#[test]
+fn clients_that_die_with_grants_stop_the_others_until_30_s_under_256_keys_and_at_256_do_not() {
+    let rows = [(255, 3, 2), (255, 2, 1), (256, 3, 2), (256, 2, 1)];
+    let [both, one, none, neither] = super::on_threads(rows, longest_pause_beside);
+    assert_eq!(both, (29_000, 30_000));
+    assert_eq!((one.0 / 1_000, one.1), (28, 30_000), "{one:?}");
+    assert!(none.0 < 10 && neither.0 < 10, "{none:?} {neither:?}");
 }
