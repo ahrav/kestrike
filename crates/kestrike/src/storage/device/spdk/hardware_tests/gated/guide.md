@@ -3817,7 +3817,11 @@ in `crates/kestrike/src/failover/report.rs` asks for open metadata), so it is th
 starts it judges:
 
 - the step's record is absent, is not the program's rendering, holds members that the step does not write
-  together, or is of another run, cycle, start or word than the check's;
+  together, or is of another run, cycle, start or word than the check's. The check holds the members to each other
+  and to the pattern: a target of the word, a range of one whole unit at or behind the slots' first, two different
+  sums of 64 lower-case digits, and lists of the pattern's fills in the form that the table above gives. It cannot
+  hold the range to the device's layout, or the lists to the device;
+- an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage;
 - the cycle has an event or a peer, or is a takeover's;
 - the cycle holds another record of the step, or too few starts for the word;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but on the road above;

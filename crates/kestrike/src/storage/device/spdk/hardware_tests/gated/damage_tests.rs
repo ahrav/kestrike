@@ -32,9 +32,9 @@ use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
 use super::commands::counted;
 use super::commands_tests::{Raised, SPAN, rebooted};
 use super::crash_tests::{Cycle, WORKLOAD, tagged, tenure_over, untouched};
-use super::damage::{self, Damaged, Found, Stepping, Stored, Target, Unstruck, Word};
+use super::damage::{self, Damaged, Found, Stepping, Stored, Struck, Target, Unstruck, Word};
 use super::instant_tests::heard;
-use super::instants::Given;
+use super::instants::{Given, line};
 use super::owner::{TIME_CEILING_NS, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, shape, shard_read, tenured_by};
 use super::status;
@@ -274,7 +274,12 @@ impl<'a> Cell<'a> {
         let ahead = last_start(self.cycle.dir()).unwrap();
         let (exit, out) = self.freed(|cell| cell.stepped(word, Ok(Vec::new()), over_the_rig));
         assert_eq!(exit, 0, "{word:?}: {out}");
-        let read = Damaged::read(self.cycle.dir(), self.cycle.base(), ahead + 1, word).unwrap();
+        let (dir, base, of) = (
+            self.cycle.dir(),
+            self.cycle.base(),
+            (word, &self.cycle.acts),
+        );
+        let read = Damaged::read(dir, base, ahead + 1, of).unwrap();
         let damage = read.damage.as_ref();
         let said = json!({
             "word": word.word(),
@@ -1083,6 +1088,81 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
     let (exit, out) = checked(&replacing, behind.word, served);
     assert_eq!((exit, out.as_str()), (2, ""), "a cycle with an event");
     holds(&behind, "opened warm", Value::Null);
+}
+
+/// P-DM-5. A record that names the cycle and its start gives no verdict where no step writes its members together, and
+/// none where the step's attempt is not the one that such a step leaves.
+///
+/// Rejects a check that takes a record by its rendering, its scope and its word alone.
+#[test]
+fn a_record_that_no_step_writes_gets_no_verdict() {
+    type Edit = fn(&mut Struck);
+    let unformed = |behind: &Behind, what: &str, edit: &dyn Fn(&mut Damaged)| {
+        let mut record = behind.record.clone();
+        edit(&mut record);
+        let text = line(&record);
+        let judged = behind.changed(&[("damage", 2, &|_| Some(text.clone()))], &behind.served);
+        assert_eq!(judged, (2, None), "{:?}: {what}", behind.word);
+    };
+    let unit = Behind::of(Left::Slot, Word::CheckpointUnit);
+    holds(&unit, "opened warm", Value::Null);
+    let edits: [(&str, Edit); 12] = [
+        ("a range between two units", |damage| {
+            damage.range = damage.range.map(|at| at + 1);
+        }),
+        ("a range in the root area", |damage| {
+            damage.range = [0, IO_UNIT as u64];
+        }),
+        ("a sum that is no digest ahead of the write", |damage| {
+            damage.before = "before".to_owned();
+        }),
+        ("a sum of other digits behind the write", |damage| {
+            damage.after.make_ascii_uppercase();
+        }),
+        ("no fill taken", |damage| damage.takes.clear()),
+        ("a key that the pattern lacks", |damage| {
+            *damage.takes.last_mut().unwrap() = (1 << 32, 1);
+        }),
+        ("a version that the pattern lacks", |damage| {
+            damage.takes[0].1 = 3;
+        }),
+        ("fills in another order", |damage| damage.takes.swap(0, 1)),
+        ("a fill twice", |damage| damage.takes[1] = damage.takes[0]),
+        ("two fills of a key", |damage| {
+            damage.takes.pop();
+            let twice = damage.takes.iter().position(|fill| fill.1 == 2).unwrap();
+            damage.takes.insert(twice, (damage.takes[twice].0, 1));
+        }),
+        ("a refill of a key that it does not take", |damage| {
+            let kept = (0..).find(|key| damage.takes.iter().all(|fill| fill.0 != *key));
+            damage.refilled.push((kept.unwrap(), 1));
+        }),
+        ("a refill older than the fill it takes", |damage| {
+            let twice = damage.takes.iter().find(|fill| fill.1 == 2).unwrap();
+            damage.refilled.push((twice.0, 1));
+        }),
+    ];
+    for (what, edit) in edits {
+        unformed(&unit, what, &|record| edit(record.damage.as_mut().unwrap()));
+    }
+    let unattempted = unit.changed(&[("struck", 2, &|_| None)], &unit.served);
+    assert_eq!(unattempted, (2, None), "damage with no attempt");
+    let attempt = unit.cycle.dir().join("cell-struck.2");
+    let attempt = std::fs::read_to_string(attempt).unwrap();
+
+    let block = Behind::of(Left::Suffix, Word::JournalUncertified);
+    unformed(&block, "a refill", &|record| {
+        let damage = record.damage.as_mut().unwrap();
+        damage.refilled.push(damage.takes[0]);
+    });
+    let control = Behind::of(Left::Slot, Word::None);
+    unformed(&control, "a slot of no unit", &|record| record.units = 0);
+    let place = control.cycle.dir().join("cell-struck.2");
+    std::fs::write(&place, attempt).unwrap();
+    let judged = control.judged(Word::None, &control.served);
+    assert_eq!(judged, (2, None), "an attempt beside no damage");
+    std::fs::remove_file(&place).unwrap();
+    holds(&control, "opened warm", Value::Null);
 }
 
 /// P-DM-6. A key that answers other bytes than its last acknowledged fill's fails the cycle under each word, also

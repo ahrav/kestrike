@@ -64,7 +64,8 @@ use super::crash::{Handed, failed, reported, window};
 use super::instants::{line, recorded};
 use super::status;
 use crate::failover::records::{
-    Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeRecord, delta_blocks,
+    FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD,
+    VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Phase, VolumeEntry};
 use crate::index::KeyHasher;
@@ -195,6 +196,33 @@ pub(super) struct Struck {
     pub(super) refilled: Vec<Fill>,
 }
 
+impl Struck {
+    /// Whether the step writes the two lists together for its target over `pattern`: rising fills of the pattern, for a
+    /// unit one a key, no more than its rows and with a refill of a taken key alone, and for a block no refill.
+    fn listed(&self, pattern: &Pattern) -> bool {
+        let fills = pattern.steps().filter(|act| act.op == Op::Fill);
+        let fills: BTreeSet<Fill> = fills.map(|act| (act.key, act.version)).collect();
+        let rising = |list: &[Fill]| {
+            let own = list.iter().all(|fill| fills.contains(fill));
+            own && list.windows(2).all(|pair| pair[0] < pair[1])
+        };
+        let own = match self.target {
+            Target::Lsn(_) => self.refilled.is_empty(),
+            Target::Unit(_) => {
+                let once = |list: &[Fill]| list.windows(2).all(|pair| pair[0].0 < pair[1].0);
+                let taken: BTreeMap<u64, u64> = self.takes.iter().copied().collect();
+                let again =
+                    |(key, version): &Fill| taken.get(key).is_some_and(|own| own <= version);
+                once(&self.takes)
+                    && once(&self.refilled)
+                    && self.takes.len() as u64 <= UNIT_ENTRIES
+                    && self.refilled.iter().all(again)
+            }
+        };
+        own && !self.takes.is_empty() && rising(&self.takes) && rising(&self.refilled)
+    }
+}
+
 /// The step's record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -232,24 +260,38 @@ impl Damaged {
         }
     }
 
-    /// Whether the members are ones that the step writes together.
-    fn formed(&self) -> bool {
+    /// Whether the members are ones that the step writes together over `pattern`.
+    fn formed(&self, pattern: &Pattern) -> bool {
         let Some(damage) = &self.damage else {
-            return self.word == Word::None && self.changed == 0;
+            return self.word == Word::None && self.changed == 0 && self.units > 0;
         };
         let below = |lsn| self.certified.is_some_and(|certified| lsn < certified);
-        let placed = match (self.word, damage.target) {
-            (Word::CheckpointUnit, Target::Unit(unit)) => (1..self.units).contains(&unit),
-            (Word::JournalCertified, Target::Lsn(lsn)) => below(lsn),
-            (Word::JournalUncertified, Target::Lsn(lsn)) => self.certified.is_some() && !below(lsn),
-            _ => false,
+        // A slot's unit stands no lower than behind the units of the same slot ahead of it.
+        let (placed, lowest) = match (self.word, damage.target) {
+            (Word::CheckpointUnit, Target::Unit(unit)) => {
+                (unit > 0 && unit < self.units, u64::from(unit))
+            }
+            (Word::JournalCertified, Target::Lsn(lsn)) => (below(lsn), 0),
+            (Word::JournalUncertified, Target::Lsn(lsn)) => {
+                (self.certified.is_some() && !below(lsn), 0)
+            }
+            _ => (false, 0),
         };
         let [start, end] = damage.range;
+        let sum = |text: &str| {
+            let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+            text.len() == 64 && text.bytes().all(digit)
+        };
         placed
+            && self.units > 0
             && self.changed == BURST as u64
+            && start % UNIT == 0
+            && start / UNIT >= FIRST_SLOT_UNIT + lowest
             && start.checked_add(UNIT) == Some(end)
+            && sum(&damage.before)
+            && sum(&damage.after)
             && damage.before != damage.after
-            && !damage.takes.is_empty()
+            && damage.listed(pattern)
     }
 
     /// The record of the step ahead of start `ordinal`.
@@ -258,11 +300,16 @@ impl Damaged {
     ///
     /// The reason names the record: an absent one, one that [`recorded`] refuses, one whose members the step does
     /// not write together, and one of another word than `word`.
-    pub(super) fn read(dir: &Path, base: &Base, ordinal: u64, word: Word) -> Result<Self, String> {
+    pub(super) fn read(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+        (word, pattern): (Word, &Pattern),
+    ) -> Result<Self, String> {
         let name = record_name(RECORD, ordinal);
         let read: Option<Self> = recorded(dir, RECORD, ordinal, base)?;
         let read = read.ok_or_else(|| format!("{name} is missing: no step ran ahead of it"))?;
-        if !read.formed() {
+        if !read.formed(pattern) {
             return Err(format!("{name} holds members that the step does not write"));
         }
         match read.word == word {
@@ -1564,7 +1611,7 @@ impl Judging<'_> {
 ///
 /// The reason why the cycle gets no verdict: a cycle that is not [`plain`], a record of the step that is absent, that
 /// [`Damaged::read`] refuses or that does not stand ahead of the starts its word asks for, another record of the step
-/// in the cycle, a start whose open record does not read, and a warm start over a reading of the clock by which the
+/// in the cycle, an attempt of the step other than the one of a record that states damage, a start whose open record does not read, and a warm start over a reading of the clock by which the
 /// cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -1577,12 +1624,24 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
             "the last start is {last}, and {word} takes one ahead of the step and {starts} behind it"
         ));
     }
-    let record = Damaged::read(dir, base, first, word)?;
-    let steps = ordinals(dir, RECORD);
-    let steps = steps.map_err(|error| format!("the step's records: {:?}", error.kind()))?;
+    let (pattern, _) = exercise.loaded()?;
+    let record = Damaged::read(dir, base, first, (word, &pattern))?;
+    let listed = |kind: &str| {
+        let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
+        ordinals(dir, kind).map_err(unlisted)
+    };
+    let steps = listed(RECORD)?;
     if steps != [first] {
         return Err(format!(
             "the step ran ahead of the starts {steps:?}, and a verdict takes one step"
+        ));
+    }
+    let attempts = listed(ATTEMPT)?;
+    if attempts.as_slice() != record.damage.as_ref().map_or(&[][..], |_| &steps) {
+        return Err(format!(
+            "attempts of the step stand ahead of the starts {attempts:?}, which the record of {} beside them does \
+             not leave",
+            word.word()
         ));
     }
     let starts = (first..=last).map(|ordinal| Account::read(dir, base, ordinal));
