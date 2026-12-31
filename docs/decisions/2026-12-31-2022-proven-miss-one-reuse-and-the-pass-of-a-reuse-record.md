@@ -38,7 +38,11 @@ entry. Reason: the check places a session's ledger rows by position and
 reads the refills of one session as one pass's, so a second pass could
 turn a cycle that lost a key into a pass, and no rule told such a
 cycle. The reservation is the mark that a second `fill` lodges, with
-one more kind. A pass that a signal cut leaves its reservation and no
+one more kind. It is a record that a crash exercise alone writes, so
+the reading exercise's check, which refuses a crash exercise's cycle by
+the kinds of its records, lists it as a fifth kind beside the four that
+the decision of 18:00 on the gated checks names. A pass that a signal
+cut leaves its reservation and no
 record, and the check says so: at the judged start, and at an earlier
 start that was armed with `late`, the cycle is no result unless a
 failure stands; at any other earlier start the verdict stands and the

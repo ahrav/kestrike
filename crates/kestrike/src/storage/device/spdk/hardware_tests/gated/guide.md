@@ -1795,10 +1795,12 @@ than the check's word, which a `start` under that word refuses with 2, is judged
 `check:reading`.
 
 Behind its read of the two words the case opens the state directory by the cell's own rule, under either
-arm and with an instant's word or none, and lists four kinds of records through that descriptor:
-`cell-armed.<ordinal>`, `cell-instant.<ordinal>`, `cell-reuse.<ordinal>` and `cell-ask.<ordinal>`, which a
+arm and with an instant's word or none, and lists five kinds of records through that descriptor:
+`cell-armed.<ordinal>`, `cell-instant.<ordinal>`, `cell-reuse.<ordinal>`, `cell-ask.<ordinal>` and
+`cell-reuse-attempt.<ordinal>`, which a
 crash exercise's commands and an owner that such a command asks leave; the ask stands alone where a start
-was cut ahead of its owner's answer. Where one stands, the case exits 2 ahead of the
+was cut ahead of its owner's answer, and the reservation of a `reuse` where a signal cut the pass ahead of
+its record. Where one stands, the case exits 2 ahead of the
 cell's check, so it opens no ledger, refills no key, publishes no report and prints no line, and its
 refusal names the
 record and `storage::device::spdk::hardware_tests::gated::crash::check`, the case that judges such a
@@ -1807,7 +1809,7 @@ of that recovery. A listing that does not read ends the case with 2 as well: an 
 is no regular file, and a name under such a prefix with no ordinal. A word that the case refuses ends it
 ahead of this listing, with that word's own refusal, which names no record. A directory that the case
 cannot open is left to the cell's check, whose own admission refuses it. The cell's check opens the state
-directory itself, so the case lists the four kinds once more from inside that check, in the directory
+directory itself, so the case lists the five kinds once more from inside that check, in the directory
 that the cell's check holds: behind that check's open of the ledger and ahead of its first request. A
 record that stands there, or a listing that does not read, ends the case with 2 and no line as well: no
 key is refilled and no report is published, also where the first look opened no directory. That no such
@@ -2131,7 +2133,8 @@ verdict under `control` and with no instant.
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
 `cell-check.<ordinal>` anew with more members under the same name and form. `gated::commands::check`
 refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
-`cell-reuse.<ordinal>` or `cell-ask.<ordinal>`, it exits 2 and names `gated::crash::check`, as "The case
+`cell-reuse.<ordinal>`, `cell-ask.<ordinal>` or `cell-reuse-attempt.<ordinal>`, it exits 2 and names
+`gated::crash::check`, as "The case
 check" states. A cycle
 that it does not refuse is not shown to be a cycle of the exercise above by that: a crash exercise leaves
 those records only as far as it ran, so a verdict takes the right case's

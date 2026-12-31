@@ -219,7 +219,9 @@ use super::takeover::{self, Form, Taken, Taking};
 
 const SECOND: &str = "second-fill";
 
-/// The kind of the record that reserves a start's one attempt of `reuse`, `cell-reuse-attempt.<ordinal>`.
+/// The kind of the record that reserves a start's one attempt of `reuse`, `cell-reuse-attempt.<ordinal>`. It is
+/// a record that a crash exercise alone writes, so it is one of the kinds over which the reading exercise's
+/// check gives no verdict ([`instants::crashless`]).
 const ATTEMPT: &str = "reuse-attempt";
 /// The period at which a command reads the state directory for the owner's record.
 pub(super) const WATCH: Duration = Duration::from_millis(10);
