@@ -16,9 +16,11 @@ use std::fs;
 use std::os::unix::fs::symlink;
 
 use super::binder::{Left, Released, mappings_path};
-use super::binder_tests::{ALLOWLISTED, bind_eni, bind_volume, new_binder};
+use super::binder_tests::{
+    ALLOWLISTED, LATER_BOOT, bind_eni, bind_volume, new_binder, rebooted, request,
+};
 use super::expected_identity_tests::recorded_on_vfio;
-use super::fixture::{BDF, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
+use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::identity::ControllerIdentity;
 use super::names;
 
@@ -134,6 +136,50 @@ fn a_bind_on_a_host_whose_names_bend_a_handed_word_starts_no_ip_process_and_leav
         assert_eq!(answer, Err(refusal.to_owned()));
         assert!(!mappings_path(&fixture.state_dir()).exists(), "{files:?}");
     }
+}
+
+/// A bind over an earlier boot's record judges the names files as a bind with no record does, and its refusal
+/// leaves ahead of the record's write. Behind a reboot the fixture's ENI stands recorded alone, and the bind
+/// beside a table named `all` answers the check's refusal: it starts no `ip` program, feeds none a command and
+/// writes no driver file, and the earlier boot's record stands byte for byte. With the file gone the next call
+/// binds over that record.
+#[test]
+fn a_bind_over_an_earlier_boot_s_record_refused_for_the_names_files_keeps_that_record_byte_for_byte()
+ {
+    let (files, refusal) = TABLE_ALL;
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    let earlier = rebooted(&fixture, &binder, (false, true));
+    for (file, text) in files {
+        fixture.file(file, text);
+    }
+    binder.kernel.runs.borrow_mut().clear();
+    binder.kernel.processes.borrow_mut().clear();
+    binder.kernel.writes.borrow_mut().clear();
+    let started = binder.kernel.starts.borrow().len();
+    let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
+    let over = request(false, true, &metadata, &manifest, &[]);
+    let answer = (binder.bind_earlier(&over).0)
+        .map(drop)
+        .map_err(|error| error.to_string());
+    assert_eq!(answer, Err(refusal.to_owned()));
+    assert_eq!(binder.kernel.starts.borrow().len(), started);
+    assert_eq!(
+        noted(&binder.kernel),
+        (Vec::new(), 0, true),
+        "(the command lines, the ip processes, no driver write) of the refused bind"
+    );
+    let record = mappings_path(&fixture.state_dir());
+    assert_eq!(fs::read(&record).ok(), Some(earlier));
+    for (file, _) in files {
+        fs::remove_file(fixture.root.join(file)).expect("premise: the planted names file");
+    }
+    let next = binder.bind_earlier(&over).0;
+    let (cleared, mappings) = next.expect("the next call binds over the kept record");
+    assert_eq!(
+        (cleared.as_str(), mappings.boot.as_str()),
+        (BOOT, LATER_BOOT)
+    );
 }
 
 /// The names files of the tool's source, which hold the same bytes at its tags 6.1.0 and 6.10.0. Two of them
