@@ -3,7 +3,7 @@ use std::ffi::{CString, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, Cursor};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
@@ -862,6 +862,72 @@ fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
     removed(scratch);
 }
 
+/// A case log of `length` bytes whose last line names `receipt`: a hole that reads as one line
+/// of NUL bytes, then a line feed and the receipt line.
+fn long_log(log: &Path, length: u64, receipt: &Path) {
+    let line = format!("\nreceipt: {}\n", receipt.display());
+    let file = File::create(log).expect("the log is made");
+    crate::hit_gate::test_support::sparse(&file, length);
+    let behind = length - u64::try_from(line.len()).expect("the line's length fits");
+    file.write_all_at(line.as_bytes(), behind)
+        .expect("the receipt line is written");
+}
+
+/// The scan of the case log reads within a byte budget, the budget of a receipt. A log of
+/// exactly that many bytes names the receipt of its last line; the same log with one byte more
+/// ahead of that line names none, whatever its lines hold: a scan that reads a log to its end
+/// names the receipt of the longer log, and a budget one byte short refuses the first.
+#[test]
+fn a_case_log_is_scanned_within_its_budget_and_one_past_it_names_no_receipt() {
+    let scratch = Scratch::new("fis-log-budget");
+    let budget = u64::try_from(crate::hardware_host::RECEIPT_BYTES).expect("the budget fits");
+    let receipt = Path::new("/a/receipt.json");
+    for (length, named) in [(budget, Some("/a/receipt.json")), (budget + 1, None)] {
+        let log = scratch.0.join(format!("case-{length}.log"));
+        long_log(&log, length, receipt);
+        assert_eq!(fs::metadata(&log).expect("the log's status").len(), length);
+        assert_eq!(receipt_line(&log, close), named.map(Text::from), "{length}");
+    }
+    removed(scratch);
+}
+
+/// A case whose log is past its budget ends with no readable lane receipt, in the words of
+/// every case with no reading: the section names no receipt, the verdict is inconclusive and no
+/// judge is asked, though the log's last line names a receipt that reads and is credited. The
+/// same case with a log of exactly the budget reads that receipt and asks the judge.
+#[test]
+fn a_case_log_past_its_budget_ends_the_case_with_no_readable_receipt() {
+    let budget = u64::try_from(crate::hardware_host::RECEIPT_BYTES).expect("the budget fits");
+    for (length, read) in [(budget, true), (budget + 1, false)] {
+        with_episode(|episode| {
+            let scratch = Path::new(episode.invocation.custody).with_file_name("named");
+            fs::create_dir(&scratch).expect("the row's directory is made");
+            let receipt = br#"{"hardware": {"credited": true, "manifest_sha256": "ab"}}"#;
+            let path = named(&scratch, Named::Regular, receipt);
+            let log = scratch.join("case.log");
+            long_log(&log, length, &path);
+            (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+            let (store, mut seam) = (Delivered::new(), Idle(0));
+            let mut record = Record::new(&store);
+            let ended = episode.finish(&mut seam, &Disk, &mut record, false);
+            assert_eq!(ended, Ok(()), "{length}");
+            let member = |key| episode.section.get(key).cloned();
+            let name = string(&path.display().to_string());
+            let unreadable = string("the case wrote no readable lane receipt");
+            let (lane_receipt, first_failure, verdict, judged) = match read {
+                true => (name, Value::Null, None, 1),
+                false => (Value::Null, unreadable, Some(string("INCONCLUSIVE")), 0),
+            };
+            assert_eq!(member("lane_receipt"), Some(lane_receipt), "{length}");
+            assert_eq!(member("first_failure"), Some(first_failure), "{length}");
+            if let Some(verdict) = verdict {
+                assert_eq!(member("verdict"), Some(verdict), "{length}");
+            }
+            assert_eq!(seam.0, judged, "{length}: the judge's count");
+        });
+    }
+}
+
 /// A receipt is read within the reader's budget and refused whole one byte past it: at a budget
 /// of its own length the file's bytes are returned, and at one byte less the read is refused as
 /// invalid data and returns no byte, with the descriptor closed once either way. A read with no
@@ -887,6 +953,7 @@ fn a_receipt_past_the_reader_s_budget_is_refused_whole() {
     for (length, readable) in [(budget, true), (budget + 1, false)] {
         let mut blank = receipt.to_vec();
         blank.resize(usize::try_from(length).expect("the length fits"), b' ');
+        crate::hit_gate::test_support::fitting(&path, blank.len());
         fs::write(&path, &blank).expect("the receipt is written");
         let reading = read_receipt(Some(&name), close).map(|reading| reading.data.len());
         let whole = readable.then_some(blank.len());
