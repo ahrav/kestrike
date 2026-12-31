@@ -10070,7 +10070,9 @@ fn the_walk_of_a_base_s_names_gives_nothing_where_it_does_not_reach_the_base_s_e
 /// followed, answers `ELOOP` where the path passes a descriptor link, as its last name or on its way, and where
 /// it passes a process's `cwd`, `root` or `exe` or a namespace file. It gives a descriptor for a file, for a
 /// directory and through the text links `self` and `thread-self`, and it answers `ENOENT` for an absent name and
-/// `ENOTDIR` for a name below a file. The call is the case's own, apart from the rule's.
+/// `ENOTDIR` for a name below a file. The call is the case's own, apart from the rule's: the case holds the
+/// kernel's answers, the premise, and nothing of the probe. A probe that reads these answers wrongly passes it,
+/// and the cases below hold the probe.
 #[test]
 fn an_open_that_follows_no_magic_link_answers_eloop_through_a_link_to_a_held_place() {
     #[repr(C)]
@@ -10284,10 +10286,14 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// and leaves descriptor 0 as it was; a positive number at which no descriptor stands, which is no descriptor
 /// of the call's either; and an answer below -1, for which the call writes no error number, so
 /// the number an earlier call left, `ENOENT` or `ENOTDIR`, decides nothing, also for a name that the plain
-/// lookup finds absent. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
+/// lookup finds absent: that answer is given on the rule's first call alone, so a probe that read the stale
+/// number as an absence would pass the name by a second call that the kernel answers, and the name is
+/// refused behind one call. Each refusal is an error of a kind other than `NotFound`, so a caller that reads
 /// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
 /// second for one that both lookups find absent, and none for the asset tag, which reads under each answer: an
-/// entry under `sys` is not opened, for the reason `Host::shown` states.
+/// entry under `sys` is not opened, for the reason `Host::shown` states. A name that is not absolute and is
+/// absent with each name above it passes behind three calls, the last for the working directory, where the
+/// probe's walk up such a name ends.
 ///
 /// The rows of a refusing answer on the boot ID cannot tell that answer from an absence, since the plain lookup
 /// finds the boot ID under either reading. So each such answer is also given for an absent name, on the rule's
@@ -10423,6 +10429,7 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                 "descriptor 0 behind the answer of 0, which the rule owns no descriptor by"
             );
             for (stale, entry) in [(libc::ENOENT, &absent), (libc::ENOTDIR, &below_a_file)] {
+                let mut asked = 0;
                 let probed = super::fixture::answered(
                     &filter,
                     || {
@@ -10431,15 +10438,41 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                         unsafe { *libc::__errno_location() = stale };
                         Host::unheld(entry).map_err(|refused| refused.kind())
                     },
-                    |_call| Some(Ok(-4096)),
+                    |_call| {
+                        asked += 1;
+                        (asked == 1).then_some(Ok(-4096))
+                    },
                 );
                 assert_eq!(
-                    probed,
-                    Err(io::ErrorKind::Other),
-                    "the probe of a name the plain lookup finds absent, answered a number below -1, with \
-                     error number {stale} left by an earlier call"
+                    (probed, asked),
+                    (Err(io::ErrorKind::Other), 1),
+                    "the probe of a name the plain lookup finds absent, and its calls of openat2, the first \
+                     answered a number below -1 with error number {stale} left by an earlier call and a \
+                     second left to the kernel"
                 );
             }
+            // A name that is not absolute, absent with each name above it: the probe ends at the working
+            // directory, which the kernel opens.
+            let nowhere = Path::new("no-such-directory-of-the-probe/no-such-name");
+            assert!(
+                fs::symlink_metadata(nowhere.parent().unwrap()).is_err(),
+                "premise: the working directory holds no entry of the first name"
+            );
+            let mut asked = 0;
+            let probed = super::fixture::answered(
+                &filter,
+                || Host::unheld(nowhere).map_err(|refused| refused.kind()),
+                |_call| {
+                    asked += 1;
+                    None
+                },
+            );
+            assert_eq!(
+                (probed, asked),
+                (Ok(()), 3),
+                "the probe of a name that is not absolute and is absent with each name above it, and its \
+                 calls of openat2, each left to the kernel: the two names and the working directory"
+            );
             for (answer, what) in [
                 (Err(libc::ELOOP), "ELOOP"),
                 (Err(libc::ENOSYS), "ENOSYS"),

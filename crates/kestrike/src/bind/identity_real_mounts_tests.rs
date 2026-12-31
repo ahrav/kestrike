@@ -38,16 +38,18 @@ use crate::scratch::own_dir;
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
-/// How long behind the start of a case's body a copy may run: the copy
+/// How long behind its own start a layout's copies may run: the copy
 /// that mounts and judges, and the copy that unshares and waits for it.
-/// The first cutoff stands ahead of the second by more than the bound of
-/// the wait behind a kill, so the copy that waits kills and reaps the copy
-/// that mounts, the first process of its PID namespace, which a kill of
-/// its parent would leave running. The second stands ahead of
-/// [`CHILD_DEADLINE`], which counts from the child's spawn, by more than
-/// that bound as well.
-const LAYOUT_CUTOFF: Duration = Duration::from_secs(30);
-const COPY_CUTOFF: Duration = Duration::from_secs(45);
+/// Each layout takes its start anew, so a layout that ran long leaves the
+/// next its whole time. The first cutoff stands ahead of the second by
+/// more than the bound of the wait behind a kill, so the copy that waits
+/// kills and reaps the copy that mounts, the first process of its PID
+/// namespace, which a kill of its parent would leave running. A case
+/// runs two layouts at most, one behind the other, and twice the second
+/// cutoff with that bound stands ahead of [`CHILD_DEADLINE`], which counts
+/// from the child's spawn.
+const LAYOUT_CUTOFF: Duration = Duration::from_secs(15);
+const COPY_CUTOFF: Duration = Duration::from_secs(22);
 
 /// The boot ID's path under the copy's `proc`, and that path below a base.
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
@@ -66,6 +68,7 @@ const READ_OTHER: i32 = 35;
 const CONTROL_UNREAD: i32 = 36;
 const REFUSED_OTHERWISE: i32 = 37;
 const NO_ROUTE: i32 = 38;
+const LATER_MOUNT_REFUSED: i32 = 39;
 
 /// The refusal of an entry that a mount covers, and of one for which the
 /// rule's open, with no link to a held place followed, answers `ELOOP`.
@@ -102,13 +105,20 @@ fn rooted(root: &Path) -> Result<String, i32> {
 /// The scratch directory serves as a mount point alone, so it stands on
 /// the general scratch base, which a `tmpfs` can be.
 ///
-/// `started` is the start of the case's body, which its layouts share.
-/// The copy that mounts is waited for until [`LAYOUT_CUTOFF`] behind it
+/// A mount that the kernel refuses while [`rooted`] makes the root
+/// directory is a host that cannot mount, and the copy exits with
+/// [`NO_MOUNT`]. Behind those two mounts the host has shown that it
+/// mounts, so a mount of the layout's own that the kernel refuses exits
+/// with [`LATER_MOUNT_REFUSED`], which fails the case.
+///
+/// The layout's start is taken here, at the call. The copy that mounts is
+/// waited for until [`LAYOUT_CUTOFF`] behind it
 /// and the copy that unshares until [`COPY_CUTOFF`]; a copy that runs past
 /// its cutoff is sent `SIGKILL` and waited for within a further bound, and
 /// the case fails. The scratch directory is removed where the wait returns
 /// and where it panics.
-fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
+fn outcome_of(layout: impl FnOnce(&str) -> i32) -> i32 {
+    let started = Instant::now();
     let root = MountPoint(own_dir(
         &crate::scratch::temp_base(euid()),
         "bind-real-mounts",
@@ -119,7 +129,10 @@ fn outcome_of(started: Instant, layout: impl FnOnce(&str) -> i32) -> i32 {
             return NO_NAMESPACE;
         }
         in_a_copy_by(started + LAYOUT_CUTOFF, || match rooted(&root.0) {
-            Ok(boot) => layout(&boot),
+            Ok(boot) => match layout(&boot) {
+                NO_MOUNT => LATER_MOUNT_REFUSED,
+                code => code,
+            },
             Err(code) => code,
         })
     })
@@ -152,7 +165,9 @@ fn plain(path: impl AsRef<Path>) -> Option<String> {
 }
 
 /// Judges a copy's exit code for `layout`. A host that refuses the
-/// namespaces or a mount in them makes no layout, and the case is not run.
+/// namespaces, or a mount of the root directory in them, makes no layout,
+/// and the case is not run. A mount of the layout's own that the kernel
+/// refuses behind the root directory's mounts fails the case.
 fn settled(outcome: i32, layout: &str) {
     match outcome {
         0 => {}
@@ -160,6 +175,10 @@ fn settled(outcome: i32, layout: &str) {
             "this host refuses user, process and mount namespaces of its own, or their ID maps",
         ),
         NO_MOUNT => not_run("this host refuses a mount in namespaces of its own"),
+        LATER_MOUNT_REFUSED => panic!(
+            "under {layout}, the kernel refused a mount of the layout's own behind the two mounts \
+             of its root directory"
+        ),
         MOUNT_FAILED => {
             panic!("premise: a mount of {layout} fails with an error other than a refusal")
         }
@@ -314,12 +333,11 @@ fn a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused()
         "bind::identity_real_mounts_tests::a_lookup_through_a_descriptor_link_to_a_file_a_later_mount_hides_is_refused",
         CHILD_DEADLINE,
         || {
-            let started = Instant::now();
             for (hidden, layout) in [
                 (Hidden::ByTheBind, "the bind of proc/sys on itself"),
                 (Hidden::ByASecondProc, "a second proc mounted on the first"),
             ] {
-                let outcome = outcome_of(started, |boot| through_a_descriptor_link(boot, hidden));
+                let outcome = outcome_of(|boot| through_a_descriptor_link(boot, hidden));
                 settled(outcome, layout);
             }
         },
@@ -405,7 +423,6 @@ fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
         "bind::identity_real_mounts_tests::a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry",
         CHILD_DEADLINE,
         || {
-            let started = Instant::now();
             for (held, layout) in [
                 (
                     Held::WorkingDirectory,
@@ -416,7 +433,7 @@ fn a_base_held_on_the_lower_of_two_stacked_proc_mounts_answers_for_no_entry() {
                     "two stacked proc mounts, a descriptor on the lower",
                 ),
             ] {
-                let outcome = outcome_of(started, |boot| below_a_held_lower_base(boot, held));
+                let outcome = outcome_of(|boot| below_a_held_lower_base(boot, held));
                 settled(outcome, layout);
             }
         },
@@ -472,8 +489,7 @@ fn an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused() 
         "bind::identity_real_mounts_tests::an_entry_whose_parent_step_enters_a_mount_on_the_root_directory_is_refused",
         CHILD_DEADLINE,
         || {
-            let started = Instant::now();
-            let outcome = outcome_of(started, through_a_parent_step_to_the_root);
+            let outcome = outcome_of(through_a_parent_step_to_the_root);
             settled(
                 outcome,
                 "a tmpfs on the root directory with a second proc inside it",
@@ -562,7 +578,6 @@ fn a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry() {
         "bind::identity_real_mounts_tests::a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry",
         CHILD_DEADLINE,
         || {
-            let started = Instant::now();
             for (covered, layout) in [
                 (false, "a working directory that no mount covers"),
                 (
@@ -570,7 +585,7 @@ fn a_base_below_a_working_directory_that_a_mount_covers_answers_for_no_entry() {
                     "a mount over the working directory, whose held link passes a mount below proc",
                 ),
             ] {
-                let outcome = outcome_of(started, |boot| below_a_working_directory(boot, covered));
+                let outcome = outcome_of(|boot| below_a_working_directory(boot, covered));
                 settled(outcome, layout);
             }
         },
