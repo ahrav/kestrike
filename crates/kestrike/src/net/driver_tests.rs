@@ -44,6 +44,7 @@ use crate::failover::route::HighWater;
 
 mod crowd;
 mod ended;
+mod exact_bytes;
 #[cfg(test)]
 test_module! { mod full_volume; }
 mod hardware_transport;
