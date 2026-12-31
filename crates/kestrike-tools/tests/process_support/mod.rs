@@ -1587,8 +1587,9 @@ fn argument(place: u32) -> libc::sock_filter {
 ///
 /// # Errors
 ///
-/// The kernel refuses the filter. An `errno` that is not above 0 is refused as well, with no filter
-/// installed: under an answer of 0 the call would read as one that succeeded, while the kernel ran none.
+/// The kernel refuses the filter. An `errno` outside 1 to 4095, the numbers that the kernel returns as an
+/// error, is refused as well, with no filter installed: under an answer of 0, which is what the filter's
+/// action holds of 65536 too, the call would read as one that succeeded, while the kernel ran none.
 pub(crate) fn argument_answered(
     call: libc::c_long,
     place: u32,
@@ -1596,7 +1597,10 @@ pub(crate) fn argument_answered(
     errno: libc::c_int,
 ) -> io::Result<()> {
     let call = u32::try_from(call).expect("a system call number");
-    let Some(errno) = u32::try_from(errno).ok().filter(|errno| *errno > 0) else {
+    let Some(errno) = u32::try_from(errno)
+        .ok()
+        .filter(|errno| (1..=4095).contains(errno))
+    else {
         return Err(io::ErrorKind::InvalidInput.into());
     };
     let answer = libc::SECCOMP_RET_ERRNO | errno;
@@ -1625,12 +1629,13 @@ pub(crate) const POLL: libc::c_long = libc::SYS_ppoll;
 ///
 /// # Errors
 ///
-/// The kernel refuses the filter, or the C library's `poll` makes another call than [`POLL`] and passes the
-/// filter, which is `ENOSYS`.
+/// The kernel refuses the filter, or the C library's `poll` does not return `EINVAL` behind it, as where it
+/// makes another call than [`POLL`], which is `ENOSYS`.
 pub(crate) fn polls_refused() -> io::Result<()> {
     try_call_answered(POLL, libc::EINVAL)?;
     // SAFETY: with a count of 0 `poll` reads no entry, and with a timeout of 0 it returns at once.
-    if unsafe { libc::poll(std::ptr::null_mut(), 0, 0) } == 0 {
+    let polled = unsafe { libc::poll(std::ptr::null_mut(), 0, 0) };
+    if polled != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL) {
         return Err(io::Error::from_raw_os_error(libc::ENOSYS));
     }
     Ok(())
@@ -1760,7 +1765,8 @@ fn closed(number: libc::c_int) -> bool {
 
 /// A `pre_exec` hook whose filter the kernel refuses hands that refusal to `spawn`, also where the started
 /// process has a full pipe that nobody reads as its standard error. The hook first has the kernel refuse
-/// each `seccomp` call, so the filter behind it is refused. A hook that panics there sleeps in the write of
+/// each `seccomp` call, so the filter behind it is refused. Where the host refuses that first filter the hook
+/// returns `ENOTSUP`, and the case fails. A hook that panics there sleeps in the write of
 /// its message, and `spawn` waits for it past the case's bound.
 #[test]
 fn a_hook_whose_filter_is_refused_returns_the_error_over_a_full_standard_error() {
@@ -1779,7 +1785,8 @@ fn a_hook_whose_filter_is_refused_returns_the_error_over_a_full_standard_error()
     // formats, allocates or touches memory that the parent shares.
     unsafe {
         command.pre_exec(|| {
-            try_call_answered(libc::SYS_seccomp, libc::EPERM)?;
+            try_call_answered(libc::SYS_seccomp, libc::EPERM)
+                .map_err(|_| io::Error::from_raw_os_error(libc::ENOTSUP))?;
             polls_refused()
         })
     };
@@ -1800,7 +1807,7 @@ fn a_hook_whose_filter_is_refused_returns_the_error_over_a_full_standard_error()
 /// have it return 0.
 #[test]
 fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
-    for errno in [0, -libc::EPERM] {
+    for errno in [0, -libc::EPERM, 4096, 65536] {
         let refused =
             argument_answered(libc::SYS_getpgid, 0, 0, errno).map_err(|error| error.kind());
         assert_eq!(refused, Err(io::ErrorKind::InvalidInput), "{errno}");
