@@ -11,15 +11,17 @@
 //!   has the digest that the settle record states, and it names no command outstanding where that record states
 //!   the form `settled`. The command `settle` writes the settle record in the form it is given. In the cycle of
 //!   the form `killed` on a device no `settle` runs: the first tenure's `reuse` takes the owner's record inside
-//!   its pass, with a refill in flight, and writes the settle record at the pass's end, only where the kill cut
-//!   that pass. A hit with other bytes needs no record and fails the cycle without one.
+//!   its pass, with a refill in flight, and writes the settle record at the pass's end, only where a call of
+//!   that pass ended with an error of the channel, which the kill leaves and which does not show that the kill
+//!   was its cause. A hit with other bytes needs no record and fails the cycle without one.
 //! - REACHED: a cycle of the form `settled` passes only where its owner counted a late write or a late read
 //!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
 //!   write or a metadata command outstanding. A cycle that fails prints its `RESULT` also where its form's
 //!   precondition is unmet, so a failing `RESULT` does not show that the cycle reached its event. The record is
 //!   the one taken at the ask that the settle record names. Behind `settle` the kill is a later command. Behind
-//!   the first tenure's `reuse` the kill cut a later call of the pass that took the record, a read or a
-//!   refill. In neither does a record show that the counted write was still outstanding at the signal.
+//!   the first tenure's `reuse` a later call of the pass that took the record ended with an error of the
+//!   channel, a read or a refill. In neither does a record show that the counted write was still outstanding
+//!   at the signal.
 
 use std::path::Path;
 
