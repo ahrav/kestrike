@@ -83,6 +83,8 @@ struct Wired {
     taken: BTreeSet<u64>,
     /// The requests whose end was seen.
     answered: BTreeSet<u64>,
+    /// The key of each fill whose `PutResult` was seen, once for each such fill.
+    acked: Vec<[u8; 32]>,
     /// The requests whose end was first seen ahead of this call of the watch, each with the kind of the frame. Each gives
     /// its sample in this call.
     due: BTreeMap<u64, Kind>,
@@ -123,6 +125,8 @@ impl Wired {
                 }
                 if self.answered.insert(id) {
                     self.due.insert(id, frame.kind);
+                    let acked = (frame.kind == Kind::PutResult).then(|| self.asked[&id].1);
+                    self.acked.extend(acked);
                 }
             }
         }
@@ -195,7 +199,8 @@ struct Played {
 ///
 /// # Panics
 ///
-/// Where the load hands out a sample or ends without an acknowledgment of each key, and where a sample is handed over
+/// Where the load hands out a sample, or ends without one `PutResult` for a fill of each key or with one for another key,
+/// and where a sample is handed over
 /// that [`Wired::sampled`] refuses, or in a call in which the client received nothing, or that ends at another reading
 /// than the clock's last, or at one that the clock gave ahead of the client's receive. Where a sample is handed over
 /// behind the duties' turn: the owner sends at most eight datagrams a poll, the client receives as many a call, and so the
@@ -276,6 +281,10 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
                 let counts = front.counts();
                 assert_eq!(counts.completed - counts.fills_refused, population);
                 assert_eq!((counts.hits, counts.fills_failed), (0, 0));
+                let acked = &mut left.wired[0].acked;
+                acked.sort_unstable();
+                let asked: Vec<_> = (0..population).map(key_bytes).collect();
+                assert_eq!(*acked, asked, "the keys that the owner acknowledged");
             }
             Some(stretch) => {
                 stretch.counts = front.counts();
