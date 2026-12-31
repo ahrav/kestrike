@@ -450,6 +450,27 @@ fn a_row_of_a_loads_end_counts_for_its_own_activation_alone() {
     }
 }
 
+/// A drop releases its tenure, and a refusal takes the page's account away, under the hypothesis of the row that
+/// activated the tenure alone. A drop of another one releases nothing, so the first member is lost beside a page row of
+/// that same hypothesis, which is no use of the cut. A refusal of another one leaves both members omitted.
+#[test]
+fn a_drop_or_a_refusal_of_another_hypothesis_tells_nothing_of_the_load() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let mut s = Script::new();
+    let [first, _] = captured(&mut s);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.page_saturated(B_OR_MISS, T1, J);
+    s.dropped(B_OR_MISS, (T1, CUT), LoadCause::Saved);
+    assert_lost(&s.finish(), lost, first, "a drop of another hypothesis");
+
+    let mut s = Script::new();
+    activated_on_saturated_pages(&mut s);
+    s.load_ended(RECOVERED, (T1, CUT));
+    s.load_refused(B_OR_MISS, (T1, CUT), 20);
+    let both = vec![(K, A), (J, C)];
+    assert_eq!(accounts(&s.finish()), [(T1, 2, 0, both)]);
+}
+
 /// A page row counts as a use of the cut under the hypothesis of the row that activated its tenure alone. `T1` drops
 /// an empty cut and `T2` activates it again, which fails unless `T1` used the cut: a page row of `T1` under another
 /// hypothesis, or one of qualified evidence, does not keep the drop from retiring the cut.

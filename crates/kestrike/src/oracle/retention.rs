@@ -181,7 +181,7 @@
 //!   history leaves out for an uncertain removal alone: the preservation
 //!   account then succeeds where an unknown exclusion is due.
 //!
-//! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
+//! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut and stands under the hypothesis of the activation's row, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, an acknowledged live fill, or a `PageSaturated` row under the hypothesis of the activation's row, since a serving tenure alone writes a coverage page past its fence.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
 //! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
@@ -781,13 +781,13 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
 }
 
 /// Whether `activation`'s load omitted captured `entry` for its saturated
-/// coverage page: a `PageSaturated` row of the entry's key, under the
-/// hypothesis of the row that activated the tenure ([`under_activation`]),
-/// stands ahead of the activation, and so names an earlier tenure. A `Loaded`
-/// row of the activated tenure and its cut, under the same hypothesis and in
-/// the activation's span, says that the load committed.
-/// No row of the tenure in that span says that it gave the cut up, by a
-/// refusal or a drop. And no live row of the tenure shows the entry
+/// coverage page. Each row it reads of the page and of the load stands under
+/// the hypothesis of the row that activated the tenure
+/// ([`under_activation`]). A `PageSaturated` row of the entry's key stands
+/// ahead of the activation, and so names an earlier tenure. A `Loaded` row of
+/// the activated tenure and its cut, in the activation's span, says that the
+/// load committed. No row of the tenure in that span says that it gave the cut
+/// up, by a refusal or a drop. And no live row of the tenure shows the entry
 /// resident: a restore of it from the cut, a hit or an expired lookup of it,
 /// or an end of it, as an eviction is.
 pub(super) fn omitted(
@@ -809,9 +809,9 @@ pub(super) fn omitted(
             && row.tenure == Some(activation.tenure)
             && row.cut == activation.cut
             && in_span(row, log, activation)
+            && scoped(row)
     };
-    let converted =
-        (rows.iter()).any(|row| row.kind == ActionKind::Loaded && of_the_load(row) && scoped(row));
+    let converted = (rows.iter()).any(|row| row.kind == ActionKind::Loaded && of_the_load(row));
     let given_up = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped) && of_the_load(row)
     });
@@ -866,7 +866,8 @@ fn in_span(row: &Row, log: &ActivationLog, activation: &Activation) -> bool {
 }
 
 /// The response ordinal of the drop of `activation`'s cut by its own tenure.
-/// The tenure tag and the cut identify the drop within the activation's
+/// The tenure tag, the cut and the hypothesis of the activation's row
+/// ([`under_activation`]) identify the drop within the activation's
 /// span.
 fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
     DROP_QUALIFICATIONS.with(|count| count.set(count.get() + 1));
@@ -881,6 +882,7 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
                 && row.cut == Some(cut)
                 && row.load_cause.is_some_and(LoadCause::counts)
                 && in_span(row, log, activation)
+                && under_activation(rows, log, tenure, row)
         })
         .filter_map(|row| row.responded)
         .min()?;
