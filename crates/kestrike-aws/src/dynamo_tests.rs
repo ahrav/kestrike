@@ -233,7 +233,7 @@ fn every_request_names_the_opened_table() {
 }
 
 #[test]
-fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
+fn open_refuses_an_unusable_table_id_with_one_request() {
     for table_id in [
         "00000000-0000-0000-0000-000000000000",
         "8c2b0d9e6f1a4c3e9b7d2a5e4f6c1d03",
@@ -244,45 +244,131 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
     ] {
         let fake = FakeTable::with_id(table_id);
         assert_eq!(
-            Table::open(store_client(fake, "fake", DEADLINE), NAME).err(),
+            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
             Some(OpenError::Reply),
             "{table_id}"
         );
+        assert_eq!(fake.requests().len(), 1, "{table_id}");
+    }
+}
+
+const NOT_FOUND: &str = "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException";
+const INTERNAL: &str = "com.amazon.coral.service#InternalServerError";
+const THROTTLED: &str = "com.amazon.coral.availability#ThrottlingException";
+
+fn lost() -> Plant {
+    Plant::Lose { apply: true }
+}
+
+fn answered(status: u16, body: &str) -> Plant {
+    Plant::Reply {
+        apply: false,
+        status,
+        body: body.to_owned(),
+    }
+}
+
+fn coded(status: u16, code: &str) -> Plant {
+    answered(status, &json!({ "__type": code }).to_string())
+}
+
+#[test]
+fn open_sends_a_second_request_after_a_lost_call_a_5xx_or_a_throttle() {
+    let firsts = [
+        lost(),
+        coded(500, INTERNAL),
+        coded(503, "com.amazonaws.dynamodb.v20120810#ServiceUnavailable"),
+        coded(500, "Bad\nCode"),
+        answered(500, "[]"),
+        answered(503, "<html>Service Unavailable</html>"),
+        coded(400, THROTTLED),
+        coded(
+            400,
+            "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException",
+        ),
+        coded(400, "com.amazonaws.dynamodb.v20120810#RequestLimitExceeded"),
+    ];
+    for first in firsts {
+        let fake = FakeTable::new();
+        fake.plant(first.clone());
+        let opened = Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME);
+        assert_eq!(
+            opened.map(|table| table.namespace()),
+            Ok(Namespace::new(super::uuid(TABLE_ID).unwrap()).unwrap()),
+            "{first:?}"
+        );
+        let describe = ("DescribeTable".to_owned(), json!({ "TableName": NAME }));
+        assert_eq!(fake.requests(), [describe.clone(), describe], "{first:?}");
+    }
+}
+
+#[test]
+fn open_ends_at_its_first_request_for_a_refusal() {
+    let valid = described(&json!({}));
+    let long = "x".repeat(257);
+    let denied = "com.amazon.coral.service#AccessDeniedException";
+    let refusals = [
+        (coded(400, NOT_FOUND), OpenError::Code(NOT_FOUND.into())),
+        (coded(400, denied), OpenError::Code(denied.into())),
+        (coded(400, "Bad\nCode"), OpenError::Status(400)),
+        (coded(400, &long), OpenError::Status(400)),
+        (
+            answered(400, r#"{"message":"no code"}"#),
+            OpenError::Status(400),
+        ),
+        (answered(307, &valid), OpenError::Status(307)),
+        (answered(201, &valid), OpenError::Status(201)),
+    ];
+    for (first, refusal) in refusals {
+        let fake = FakeTable::new();
+        fake.plant(first.clone());
+        assert_eq!(
+            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
+            Some(refusal),
+            "{first:?}"
+        );
+        assert_eq!(fake.requests().len(), 1, "{first:?}");
+    }
+}
+
+#[test]
+fn an_open_whose_two_calls_fail_returns_the_second_call_s_error() {
+    let ends = [
+        (
+            [lost(), coded(500, INTERNAL)],
+            r#"DescribeTable returned "com.amazon.coral.service#InternalServerError""#,
+        ),
+        (
+            [coded(400, THROTTLED), answered(503, "<html></html>")],
+            "DescribeTable answered HTTP 503 with no code",
+        ),
+        (
+            [answered(503, ""), coded(400, NOT_FOUND)],
+            r#"DescribeTable returned "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException""#,
+        ),
+    ];
+    for (plants, line) in ends {
+        let fake = FakeTable::new();
+        for plant in plants {
+            fake.plant(plant);
+        }
+        fake.plant(lost());
+        let ended = Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME);
+        assert_eq!(
+            ended.err().map(|error| error.to_string()),
+            Some(line.to_owned())
+        );
+        assert_eq!(fake.requests().len(), 2, "{line}");
     }
     let fake = FakeTable::new();
-    fake.plant(Plant::Lose { apply: true });
+    for plant in [coded(500, INTERNAL), lost(), lost()] {
+        fake.plant(plant);
+    }
     assert!(matches!(
         Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME),
         Err(OpenError::Call(fault)) if fault.action == "DescribeTable" && fault.stage == Stage::Exchange
     ));
-    assert_eq!(fake.requests().len(), 1);
-    for status in [400, 500] {
-        fake.plant(Plant::Reply {
-            apply: false,
-            status,
-            body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException"}"#
-                .into(),
-        });
-        assert_eq!(
-            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
-            Some(OpenError::Code(
-                "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException".into()
-            )),
-            "{status}"
-        );
-        for code in ["Bad\nCode".to_owned(), "x".repeat(257)] {
-            fake.plant(Plant::Reply {
-                apply: false,
-                status,
-                body: json!({ "__type": code }).to_string(),
-            });
-            assert_eq!(
-                Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
-                Some(OpenError::Reply),
-                "{status} {code:?}"
-            );
-        }
-    }
+    assert_eq!(fake.requests().len(), 2);
     assert_eq!(
         OpenError::Code("Bad\nCode".into()).to_string(),
         r#"DescribeTable returned "Bad\nCode""#
@@ -390,10 +476,6 @@ fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
     let tagged =
         json!({ "__type": "x", "Table": serde_json::from_str::<Value>(&valid).unwrap()["Table"] });
     let replies = [
-        (307, valid.clone()),
-        (201, valid.clone()),
-        (500, "[]".to_owned()),
-        (400, r#"{"message":"no code"}"#.to_owned()),
         (200, tagged.to_string()),
         (200, "{}".to_owned()),
         (200, r#"{"Table":{}}"#.to_owned()),

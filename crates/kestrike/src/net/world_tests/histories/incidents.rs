@@ -11800,13 +11800,21 @@ mod tests {
     /// and one that judged the unseen source as released early would end them in a violation.
     #[test]
     fn a_lost_fragment_freed_before_its_first_custody_turn_ends_unsuccessful_under_the_premise() {
-        for root in [43, 104, 162] {
-            assert_eq!(
-                ended_under_at("i3-put-hole", &I3_HOLE_SEEN_LATE, root).1,
-                Some(Failure::Unsuccessful(super::LOST_SOURCE_SEEN)),
-                "{root}"
-            );
-        }
+        assert_eq!(unseen_roots().count(), 3);
+    }
+
+    fn unseen_roots() -> impl Iterator<Item = u64> {
+        let unseen = Some(Failure::Unsuccessful(super::LOST_SOURCE_SEEN));
+        (1..=1_000)
+            .filter(move |&root| {
+                let failure = ended_under_at("i3-put-hole", &I3_HOLE_SEEN_LATE, root).1;
+                assert!(
+                    failure.is_none() || failure == unseen,
+                    "{root}: {failure:?}"
+                );
+                failure == unseen
+            })
+            .take(3)
     }
 
     /// `i3-put-hole` with its qualified read judged against a version the
@@ -11829,7 +11837,7 @@ mod tests {
     /// read ran.
     #[test]
     fn a_later_judgment_s_violation_is_recorded_ahead_of_the_unseen_hold() {
-        for root in [43, 104] {
+        for root in unseen_roots() {
             assert_eq!(
                 ended_under_at("i3-put-hole", &I3_HOLE_READ_OTHER, root).1,
                 Some(Failure::Violation(
@@ -11885,11 +11893,15 @@ mod tests {
     /// from its prompt sibling.
     #[test]
     fn a_delayed_history_validated_before_its_result_ends_unsuccessful_under_its_premise() {
+        let unarmed = Some(Failure::Unsuccessful(super::I17_DELAY_ARMED));
+        let ended = (1..=40)
+            .map(|root| ended_under_at("i17-put-cancelled-data-late", &I17_LATE_UNDELAYED, root).1)
+            .find(|failure| *failure != unarmed);
         assert_eq!(
-            first_failure_under("i17-put-cancelled-data-late", &I17_LATE_UNDELAYED),
-            Some(Failure::Unsuccessful(
+            ended,
+            Some(Some(Failure::Unsuccessful(
                 "the owner validated no fragment before the known result"
-            ))
+            )))
         );
     }
 

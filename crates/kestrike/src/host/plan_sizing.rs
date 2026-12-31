@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
-use super::{Form, Plan, Refused, carried, pass_ns, unit_ns};
+use super::{Form, Plan, Refused, carried, pass_ns, pass_units, unit_ns};
 use crate::bind::NvmeBinding;
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
@@ -34,6 +34,8 @@ pub struct Sizing {
     pub arena_bytes: u64,
     /// Bytes of one page of the arena.
     pub arena_page: u64,
+    pub open_writes: u32,
+    pub short_open_writes: Option<u32>,
 }
 
 impl Sizing {
@@ -92,7 +94,8 @@ impl Sizing {
             let interval = (unit_ns(paced), unit_ns(pressed));
             let pass_ns = pass_ns(config.keys_max, interval.1, AttachShape::pass_slot_ns(kind));
             let volume = config.volume_bytes;
-            let most = AttachShape::new_delta_region(kind, rates, pass_ns, volume);
+            let pass = (pass_ns, pass_units(config.keys_max));
+            let most = AttachShape::new_delta_region(kind, rates, pass, volume);
             let layout = Plan::laid(
                 config,
                 Form {
@@ -122,6 +125,8 @@ impl Sizing {
             journal: [ebs, nvme, hdd],
             arena_bytes: plan.backing().map_err(unkeyed)?,
             arena_page: plan.arena().hugepage.bytes() as u64,
+            open_writes: plan.shaped().open_writes,
+            short_open_writes: plan.short_open_writes(),
         })
     }
 }

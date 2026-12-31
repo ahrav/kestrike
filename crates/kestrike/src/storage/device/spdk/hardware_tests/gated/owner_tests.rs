@@ -841,14 +841,17 @@ fn each_run_that_states_a_patience_of_200_ms_opens_the_paced_clock() {
     ];
     for (name, text) in files {
         let runs: Vec<&str> = (text.split("let run = Run {").skip(1))
-            .filter_map(|rest| rest.split_once("..Run::of("))
+            .filter_map(|rest| rest.split_once("};\n"))
             .map(|(run, _)| run)
             .filter(|run| run.contains("200_000"))
             .collect();
         assert_eq!(runs.len(), 1, "{name}: {runs:?}");
-        let paced = runs[0].contains(
-            "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| turns.read(),\n",
-        );
+        // The turns' clock ends its closure, also behind a hook of the run's own.
+        let clocks = "\n            serving_clock: &Paced::open,\n            ticks_ns: &|| ";
+        let ticks = (runs[0].split_once(clocks))
+            .and_then(|(_, ticks)| ticks.split_once(",\n            "))
+            .map(|(ticks, _)| ticks.trim_end_matches(['}', ' ', '\n']));
+        let paced = ticks.is_some_and(|ticks| ticks.ends_with("turns.read()"));
         assert!(paced, "{name}: {}", runs[0]);
     }
 }

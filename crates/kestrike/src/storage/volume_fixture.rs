@@ -153,6 +153,9 @@ thread_local! {
     pub(crate) static MAINTENANCE_COUNT: std::cell::Cell<u32> = const { std::cell::Cell::new(1) };
     /// A nonzero `LONG_WRITE` is the long-write limit in bytes of each device `attach_granted` builds.
     pub(crate) static LONG_WRITE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// A nonzero `LONG_READ` is the long-read limit in bytes of each device `attach_granted` builds.
+    pub(crate) static LONG_READ: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    pub(crate) static TABLE: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
     pub(crate) static RECOVERY_ROOM: std::cell::Cell<usize> = const { std::cell::Cell::new(1) };
 }
 
@@ -295,7 +298,7 @@ pub(crate) fn facts_modelled(model: &'static str, capacity: u64, max_transfer: u
         ..EBS
     };
     let mut facts = AttachFacts {
-        block_write: one_block.unwrap_or(BlockWrite::Atomic),
+        block_write: block_write(),
         ..facts_sized(fields, capacity / 512)
     };
     if let Some(kind) = KIND.get() {
@@ -331,6 +334,30 @@ impl Drop for OneBlock {
     }
 }
 
+/// Runs each named case of a module once more, in a module `sealed`, over a device whose atomic unit is one 512-byte
+/// block, as a local NVMe drive reports it.
+#[cfg(test)]
+macro_rules! sealed_too {
+    ($($case:ident),+ $(,)?) => {
+        $(
+            #[test]
+            fn $case() {
+                use crate::storage::{device::BlockWrite, volume_fixture::OneBlock};
+                let _form = OneBlock::hold(BlockWrite::Sealed);
+                super::$case();
+            }
+        )+
+    };
+}
+#[cfg(test)]
+pub(crate) use sealed_too;
+
+/// The block form of the calling thread's device, which [`facts_for`] reports: the held [`OneBlock`]'s verdict, or
+/// `Atomic` while the thread holds none.
+pub(crate) fn block_write() -> BlockWrite {
+    ONE_BLOCK.get().unwrap_or(BlockWrite::Atomic)
+}
+
 thread_local! {
     static KIND: std::cell::Cell<Option<fn(&mut AttachFacts)>> = const { std::cell::Cell::new(None) };
 }
@@ -352,6 +379,35 @@ impl OfKind {
 impl Drop for OfKind {
     fn drop(&mut self) {
         KIND.set(None);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static LENGTH: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+#[must_use = "the rate follows the device's own length once the guard drops"]
+#[cfg(test)]
+pub(crate) struct RateOf(std::marker::PhantomData<*const ()>);
+
+#[cfg(test)]
+impl RateOf {
+    pub(crate) fn hold(length: u64) -> Self {
+        assert_eq!(LENGTH.get(), None, "the length is held once");
+        LENGTH.set(Some(length));
+        Self(std::marker::PhantomData)
+    }
+
+    pub(crate) fn length(device: u64) -> u64 {
+        LENGTH.get().unwrap_or(device)
+    }
+}
+
+#[cfg(test)]
+impl Drop for RateOf {
+    fn drop(&mut self) {
+        LENGTH.set(None);
     }
 }
 
@@ -721,10 +777,17 @@ pub(crate) fn attach_granted<'s, 'a>(
     (authority, clock): (crate::storage::ServingAuthority, Box<dyn PhysicalClock>),
     granted: u32,
 ) -> Result<(TestVolume<'s, 'a>, SimControl), super::volume::AttachError> {
-    let config = config(7, granted);
+    let depth = TABLE.get().unwrap_or(DEPTH);
+    let config = SimConfig {
+        queue_depth: u32::from(depth),
+        ..config(7, granted)
+    };
     let (disk, control) = sim_attached(config, std::rc::Rc::clone(store), facts(granted));
     if LONG_WRITE.get() > 0 {
         control.set_long_write(LONG_WRITE.get());
+    }
+    if LONG_READ.get() > 0 {
+        control.set_long_read(LONG_READ.get());
     }
     let volume = Volume::attach(
         storage,
@@ -732,7 +795,7 @@ pub(crate) fn attach_granted<'s, 'a>(
         disk,
         clock,
         authority,
-        DEPTH,
+        depth,
         TICK,
         &mut EngineBudget::new(1 << 25),
     )
@@ -1159,6 +1222,7 @@ pub(crate) fn step<'a, D: super::device::Disk>(
         Act::new(Actor::Disk(0), &mut tick),
         Act::new(Actor::Volume(0), &mut poll),
     ]);
+    volume.assert_writes_counted();
 }
 
 /// Ticks until the device holds no command.

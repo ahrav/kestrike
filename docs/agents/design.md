@@ -50,7 +50,7 @@ Touch only files the task requires. Report a pre-existing flake, unrelated
 warning, or refactoring opportunity at the end of your response and leave it
 alone. A bug fix needs no cleanup pass; a one-time operation needs no new
 helper module. When unsure whether something is in scope, pick the most
-reasonable reading and record it and the reason in `docs/DECISIONS.md`.
+reasonable reading and record it and the reason as `docs/DECISIONS.md` directs.
 
 ## Design decisions
 
@@ -63,7 +63,7 @@ under partition. Before choosing:
 3. Give each function one concern, with clear phase boundaries.
 4. Name the invariant a safety or liveness decision protects.
 5. When the choice is unclear, pick the most reasonable option and record it
-   and the reason in `docs/DECISIONS.md`.
+   and the reason as `docs/DECISIONS.md` directs.
 
 ## Search before adding code
 
@@ -72,7 +72,7 @@ exist. Search by concept ("proposal number", "quorum", "promise"), not only by
 the name you plan to use. Read the target module, its siblings, and the shared
 utility modules. Extend or generalize existing logic instead of writing a
 parallel version. When unsure, pick the most reasonable option and record it
-and the reason in `docs/DECISIONS.md`.
+and the reason as `docs/DECISIONS.md` directs.
 
 A duplicate is a second function doing the same thing under another name, a
 method reimplementing trait or utility logic, a struct identical in shape to an

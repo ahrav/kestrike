@@ -411,8 +411,8 @@ pub(super) fn publish_pass<'s, S: Store, L: WatermarkLog>(
 ///
 /// The helper stages its first unit write before any tick, so the caller settles the suffix first: while a sealed
 /// or outstanding suffix block waits, the unit write refuses `Busy` and the helper panics at its premise. The
-/// helper stages the checkpoint under the `Atomic` block-write verdict, so the volume's metadata area holds that
-/// verdict; under another the unit write refuses.
+/// helper stages the checkpoint in the block form of the thread's device, so the volume's metadata area holds that
+/// form; under another the unit write refuses.
 pub(super) fn publish_pass_on<'s, D: crate::storage::device::Disk, S: Store, L: WatermarkLog>(
     storage: &'s Storage<TestPlatform>,
     (volume, control): (
@@ -454,7 +454,10 @@ pub(super) fn publish_entries_on<'s, D: crate::storage::device::Disk, S: Store, 
         capture: counter,
     };
     let mut stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         possible,
         (checkpoint, entries),
         &EngineBudget::unlimited(),
@@ -2135,7 +2138,10 @@ fn two_extent_tenure() -> Rows {
         let named = read.value().checkpoint;
         let mut possible = PossiblyNamed::new((shard(), session), layout(), named);
         StagedCheckpoint::new(
-            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            (
+                Crc32c::detect(),
+                crate::storage::volume_fixture::block_write(),
+            ),
             &mut possible,
             (checkpoint, &entries),
             &EngineBudget::unlimited(),
@@ -3884,6 +3890,7 @@ fn judge_held(seen: &OmittedEntry) {
                 fence,
                 saturated: false,
                 entries: encode_entries(&held.collect::<Vec<_>>()),
+                ..CoveragePage::default()
             }
         })
         .collect();
