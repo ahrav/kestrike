@@ -74,7 +74,9 @@ whatever the entry's name holds.
 Limits: a child that changes a tracked file or `HEAD` and puts it back ahead
 of the question is not seen, and neither is a process that acts between the
 question and the use. The attributes by which the pre-push checks read a
-converted file are the worktree's own by then. A worktree that an add
+converted file are the worktree's own by then, and a change that the
+conversion takes back, as of a line's end under `text`, is not seen. A
+worktree that an add
 registered and in which it wrote no `.git` file is not asked of, and Git's
 retry behind the row judge's removal takes that registration.
 

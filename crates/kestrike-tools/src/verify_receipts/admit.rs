@@ -55,11 +55,10 @@ static WITH: LazyLock<Regex> =
 
 /// `QUINT_UPLOAD` matches the name of the Quint join's evidence among the inputs of its upload step,
 /// from the key of the artifact's name, whose indentation it captures, and captures the leading run
-/// of lines behind
-/// `path: |` that open with an expression, of which [`block`] keeps what stands in the list.
-/// The name opens with `evidence-quint-` directly behind `name:`, on the key's line or folded on
-/// the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name that only ends
-/// in those words, behind a blank or behind any other character, is another step's.
+/// of lines behind `path: |` that open with an expression, of which [`block`] keeps what stands in
+/// the list. The name opens with `evidence-quint-` directly behind `name:`, on the key's line or
+/// folded on the line behind `>-`, with blanks, tabs or a comment behind that mark or none. A name
+/// that only ends in those words, behind a blank or behind any other character, is another step's.
 static QUINT_UPLOAD: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"\n([ ]+)name:(?:[ ]+>-(?:[ \t]+(?:#[^\n]*)?)?\n)?[ ]+evidence-quint-\$\{{\{{ github\.run_id{SPACE}*\}}\}}-\$\{{\{{ github\.run_attempt \}}\}}\n{SPACE}*path: \|((?:\n[ ]+\$\{{\{{[^\n]*)+)"

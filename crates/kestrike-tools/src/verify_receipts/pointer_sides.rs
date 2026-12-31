@@ -702,12 +702,11 @@ pub(crate) enum Departure {
 }
 
 /// `departure` compares the worktree at `tree` with `commit`, the one that its caller names for what
-/// runs there: the commit of its `HEAD`, and each entry of the commit by [`Side::departs`], as `stands`
-/// says that they stood ahead of the caller's first child there. `commit` can
-/// be the id of an annotated tag, which stands for the commit that it leads to. It is asked behind a
-/// child that ran in the tree, or beside one that may still run, ahead of a judgment that names the
-/// commit. A child that changes `HEAD` or a tracked file and puts it back ahead of the question is not
-/// seen.
+/// runs there: the commit of its `HEAD`, and each entry of the commit by [`Side::departs`], as
+/// `stands` says that they stood ahead of the caller's first child there. `commit` can be the id of
+/// an annotated tag, which stands for the commit that it leads to. It is asked behind a child that
+/// ran in the tree, or beside one that may still run, ahead of a judgment that names the commit. A
+/// child that changes `HEAD` or a tracked file and puts it back ahead of the question is not seen.
 ///
 /// # Errors
 ///

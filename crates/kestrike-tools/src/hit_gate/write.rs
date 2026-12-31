@@ -204,10 +204,10 @@ fn staged(
     })
 }
 
-/// `filled` sets `file`'s mode to `mode`, or without one to 0666 less the calling thread's umask, writes
-/// `text` once `fits`
-/// accepts its byte length, then calls `sync` on `file`. `filled` closes `file` before returning, even
-/// on error, and a failed close takes precedence over a failed write or sync.
+/// `filled` sets `file`'s mode to `mode`, or without one to 0666 less the calling thread's umask,
+/// writes `text` once `fits` accepts its byte length, then calls `sync` on `file`. `filled` closes
+/// `file` before returning, even on error, and a failed close takes precedence over a failed write
+/// or sync.
 fn filled(
     mut file: File,
     text: &str,
