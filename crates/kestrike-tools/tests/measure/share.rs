@@ -1084,6 +1084,74 @@ fn hits_are_bounded_by_the_gets_that_the_owners_held_in_flight_and_by_the_worklo
     }
 }
 
+/// Each malformed form holds the digits of the other sides' form, or stands on every side alike.
+#[test]
+fn a_setting_that_a_cache_side_states_in_another_form_is_unread_wherever_its_pair_stands() {
+    fn on(name: &str, text: String, [pair, odd]: [&str; 2], all: &str) -> String {
+        match name
+            .strip_prefix("cache-")
+            .filter(|at| !at.starts_with("state"))
+        {
+            Some(at) => ran_with(text, if at == pair { odd } else { all }),
+            None => text,
+        }
+    }
+    const HELD: &str = "\"bounds\": {\"fills\": 64, \"gets\": 63}";
+    const WORD: &str = "\"bounds\": {\"fills\": 64, \"gets\": \"63\"}";
+    let edits: [(&str, Edit); 10] = [
+        ("bounds", |name, text| on(name, text, ["0", WORD], HELD)),
+        ("bounds", |name, text| on(name, text, ["3", WORD], HELD)),
+        ("bounds", |name, text| {
+            on(name, text, [""; 2], "\"bounds\": {\"fills\": 64}")
+        }),
+        ("bounds", |name, text| {
+            on(
+                name,
+                text,
+                [""; 2],
+                "\"bounds\": {\"fills\": 64, \"gets\": 0}",
+            )
+        }),
+        ("bounds", |name, text| {
+            let more = "\"bounds\": {\"fills\": 64, \"gets\": 63, \"more\": 1}";
+            on(name, text, [""; 2], more)
+        }),
+        ("recovery_share", |name, text| {
+            let short = "\"recovery_share\": {\"bytes\": 4096, \"interval\": 8}";
+            on(name, text, [""; 2], short)
+        }),
+        ("recovery_share", |name, text| {
+            let none = "\"recovery_share\": {\"bytes\": 4096, \"interval\": 8, \"owners\": 0}";
+            on(name, text, [""; 2], none)
+        }),
+        ("bodies", |name, text| {
+            on(name, text, [""; 2], "\"bodies\": {}")
+        }),
+        ("bodies", |name, text| {
+            on(name, text, [""; 2], "\"bodies\": {\"word\": \"parts\"}")
+        }),
+        ("bodies", |name, text| {
+            on(
+                name,
+                text,
+                [""; 2],
+                "\"bodies\": {\"word\": \"whole\", \"turn\": 1}",
+            )
+        }),
+    ];
+    for (member, edit) in edits {
+        let reason = format!("holds another form of {member}");
+        refused("unread", &[&reason], &edited("hit", "saturation", edit));
+    }
+    let (_, record) = judged(&edited("hit", "saturation", |name, text| {
+        let own = "\"bodies\": {\"word\": \"fragments\", \"turn\": 1}, \
+                   \"recovery_share\": {\"bytes\": 1, \"interval\": 1, \"owners\": 1}, \
+                   \"bounds\": {\"fills\": 1, \"gets\": 1}";
+        on(name, text, [""; 2], own)
+    }));
+    stated(&record, &[("series.0.bodies", "(word fragments, turn 1)")]);
+}
+
 #[test]
 fn a_ceiling_of_another_boot_unsettled_or_of_other_drives_is_refused() {
     let boot: Edit = |name, text| match name {

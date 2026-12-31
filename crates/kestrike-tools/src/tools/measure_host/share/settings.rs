@@ -94,6 +94,23 @@ fn stated(doc: &Doc, path: &str, form: fn(&Value) -> bool) -> Result<String, Str
 }
 
 fn is_text(value: &Value) -> bool {
+fn unstated(value: &Value) -> bool {
+    *value == Value::Text(UNSTATED.to_owned())
+}
+
+/// `counts` takes the word `unstated` or exactly the members `names`, each a count above 0.
+fn counts(value: &Value, names: &[&str]) -> bool {
+    match value {
+        Value::Object(held) => {
+            held.len() == names.len()
+                && held.iter().all(|(name, value)| {
+                    names.contains(&name.as_str()) && matches!(value, Value::Integer(1..))
+                })
+        }
+        value => unstated(value),
+    }
+}
+
     matches!(value, Value::Text(_))
 }
 
@@ -428,11 +445,20 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
             Value::Text(phase) => PHASES.iter().any(|known| known.word() == phase),
             _ => false,
         }),
-        value => *value == Value::Text("unstated".to_owned()),
+        value => unstated(value),
     };
-    let fills = |value: &Value| count(value) || *value == Value::Text(UNSTATED.to_owned());
-    let object = |value: &Value| {
-        matches!(value, Value::Object(_)) || *value == Value::Text(UNSTATED.to_owned())
+    let fills = |value: &Value| count(value) || unstated(value);
+    let bounds = |value: &Value| counts(value, &["gets", "fills"]);
+    let share = |value: &Value| counts(value, &["bytes", "interval", "owners"]);
+    let bodies = |value: &Value| match value {
+        Value::Object(held) => match held.iter().find(|(name, _)| name == "word") {
+            Some((_, Value::Text(word))) => match word.as_str() {
+                "whole" => held.len() == 1,
+                word => word == "fragments",
+            },
+            _ => false,
+        },
+        value => unstated(value),
     };
     let shape = |value: &Value| match value {
         Value::Object(held) => held.iter().all(|(name, value)| match name.as_str() {
@@ -459,9 +485,9 @@ pub(super) fn build(of: String, record: &Doc, kind: &str) -> Result<Settings, St
         ("clock", stated(record, "clock", is_text)?),
         ("journal", stated(record, "journal", is_text)?),
         ("fills in flight", stated(record, "fills_in_flight", fills)?),
-        ("bodies", stated(record, "bodies", object)?),
-        ("bounds", stated(record, "bounds", object)?),
-        ("recovery share", stated(record, "recovery_share", object)?),
+        ("bodies", stated(record, "bodies", bodies)?),
+        ("bounds", stated(record, "bounds", bounds)?),
+        ("recovery share", stated(record, "recovery_share", share)?),
         ("phases", stated(record, "run_phases", phases)?),
         ("shape selected", owners("shape_selected", selected)?),
         ("queue pairs asked", owners("queue.pairs_requested", count)?),
