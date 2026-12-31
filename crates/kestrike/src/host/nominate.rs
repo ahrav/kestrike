@@ -198,6 +198,14 @@ pub(crate) struct Nominated {
     pub(crate) owned: Option<Version>,
 }
 
+impl Nominated {
+    /// The versions of the two reads in the order the word's report prints them, as `ended=` and
+    /// `owned=`: the read behind the owner's end, then the read at the service.
+    pub(crate) fn versions(&self) -> [Option<u64>; 2] {
+        [self.ended, self.owned].map(|read| read.map(Version::get))
+    }
+}
+
 /// Why a nomination ended short (REFUSAL-ENDS).
 #[derive(Debug)]
 pub(crate) enum Unnominated {
@@ -706,8 +714,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
     };
     let nominated = nominate(gate, &mut reconciler, &standby, beside);
     let nominated = nominated.map_err(|refused| format!("nominate: {refused}"))?;
-    let versions = [nominated.ended, nominated.owned].map(|read| read.map(Version::get));
-    Ok((nominated.witness, versions))
+    Ok((nominated.witness, nominated.versions()))
 }
 
 #[cfg(test)]

@@ -1702,6 +1702,8 @@ fn a_nomination_keeps_the_shard_s_version_behind_its_end_and_the_one_that_names_
     let read = ended.expect("the nomination ran");
     assert_eq!(read.witness, Some(witness(ATTEMPTS)));
     assert_eq!((read.ended, read.owned), (Version::new(5), Version::new(6)));
+    // The pair as the lab door hands it to the word's report, the read behind the end first.
+    assert_eq!(read.versions(), [Some(5), Some(6)]);
     assert_eq!(shard_now(&store).owner, d_host());
     let quiet = served();
     let (first, _) = nominated_whole(&quiet, quiet.clone(), None, |_| {}, (0, 0), None);
