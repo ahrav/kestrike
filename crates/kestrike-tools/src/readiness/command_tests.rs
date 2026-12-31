@@ -3371,9 +3371,11 @@ fn admits(limit: usize, longest: usize) {
 /// in the same place: its report is shorter than the limit and longer than half of `UNFIT_BUFFER`,
 /// so its writer asks for that whole buffer and the case fails under a limit of its own below it.
 /// The buffer is as large as the shared limit where that is a power of two. The report is held to
-/// the one that is written with no limit. [`RECORD_LIMIT`] bounds the padding to 963,509 U+007F,
-/// whose report has 28,973,111 bytes. The formula of the count passes that bound from a limit of
-/// 28,905,270 bytes on, so a raise of `UNFIT_LIMIT` to that size needs another fixture.
+/// the first record's, which the library's own functions give as well, with the escaped id put in at
+/// its five places, and to the one that is written with no limit. [`RECORD_LIMIT`] bounds the
+/// padding to 963,509 U+007F, whose report has 28,973,111 bytes. The formula of the count passes
+/// that bound from a limit of 28,905,270 bytes on, so a raise of `UNFIT_LIMIT` to that size needs
+/// another fixture.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "rollback-refusal-retention";
@@ -3417,8 +3419,12 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!((close.0, close.2.as_str()), (0, ""));
     let id = format!("{WAIVED}{}", r"\u007f".repeat(fewer));
-    assert_eq!(close.1.matches(&id).count(), 5, "the escaped id");
-    assert_eq!(verdict_of(&close.1), "NOT READY");
+    let places = fitting.1.matches(WAIVED).count();
+    assert_eq!(places, 5, "the id's places in the first record's report");
+    assert!(
+        close.1 == fitting.1.replace(WAIVED, &id),
+        "the third record's report is the first one's with the escaped id in its places"
+    );
     assert!(
         close == roomy,
         "the limit changes the third record's report"

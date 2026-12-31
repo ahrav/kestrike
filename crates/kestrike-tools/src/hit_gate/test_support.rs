@@ -229,10 +229,10 @@ pub(crate) const UNFIT_ZEROS: usize = 2 * UNFIT_LIMIT / size_of::<Value>() + 1;
 /// The text of `object` with a first member `key` of an array of [`UNFIT_ZEROS`] zeros: for a small
 /// `object` a read under [`UNFIT_LIMIT`] takes the file, and the parse finds no room for the array.
 /// Where `object` holds `key` again, a read that gives a repeated key its last value returns the
-/// value that `object` holds for it, at the place of the padded member, which stays first. Where a
-/// [`Value`] takes 32 bytes the array's text is an eighth of the limit: from a limit of 64 MiB on it
-/// passes 8 MiB, and a caller that writes it to a file has to ask for its size ahead, as
-/// [`fitting`] does.
+/// value that `object` holds for it, at the place of the padded member, which stays first. The text
+/// of an array of `n` zeros has `2 * n + 1` bytes, about an eighth of the limit where a [`Value`]
+/// takes 32 bytes: from a limit of 64 MiB on it passes 8 MiB, and a caller that writes it to a file
+/// has to ask for its size ahead, as [`fitting`] does.
 ///
 /// # Panics
 ///
