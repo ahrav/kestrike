@@ -2906,7 +2906,8 @@ fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open()
 /// instance. This case's build names no instance, or another where its environment named one, and the
 /// word's one line ends with the instance the host shows, with no table opened and no entry changed. A
 /// word that wrote the first row's line for every refusal fails it. The row holds nothing on a host
-/// that shows no instance, and nothing where the build's environment named the running host.
+/// that shows no instance, one whose asset tag reads empty among them, and nothing where the build's
+/// environment named the running host.
 #[test]
 fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_table_s_open() {
     let _locks = locking();
@@ -2947,7 +2948,9 @@ fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_tabl
     assert_eq!(table.opens(), opens, "no table is opened");
     assert_eq!(snapshot([&files, &state]), before);
     let system = Host::system();
-    if let (Some(shown), true) = (system.shown_instance(), BuiltHere::ask(&system).is_err()) {
+    // An asset tag that reads empty shows no instance, and the word says so as in the first row.
+    let shown = system.shown_instance().filter(|shown| !shown.is_empty());
+    if let (Some(shown), true) = (shown, BuiltHere::ask(&system).is_err()) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let status = Nominate {
             store: &opened,
