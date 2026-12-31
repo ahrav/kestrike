@@ -1,9 +1,9 @@
 //! Retention and preservation read a `PageSaturated` row by its hypothesis,
 //! its key and its place: ahead of an activation of its hypothesis it accounts
-//! for each retained member of the key that no row of the activated tenure
-//! shows resident, where the load did not give its cut up. The account counts
-//! such a member as omitted where it is unserved and recorded damage does not
-//! excuse it. The row accounts for no other member.
+//! for each retained member of the key that no live row of the activated
+//! tenure shows resident, where the load did not give its cut up. The account
+//! counts such a member as omitted where it is unserved and recorded damage
+//! does not excuse it. The row accounts for no other member.
 
 use super::checker::check;
 use super::evidence::{DurableFact, Evidence};

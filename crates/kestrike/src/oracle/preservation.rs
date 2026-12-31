@@ -100,7 +100,8 @@
 //! live lookups count: a recovery-ledger lookup serves no member and sets no
 //! damage bound.
 //!
-//! An activation whose own tenure dropped its cut has an empty retained set
+//! An activation whose own tenure dropped its cut with no recorded use of it
+//! has an empty retained set
 //! (`retention`), so its account holds no member. The account's `dropped`
 //! is the number of entries that cut captured before the activation, an
 //! entry that an earlier effect had removed from the retained set
