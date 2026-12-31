@@ -190,6 +190,8 @@ pub(crate) struct Gate {
     blocked: AtomicBool,
     /// The sends of which the driver's transport took none while it was blocked.
     blocked_sends: AtomicUsize,
+    /// A case's script of the polling thread's timer, in microseconds: a pass that reads a time here sets that thread's [`SIMULATED_US`](super::lock::SIMULATED_US) to it, so the turn behind the pass and its wait read the case's time. Zero leaves the thread's timer as it stands, and `u64::MAX` ends the script.
+    clock: AtomicU64,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
     planted: Mutex<Option<Plant>>,
     shares: AtomicBool,
@@ -474,6 +476,12 @@ impl Gate {
         let mut planted = self.planted.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(plant) = planted.take() {
             PLANT.set(Some(plant));
+        }
+        drop(planted);
+        match self.clock.load(Ordering::SeqCst) {
+            0 => {}
+            u64::MAX => super::lock::SIMULATED_US.set(None),
+            scripted_us => super::lock::SIMULATED_US.set(Some(scripted_us)),
         }
     }
 

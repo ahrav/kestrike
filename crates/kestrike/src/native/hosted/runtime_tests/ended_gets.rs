@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
+use super::super::lock::SIMULATED_US;
 use super::{Custody, Gate, done, get, link_up, stop_returned};
 use crate::native::hosted::handle::Handle;
 use crate::net::driver::Outcome;
@@ -14,7 +15,7 @@ use crate::net::driver::Outcome;
 /// The gets of the first case.
 const GETS: u64 = 3;
 
-/// The wait of each of them, in microseconds: far above the time the turns ahead of its end take.
+/// The wait of each of them, in microseconds of the case's scripted clock.
 const WAIT_US: u64 = 50_000;
 
 /// What the engine counted and what the link took of the driver's sends: the gets the engine's wait ended, the gets whose first GET frame the transport took, the request datagrams and the CANCEL frames.
@@ -26,6 +27,12 @@ fn seen(gate: &Gate, handle: &Handle) -> (u64, u64, usize, u64) {
         gate.requests.load(Ordering::SeqCst),
         gate.cancels.load(Ordering::SeqCst),
     )
+}
+
+/// Sets the clock of the case's own thread and, from its next pass on, of the polling thread to `now_us`.
+fn script(gate: &Gate, now_us: u64) {
+    SIMULATED_US.set(Some(now_us));
+    gate.clock.store(now_us, Ordering::SeqCst);
 }
 
 /// A GET THAT REACHED NO OWNER LEAVES NO ENTRY IN USE: with the session open the transport stops taking frames, and three gets are submitted. The engine admits each and offers its GET frame, which the transport refuses in every turn, so no frame of them leaves. The turn behind their deadline ends each by the engine's wait, and once each completion is taken and dropped the table counts no entry in use, with the transport still taking none: the link took no request and no CANCEL from the first submit on.
@@ -46,7 +53,10 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
     assert_eq!(handle.counters().entries_in_use, 0, "premise");
     let (timed_out, first_sends, requests, cancels) = seen(&gate, &handle);
     gate.blocked.store(true, Ordering::SeqCst);
-    let deadline_us = handle.now_us() + WAIT_US;
+    // From here to the last reading the clock is the case's on both threads, so no delay of the host stands between the gets' admission and their deadline: it stands still through the turns that admit the gets and offer their GET frames, and steps past the deadline for the turn that ends them. It starts at a reading of the timer, which the polling thread, held at the gate, has not passed.
+    let start_us = handle.now_us() + 1;
+    script(&gate, start_us);
+    let deadline_us = start_us + WAIT_US;
     let tickets = [0x91, 0x92, 0x93].map(|key| {
         let submitted = handle.get([key; 32], 0, deadline_us);
         submitted.expect("the table takes the get").ticket
@@ -60,9 +70,7 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
         "the transport was offered a frame and took none"
     );
     assert_eq!(handle.counters().entries_in_use, GETS);
-    while handle.now_us() <= deadline_us {
-        thread::sleep(Duration::from_millis(1));
-    }
+    script(&gate, deadline_us + 1);
     // The turn behind the deadline ends each get, and the one behind it has nothing left to do for them.
     gate.step();
     gate.step();
@@ -79,6 +87,12 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
         0,
         "a get that reached no owner keeps no entry while the transport takes no frame"
     );
+    // The script ends once the timer itself has passed the script's last reading, so neither thread's clock steps back. This wait decides no outcome.
+    SIMULATED_US.set(None);
+    while handle.now_us() <= deadline_us + 1 {
+        thread::sleep(Duration::from_millis(1));
+    }
+    gate.clock.store(u64::MAX, Ordering::SeqCst);
     gate.blocked.store(false, Ordering::SeqCst);
     drop(shut);
     let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
