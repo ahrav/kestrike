@@ -20,7 +20,7 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
          \"span_bytes\": 68719476736, \"bytes\": 68719480832}}], \"split\": {{\"workload_sha256\": \"{sizes}\"}}, \
          \"condition\": {{\"name\": \"fresh\"}}, \"climbs\": [{{\"load\": \"sequential-write\", \
          \"size\": \"workload\", \"bound\": \"drive\", \"held_rung\": 0, \"least_in_flight\": 8, \
-         \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \"parts\": [{{}}], \
+         \"ceiling\": {{\"payload_bytes_per_s\": 5}}, \"rungs\": [{{\"road\": \"kernel\", \"parts\": [{{\"size\": 8192}}], \
          \"read\": null, \"write\": {{\"ran_ms\": 10000}}, \
          \"depth\": 8, \"queues\": 1, \"load_ahead_s\": 50, \"payload_bytes_per_s\": 5}}]}}]}}"
     );
@@ -78,12 +78,22 @@ fn a_ceiling_that_the_run_cannot_measure_against_is_refused_ahead_of_a_write() {
             "no sequential-write climb",
         ),
         (
-            "\"parts\": [{}]",
+            "{\"ran_ms\": 10000}",
+            "null",
+            "lacks the member climbs.0.rungs.0.write.ran_ms",
+        ),
+        (
+            "\"ran_ms\": 10000",
+            "\"ran_ms\": 0",
+            "reads 0 at climbs.0.rungs.0.write.ran_ms",
+        ),
+        (
+            "\"parts\": [{\"size\": 8192}]",
             "\"parts\": [{}, {}]",
             "rungs.0.shortest_queue_ms: its queues' times are unknown",
         ),
         (
-            "\"parts\": [{}]",
+            "\"parts\": [{\"size\": 8192}]",
             "\"parts\": [{}, {}], \"shortest_queue_ms\": 8999",
             "one queue counted 8999 ms and another 10000",
         ),

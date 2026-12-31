@@ -146,7 +146,7 @@ impl Made {
             };
             let own = self.driven([(); 2].map(|()| "{\"ran_ms\": 10000}".to_owned()));
             format!(
-                "{{{shortest}{own}, \"parts\": [{{}}], \"road\": \"spdk\", \
+                "{{{shortest}{own}, \"parts\": [{{\"size\": \"workload\"}}], \"road\": \"spdk\", \
                  \"serial\": \"DRIVE{drive}\", \"load_ahead_s\": 20, \
                  \"depth\": {depth}, \"queues\": {queues}, \
                  \"payload_bytes_per_s\": {rate}}}"
@@ -1242,7 +1242,7 @@ fn a_raw_rung_that_does_not_show_that_its_queues_ran_together_is_unread() {
     let lacks = ".shortest_queue_ms: its queues' times are unknown, so its run is to be made again";
     let apart = "one queue counted 8999 ms and another 10000, so no rate is of them together";
     let behind = "a shortest queue of 10001 ms and a longest of 10000";
-    let point: [(&str, Edit); 9] = [
+    let point: [(&str, Edit); 10] = [
         (lacks, |name, text| match name {
             "raw-3" => untimed(text),
             _ => text,
@@ -1276,6 +1276,14 @@ fn a_raw_rung_that_does_not_show_that_its_queues_ran_together_is_unread() {
         }),
         (apart, |name, text| match name {
             "sweep-0" => shortest(text, "8999"),
+            _ => text,
+        }),
+        (lacks, |name, text| match name {
+            "sweep-0" => swapped(
+                text,
+                "\"parts\": [{\"size\": \"workload\"}]",
+                "\"parts\": [{}]",
+            ),
             _ => text,
         }),
         (lacks, |name, text| match name {

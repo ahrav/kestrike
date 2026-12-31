@@ -305,10 +305,10 @@ pub(super) fn driven(metric: Metric) -> &'static [&'static str] {
     }
 }
 
-/// `ran` refuses a rung of no job, one that states no time of a direction that it drove, one of several jobs
-/// that states no shortest queue's time, and one whose shortest queue ran for under nine tenths of its longest or for
-/// longer. Of one job that states none the longest is the shortest too. A rung that passes can still rate up to a tenth
-/// low.
+/// `ran` refuses a rung of no job, one that states no time of a direction that it drove, and one whose shortest
+/// queue ran for under nine tenths of its longest or for longer. It refuses one that states no shortest queue's time
+/// too, but not one job over a part of a stated size, whose longest is its shortest. A rung that passes can still rate up to
+/// a tenth low.
 pub(super) fn ran(record: &Doc, rung: &str, metric: Metric) -> Result<Ran, String> {
     let queues = record.number(&format!("{rung}.queues"))?;
     let parts = record.count(&format!("{rung}.parts"))? as u64;
@@ -323,7 +323,7 @@ pub(super) fn ran(record: &Doc, rung: &str, metric: Metric) -> Result<Ran, Strin
     let longest = longest.into_iter().max().unwrap_or(0);
     let stated = format!("{rung}.shortest_queue_ms");
     let shortest = match record.at(&stated) {
-        Err(_) if jobs == 1 => longest,
+        Err(_) if jobs == 1 && record.at(&format!("{rung}.parts.0.size")).is_ok() => longest,
         Err(why) => {
             let again = "its queues' times are unknown, so its run is to be made again";
             return Err(format!("{why}: {again}"));

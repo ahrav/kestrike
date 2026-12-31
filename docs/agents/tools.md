@@ -5498,12 +5498,12 @@ bash scripts/tool.sh measure-raw point --road spdk --kind nvme --drive /dev/nvme
   `kestrike-bind --release --volume VOLUME --state-dir DIR`, with the `volume` and the `state_dir` that the
   record names. The volume keeps the release from a bind of another volume whose record stands in that
   directory: where `refusal` or this release names `OtherVolume`, make no further one, leave the directory as
-  it is and escalate. A release that failed because a program still held the device is made again once that
-  program has ended. `stands` reads `unknown` where the end of a `kestrike-bind` was not seen, in its 600 s or
-  at all. Wait for the end of the process in `running_bind`, then make the same release: it returns a drive
-  whose bind ended late. Where the directory holds no record of a bind it exits 1 with an error that names
-  `Mappings` and `NotFound`. Look then with `lsblk` whether the drive is back, since that error does not say
-  so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
+  it is and escalate. Do so too where it refuses the record as unread or as one that does not decode. A release
+  that failed because a program still held the device is made again once that program has ended. `stands` reads
+  `unknown` where the end of a `kestrike-bind` was not seen, in its 600 s or at all. Wait for the end of the
+  process in `running_bind`, then make the same release: it returns a drive whose bind ended late. Where the
+  directory holds no record of a bind it exits 1 with an error that names `Mappings` and `NotFound`. Look then
+  with `lsblk` whether the drive is back, since that error does not say so. `stands` reads `unheld` where the bind is off the record and the command could not hold the
   drive again: there is nothing to release. It reads so as well, with no bind on record,
   where `kestrike-bind --release` did not print `released` or failed, and where the record of the bind was gone
   ahead of the release. Nothing then shows which function a drive at that place is, the bound one or another,
