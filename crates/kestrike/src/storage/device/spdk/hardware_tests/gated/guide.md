@@ -1023,8 +1023,8 @@ holds no registration of an earlier cycle. Every start and command takes `KESTRI
 6. H2: `successor_prepare`, and `successor_start` with no instant and with the provider's readings as its five words.
 7. H2: `successor`, which prints `SUCCESSOR <record>`.
 8. The provider: one listing more, which still leaves H1's instance out.
-9. H2: `reuse`, once, and then the crash exercise's `check` in the arm `event` with no event and no peer. Then `stop`, and
-   the caller clears the volume's reservation. H1's next bind waits for what its `kill` printed
+9. H2: `reuse`, once more where it ended on an error, and then the crash exercise's `check` in the arm `event` with no event
+   and no peer. Then `stop`, and the caller clears the volume's reservation. H1's next bind waits for what its `kill` printed
    ([The crash exercise's cases](#the-crash-exercises-cases)).
 
 `pending`, `overwrite`, `readback`, `late`, `mark` and `probe` are no steps of the form. The former runs no stream.
@@ -1033,30 +1033,29 @@ holds no registration of an earlier cycle. Every start and command takes `KESTRI
 `cell-armed.<start>` and under the session of its accepted open, beside its `cell-takeover.<start>` of the form and with no
 clean end record. Where H2's directory shows no such hold, or the word for the former's session names another session than
 the hold, `successor_start` exits 2 ahead of its launch. `successor` exits 2 with no such hold, asks for nothing and leaves
-no fence record. It exits 2 as well where no `cell-successor.<start>` stands,
-as on H1. It exits 1 with no line where that record states a made mark or names another session of the former than the
-hold, or where the fence does not show the takeover: the rule on the fence is that of
-`foreign` and `refused`, and its first command is a Report that shows the former's pair alone holding too. A cycle whose
-first Report does not show that is not accepted. It is a finding on the premise that the registration stays behind the kill
-and the detach together: the provider's listings speak of attachments and of no registration, so only a Report between
-the `kill` and the detach tells which of the two took it.
+no fence record. It exits 2 as well where no `cell-successor.<start>` stands, as on H1. It exits 1 with no line where that
+record states a made mark or names another session of the former than the hold, or where the fence does not show the
+takeover: the rule on the fence is that of `foreign` and `refused`, and its first command is a Report that shows the
+former's pair alone holding too. A cycle whose first Report does not show that is not accepted. It is a finding on the
+premise that the registration stays behind the kill and the detach together: the provider's listings speak of attachments
+and of no registration, so only a Report between the `kill` and the detach tells which of the two took it.
 
 **The check.** It exits 2 with a word for the event, and with no `ledger`, which it would else find empty. With no such
 fence, with one that preempted another pair than H1's fixed one, or with no such hold, it gives no result: exit 1 with no
-`RESULT`, but `check:1` and
-`check:2` stand ahead of that. It gives none either with no `cell-reuse` record of a pass that ended whole, of the start that
-took over, whether the hold names a range or not: a `reuse` that ended on an error states `cut` in its record, and may run
-again. It asks no pending record and no readback record; an `overwrite` or `readback` record that
-stands is held to its rules as in the form `self`. Behind the fence each failing verdict is told ahead of a reason that
-withholds a pass. A fill that the killed former owed and that misses is `check:missed-fill`, also where the reuse so covered
-no range of the hold; one that its journal had not
-persisted at the hold is not owed, as behind every kill. The arm `control` gives no pass.
+`RESULT`, but `check:1` and `check:2` stand ahead of that. It gives none either with no `cell-reuse` record of a pass that
+ended whole, of the start that took over, whether the hold names a range or not. A `reuse` that ended on an error states
+`cut` in its record, and the record of the next one takes its place. The check asks no pending record and no readback record;
+an `overwrite` or `readback` record that stands is held to its rules as in the form `self`. Behind the fence each failing
+verdict is told ahead of a reason that withholds a pass. A fill that the killed former owed and that misses is
+`check:missed-fill`, also where the `reuse` so covered no range of the hold; one that its journal had not persisted at the
+hold is not owed, as behind every kill. The arm `control` gives no pass.
 
 **What an accepted cycle holds.** The former served up to its held instant and was killed there, and its detach by the
 provider preceded the fence. A cycle that lacks a part below is no accepted cycle and no weaker pass.
 
 - The former's side: its accepted open record, its armed record, its `cell-instant` record of the hold with a null `ask`,
-  the exit 0 of its `kill`, and no clean end record of that start. The hold's record stood ahead of the `kill`.
+  the exit 0 of its `kill` with the unit that it named, and no clean end record of that start. The hold's record stood ahead
+  of the `kill`.
 - The provider's side, by true answers alone: one listing ahead of the detach that names both instances; the answer to the
   detach; two listings behind its return, the first at least the settle time behind that return and the second at least the
   settle time behind the first, that name the second host's instance and omit the former's; and one listing behind the
