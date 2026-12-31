@@ -203,7 +203,7 @@
 //!
 //! A `PageSaturated` row records that a tenure stored the coverage page of the row's key saturated. A later tenure's
 //! warm load omits every version of a key on such a page, so a retained member of the key is an omission where the load
-//! kept its cut and no row of the tenure shows the member resident: retained and eligible at the cut,
+//! kept its cut and no live row of the tenure shows the member resident: retained and eligible at the cut,
 //! omitted at the warm load for the saturated page, and counted ([`omitted`]). The entry stays in the retained set. A
 //! member that the tenure restored, read or ended is judged as it is with no row.
 
@@ -770,7 +770,7 @@ pub(super) fn damages(
 /// hypothesis of the row that activated the tenure, stands ahead of the
 /// activation, and so names an earlier tenure. No row of the activated tenure
 /// says that the load gave its cut up, by a refusal or a drop, since such a
-/// load converted no entry. And no row of the tenure shows the entry
+/// load converted no entry. And no live row of the tenure shows the entry
 /// resident: a restore of it from the cut, a hit or an expired lookup of it,
 /// or an end of it, as an eviction is. A row of qualified evidence counts for
 /// no activation: this does not ask what the recovery ledger asks of a
@@ -809,6 +809,7 @@ pub(super) fn omitted(
             _ => false,
         };
         shown
+            && !row.evidence.is_recovery()
             && row.records_event()
             && row.acquired_key() == entry.key()
             && row.label == entry.label

@@ -86,13 +86,14 @@
 //!
 //! A member is omitted when it is neither served nor excused, a tenure below
 //! the activated one stored its key's coverage page saturated ahead of the
-//! activation, and no row of the activated tenure shows it resident: the warm
-//! load omits every version of a key on such a page (the retention module
+//! activation, by a row under the activation's hypothesis, the load kept its
+//! cut, and no live row of the activated tenure shows it resident: the
+//! warm load omits every version of a key on such a page (the retention module
 //! states the rule, [`omitted`]). It was retained and eligible at the cut, so
 //! it counts as a member, and the account lists it apart from the excused
 //! ones. A member that the load restored is no omission: answered only by
-//! misses, it fails as it does with no such page. A planned handoff whose
-//! account lists an omitted member is not exact.
+//! misses, it fails unless recorded damage excuses it, as it does with no such
+//! page. A planned handoff whose account lists an omitted member is not exact.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only

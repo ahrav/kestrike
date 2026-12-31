@@ -5,7 +5,7 @@
 //! excuse it. The row accounts for no other member.
 
 use super::checker::check;
-use super::evidence::Evidence;
+use super::evidence::{DurableFact, Evidence};
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClockSample, KeyId, Label, OpId, Tenure};
@@ -358,4 +358,24 @@ fn a_load_that_gave_its_cut_up_omitted_no_member() {
         rows(&mut s);
         assert_lost(&s.finish(), lost, first, what);
     }
+}
+
+/// A recovery-ledger lookup is evidence about a recovery and no read of the live tenure, so it shows no entry
+/// resident there and the member stays omitted.
+#[test]
+fn a_ledger_lookup_shows_no_member_resident() {
+    let mut s = Script::new();
+    s.fact(B_OR_MISS, K, A, DurableFact::PortableExpiry);
+    for fact in ADMISSION {
+        s.fact(B_OR_MISS, K, A, fact);
+    }
+    s.admission(B_OR_MISS, K, A);
+    s.restart(B_OR_MISS, K);
+    captured(&mut s);
+    s.page_saturated(RECOVERED, Tenure::INITIAL, K);
+    loaded(&mut s, T2, &[(J, C)]);
+    s.recovered_lookup(B_OR_MISS, K, Outcome::Expired, Some(A));
+    s.lookup(K, MISSING, None);
+    hit(&mut s, J, C);
+    assert_eq!(accounts(&s.finish()), [(T2, 2, 1, vec![(K, A)])]);
 }
