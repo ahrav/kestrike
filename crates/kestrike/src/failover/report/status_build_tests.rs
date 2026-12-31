@@ -879,7 +879,15 @@ fn pairs_above_the_pair_cap_read_beside_the_cap() {
 /// STALE-SERVING: a fresh entry of host 12 that reads serving at `(g, 2)` while the shard record stands at `(g, 4)`
 /// is stale from the first tick and counts once it has been stale for longer than the fresh window, its age growing
 /// across ticks, whatever the host's verdict. Its clean twins count nothing: the same entry withdrawn, the same entry
-/// from a silent report, the same entry at the record's own tenure, and an entry of another shard.
+/// from a silent report, the same entry at the record's own tenure, and an entry of another shard. Two more twins
+/// keep the serving state and count nothing, since the claim is an entry in present service
+/// (`VolumeEntry::in_service`): the same entry in phase `parked`, which a park publishes with the state its tenure's
+/// last turn left, and in phase `held`. A claim that the loop counted leaves the count on the first fresh report
+/// that shows its entry parked, as it leaves on a fresh report without the entry, and the same entry serving again
+/// starts a new dwell: counted at 1,500 us behind two serving reports, the claim reads 0 at the parked report and
+/// at the first serving report behind it, and 1 with a dwell of 1,500 us once that new dwell has passed the fresh
+/// window of 1,000 us. A builder that collects a claim by the serving state alone counts the parked twin and the
+/// held twin from their third tick and keeps the counted claim through the park.
 #[test]
 fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
     let stale =
@@ -928,6 +936,46 @@ fn a_serving_entry_below_the_record_s_tenure_reads_stale() {
         stale(other_shard, live, false, 2),
         ([0; 3], None),
         "another shard"
+    );
+    let parked: fn(&mut VolumeEntry) = |e| e.phase = Some(Phase::Parked);
+    let held: fn(&mut VolumeEntry) = |e| e.phase = Some(Phase::Held);
+    for (stopped, phase) in [(parked, "parked"), (held, "held")] {
+        assert_eq!(
+            stale(stopped, live, false, 2),
+            ([0; 3], None),
+            "a {phase} entry that keeps the serving state"
+        );
+    }
+    let (_, serving) = owner_entry(1, |_| {});
+    let (_, stopped) = owner_entry(1, parked);
+    assert_eq!(
+        (serving.serving, stopped.serving, stopped.tenure),
+        (Some(State::Serving), Some(State::Serving), serving.tenure),
+        "the park changes the phase alone"
+    );
+    let owner = host_view(11, live, Some(reported(11, vec![])));
+    let mut below = records(1, v3(), vec![]);
+    below.record.attempts = 2;
+    let shards = [(row(1, ShardState::Protected, None), Some(below))];
+    let mut memory = Memory::default();
+    let mut read_at = |entry: VolumeEntry, now_us: u64| {
+        let other = host_view(12, live, Some(reported(12, vec![entry])));
+        let fed = [(&owner, false), (&other, false)];
+        let part = build_fed(&fed, &shards, &mut memory, &wide(), now_us);
+        (part.stale_serving, part.stale_oldest_us)
+    };
+    assert_eq!(read_at(serving, 1_000), (0, None), "the dwell starts");
+    assert_eq!(read_at(serving, 2_500), (1, Some(1_500)), "counted");
+    assert_eq!(
+        read_at(stopped, 3_000),
+        (0, None),
+        "a counted claim whose entry reads parked leaves the count"
+    );
+    assert_eq!(read_at(serving, 3_500), (0, None), "a new dwell starts");
+    assert_eq!(
+        read_at(serving, 5_000),
+        (1, Some(1_500)),
+        "the new dwell, from the first serving report behind the park"
     );
 }
 
@@ -3093,6 +3141,9 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
     })
     .1;
     let serving = owner_entry(1, |_| {}).1;
+    // The serving entry under a phase in which its process serves nothing: no present service, so no claim.
+    let stopped = owner_entry(1, |e| e.phase = Some(Phase::Parked)).1;
+    let held_serving = owner_entry(1, |e| e.phase = Some(Phase::Held)).1;
     let earlier = owner_entry(1, |e| {
         e.tenure = Some((record().generation, ActivatedEpoch::new(0).unwrap()));
     })
@@ -3133,6 +3184,11 @@ fn a_shard_counted_exhausted_stays_counted_while_its_volume_counts_lost_and_no_r
             ((protected, error, lost, 1), (11, live, true, &serving)),
             ((protected, error, lost, 1), (12, live, false, &serving)),
             ((protected, error, lost, 1), (11, live, false, &earlier)),
+            ((protected, error, lost, 1), (11, live, false, &stopped)),
+            (
+                (protected, error, lost, 1),
+                (11, live, false, &held_serving),
+            ),
             ((unconfirmed, error, lost, 1), (11, live, false, &serving)),
             ((initial, error, lost, 1), (11, live, false, &serving)),
             ((protected, error, lost, 0), (11, live, false, &serving)),

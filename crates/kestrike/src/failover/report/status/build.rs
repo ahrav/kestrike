@@ -15,12 +15,17 @@
 //!   [`VolumeEntry::refusal`] is `None`. A serving entry that carries a refusal reads `Blocked` under the held,
 //!   parked and unloadable rules and `Recovering` otherwise, so its shard takes an exception row.
 //!   The class of a serving entry is the same for both values of [`VolumeEntry::withheld`].
-//! - STALE-SERVING: an entry of a fresh report, one whose last advance lies within the fresh window, that reads
-//!   serving for a shard at a tenure below the shard record's `(g, 2E)` is stale once per host and shard, and counts
+//! - STALE-SERVING: an entry of a fresh report, one whose last advance lies within the fresh window, that states
+//!   present service ([`VolumeEntry::in_service`]) for a shard at a tenure below the shard record's `(g, 2E)` is
+//!   stale once per host and shard, and counts
 //!   once it has been observed stale for longer than the fresh window, so a predecessor's last report from before a
 //!   takeover or a restart ages out before it counts. The time observed ends at the last tick whose fresh report of
 //!   the host showed the claim. A counted claim keeps its count and its observed time on each tick that holds the
 //!   host's report past the fresh window while the host's verdict reads live, unknown or conflict.
+//!   The phase is read ahead of the serving state, as ONE-CLASSIFICATION reads it for the shard's class: an entry
+//!   in phase `held` or `parked` is no claim whatever serving state it carries, since a parked status keeps the
+//!   state its tenure's last turn left and a held process serves nothing. A fresh report that shows a counted
+//!   claim's entry under either phase clears the claim, as a fresh report without the entry does.
 //! - Every shard outside the served class takes an exception row, and so does a served shard whose standby is past
 //!   its target, so an operator can name each shard with no standby ([`ExceptionRow::admits`]).
 //! - LOST-CARRIED: the [`Memory`] keeps, per shard, the active volume whose judgement last read lost. While the
@@ -236,7 +241,8 @@ pub struct Builder<'a> {
     bounds: &'a Bounds,
     clock: Clock,
     hosts: BTreeMap<Host, Seen<'a>>,
-    /// Per shard, the hosts whose fresh report holds an entry that reads serving, with the entry's tenure.
+    /// Per shard, the hosts whose fresh report holds an entry in present service ([`VolumeEntry::in_service`]),
+    /// with the entry's tenure.
     serving: BTreeMap<Shard, Vec<(Host, Tenure)>>,
     since: BTreeMap<Shard, (Class, u64)>,
     held: BTreeMap<Shard, (Class, u64)>,
@@ -453,8 +459,8 @@ impl<'a> Builder<'a> {
     }
 
     /// One host of the zone: a host the directory does not retire counts in the silent gauge's population, and a
-    /// host whose report is fresh adds its self-suspicion and its serving entries. A host fed twice keeps its
-    /// first view.
+    /// host whose report is fresh adds its self-suspicion and its serving claims, one for each entry in present
+    /// service ([`VolumeEntry::in_service`]) that names a tenure. A host fed twice keeps its first view.
     fn host(&mut self, view: &'a HostView, silent: bool) {
         let host = view.entry.host;
         if self.hosts.contains_key(&host) {
@@ -482,7 +488,7 @@ impl<'a> Builder<'a> {
                 count_one(&mut hosts.self_suspect);
             }
             for entry in &report.entries {
-                if entry.serving == Some(State::Serving)
+                if entry.in_service()
                     && let Some(held) = entry.tenure
                 {
                     self.serving
@@ -812,7 +818,7 @@ impl<'a> Builder<'a> {
         self.pairs_limit += self.bounds.pair_cap() as u64;
     }
 
-    /// Records each host whose fresh report holds an entry that reads serving for `record`'s shard below its
+    /// Records each host whose fresh report holds an entry in present service for `record`'s shard below its
     /// tenure (STALE-SERVING), once per host and shard, from the time the loop first observed that claimed tenure
     /// stale; a claim at another tenure starts now, and of several claims the oldest stands.
     fn stale(&mut self, record: &ShardRecord) {

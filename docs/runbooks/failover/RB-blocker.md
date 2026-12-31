@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 271 |
+| Revision | 272 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -5224,15 +5224,18 @@ boot. That count is for nominations across the host's shards, not for stopped ta
 
 ## A host that serves below the record's tenure
 
-`stale-serving` (page, from the ownership guide) counts a host whose fresh report reads serving for a shard at a
-tenure below the shard record's `(g, 2E)` for longer than the fresh window (STALE-SERVING in
+`stale-serving` (page, from the ownership guide) counts a host whose fresh report holds an entry in present service
+for a shard at a tenure below the shard record's `(g, 2E)` for longer than the fresh window (STALE-SERVING in
 `failover/report/status/build.rs`), so a predecessor's last report from before a takeover or a restart ages out first.
+An entry is in present service where it reads `entries.serving` `serving` under no `entries.phase` or under one
+other than `held` and `parked`: a parked status keeps the serving state that its tenure's last turn left, and a held
+process serves nothing, so neither is a pair whatever its `entries.serving` reads.
 A serving tenure withdraws when its own shard read shows another `(g, owner, E)` (`Cause::Flipped` in
 `failover/serving.rs`; `entries.withdrawal` reads `flipped`); a host that keeps reporting serving has not read the
 record since. The row fires where the zone's count starts and again at each status whose count is above the last one
 read (`again` 0 of the row in `failover/report/alarms.json`), so a second pair pages beside the first. A counted pair
 stays in the count while its host's reports have stopped, and leaves it once the loop reads the host lost, a later
-report no longer holds the entry, or the directory leaves the host out. So a pair whose host stays silent on a running
+report no longer holds the entry in present service, or the directory leaves the host out. So a pair whose host stays silent on a running
 instance keeps this page standing until a person brings one of those three ends about. A pair not yet counted when the
 reports stop counts nothing. A status whose `complete` reads all four sources false, of a tick whose directory file
 the loop refused or could not read, views no host: it carries `part.stale_serving` and `part.stale_oldest_us` as the
@@ -5248,7 +5251,8 @@ meanwhile leaves the count on the first tick that admits a directory.
   ([reading the reconciler status](README.md#reading-the-reconciler-status)), and no member of the document names
   a host or a shard. Record both with the document's `tick`. The page carries no count: the alarm record
   names the row, the series, the time and the severity (`Fired` of the reference evaluator in `failover/report/alarm_tests/mod.rs`). A pair is a host entry
-  that reads `entries.serving` `serving` with an `entries.tenure` `(g, a)` below the `(g, 2E)` of the shard record
+  that reads `entries.serving` `serving`, under no `entries.phase` or one other than `held` and `parked`, with an
+  `entries.tenure` `(g, a)` below the `(g, 2E)` of the shard record
   of its `entries.shard` ([reading a store record](README.md#reading-a-store-record)): a lower `g`, or the same `g`
   and a lower `a`. `kestrike-record 'shard#<shard>'` prints `g` in its `generation:` line and `E` in its
   `attempts:` line. An entry whose shard record cannot be read or decoded stays unjudged, and the Deviation's
@@ -5256,7 +5260,8 @@ meanwhile leaves the count on the first tick that admits a directory.
 - **Action:** take the hosts the directory lists for the zone, a retired host included (the command that lists them
   under the read role: `TBD - BLOCKS EXECUTION`; the directory file is unreadable to it), and keep those whose report
   advanced within the fresh window ([reading a host report](README.md#reading-a-host-report)). On each, list the
-  entries that read `entries.serving` `serving`; read the shard record of each and compare the tenures. Where that
+  entries that read `entries.serving` `serving` under no `entries.phase` or one other than `held` and `parked`;
+  read the shard record of each and compare the tenures. Where that
   finds fewer pairs than the count, do the same with the last report of each host whose report no longer advances: the
   count keeps a pair whose host fell silent. For each pair found, read the host's `entries.serving`, `entries.store`
   and `entries.withdrawal` over several reports; read `part.stale_oldest_us` in `status.json`, as the target proof
@@ -5271,7 +5276,7 @@ meanwhile leaves the count on the first tick that admits a directory.
 - **Deviation:** the host withdraws on its next report: the condition ended; record it. No fresh report of a pair's
   host arrives: the count keeps the pair, which has not ended, and its process can serve on. `host-silent` rings
   beside it and names no host, so keep this page open under the pair's host. It ends with a later report of that host
-  that reads the shard withdrawn or not at all, or with the host's instance listed terminated. Until then escalate to
+  that reads the shard withdrawn, parked or held, or not at all, or with the host's instance listed terminated. Until then escalate to
   `{escalation_owner}` with the last report that held the entry, the shard record and the instance's listing. No pair
   is found while the next status still counts one: escalate to `{escalation_owner}` with the status and the reports
   read. A document of a format below 5 prints no `part`: read the next tick's document, and where none of format 5 or
