@@ -480,10 +480,18 @@ pub(super) fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
     world.history.warm.as_mut().expect("the warm-load state")
 }
 
+/// The device unit of key `n`'s resident slot, or `None` where the slots `storage` holds include no such slot.
+///
+/// # Panics
+///
+/// When `storage` is not live or holds no index: it then routes no key and gives no slot facts, which does not
+/// show that the key has no resident slot.
 pub(super) fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
-    let fingerprint = storage.fingerprint_of(&key(n))?.2;
+    let route = storage.fingerprint_of(&key(n));
+    let fingerprint = route.expect("premise: a live index routes the key").2;
     let mut facts = Vec::new();
-    storage.slot_facts_into(&mut facts).ok()?;
+    let read = storage.slot_facts_into(&mut facts);
+    read.expect("premise: a live pool gives its slot facts");
     facts
         .iter()
         .find(|fact| fact.resident && fact.fingerprint == fingerprint)
@@ -3365,6 +3373,20 @@ pub(crate) mod tests {
             assert_eq!(pairs(reader, written, next), paired, "{reader:#x} {next}");
         }
         assert!(!pairs(2 << 32, 1 << 32, true), "a zero epoch");
+    }
+
+    /// A failed observation of a key's slot is not read as the key's absence. A live storage that holds no slot of
+    /// the key gives `None`. Once the storage is drained, the same observation fails.
+    #[test]
+    #[should_panic(expected = "premise: a live index routes the key")]
+    fn an_observation_of_a_drained_storage_fails_and_shows_no_key_absent() {
+        use super::resident_unit;
+        use crate::storage::{Finalization, WorkBudget};
+        let mut storage = crate::storage::owner_fixture::storage(8);
+        assert_eq!(resident_unit(&storage, 1), None, "a live storage");
+        let drained = storage.finalize(&mut WorkBudget::new(1 << 16));
+        assert_eq!(drained, Ok(Finalization::Drained), "the drain");
+        resident_unit(&storage, 1);
     }
 
     #[test]
