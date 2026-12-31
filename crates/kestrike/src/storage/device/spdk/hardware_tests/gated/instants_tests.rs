@@ -298,6 +298,75 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
     }
 }
 
+/// A release needs a published record of the hold, whatever became of its own answer, and changes nothing while the
+/// order of a start stands or its pass runs.
+#[test]
+fn a_release_ends_no_hold_whose_record_failed_and_none_that_the_ordered_pass_has_yet_to_reach() {
+    let walked = Some(Point::WalkDone);
+    for recorded in [false, true] {
+        let mut pass = Pass::new(PassStage::WalkDone);
+        pass.plant();
+        let hook = PASS_HOOK.get().unwrap();
+        assert!(hook(Some(Point::Idle), named_first()));
+        let mut order = |order: Order, number: u64| {
+            assert!(pass.ordered(order, number), "{order:?}");
+            pass.answered(true);
+        };
+        order(Order::Start, 1);
+        order(Order::Release, 2);
+        assert!(!hook(Some(Point::Idle), named_first()), "the order stands");
+        assert!(!hook(None, named_first()), "its pass runs");
+        order(Order::Release, 3);
+        assert!(
+            hook(walked, named_first()),
+            "no early release has an effect"
+        );
+        assert_eq!(pass.unrecorded(), Some(PassStage::WalkDone));
+        pass.record(recorded, 3);
+        assert!(pass.ordered(Order::Release, 4));
+        pass.answered(true);
+        assert_eq!(hook(walked, named_first()), !recorded, "{recorded}");
+        Pass::uproot();
+    }
+}
+
+/// The duties adopted the Publish, so the lane that the gate still counts as held kept nothing back.
+#[test]
+fn a_hold_of_the_lane_behind_which_the_duties_read_a_later_checkpoint_states_no_stage() {
+    let mut pass = Pass::new(PassStage::PublishCommitted);
+    pass.plant();
+    let (hook, lane) = (PASS_HOOK.get().unwrap(), LANE_HOOK.get().unwrap());
+    let later = NamedCheckpoint {
+        slot: 0,
+        capture: 2,
+        ..named_first().unwrap()
+    };
+    assert!(hook(Some(Point::Idle), named_first()));
+    assert!(pass.ordered(Order::Start, 1));
+    pass.answered(true);
+    assert!(!hook(None, named_first()));
+    let holding = std::thread::spawn(move || {
+        let reached = std::panic::AssertUnwindSafe(|| lane(Point::PublishCommitted(later)));
+        std::panic::catch_unwind(reached).is_err()
+    });
+    let begun = Reading::now();
+    while pass.unrecorded().is_none() {
+        assert!(begun.elapsed() < SPAN, "the lane holds");
+        std::thread::yield_now();
+    }
+    let committed = Some(later.into());
+    let stated = |pass: &Pass| (pass.stated(0).stage, pass.stated(0).published);
+    assert_eq!(
+        stated(&pass),
+        (Some(PassStage::PublishCommitted), committed)
+    );
+    assert!(!hook(None, Some(later)));
+    assert_eq!(stated(&pass), (None, committed), "the duties read it");
+    pass.end();
+    assert_eq!(holding.join().ok(), Some(true));
+    Pass::uproot();
+}
+
 #[test]
 fn the_stream_s_variables_reach_the_unit_beside_streaming_alone_and_no_rounds_are_refused() {
     let stream = [

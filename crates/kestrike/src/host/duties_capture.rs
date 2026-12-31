@@ -2767,6 +2767,14 @@ mod held_tests {
                                 _ => false,
                             };
                             assert!(stands, "the pass at {at:?}");
+                            if let Pass::Writing { retries, .. } = &mut capture.pass {
+                                *retries = 1;
+                                let again = capture.pass.point();
+                                assert_eq!(again, None, "a unit that is written again");
+                            }
+                            if let Pass::Writing { retries, .. } = &mut capture.pass {
+                                *retries = 0;
+                            }
                             // The warm record names the checkpoint of another session.
                             assert!(read.is_some() && !NAMED.get(), "{read:?}");
                             // A turn whose adopted completion moved the pass takes that mark, held or not.
