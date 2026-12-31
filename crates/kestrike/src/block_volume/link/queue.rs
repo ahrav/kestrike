@@ -63,10 +63,10 @@ impl Receive {
         &self.bytes[self.start..self.end]
     }
 
-    /// Gives each bank's bytes to the other. This is the longer one: it has room for a part of one
-    /// frame, all that it may have here, and for a longest frame behind it. The caller
-    /// exchanges only where no beat waits in `other`, so that reads there end at its last byte.
-    /// The reads in a row begin anew on both.
+    /// The route (`self`) holds at most part of one frame, and no beat waits in `other`.
+    /// The route's prefix fits in the first `other.limit` bytes, and both inputs must fit
+    /// together in the first `self.limit` bytes. Each cutoff follows its bytes to the
+    /// other bank. The reads in a row begin anew on both.
     pub fn exchange(&mut self, other: &mut Self) {
         self.bytes.copy_within(self.start..self.end, 0);
         let (own, theirs) = (self.all().len(), other.all().len());
@@ -75,8 +75,9 @@ impl Receive {
         let held = other
             .deferred
             .map(|(end, seen)| (own + end - other.start, seen));
+        let prefix = self.deferred.map(|(end, seen)| (end - self.start, seen));
         (self.start, self.end, self.deferred) = (own, own + theirs, held);
-        (other.start, other.end, other.deferred) = (0, own, None);
+        (other.start, other.end, other.deferred) = (0, own, prefix);
         (self.coming, other.coming) = (None, None);
         std::mem::swap(&mut self.seen, &mut other.seen);
     }
