@@ -1291,8 +1291,9 @@ fn a_hit_on_a_member_with_no_kept_place_takes_its_row_from_the_volume_until_the_
 fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
     let ways = ["evicted", "invalidated", "replaced"];
-    for (way, kept) in (ways.into_iter()).flat_map(|way| [(way, 64), (way, 0)]) {
-        let case = format!("{way}, {kept} places");
+    let rows = [(64, false), (64, true), (0, false), (0, true)];
+    for (way, (kept, page_first)) in (ways.into_iter()).flat_map(|way| rows.map(|row| (way, row))) {
+        let case = format!("{way}, {kept} places, the page ends ahead of the lease: {page_first}");
         let (storage, arena) = (answering(kept), buffers());
         let mut dev = tenure(&storage, &arena, 8);
         let whole = free(&storage);
@@ -1318,10 +1319,38 @@ fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
         }
         assert_eq!(hit(&mut dev, &lease), [own], "{case}: its own unit alone");
         assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
+        let page = storage.pool().tail_places().get(id.slot_index());
+        let page = page.expect("premise: the slot names its page");
+        let in_the_slot = || {
+            let (pool, slot) = (storage.pool(), id.slot_index());
+            let gate = pool.lock().unwrap();
+            let (kept, places) = (pool.kept(), pool.tail_places());
+            let words = [kept.0.get(slot * kept.1.words()), places.0.get(slot)];
+            let set = words.map(|word| word.is_some_and(|word| word.load(Ordering::Relaxed) != 0));
+            let named = (kept.len(id), places.get(slot));
+            gate.release();
+            (named, set)
+        };
+        let row = (kept > 0).then_some(TAIL as u8);
+        let held = ((row, Some(page)), [kept > 0, true]);
+        if page_first {
+            end_pages(&mut dev);
+            emptied(&storage, &mut dev, &[]);
+            assert_eq!(in_the_slot(), held, "{case}: the lease holds");
+        }
         drop(lease);
-        end_pages(&mut dev);
+        if !page_first {
+            emptied(&storage, &mut dev, &[]);
+            assert_eq!(in_the_slot(), held, "{case}: the page's write holds");
+            end_pages(&mut dev);
+        }
         let left: &[u8] = if way == "replaced" { &[1] } else { &[] };
         emptied(&storage, &mut dev, left);
+        assert_eq!(
+            in_the_slot(),
+            ((None, None), [false; 2]),
+            "{case}: both words are zero"
+        );
         assert_eq!(write_holds(&storage), (Vec::new(), 0), "{case}");
         assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
         assert_eq!(free(&storage), whole, "{case}: each unit is back");
