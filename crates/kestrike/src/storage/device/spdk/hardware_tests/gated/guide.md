@@ -1412,7 +1412,9 @@ start's status is 0 and its line is `HELD` in the place of `OPEN`. With no trip 
 cell's does: with the `OPEN` line of an accepted open, or with 1 at a refused open, at a unit that ended
 with no open record, or at the limit, behind the unit's stop and the device's release. Only the hold of
 the start's own tenure counts: the cycle's second `start`, which finds the first tenure's trip record,
-prints no `HELD` line. A start that hands its unit no state of the write path looks for no hold, and its
+prints no `HELD` line, and a hold that comes to stand behind a stop the start itself asked for, at its
+limit or at a unit that ended, is none it leaves its unit at: that start ends as the cell's. A start that
+hands its unit no state of the write path looks for no hold, and its
 launch is the cell's: a start with no instant, one under `control`, one with a crash's instant and one with
 a point of `KESTRIKE_CELL_POINT`. The starts of the other kinds, of a returned owner and of a successor run
 the cell's launch over their own units.
