@@ -191,6 +191,154 @@ fn a_fill_ends_with_2_at_mutation_beside_streaming_late_or_loss_ahead_of_its_rea
     );
 }
 
+/// A start that was given `loss` takes no form of a takeover: no rule of `check` covers a loss on a takeover's
+/// recording disk. `taking` refuses each of the three forms beside `loss` with one line, which names the
+/// takeover's variable and the form, and takes an unset and an empty word as no form. Beside a held instant,
+/// `streaming`, an instant of the pass and no instant it takes each form. The seam is the gated start, which reads
+/// the takeover's word ahead of its bind: over a cycle that can launch it ends with 2 on that line, reads no
+/// variable behind the takeover's, the state directory's path among them, makes no units and no launch, and
+/// leaves the state directory as it stood. A refusal that stood behind the bind, or in the owner alone, would let
+/// this start read on.
+#[test]
+fn a_start_given_loss_takes_no_form_of_a_takeover_and_ends_with_2_ahead_of_its_bind() {
+    // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instants_tests::a_start_given_loss_takes_no_form_of_a_takeover_and_ends_with_2_ahead_of_its_bind",
+        Duration::from_secs(120),
+        || {
+            use super::takeover::Form;
+            let taking = |beside: Given, word: Option<&'static str>| {
+                beside.taking(&|name| {
+                    assert_eq!(name, "KESTRIKE_CELL_TAKEOVER");
+                    word.map(std::ffi::OsString::from)
+                })
+            };
+            let lost = given(&[("INSTANT", "loss")]).unwrap();
+            let lines = [
+                (
+                    "self",
+                    "KESTRIKE_CELL_TAKEOVER: self: a start given loss takes no form of a takeover",
+                ),
+                (
+                    "foreign",
+                    "KESTRIKE_CELL_TAKEOVER: foreign: a start given loss takes no form of a takeover",
+                ),
+                (
+                    "refused",
+                    "KESTRIKE_CELL_TAKEOVER: refused: a start given loss takes no form of a takeover",
+                ),
+            ];
+            for (word, line) in lines {
+                assert_eq!(taking(lost, Some(word)), Err(line.to_owned()), "{word}");
+            }
+            for unset in [None, Some("")] {
+                let taken = taking(lost, unset).unwrap();
+                assert_eq!(
+                    (taken.instant, taken.takeover),
+                    (Some(Instant::Loss), None),
+                    "{unset:?}"
+                );
+            }
+            let admitted = [
+                given(&[("INSTANT", "payload-write-outstanding")]),
+                given(&[("INSTANT", "streaming")]),
+                given(&[("INSTANT", "walk-done")]),
+                given(&[]),
+            ];
+            let forms = [
+                ("self", Form::Own),
+                ("foreign", Form::Foreign),
+                ("refused", Form::Refused),
+            ];
+            for beside in admitted.map(Result::unwrap) {
+                for (word, form) in forms {
+                    let taken = taking(beside, Some(word)).map(|taken| taken.takeover);
+                    assert_eq!(taken, Ok(Some(form)), "{beside:?} {word}");
+                }
+            }
+            // The seam: one start over a cycle that can launch, given `loss` and a form.
+            let mut cycle = super::commands_tests::custody::Cycle::new();
+            cycle.manifested();
+            for (name, word) in [
+                ("KESTRIKE_CELL_INSTANT", "loss"),
+                ("KESTRIKE_CELL_TAKEOVER", "self"),
+            ] {
+                cycle.vars.insert(name.to_owned(), word.to_owned());
+            }
+            let entries = |dir: &Path| {
+                let listed = std::fs::read_dir(dir).unwrap();
+                let mut entries: Vec<_> = listed
+                    .map(|entry| {
+                        let path = entry.unwrap().path();
+                        let bytes = std::fs::read(&path).ok();
+                        (path, bytes)
+                    })
+                    .collect();
+                entries.sort();
+                entries
+            };
+            let stood = entries(&cycle.state);
+            let (made, launched) = (Cell::new(0), Cell::new(0));
+            let (read, var) = (RefCell::new(Vec::new()), cycle.var());
+            let looked = |name: &str| {
+                read.borrow_mut().push(name.to_owned());
+                var(name)
+            };
+            let host = super::super::cell::binding::Host::system();
+            let caller = (super::super::cell::commands::own_euid(), (0, &host));
+            let start = || {
+                super::commands::start_under(
+                    &looked,
+                    caller,
+                    |_| {
+                        made.set(made.get() + 1);
+                        super::commands_tests::Lingering {
+                            ran: Vec::new(),
+                            stopped: Vec::new(),
+                            unit: String::new(),
+                        }
+                    },
+                    |_, _, _, _, _, _| {
+                        launched.set(launched.get() + 1);
+                        7
+                    },
+                )
+            };
+            let (exit, told) = super::instant_tests::heard(start);
+            assert_eq!(
+                (exit, made.get(), launched.get()),
+                (Some(2), 0, 0),
+                "{told}"
+            );
+            let line =
+                "KESTRIKE_CELL_TAKEOVER: self: a start given loss takes no form of a takeover";
+            let last = told.lines().last().unwrap_or_default();
+            assert!(
+                told.starts_with(&format!("cell: {line}\n"))
+                    && last == format!("cell: refused with 2: {line}"),
+                "the refusal is the one line: {told}"
+            );
+            assert_eq!(
+                read.into_inner(),
+                [
+                    "KESTRIKE_CELL_INSTANT",
+                    "KESTRIKE_CELL_POINT",
+                    "KESTRIKE_FIS_TIMEOUT_US",
+                    "KESTRIKE_CELL_ENDINGS",
+                    "KESTRIKE_CELL_CEILING",
+                    "KESTRIKE_CELL_TAKEOVER",
+                ],
+                "the start reads no variable behind the takeover's: neither the state directory's path nor \
+                 the device's"
+            );
+            assert!(
+                entries(&cycle.state) == stood,
+                "the state directory stands as it stood"
+            );
+        },
+    );
+}
+
 /// The session of [`named_first`] and of a [`still`] turn.
 const OWN: u64 = (7 << 32) + 1;
 

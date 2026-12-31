@@ -437,7 +437,9 @@ Another word exits 2 with the variable, the value and the three words, there and
 the three. The two commands `check` do not: the section on `successor` and the armed check states what each takes.
 The gated `start` and owner of a kind that
 one host alone reaches exit 2 for each of the three: no owner of such a disk takes a registration that a
-successor could preempt.
+successor could preempt. A `start` and an owner that were given `loss` exit 2 for each of the three as well, ahead
+of the bind, with the line `KESTRIKE_CELL_TAKEOVER: <word>: a start given loss takes no form of a takeover`: no
+rule of `check` covers a loss on a takeover's recording disk.
 
 The `fill`, `reuse`, `kill` and `check` that refuse another word are those of the module `gated`. These commands do
 not read the word and act alike for every value of it, so a misspelled one goes untold there: `wipe` and `prepare`;

@@ -6,7 +6,10 @@ serves" is the gated `start` with `loss`, `fill`, the cell's detach,
 and `stop`. `loss` is a word of the crash's reader beside the three of
 the entry of 2026-12-15 on `KESTRIKE_CELL_INSTANT`, and that reader's
 refusal lists it. The start writes the word into `cell-armed.<ordinal>`,
-hands it to the unit and sizes no stream; a `fill` that is given `loss`
+hands it to the unit and sizes no stream, and a start and an owner that
+were given `loss` beside a form of `KESTRIKE_CELL_TAKEOVER` exit 2 ahead
+of the bind, since no rule of `check` covers a loss on a takeover's
+recording disk; a `fill` that is given `loss`
 relays nothing and ends as a fill with no instant does, once the owner's
 record counts every acknowledged act as owed. With `loss` given, the
 owner's watch asks the owner once in each turn whether its device is lost

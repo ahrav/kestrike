@@ -408,10 +408,18 @@ impl Given {
     ///
     /// # Errors
     ///
-    /// As [`Form::read`].
+    /// As [`Form::read`]. For a form beside `loss` it returns the takeover's variable with the form's word and the
+    /// rule that a start given `loss` takes no form: no rule of `check` covers a loss on a takeover's recording
+    /// disk, and under the arm `control` such a cycle would be judged by the loss rules alone.
     pub(crate) fn taking(self, var: Var<'_>) -> Result<Self, String> {
         let takeover = Form::read(var)?;
-        Ok(Self { takeover, ..self })
+        match (self.instant, takeover) {
+            (Some(Instant::Loss), Some(form)) => {
+                let rule = "a start given loss takes no form of a takeover";
+                Err(Reader::refused(TAKEOVER, form.word(), rule))
+            }
+            _ => Ok(Self { takeover, ..self }),
+        }
     }
 
     /// `launching` is what a `start` and its owner are given: what [`Given::read`] takes, with the timeout of
