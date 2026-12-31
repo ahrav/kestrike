@@ -4,17 +4,22 @@
 //! so a change of that statement alone fails none. The guard therefore
 //! refuses such a range in a named function, and asks that the call stand
 //! in the function outside the ranges that a shipped build leaves out. What
-//! a test plants stands in a block of test builds beside the call.
+//! a test plants stands in a block of test builds beside the call. A block
+//! that holds the call inside its function bears no attribute, since
+//! conditions of several blocks, or one that `cfg_attr` adds, can leave the
+//! call out of every test build where no single `cfg` does.
 //!
 //! The guard judges the named functions alone. It reads the files that
 //! `chaos_guard_tests::compiled` gives, and prints for each the count of
 //! ranges that every test build leaves out. A `cfg` on the declaration of a
-//! function's module is not read.
+//! function's module is not read. The guard matches tokens, so a call that
+//! stands as text in a macro's input, `stringify!` for one, is outside it.
 
 use std::path::Path;
 
 use super::chaos_guard_tests::{
-    Compiled, Function, compiled, crate_sources, enclosing, excludes_test, functions, left_out,
+    Compiled, Function, closing, compiled, crate_sources, enclosing, excludes_test, functions,
+    item_end, left_out,
 };
 use crate::oracle::guard_tests::tokens;
 
@@ -52,9 +57,26 @@ const CALLS: [Call; 4] = [
     },
 ];
 
+/// Whether a block that bears an attribute holds token `at` inside the function whose `fn` stands at `start`.
+fn in_an_attributed_block(unit: &Compiled<'_>, start: usize, at: usize) -> bool {
+    let tokens = &unit.tokens;
+    (start..at)
+        .filter(|&i| tokens[i..].starts_with(&["#", "["]))
+        .any(|i| {
+            let from = closing(tokens, i + 1) + 1;
+            let depth =
+                (tokens[from.min(at)..at].iter()).fold(0_i32, |depth, token| match *token {
+                    "{" => depth + 1,
+                    "}" => depth - 1,
+                    _ => depth,
+                });
+            from <= at && at < item_end(unit.source, tokens, from).0 && depth > 0
+        })
+}
+
 /// The findings over `calls` in `units`: each range of a named function
-/// that every test build leaves out, and each row whose function or call
-/// no shipped build compiles.
+/// that every test build leaves out, each call inside a block that bears an
+/// attribute, and each row whose function or call no shipped build compiles.
 fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
     let mut found = Vec::new();
     for row in calls {
@@ -66,12 +88,11 @@ fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
         let mut shipped = false;
         for unit in units.iter().filter(|unit| unit.file == *file) {
             let functions = functions(unit.source, &unit.tokens);
-            let named = |at: usize| {
+            let holder = |at: usize| {
                 enclosing(&functions, at)
-                    .map(Function::qualified)
-                    .as_deref()
-                    == Some(*function)
+                    .filter(|held: &&Function<'_>| held.qualified() == *function)
             };
+            let named = |at: usize| holder(at).is_some();
             let (untested, _) = left_out(unit.source, &unit.tokens, excludes_test);
             for range in untested {
                 if range.clone().any(named) {
@@ -81,10 +102,18 @@ fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
                     ));
                 }
             }
-            let call = tokens(call);
-            shipped |= (unit.tokens.windows(call.len()).enumerate()).any(|(at, window)| {
-                window == call && named(at) && !unit.skipped.iter().any(|range| range.contains(&at))
-            });
+            let tokens_of = tokens(call);
+            for (at, window) in unit.tokens.windows(tokens_of.len()).enumerate() {
+                let Some(held) = holder(at).filter(|_| window == tokens_of) else {
+                    continue;
+                };
+                shipped |= !unit.skipped.iter().any(|range| range.contains(&at));
+                if in_an_attributed_block(unit, held.start, at) {
+                    found.push(format!(
+                        "{file} {function}: a block that holds `{call}` bears an attribute"
+                    ));
+                }
+            }
         }
         if !shipped {
             found.push(format!(
@@ -182,6 +211,11 @@ fn a_named_call_that_one_kind_of_build_leaves_out_is_a_finding() {
         assert_eq!(under(predicate), [""; 0], "{predicate}");
     }
     assert_eq!(under("test"), [ABSENT], "a call of test builds alone");
+    assert_eq!(
+        held("fn submitted(&self) { #[cfg_attr(test, cfg(any()))] { self.sent(job); } }"),
+        ["held.rs Held::submitted: a block that holds `self.sent(job)` bears an attribute"],
+        "a block that every test build leaves out by an attribute that is no `cfg`"
+    );
     assert_eq!(held("fn submitted(&self) {}"), [ABSENT], "no call");
     assert_eq!(
         held("fn sends(&self) { self.sent(job); }"),

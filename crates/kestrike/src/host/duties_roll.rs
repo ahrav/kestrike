@@ -1725,10 +1725,6 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         if super::transfer_tests::holds_transfer() {
             self.lane.inline_mut().hold();
         }
-        #[cfg(test)]
-        if super::transfer_tests::refuses_transfer() {
-            self.lane.inline_mut().refuse();
-        }
         let submitted = self.lane.submit(job);
         if let Err(job) = submitted {
             if let Job::Transfer { gate, .. } = *job {

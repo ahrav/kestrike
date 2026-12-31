@@ -860,7 +860,6 @@ pub(crate) struct Inline<'scope, S, L, P: Platform> {
     held: VecDeque<Handed>,
     released: VecDeque<Handed>,
     holding: bool,
-    refusing: bool,
     /// [`Inline::defer`] initializes the queue; [`Inline::release_deferred`] runs one queued job per call in FIFO order.
     deferred: Option<VecDeque<Job>>,
     sampled: VecDeque<Option<(u64, u64)>>,
@@ -990,7 +989,6 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 held: VecDeque::new(),
                 released: VecDeque::new(),
                 holding: false,
-                refusing: false,
                 deferred: None,
                 sampled: VecDeque::new(),
                 opens: Vec::new(),
@@ -1007,6 +1005,11 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
     ///
     /// `job`, unrun, when [`DEPTH`] jobs are outstanding, a job of its kind is, or the lane thread ended.
     pub fn submit(&mut self, job: Job) -> Result<(), Box<Job>> {
+        #[cfg(test)]
+        if matches!(job, Job::Transfer { .. }) && super::duties::transfer_tests::refuses_transfer()
+        {
+            return Err(Box::new(job));
+        }
         let kind = std::mem::discriminant(&job);
         if self.outstanding.len() == DEPTH || self.outstanding.contains(&kind) {
             return Err(Box::new(job));
@@ -1022,15 +1025,10 @@ impl<'scope, S: Store, L: WatermarkLog, P: Platform> Lane<'scope, S, L, P> {
                 waiting.ready.notify_one();
             }
             #[cfg(test)]
-            Mode::Inline(inline) => {
-                if std::mem::take(&mut inline.refusing) {
-                    return Err(Box::new(job));
-                }
-                match inline.deferred.is_some() {
-                    true => inline.queue(job),
-                    false => inline.run(kind, job),
-                }
-            }
+            Mode::Inline(inline) => match inline.deferred.is_some() {
+                true => inline.queue(job),
+                false => inline.run(kind, job),
+            },
         }
         self.outstanding.push(kind);
         Ok(())
@@ -1301,11 +1299,6 @@ impl<S, L, P: Platform> Inline<'_, S, L, P> {
     /// Holds every later completion until [`Inline::release`] lands it.
     pub(crate) fn hold(&mut self) {
         self.holding = true;
-    }
-
-    /// Makes the next [`Lane::submit`] that reaches this lane return its job unrun.
-    pub(crate) fn refuse(&mut self) {
-        self.refusing = true;
     }
 
     /// Lands the oldest held completion and reports whether one was held.

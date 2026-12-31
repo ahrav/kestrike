@@ -174,8 +174,8 @@ pub(super) fn withdrawn_first() -> Option<crate::failover::serving::Cause> {
     WITHDRAWN_FIRST.with(Cell::get)
 }
 
-/// Whether the lane refuses the transfer's submit.
-pub(super) fn refuses_transfer() -> bool {
+/// Whether [`Lane::submit`](crate::host::lane::Lane::submit) refuses the transfer's job.
+pub(crate) fn refuses_transfer() -> bool {
     REFUSE_TRANSFER.with(Cell::get)
 }
 
