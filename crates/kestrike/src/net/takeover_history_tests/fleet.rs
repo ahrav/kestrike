@@ -171,6 +171,8 @@ mod cut_standby_tests;
 #[cfg(test)]
 mod degraded_tests;
 #[cfg(test)]
+mod detector_count_tests;
+#[cfg(test)]
 mod driven;
 #[cfg(test)]
 mod ended_tests;
@@ -230,6 +232,8 @@ mod stopped_tests;
 mod successive_tests;
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg(test)]
+mod two_host_loss_tests;
 #[cfg(test)]
 mod undelivered_transfer_tests;
 #[cfg(test)]
