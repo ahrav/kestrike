@@ -210,10 +210,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .any(|(lacks, cell)| *lacks > 0 && self.metadata.commands[cell].is_some())
     }
 
-    /// Prices the unit commands staged from now on, and with a `paired` pass the journal's blocks (JOURNAL-PRICE).
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
         (self.metadata.unit_price, self.metadata.paired) = (price, paired || self.joins_runs);
-        self.recovery_io.price_journal(price.filter(|_| paired));
+        self.recovery_io.price_journal(price);
     }
 
     #[cfg(test)]

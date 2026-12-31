@@ -8555,17 +8555,21 @@ fn journal_write_charge(price: Option<(u64, u64)>, paired: bool) -> u64 {
 }
 
 #[test]
-fn a_journal_block_beside_a_pressed_pass_that_pairs_its_commands_is_charged_the_part_that_a_unit_is_charged()
- {
+fn a_journal_block_beside_a_pressed_pass_is_charged_the_part_that_a_unit_is_charged() {
     assert_eq!(
         journal_write_charge(None, false),
         4_096,
         "control: beside no pressed pass a block is charged its 4,096 bytes"
     );
     assert_eq!(
-        journal_write_charge(Some((1, 4)), false),
+        journal_write_charge(Some((3, 8)), false),
+        1_536,
+        "beside a pressed pass of one unit command, as on nvme, a block is charged the part of a unit"
+    );
+    assert_eq!(
+        journal_write_charge(Some((122_071, 122_071)), false),
         4_096,
-        "beside a pass whose policy has one pressed rate, as on nvme, a block is charged its bytes"
+        "a pass whose one interval is the paced one, as on hdd, lowers no charge"
     );
     assert_eq!(journal_write_charge(Some((1, 4)), true), 1_024);
     assert_eq!(journal_write_charge(Some((1, 3)), true), 1_366);

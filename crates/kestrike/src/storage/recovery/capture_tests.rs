@@ -1093,7 +1093,7 @@ fn config() -> CaptureConfig {
 fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
     let covering = CaptureConfig {
         paced_unit_ns: 40_960,
-        fast_unit_ns: 20_480,
+        fast_unit_ns: 15_360,
         q_cap: 65536,
         ..config()
     };
@@ -1109,10 +1109,10 @@ fn a_pressed_pass_writes_at_the_fast_interval_and_the_next_pass_starts_paced() {
     let pressed = paced + 10;
     assert!(!p.unit_due(pressed, 65536));
     p.press(pressed);
-    assert_eq!(p.unit_price(), Some((20_480, 40_960)));
+    assert_eq!(p.unit_price(), Some((15_360, 40_960)));
     assert!(p.unit_due(pressed, 65536));
     p.submitted_run(pressed, 32).unwrap();
-    let fast = pressed + 32 * 20_480;
+    let fast = pressed + 32 * 15_360;
     assert!(!p.unit_due(fast - 1, 65536) && p.unit_due(fast, 65536));
     p.finished();
     assert_eq!(p.unit_price(), None);
@@ -1162,18 +1162,18 @@ fn a_graded_pass_pressed_half_writes_at_twice_the_fast_interval_and_pressed_at_t
     p.finished();
     p.started(fast).unwrap();
     assert_eq!(p.unit_price(), None, "the next pass starts paced");
-    let twofold = CaptureConfig {
+    let nvme = CaptureConfig {
         paced_unit_ns: 40_960,
-        fast_unit_ns: 20_480,
+        fast_unit_ns: 15_360,
         q_cap: 65536,
         ..config()
     };
-    let mut p = CapturePolicy::new(twofold, 0, &mut engine()).unwrap();
+    let mut p = CapturePolicy::new(nvme, 0, &mut engine()).unwrap();
     p.started(0).unwrap();
     p.press_half(0);
     assert!(
         !p.graded() && p.unit_price().is_none(),
-        "a policy whose fast interval is half its paced one has no interval between the two"
+        "a policy whose fast interval is over a third of its paced one has no interval between the two"
     );
 }
 #[test]

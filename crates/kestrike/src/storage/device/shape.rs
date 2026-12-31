@@ -1483,6 +1483,13 @@ impl AttachShape {
         }
     }
 
+    pub(crate) const fn pressed_share(kind: DeviceKind, bytes: Option<u64>) -> u64 {
+        match kind {
+            DeviceKind::Nvme => 533_333_334,
+            DeviceKind::Ebs | DeviceKind::Hdd => Self::pass_share_stated(kind, bytes).1,
+        }
+    }
+
     /// The bytes a second that a capture pass on `kind` takes while nothing waits for it, or `None` where it takes
     /// [`pass_share`](Self::pass_share). A rotating volume carries 500 commands a second to another place than the last,
     /// and a load of fills at nine tenths of its rate leaves some 40: a pass over 480,000 objects at 64 MiB a second
@@ -2070,6 +2077,11 @@ mod tests {
         ];
         for (kind, share) in rows {
             assert_eq!(AttachShape::pass_share(kind), share, "{kind}");
+            let pressed = match kind {
+                DeviceKind::Nvme => 533_333_334,
+                DeviceKind::Ebs | DeviceKind::Hdd => share.1,
+            };
+            assert_eq!(AttachShape::pressed_share(kind, None), pressed, "{kind}");
         }
         assert_eq!(AttachShape::SHARED_PASS, (67_108_864, 268_435_456));
         let spread = rows.map(|(kind, _)| AttachShape::pass_spread(kind));
