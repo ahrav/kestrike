@@ -162,6 +162,36 @@ fn drawn(seed: u64, (join, units): (u32, u32), met: &mut Met) {
     assert!(volume.release().is_ok(), "a stopped volume releases");
 }
 
+/// The write commands of a set that no upload has named count for no client over the largest table of tags. A table with one tag more gives the first client that command.
+#[test]
+fn a_set_that_no_upload_named_is_charged_to_no_client_over_the_largest_table() {
+    let storage = storage_changed(1, |_| ()).expect("valid");
+    let arena = arena_with(1, 6);
+    let (mut volume, control) = attach(&storage, &arena, TICK);
+    volume.count_clients(ClientWrites::new(1, ClientWrites::TAGS_MOST));
+    let mut budget = WorkBudget::new(64);
+    let reservation = (storage.reserve(Some(0), Some(IO_UNIT - 1_024), &mut budget)).expect("room");
+    let set = volume
+        .begin_fill(
+            reservation.id(),
+            reservation.locator(),
+            1,
+            &ATTEMPT,
+            ATTEMPT_SERIAL,
+        )
+        .expect("a set");
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("a buffer");
+    volume.write_at(set, buffer, 0).expect("a write command");
+    assert_eq!(volume.write_outstanding(set), Some(1), "premise");
+    assert_eq!(volume.writes_of(0), 0);
+    control.set_quiesce(QuiesceMode::Reset);
+    let _ = volume.close();
+    let mut out = Vec::with_capacity(8);
+    volume.poll_storage(0, &mut out);
+    drop(out);
+    assert!(volume.release().is_ok(), "a stopped volume releases");
+}
+
 #[test]
 fn a_client_s_count_is_the_sum_of_its_sets_through_refusals_failures_and_a_lost_device() {
     for (join, units) in [(0, 4), (16_384, 2), (16_384, 3)] {

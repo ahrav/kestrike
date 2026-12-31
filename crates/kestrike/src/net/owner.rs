@@ -333,7 +333,7 @@ pub enum OwnerError {
     /// - `put.puts` times `put.window` exceeds the receive pool's data cap;
     /// - `put.publish_tries` or `put.publish_work` is zero, at any `put.puts`;
     /// - `put.commands` is zero and the volume's `write_join` is nonzero;
-    /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
+    /// - with `put.puts` positive, the request slots pass 65,535, the most uploads whose write commands the volume counts apart, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
     Puts,
     /// `put.puts` is positive and `put.run_waiters` lies outside `1..=put.puts`.
     RunWaiters {
