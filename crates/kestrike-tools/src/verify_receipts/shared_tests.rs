@@ -271,6 +271,27 @@ fn a_file_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_decoded() {
     assert_eq!(over, format!("{prefix}it holds more than 1073741824 bytes"));
 }
 
+/// Both readers refuse a file over their limit by its size, ahead of any byte. The file is one
+/// byte over a limit of 1 MiB and is read under a thread limit of 256 KiB on the heap, so a
+/// reader that filled its buffer up to its own limit would end at the buffer's refusal.
+#[test]
+fn a_file_over_the_limit_is_refused_by_its_size_with_no_buffer() {
+    use super::shared::{Link, NUMBER_BYTES, read_json_within};
+    const LIMIT: u64 = 1 << 20;
+    let scratch = Scratch::new("read-size");
+    let path = scratch.0.join("sparse.json");
+    File::create(&path).unwrap().set_len(LIMIT + 1).unwrap();
+    let read = crate::heap::limited(1 << 18, || {
+        read_json_within(&path, Link::Followed, LIMIT, NUMBER_BYTES)
+    });
+    let file = File::open(&path).unwrap();
+    let bounded = crate::heap::limited(1 << 18, || bounded_read(file, LIMIT));
+    let refused = "it holds more than 1048576 bytes";
+    let sentences = format!("unreadable {}: {refused}", path.display());
+    let refusal = Err(Unread::Refused(refused.into()));
+    assert_eq!((sentence(read), bounded), (sentences, refusal));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_read_limit_is_the_hit_gates() {

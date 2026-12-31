@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::fs::{File, Metadata};
+use std::io::{self, Read, Seek};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -252,6 +252,16 @@ pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec
     }
 }
 
+/// `sized_read` is [`read_at_most`] behind a judgment of the size: `None`, with no byte read and
+/// no buffer, for a regular file that by `status`, the status of `file`, holds more than `limit`
+/// bytes behind the file's position. The read still bounds a file that grows behind the judgment.
+fn sized_read(mut file: &File, status: &Metadata, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    if status.is_file() && status.len().saturating_sub(file.stream_position()?) > limit {
+        return Ok(None);
+    }
+    read_at_most(file, limit)
+}
+
 /// `refused_room` is the error of a reservation of `count` more bytes that the allocator
 /// refused: an error of kind `OutOfMemory` that carries no system number, with the text
 /// `<count> more bytes do not fit in memory`.
@@ -383,7 +393,8 @@ pub fn open_nowait(path: &Path, link: Link) -> io::Result<File> {
 /// [`Crash::no_room`], so a caller that turns a crash into a refusal passes this one on. The reason
 /// ends in `: <repr of the opened path>` when the open fails or the read returns `EISDIR`.
 /// When the opened file's status names a FIFO or a device, `read_json` returns the crash with
-/// the reason `it is no regular file` and reads no byte of it.
+/// the reason `it is no regular file` and reads no byte of it. A regular file that its status gives
+/// more than [`READ_LIMIT`] bytes is refused with no byte read either.
 /// A failed close replaces a failed read other than `EISDIR`. The sentence's head writes `path`
 /// as given, and the opened path is its form by `paths::pure_bytes`.
 pub fn read_json(path: &Path) -> Result<Value, Crash> {
@@ -457,7 +468,7 @@ pub(super) fn read_opened<E: fmt::Display>(
         Ok(status) if !status.is_file() && !status.is_dir() => {
             return Err(crash("it is no regular file"));
         }
-        Ok(_) => read_at_most(&file, limit),
+        Ok(status) => sized_read(&file, &status, limit),
     };
     let bytes = match settled(read, close(file)) {
         Err(Unclosed::Directory(error)) => return Err(unopened(path, &error)),
@@ -503,7 +514,8 @@ pub(super) fn json_of<E: fmt::Display>(
 /// `Unread::System` holds `[Errno 21] Is a directory` for a directory, and the text of a failed
 /// status call, read or close. `Unread::Refused` holds `it is no regular file` for any other file
 /// that is not regular, and `it holds more than <limit> bytes` when more than `limit` bytes remain
-/// from the regular file's current position. `Unread::NoRoom` holds `<n> more bytes do not fit in
+/// from the regular file's current position, ahead of any read where the file's status shows them.
+/// `Unread::NoRoom` holds `<n> more bytes do not fit in
 /// memory` where the allocator refuses a reservation of the read buffer, the error of
 /// [`refused_room`]. A failed close replaces every other outcome.
 pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
@@ -514,7 +526,7 @@ pub fn bounded_read(file: File, limit: u64) -> Result<Vec<u8>, Unread> {
             None,
         ))),
         Ok(info) if !info.is_file() => Err(Unread::Refused("it is no regular file".into())),
-        Ok(_) => match read_at_most(&file, limit) {
+        Ok(info) => match sized_read(&file, &info, limit) {
             Err(error) if unreserved(&error) => Err(Unread::NoRoom(error.to_string())),
             Err(error) => Err(Unread::System(system(&error, None))),
             Ok(None) => Err(Unread::Refused(format!("it holds more than {limit} bytes"))),

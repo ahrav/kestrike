@@ -1,0 +1,33 @@
+# 2026-12-31. The receipt verifier refuses an oversized file by its size, ahead of its read
+
+The two bounded readers of
+`crates/kestrike-tools/src/verify_receipts/shared.rs`, `read_opened` behind
+`read_json` and `bounded_read`, judge the size of a regular file on the open
+descriptor, beside its type and ahead of its first byte. A file whose status
+shows more than the reader's limit behind the descriptor's position is
+refused with no byte read and no buffer. The size counts from the position,
+as the limit does. The read behind the judgment still stops one byte past
+the limit, so a file that grows behind the judgment, or one whose status
+shows less than it holds, is refused as before.
+
+This changes when the tool refuses, under the entry of 2026-11-27 in
+[Decisions](../DECISIONS.md) on a change to what a tool checks. It adds to
+two entries there. The entry of 2026-12-22 that opens "The lane summary's
+reads of its evidence and of the checkout's files" has each reader judge the
+file's type ahead of its bytes and wait for no writer of a FIFO; the size
+now stands beside that judgment. The entry of 2026-12-21 that opens "The
+admission's one read of the Quint declaration" takes a regular file alone;
+that read goes through `read_opened`, so an oversized declaration is refused
+by its size as well.
+
+Reason: the limit of `read_json` is 1 GiB, and the reader filled its buffer
+up to the limit before it could refuse. A declaration, an inventory or a
+receipt one byte over it cost that memory for a refusal that the file's
+status already gives.
+
+What a caller reads: the sentence is the one it was, "it holds more than
+<limit> bytes", from every caller of both readers, the lane tools and
+`workload-inputs` among them. One ending changes. Where the buffer found no
+room below the limit, an oversized file ended as "<n> more bytes do not fit
+in memory", which ends some commands as a crash; it now ends by the limit's
+sentence, as a refusal of the file.
