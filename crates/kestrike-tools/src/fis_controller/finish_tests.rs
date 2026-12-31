@@ -1024,8 +1024,9 @@ fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
 }
 
 /// A case log that is no regular file names no receipt, and its open waits for no writer: a FIFO
-/// with no writer and a directory in the log's place each give none and are closed once, inside
-/// the row's 20 seconds, and the same line in a regular file gives its receipt. A scan that opens
+/// with no writer and a directory in the log's place each give none, inside the row's 20 seconds,
+/// and reach no close, since the opener gives no file of such an entry; the same line in a
+/// regular file gives its receipt, and the close takes that file once. A scan that opens
 /// the log with a blocking open waits for the FIFO's writer and fails the row at its deadline.
 #[test]
 fn a_case_log_that_is_no_regular_file_names_no_receipt_and_its_open_waits_for_no_writer() {
@@ -1050,7 +1051,8 @@ fn a_case_log_that_is_no_regular_file_names_no_receipt_and_its_open_waits_for_no
         reader.join().expect("the reader returns");
         let named = (kind == Named::Regular).then(|| Text::from("/a/receipt.json"));
         assert_eq!(found, named, "{kind:?}");
-        assert_eq!(closed, 1, "{kind:?}: the descriptor is closed once");
+        let regular = usize::from(kind == Named::Regular);
+        assert_eq!(closed, regular, "{kind:?}: the caller's close");
     }
     removed(scratch);
 }
