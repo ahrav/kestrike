@@ -4862,12 +4862,15 @@ fn default_sigxfsz() -> io::Result<()> {
 /// of the signal, which then stands pending, with the signal at its default action: the state in
 /// which a program starts that inherits the signal blocked and pending.
 ///
-/// The caller is the one thread of its process. The block is the calling thread's alone and
-/// the instance is the process's: in a process of more threads the kernel can hand the instance
-/// to a thread that leaves the signal unblocked, where the default action ends the process. A
-/// case calls this between `fork` and `execve` of a process it starts, which has one thread,
-/// and from no thread of the test process.
-fn pend_sigxfsz() -> io::Result<()> {
+/// The block is the calling thread's alone and the instance is the process's: in a process of more
+/// threads the kernel can hand the instance to a thread that leaves the signal unblocked, where the
+/// default action ends the process.
+///
+/// # Safety
+///
+/// The caller is the one thread of its process. A case calls this between `fork` and `execve` of a
+/// process it starts, and from no thread of the test process.
+unsafe fn pend_sigxfsz() -> io::Result<()> {
     dispose(libc::SIGXFSZ, Action::Default)?;
     let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
     // SAFETY: `sigemptyset` initializes the set that `set` names, `sigaddset` adds one signal to that
@@ -5439,14 +5442,15 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
 }
 
 /// The runner's entry returns its status where its one line cannot be written. Given a program that
-/// is absent, it ends 126 where its standard error is a pipe with no reader, and where it is a
-/// file that stands at the file size limit of the entry's process: the write fails, and no signal
-/// ends the entry. The standard library sets SIGPIPE to its default ahead of the try to start the
+/// is absent, it ends 126 in three runs: where its standard error is a pipe with no reader, where it is
+/// a file that stands at the file size limit of the entry's process, and where it is a full pipe with a
+/// reader, on a descriptor that does not block. The write fails, and no signal ends the entry. The
+/// standard library sets SIGPIPE to its default ahead of the try to start the
 /// program, and SIGXFSZ ends a process by default. The case starts the entry with each signal at
 /// its default action and unblocked, and the first once no copy of the pipe's read end stands: an
 /// entry that does not ignore SIGPIPE then ends by it, whatever the test runner blocks or ignores
 /// and whatever another thread of this process starts meanwhile. It waits for each entry no longer
-/// than [`LIMIT`].
+/// than [`LIMIT`]: an entry that tries its line again until the full pipe takes it does not end.
 #[test]
 fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
     let case = Case::new();
@@ -5488,11 +5492,16 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         .open(&full)
         .expect("the file at the limit is opened");
     let limited = entry(at_limit, limit_file_size);
+    let (kept, write_end) = pipe();
+    let full_pipe = second_open(&write_end);
+    let held = filled(&full_pipe);
+    let refused = entry(full_pipe, default_sigpipe);
     assert_eq!(
-        (unread.code(), limited.code()),
-        (Some(126), Some(126)),
-        "{unread:?} {limited:?}"
+        (unread.code(), limited.code(), refused.code()),
+        (Some(126), Some(126), Some(126)),
+        "{unread:?} {limited:?} {refused:?}"
     );
+    assert_eq!(self::unread(&kept), held, "the pipe holds the case's bytes");
     let length = fs::metadata(&full).expect("the file is read").len();
     assert_eq!(length, FILE_LIMIT);
     assert_eq!(fs::read(&file).expect("the stream's file is read"), b"");
@@ -5713,7 +5722,10 @@ fn recorder_ran(command: Command) -> (ExitStatus, String, String) {
 /// behind that line end, and the fourth nothing behind the third's, and neither gains a byte. The
 /// fifth leaves a line that a carriage return ends, at which the judge's reader ends a line as at
 /// a line feed: the sixth's `Killed` stands behind it with no byte between, where an entry that
-/// knows the line feed alone appends one. Each
+/// knows the line feed alone appends one. Two starts more go over a file of one byte and one of two
+/// that end at a line feed, fewer bytes than the entry reads of a longer file, and add the program's
+/// line alone: an entry that looks at three bytes whatever the file holds finds no line break at
+/// their end and appends one. Each
 /// program records the signals it ignores, from its own status and through no other program,
 /// and each record equals that of the program started
 /// with no entry: the entry, which writes its line feed with SIGXFSZ blocked in its thread and
@@ -5793,6 +5805,41 @@ fn a_program_started_through_the_entry_writes_its_standard_error_from_a_line_s_s
     assert_eq!(ignored(Some(&file), "open", Some(ignore_sigxfsz)), kept);
     assert_eq!(ignored(Some(&file), "closed\n", Some(ignore_sigxfsz)), kept);
     assert_eq!(stands(), format!("{held}open\nclosed\n"));
+    for short in ["\n", "a\n"] {
+        fs::write(&file, short).expect("the stream's file is written");
+        assert_eq!(ignored(Some(&file), "Killed\n", plain), direct);
+        assert_eq!(stands(), format!("{short}Killed\n"));
+    }
+}
+
+/// A program that the entry starts holds its stream's file as its standard error and under no other
+/// descriptor: the entry's own opens of the file, the one for appending and the one that reads the
+/// file's last bytes, close as the program takes the entry's place. A program that held one more could
+/// close its standard error and keep the file. The program here is a shell that has `readlink` name
+/// what each of its descriptors is; the file ends in an open line, so the entry has made both opens.
+/// Descriptors that the test runner handed down can stand beside the three streams, and the case reads
+/// of them that they are not the file.
+#[test]
+fn a_program_that_the_entry_starts_holds_its_stream_s_file_as_its_standard_error_alone() {
+    let case = Case::new();
+    let file = case.dir.join("stream.err");
+    fs::write(&file, "open").expect("the stream's file is made");
+    let mut command = Command::new(BINARY);
+    command
+        .arg(tree())
+        .args(["suite-with-selection", "--test-program-runner"])
+        .arg(&file)
+        .args(["sh", "-c", "readlink /proc/$$/fd/2 /proc/$$/fd/*; exit 7"]);
+    let (status, printed, errors) = ran(command, "the program did not end");
+    assert_eq!(
+        (status.code(), errors.as_str()),
+        (Some(7), ""),
+        "{status:?}"
+    );
+    let named = file.to_str().expect("a UTF-8 path");
+    let mut held = printed.lines();
+    assert_eq!(held.next(), Some(named), "{printed}");
+    assert_eq!(held.filter(|held| *held == named).count(), 1, "{printed}");
 }
 
 /// What a program recorded in the file at `path`, as text. A case reads the record once the
@@ -6030,6 +6077,10 @@ fn an_entry_whose_file_ends_at_a_line_break_of_more_bytes_starts_its_program_at_
 /// entry that leaves the signal blocked behind its write hands the program another mask: a
 /// write of that program past its file size limit then fails where the default action would
 /// end the program.
+///
+/// The kernel refuses each `rt_sigpending` of the started process, and the program starts all the
+/// same: the entry asks for no set of pending signals. An entry that asks for one ahead of its write
+/// and takes the refusal for a failure starts no program.
 #[test]
 fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_entry_had_it() {
     let case = Case::new();
@@ -6045,11 +6096,15 @@ fn a_program_started_behind_the_entry_s_line_feed_has_sigxfsz_unblocked_as_the_e
         .arg("a line\n")
         .arg(&record);
     // SAFETY: `default_sigxfsz` and `unblock` make async-signal-safe system calls alone, set no
-    // handler and touch no memory the parent shares.
+    // handler and touch no memory the parent shares. `call_answered` makes two system calls and
+    // allocates nothing where the kernel takes the filter; where the kernel refuses it, the helper's
+    // panic aborts the started process.
     unsafe {
         command.pre_exec(|| {
             default_sigxfsz()?;
-            unblock(libc::SIGXFSZ)
+            unblock(libc::SIGXFSZ)?;
+            crate::process_support::call_answered(libc::SYS_rt_sigpending, libc::EPERM);
+            Ok(())
         });
     }
     let (status, printed, errors) = recorder_ran(command);
