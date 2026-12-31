@@ -81,8 +81,10 @@
 // that defines its own gives the tests below it to another target; each
 // names the root macro of the target that keeps its tests. A root keeps its
 // own target's tests as standard tests and drops the others' ahead of type
-// checking. A dropped test's fixtures still compile, so a root that drops
-// tests allows the dead code they leave.
+// checking. A dropped test's fixtures still compile where a plain `mod`
+// declares their module, so a root that drops tests allows the dead code
+// they leave; a module that `test_module!` declares is dropped whole by each
+// root that drops its tests.
 #![cfg_attr(
     test,
     allow(
@@ -148,7 +150,8 @@ pub(crate) use command_unit_test;
 
 // `cargo fmt` formats only modules declared outside macros, so this
 // declaration, which no build compiles, gives it the module tree the
-// `include!` above brings in.
+// `include!` above brings in, less each module that `test_module!` declares:
+// a run of `rustfmt` on that module's own file formats it.
 #[cfg(any())]
 #[path = "mod.rs"]
 mod tree;
