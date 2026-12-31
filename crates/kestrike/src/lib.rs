@@ -81,10 +81,8 @@
 // that defines its own gives the tests below it to another target; each
 // names the root macro of the target that keeps its tests. A root keeps its
 // own target's tests as standard tests and drops the others' ahead of type
-// checking. Under a plain `mod` declaration a dropped test's fixtures still
-// compile, so a root that drops such tests allows the dead code they leave.
-// A root that drops a module declared through `test_module!` drops its
-// fixtures with it.
+// checking. A dropped test's fixtures still compile, so a root that drops
+// tests allows the dead code they leave.
 #![cfg_attr(
     test,
     allow(
