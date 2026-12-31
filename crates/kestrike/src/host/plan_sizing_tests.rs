@@ -3740,13 +3740,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A checkpoint pass alone raises the journal's capacity. Ahead of it a PUT's grant also leaves one block in \
          {part} of the region for INVALIDATEs, {kept} at the most, and an eviction or an expiry is refused where it \
-         would take one of those or a granted PUT's {span}. While that room is short for one PUT, an open block that \
-         holds INVALIDATEs alone waits past the age at which a block is sealed, so {kept} blocks take {} \
-         INVALIDATEs, however far apart they arrive. On `nvme` they take {}, and {} behind a restart or a roll, where \
-         each object is of an earlier session.",
+         would take one of those or a granted PUT's {span}. While that room is short for one PUT, the flush interval \
+         alone seals no open block that holds INVALIDATEs alone, so such blocks fill. {kept} full blocks take at least \
+         {} INVALIDATEs, also where each arrives behind the flush interval of the last. On `nvme` they take at least \
+         {} where the running session stored each object, and at least {} where an earlier one did,",
         grouped(kept * (super::super::removals_written_a_block(false) - 1)),
         grouped(kept * (super::super::removals_written_a_block(true) - 1)),
         grouped(kept * 120)
+    ));
+    // `suffix_invalidate_room_tests` reads these three counts a block, and the 120 above, from a log it fills.
+    let [long, short, earlier] = [52, 154, 116].map(|a_block| grouped(kept * a_block));
+    page.states(&format!(
+        "On `nvme` and `hdd` a device whose atomic unit is below 4,096 bytes gets a tag in each sector of a block \
+         behind the first, so {kept} full blocks take fewer: at least {long} on `hdd`, and on `nvme` at least {short}, \
+         or {earlier} where an earlier session stored each object",
+    ));
+    page.states(&format!(
+        "An INVALIDATE is refused where the oldest block that is not yet durable took its first record more than {} \
+         minutes before.",
+        row.limits.oldest_ns / 60_000_000_000
     ));
     page.states(&format!(
         "so a plan can lose the records of {} blocks that way where its region holds its kind's row, of \
