@@ -613,7 +613,10 @@ fn a_receipt_compares_by_every_byte_but_the_kernel_s_timeout() {
     }
 }
 
-/// A memory file of `length` bytes that no write can grow, with its offset at its start.
+/// A memory file of `length` bytes that no write can grow, with its offset at its start. The
+/// soft file-size limit is read ahead of the file's sizing, so a low limit fails the calling
+/// case alone with the limit's reason: a file extended past the limit raises SIGXFSZ, whose
+/// default action ends the whole test process.
 fn sealed(length: usize) -> std::os::fd::OwnedFd {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     // SAFETY: the name is a NUL-terminated literal that outlives the call, and `memfd_create`
@@ -631,6 +634,7 @@ fn sealed(length: usize) -> std::os::fd::OwnedFd {
     );
     // SAFETY: `made` is a descriptor the call above just made, which nothing else owns.
     let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(made) });
+    crate::pre_push_checks::file_size::soft_file_size_at_least(length as u64);
     file.set_len(length as u64)
         .expect("the memory file takes its length");
     // SAFETY: `fcntl` with `F_ADD_SEALS` takes a descriptor and a set of seals by value.
