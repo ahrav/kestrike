@@ -15682,6 +15682,23 @@ fn two_listings_of_one_survey_release_nothing_though_the_next_survey_dates_the_f
     );
 }
 
+/// SETTLED-PAIR holds the gap between the two reads from the first listing's `until` to the second listing's `from`,
+/// here under a request at 100 and a settle time of 300. A first listing read between 400 and 700 records nothing
+/// gone beside a second survey at 700 or at 999, though each stands a settle time behind the first survey's 400. A
+/// first listing at 400 records nothing gone beside a second survey at 699, though that listing's own upper reading
+/// of 1000 stands a settle time behind. With the second survey at 700 the last pair records the entry gone.
+#[test]
+fn a_second_survey_inside_the_settle_time_of_the_first_listing_s_upper_bound_releases_nothing() {
+    let refused = (Err(ReconcileError::Conflict), 0);
+    assert_eq!(released_over([(400, 700), (700, 700)], SETTLE), refused);
+    assert_eq!(released_over([(400, 700), (999, 999)], SETTLE), refused);
+    assert_eq!(released_over([(400, 400), (699, 1000)], SETTLE), refused);
+    assert_eq!(
+        released_over([(400, 400), (700, 1000)], SETTLE),
+        (Ok(()), 1)
+    );
+}
+
 #[test]
 fn a_gone_mark_refuses_an_instance_a_live_host_holds_through_the_lookup() {
     use crate::failover::attachments::Peer;

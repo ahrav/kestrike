@@ -38893,6 +38893,7 @@
         "failover::reconcile_tests::a_first_listing_started_inside_the_settle_time_releases_nothing_under_a_late_upper_bound",
         "failover::reconcile_tests::two_settled_listings_handed_later_first_release_nothing",
         "failover::reconcile_tests::two_listings_of_one_survey_release_nothing_though_the_next_survey_dates_the_first",
+        "failover::reconcile_tests::a_second_survey_inside_the_settle_time_of_the_first_listing_s_upper_bound_releases_nothing",
         "failover::reconcile_deposition_tests::a_settle_time_of_zero_writes_no_mark",
         "failover::reconcile_deposition_tests::a_shard_record_at_another_attempt_count_writes_no_mark",
         "failover::reconcile_deposition_tests::a_shard_record_that_names_another_standby_writes_no_mark",

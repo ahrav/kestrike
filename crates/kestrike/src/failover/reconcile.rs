@@ -935,14 +935,20 @@ pub struct Settle {
     /// The zone loop hands in an origin of its own run. A request's return is there the start of the first survey
     /// after the call that made it, or the request's own time where that is later (REQUEST-RETURNED in
     /// `failover::zone_loop::actuate`). Its release step (`ZoneLoop::release`) hands the return it holds for the
-    /// entry's last attach or detach request, or one tick behind its first survey where it holds none, as where a
-    /// peer sent the detach, raised to the return of its last detach request for the instance on the volume. Its
-    /// fence step (`ZoneLoop::fence`) hands the fence's origin: the latest of one tick behind the loop's first
-    /// survey, one tick behind the first survey after the step that made the fence or renewed it at another version
-    /// of the shard record, and the returns of its last fence request, of each detach request it holds for the
-    /// volume and of its last request for each entry the witness holds. Both origins date the loop's own requests.
-    /// The account of other reconcilers' requests stays the caller's premise of the paragraph above, which the
-    /// three steps take as given.
+    /// entry, raised to the return of its last detach request for the instance on the volume. The return it holds
+    /// for the entry is that of its last attach or detach request for it, or of a mark with no request of the loop
+    /// behind it: `ZoneLoop::keep_attempts` writes that mark for each ended entry of the active volume at a survey
+    /// where the shard's attempt fence reads ending, and it returns as a request does and reads one tick behind
+    /// the survey at which that fence first reads over. Where the loop holds neither, the step hands one tick
+    /// behind its first survey, as where a peer sent the detach. Its fence step (`ZoneLoop::fence`) hands
+    /// the fence's origin, which never falls while the fence stands. The fence starts it one tick behind the
+    /// survey of the step that made it and raises it to one tick behind the next survey, and does both again where
+    /// it takes a witness at another version of the shard record. Each step that comes to judge the settle time
+    /// first raises it to the latest of one tick behind the loop's first survey and the returns it then holds: of
+    /// its last fence request, of each detach request for the volume and for each entry of the witness. The origin
+    /// so keeps the return of a request that the loop holds no longer. Both origins come from the loop's own
+    /// requests and surveys. The account of other reconcilers' requests stays the caller's premise of the paragraph
+    /// above, which the three steps take as given.
     pub requested: u64,
     /// The settle time, above zero. It covers one listing call's duration, the control plane's consistency lag, the
     /// landing delay of a request made before `requested`, and the span an owner's poll holds a listing before it
