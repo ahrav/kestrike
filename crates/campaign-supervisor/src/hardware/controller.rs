@@ -47,6 +47,15 @@ pub(super) fn unreleased(
     reaped
 }
 
+/// Waits for the end of `child` and returns its status, with whether a `SIGTERM` of this call went to it. The first
+/// look that finds the child running sends that one `SIGTERM` where `signals` holds a stop, recorded ahead of this
+/// call or during it, or where `wall` is past. A child that still runs `grace` later is returned with no status.
+///
+/// # Errors
+///
+/// `supervised` returns each error of the child's wait, of the read of `signals`, and of the `SIGTERM`. Where the
+/// pause between two looks fails and a poll of `signals` in its place fails as well, it sends the child `SIGTERM`
+/// unless a stop went out before, and returns the pause's error.
 pub(super) fn supervised(
     child: &mut std::process::Child,
     signals: &sys::Signals,
