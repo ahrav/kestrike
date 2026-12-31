@@ -286,7 +286,9 @@
 //! A takeover's write commits in that wait, its connect finds no handle, and the run ends as a rerun,
 //! with status 3. The supervisor's next start, one backoff behind that end, runs the same-host restart
 //! over the record that names the standby's host owner, and that restart's lineage arm preempts the
-//! former owner's registration. So the open line that `check` holds is that start's, `opened warm` or
+//! former owner's registration where the start's first report of the device shows that registration
+//! holding the reservation; where the report shows no holder the start is refused and nothing serves.
+//! So the open line that `check` holds is that start's, `opened warm` or
 //! `opened cold` at a tenure above the former owner's, and between the takeover's write and that start's
 //! preempt the former owner's registration still holds the device's reservation.
 //!
@@ -375,6 +377,21 @@
 //! - `KESTRIKE_OWNER_CONFIG` is the owner's configuration, the file its supervisor's unit reads.
 //! - `KESTRIKE_OWNER_BIND` is the bind command: its program by an absolute path and its words, one space
 //!   between two.
+//! - `KESTRIKE_OWNER_AHEAD_OF_BIND`, unset by default, names a script of the caller's by a full path
+//!   with no space. Where it is set, the case's `start` hands that script to the owner program in the
+//!   bind program's place, with the whole bind command behind it as the script's arguments: `start
+//!   --config FILE -- SCRIPT BIND-PROGRAM [WORD...]`. The script runs once, where `start` runs its bind
+//!   command, and what it does ahead of the bind, behind it or in its place is the caller's: the case
+//!   holds it to nothing but its end. Ahead of every act the case refuses, by the word's name, a value
+//!   that is no full path or holds a space or a character that is no text; a value of no characters
+//!   counts as unset, which is how a role's environment file states a declared word that names no
+//!   script. Ahead of its `start` it holds the path to a regular file that it can read, a link refused,
+//!   and prints `observe: ahead of the bind: <path> sha256=<digest>`. A script that ends above 0 ends
+//!   `start` with the bind's status not 0: the case fails by the word's name with the script's status,
+//!   makes no bind of its own and no second start, and reads nothing of what the script printed. With
+//!   the word unset the words of `start` are the ones they were, byte for byte. `KESTRIKE_OWNER_BIND`
+//!   keeps naming the binder: the first case's probe of the default build and every release run the
+//!   bind command's first word, never the script.
 //! - `KESTRIKE_OWNER_STATE` is the owner's state directory, where the bind writes its mappings file. Each
 //!   case requires that file absent ahead of its `start` and present behind it, so a directory that the
 //!   bind never wrote gives no witness of a release. Ahead of its first act on the host each case loads
@@ -458,7 +475,12 @@
 //! configuration's own host as the owner. `init` writes neither record, and `reset` with no word behind
 //! its file seeds nothing. The cases require only that no mappings file stands ahead of their `start`, and
 //! call neither `init` nor `reset`, so they send no seed: the seed is a step of the cell ahead of them,
-//! with the table, its key `pk` and the hosts' role for it. Over a table that holds the volume's records a
+//! with the table, its key `pk` and the hosts' role for it. Its second place is the script that the
+//! caller names ahead of the bind, which may run the binder, `init` and `reset --config FILE fresh`
+//! inside the case's `start`, with the unit inactive: that is the script's to do, and the cases do
+//! none of it. The look ahead of a kill form's `start` then reads what stood ahead of that reset, the
+//! empty log and no local record, and the seed's marks stand in the log from the kill on. Over a table
+//! that holds the volume's records a
 //! child can reach `Serving`, and the second case its kill. Over a table with no record of the volume the
 //! first child of the unit ends ahead of its plan, refused at status 2, the supervisor starts no child
 //! behind a refusal, and `start`, which waits for a serving child only while its unit stays active, ends
@@ -510,7 +532,8 @@
 //! Two more ignored cases run the step `successor` of a takeover's cycle, one on each owner host, as
 //! root: the cases of the profile `owner-standby-takeover`, whose role `standby` starts once the role
 //! `owner` printed its readiness line. Each takes `KESTRIKE_OWNER_BINARY`, `KESTRIKE_OWNER_CONFIG`,
-//! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, reads its
+//! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, and
+//! `KESTRIKE_OWNER_AHEAD_OF_BIND` where it is set, reads its
 //! times and holds its state word to its configuration ahead of its first act on the host as they do,
 //! binds inside itself, releases with `--volume` of its own start's line, and prints the bind's and the
 //! release's witness lines as they do: the release's behind the tool's one verdict `released`.
@@ -4017,6 +4040,98 @@ fn starts_printed(state: &str) {
     }
 }
 
+/// The word that names a script of the caller's ahead of the bind.
+const AHEAD_OF_BIND: &str = "KESTRIKE_OWNER_AHEAD_OF_BIND";
+
+/// The script that the word [`AHEAD_OF_BIND`] names, as `word` gives it: `None` where the word is unset
+/// or holds no character, as a role's environment file states a declared word that names no script.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name, for every other value than a full path with no space: a
+/// relative path, and a value that holds white space or a character that is no text.
+fn ahead_named(word: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, String> {
+    let unfit = |letter: char| letter.is_whitespace() || letter == char::REPLACEMENT_CHARACTER;
+    match word(AHEAD_OF_BIND) {
+        None => Ok(None),
+        Some(path) if path.is_empty() => Ok(None),
+        Some(path) if path.starts_with('/') && !path.contains(unfit) => Ok(Some(path)),
+        Some(path) => Err(format!(
+            "{AHEAD_OF_BIND}={path} is no full path with no space"
+        )),
+    }
+}
+
+/// The words of a case's `start` for the configuration `config` and the bind command `bind`:
+/// `start --config FILE --` and the bind command, with the script `ahead` between the two where one is
+/// named, so that the owner program runs the script once in the bind program's place and the script
+/// receives the bind command as its arguments. With no script the words are the ones a case sent ahead
+/// of the word [`AHEAD_OF_BIND`].
+fn start_words<'w>(config: &'w str, ahead: Option<&'w str>, bind: &[&'w str]) -> Vec<&'w str> {
+    let head = ["start", "--config", config, "--"];
+    (head.into_iter().chain(ahead))
+        .chain(bind.iter().copied())
+        .collect()
+}
+
+/// The line of a script ahead of the bind that is a regular file this case can read: its path and the
+/// SHA-256 of its bytes, by the reader that follows no final link and opens no other kind of file.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name, for a path that names no such file.
+fn ahead_shown(script: &str) -> Result<String, String> {
+    let sum = crate::bind::supervise::file_sha256(std::path::Path::new(script));
+    let sum = sum.ok_or_else(|| {
+        format!("{AHEAD_OF_BIND}={script} is no regular file that this case can read")
+    })?;
+    let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("observe: ahead of the bind: {script} sha256={sum}"))
+}
+
+/// The status at which the command that `start` ran in the bind's place ended, where `out`, the word's
+/// standard output, reports another than 0 on its first line, `bind status=N ...`: `N` as the word
+/// prints it. `None` for a status of 0 and for an output that opens with no such line. Nothing behind
+/// the status is read.
+fn ahead_ended(out: &str) -> Option<&str> {
+    let ended = out.lines().next()?.strip_prefix("bind status=")?;
+    let ended = ended.split(' ').next()?;
+    (ended != "0").then_some(ended)
+}
+
+/// The words of a case's `start` ([`start_words`]), behind the check of the script ahead of the bind
+/// where `ahead` names one, whose line it prints ([`ahead_shown`]).
+///
+/// # Panics
+///
+/// By the word's name where the script is no regular file that the case can read: nothing is run.
+fn start_checked<'w>(config: &'w str, ahead: Option<&'w str>, bind: &[&'w str]) -> Vec<&'w str> {
+    if let Some(script) = ahead {
+        let line = ahead_shown(script);
+        eprintln!(
+            "{}",
+            line.unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+        );
+    }
+    start_words(config, ahead, bind)
+}
+
+/// Holds a `start` that named the script `ahead` to that script's end at 0, by `out`, the word's
+/// standard output ([`ahead_ended`]).
+///
+/// # Panics
+///
+/// By the word's name, with the script's status, where it ended otherwise. The case made no bind of its
+/// own, and makes no second start.
+fn ahead_passed(ahead: Option<&str>, out: &str) {
+    if let Some((script, ended)) = ahead.zip(ahead_ended(out)) {
+        panic!(
+            "{AHEAD_OF_BIND}: {script} ended at status {ended}: this case makes no bind of its own \
+             behind it and no second start"
+        );
+    }
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -4026,6 +4141,9 @@ fn supervised(beside: Beside) {
         Beside::Kill => (None, true),
     };
     let seconds = serve_seconds();
+    // Ahead of every act: the word of a script ahead of the bind names a full path, or nothing.
+    let ahead = ahead_named(&word);
+    let ahead = ahead.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
@@ -4055,8 +4173,9 @@ fn supervised(beside: Beside) {
         // A kill form starts only over a state directory that holds this cycle's state alone.
         looked_ahead(std::path::Path::new(&state));
     }
-    let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
+    let start = start_checked(&config, ahead.as_deref(), &bind);
     let (status, out) = ran(&binary, &start);
+    ahead_passed(ahead.as_deref(), &out);
     assert_eq!(status, Some(0), "start: {out}");
     assert!(
         mappings.symlink_metadata().is_ok(),
@@ -5483,6 +5602,9 @@ fn succeeded(side: Side) {
         let hold = hold_seconds(&word);
         Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
     });
+    // The word of a script ahead of the bind names a full path, or nothing.
+    let ahead = ahead_named(&word);
+    let ahead = ahead.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
@@ -5521,8 +5643,9 @@ fn succeeded(side: Side) {
             eprintln!("{row}");
         }
     }
-    let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
+    let start = start_checked(&config, ahead.as_deref(), &bind);
     let (status, out) = ran(&binary, &start);
+    ahead_passed(ahead.as_deref(), &out);
     assert_eq!(status, Some(0), "start: {out}");
     assert!(
         mappings.symlink_metadata().is_ok(),
@@ -7065,6 +7188,108 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         ..unmet
     };
     assert_eq!(tail(unlogged), last("stopped", "free", "unread", "unread"));
+}
+
+/// The script ahead of the bind, which `KESTRIKE_OWNER_AHEAD_OF_BIND` names. With the word unset, and
+/// with a value of no characters, the words of `start` are the ones a case sent ahead of that word, byte
+/// for byte: `start --config FILE --` and the bind command, written out here. With a script named, its
+/// path stands between the two and the bind command behind it whole, so the script receives the bind
+/// command as its arguments and the bind command's own first word stays the binder. A value that is no
+/// full path, or holds a space, a tab or a character that is no text, is refused by the word's name
+/// ([`ahead_named`]). The script is held to a regular file that reads, and its line holds the SHA-256
+/// of its bytes, here the digest of `abc` as the standard states it; a directory, a path that names
+/// nothing and a link to the script are refused ([`ahead_shown`]). A `start` whose first line reports
+/// another status than 0 gives that status, and nothing behind it is read ([`ahead_ended`]).
+///
+/// Words that put the script behind the bind command, or in its first word's place, hand the binder the
+/// script as a word or lose the binder; a word read with no refusal runs a file of the working
+/// directory; and a script taken unread runs whatever a link names.
+#[test]
+fn the_script_ahead_of_the_bind_stands_between_the_start_s_words_and_the_bind_command() {
+    let config = "/etc/kestrike/owner/lab.conf";
+    let bind = [
+        "/usr/local/bin/kestrike-bind",
+        "--state-dir",
+        "/var/lib/kestrike/lab",
+        "--volume",
+        "vol-0a",
+    ];
+    let today = [
+        "start",
+        "--config",
+        "/etc/kestrike/owner/lab.conf",
+        "--",
+        "/usr/local/bin/kestrike-bind",
+        "--state-dir",
+        "/var/lib/kestrike/lab",
+        "--volume",
+        "vol-0a",
+    ];
+    assert_eq!(start_words(config, None, &bind), today);
+    let script = "/opt/cell/ahead-of-bind.sh";
+    let ahead = [
+        "start",
+        "--config",
+        "/etc/kestrike/owner/lab.conf",
+        "--",
+        "/opt/cell/ahead-of-bind.sh",
+        "/usr/local/bin/kestrike-bind",
+        "--state-dir",
+        "/var/lib/kestrike/lab",
+        "--volume",
+        "vol-0a",
+    ];
+    assert_eq!(start_words(config, Some(script), &bind), ahead);
+
+    let named = |value: Option<&str>| {
+        let word = "KESTRIKE_OWNER_AHEAD_OF_BIND";
+        ahead_named(&|name| value.filter(|_| name == word).map(str::to_owned))
+    };
+    assert_eq!(named(None), Ok(None));
+    assert_eq!(named(Some("")), Ok(None));
+    assert_eq!(named(Some(script)), Ok(Some(script.to_owned())));
+    for value in [
+        "ahead-of-bind.sh",
+        "./ahead-of-bind.sh",
+        "/opt/cell/ahead of bind.sh",
+        "/opt/cell/ahead\tof-bind.sh",
+        " /opt/cell/ahead-of-bind.sh",
+        "/opt/cell/\u{fffd}.sh",
+    ] {
+        let refused = format!("KESTRIKE_OWNER_AHEAD_OF_BIND={value} is no full path with no space");
+        assert_eq!(named(Some(value)), Err(refused));
+    }
+
+    let dir = std::env::temp_dir().join(format!("kestrike-ahead-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, link) = (dir.join("ahead.sh"), dir.join("link.sh"));
+    std::fs::write(&file, "abc").unwrap();
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let path = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(
+        ahead_shown(&path(&file)),
+        Ok(format!(
+            "observe: ahead of the bind: {} sha256={abc}",
+            file.display()
+        ))
+    );
+    for other in [dir.clone(), dir.join("absent.sh"), link] {
+        let refused = format!(
+            "KESTRIKE_OWNER_AHEAD_OF_BIND={} is no regular file that this case can read",
+            other.display()
+        );
+        assert_eq!(ahead_shown(&path(&other)), Err(refused));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let served = "bind status=0 line=bound\nstart volume=vol-0a incarnation=2 serving_us=1150\n";
+    assert_eq!(ahead_ended(served), None);
+    assert_eq!(ahead_ended("bind status=3 line=\n"), Some("3"));
+    assert_eq!(ahead_ended("bind status=signal:9 line=bound\n"), Some("signal:9"));
+    assert_eq!(ahead_ended("bind status=1 line=status=0\n"), Some("1"));
+    assert_eq!(ahead_ended(""), None);
+    assert_eq!(ahead_ended("start volume=vol-0a\nbind status=3 line=\n"), None);
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
