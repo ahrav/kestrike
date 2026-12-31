@@ -3924,21 +3924,27 @@ impl Wipe {
 
 /// A removal that ends between its rename and its unlink leaves the mark at its process's name. A wipe that
 /// removed such a mark of the running boot would open the directory to a start in a boot whose stop was never
-/// proven, so the wipe refuses beside it, also where every other mark of the directory is stale.
+/// proven, so the wipe refuses beside it, also where every other mark of the directory is stale. The first
+/// row's name is the one that a removal of this process renames the mark to.
 #[test]
 fn a_wipe_removes_nothing_beside_a_mark_of_this_boot_at_an_aside_name() {
     use super::super::cell::measure::UNSTOPPED;
+    let own = state::aside_name(UNSTOPPED);
     let aside = "cell-unstopped.41.aside";
-    let current = Standing::File(FIRST_BOOT.into());
-    let stale = Standing::File(SECOND_BOOT.into());
-    let alone = vec![(aside, current.clone())];
+    let current = || Standing::File(FIRST_BOOT.into());
+    let stale = || Standing::File(SECOND_BOOT.into());
     let beside_stale_marks = vec![
-        (aside, current),
-        ("cell-unstopped.42.aside", stale.clone()),
-        (UNSTOPPED, stale),
+        (aside, current()),
+        ("cell-unstopped.42.aside", stale()),
+        (UNSTOPPED, stale()),
     ];
-    for planted in [alone, beside_stale_marks] {
-        Wipe::beside(&planted).refused(&format!("{aside} holds this boot's id"));
+    let rows = [
+        (vec![(own.as_str(), current())], own.as_str()),
+        (vec![(aside, current())], aside),
+        (beside_stale_marks, aside),
+    ];
+    for (planted, entry) in rows {
+        Wipe::beside(&planted).refused(&format!("{entry} holds this boot's id"));
     }
 }
 
@@ -3990,6 +3996,40 @@ fn a_wipe_removes_nothing_beside_an_entry_at_an_aside_name_that_is_unread_or_hol
     ];
     for (planted, reason) in rows {
         Wipe::beside(&planted).refused(reason);
+    }
+}
+
+/// The wipe's second look is the judgment of an owner's admission, so it refuses where that judgment cannot be
+/// made: beside a mark of an earlier boot whose mount does not read, at the mark's own name and at an aside
+/// name, and in a directory that does not list for the aside names. The units' hook scripts each failure under
+/// the wipe's two locks, for each of the two runs of the checks, and the judgment spends it.
+#[test]
+fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_earlier_boot() {
+    use super::super::cell::measure::UNSTOPPED;
+    use crate::bind::{INTERRUPTED, OPEN_RETRIES, UNREAD};
+    let aside = "cell-unstopped.41.aside";
+    let unread =
+        |entry: &str| format!("{entry}: read: the mount of the file {entry} or of its directory");
+    let rows: [(&str, fn(), String); 3] = [
+        (UNSTOPPED, || UNREAD.set(Some(libc::EIO)), unread(UNSTOPPED)),
+        (aside, || UNREAD.set(Some(libc::EIO)), unread(aside)),
+        (
+            UNSTOPPED,
+            || INTERRUPTED.set(OPEN_RETRIES + 1),
+            format!("{UNSTOPPED}: listing: "),
+        ),
+    ];
+    for (name, scripted, reason) in rows {
+        UNDER_THE_HOLDS.set(Some(Box::new(scripted)));
+        let wipe = Wipe::beside(&[(name, Standing::File(SECOND_BOOT.into()))]);
+        drop(UNDER_THE_HOLDS.take());
+        let left = (UNREAD.take(), INTERRUPTED.replace(0));
+        wipe.refused(&reason);
+        assert_eq!(
+            left,
+            (None, 0),
+            "{reason}: the judgment spent the scripted failure"
+        );
     }
 }
 
