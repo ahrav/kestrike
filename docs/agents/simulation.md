@@ -795,7 +795,7 @@ not executed with Reservation Conflict. The controls that let such a write land
 clear the script. A command that the device executed ahead of the preempt keeps
 its bytes. Where a test goes on stepping a tenure behind a preempt, it first
 asserts that no command waits on that tenure's device; the Quint guide's section
-names the one exception and the premise that the script supplies there. The
+names the two exceptions and the premise that the script supplies there. The
 held-write histories (`held_write`) kill an owner and never step it again. In
 their held arms a write whose completion has not been posted ends with the drop
 of the owner's device, and the script plays no part in it. Their obligation
