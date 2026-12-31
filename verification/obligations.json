@@ -7351,6 +7351,22 @@
       "reference": "the schedules are committed files: each records the digest of quint/endbind.qnt, which the replay compares with the file's bytes, the tool endbind_fixtures writes each schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs, no lane of this tree runs that tool, and the quint job checks the model under the record binding-end-model; the model holds no listing, and the replay hands each end that binds the one directory row of the step's host, under the instance of the step's lookup, and an empty listing, under which the listing's check of the end (BIND-LISTED) refuses nothing, so no schedule reaches RowUnlisted; agreement of the code with the committed schedules alone"
     },
     {
+      "id": "block-member-words",
+      "property": "metadata and payload check words over their declared inputs",
+      "transition": "CellKey::word over a lineage, an address, a writing index and a block, by the processor's carry-less multiply and by the plain sums; close and sealed over steps of 4 and 8 KiB",
+      "invariant": "close and sealed cover the bytes preceding the seal at both step sizes. The accelerated and plain payload paths agree with the independent sum over lineage, address, write index and block.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::word_tests::a_block_has_the_published_word",
+        "block_volume::word_tests::drawn_blocks_have_the_words_of_the_bitwise_reference",
+        "block_volume::word_tests::the_kernel_is_taken_where_the_cpu_has_it_and_gives_the_plain_sums",
+        "block_volume::format_tests::each_flipped_bit_of_a_step_breaks_its_seal"
+      ],
+      "controls": [],
+      "no_control": "Wrong builds that leave the writing index out of the word, cut the address to 32 bits, drop the last pairs of the accelerated sum or end the seal at the first 4 KiB are tested outside the library; no committed control selects these faults.",
+      "reference": "A fixed payload vector, a bitwise reference and single-bit changes to sealed step images. Limit: a word or a seal that fits is no evidence that the version is the newest one"
+    },
+    {
       "id": "body-check-burst-reaches-the-thread-whole-and-an-end-returns-each-verdict",
       "property": "body-check-burst-reaches-the-thread-whole-and-an-end-returns-each-verdict",
       "transition": "one thread writing a burst of two values into a ring of one slot and publishing once, the full ring cutting the burst, while another pops them; one thread writing two bursts of two values into a ring of two slots while another takes each burst and releases its slots once; a body checker's owner pushing a burst of two jobs and ending the checker with the burst unpublished, racing the checking thread's read of the stop, its takes, its passes and its verdict writes; and an owner pushing a second job into a checker of one slot behind the first job's taken verdict, racing the thread's release of the job's slot and its publish of the verdict",
