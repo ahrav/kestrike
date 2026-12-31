@@ -196,6 +196,7 @@ fn reports_behind_a_full_table(
 #[test]
 fn each_report_behind_a_table_full_of_reads_and_writes_returns_inside_half_its_deadline_at_four_rates()
  {
+    let _memory = super::holding_mib(550);
     const IO2: u64 = 4_194_304_000;
     const ANY: u64 = u64::MAX;
     let limits = ReservationLimits::new(8, RESERVATION_COMMANDS, 100_000, 100).unwrap();

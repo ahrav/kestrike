@@ -108,7 +108,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 5
+#define KESTRIKE_ABI_VERSION 6
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
@@ -265,6 +265,8 @@ extern "C" {
  * `contained <id>` and its line feed to fit one frame of 4096 bytes
  */
 #define KESTRIKE_START_CONFIG_SUPERVISOR 125
+/* a client's `fetch_boxes` */
+#define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
  * The polling thread: the operating system refused it, or refused it the
  * block of its three write signals, its core is unreadable, it is allowed
@@ -432,11 +434,11 @@ extern "C" {
  * principal's credential, which has the same length: the credential is
  * never passed as a key.
  *
- * The first eight bytes of a key choose the one coverage page of its shard
+ * A fixed hash of a key's bytes chooses the one coverage page of its shard
  * that holds the intervals of the key's invalidates, and a page that fills
- * refuses every put of its keys from then on. A caller forms a key as a
- * hash of its own name for the object, which spreads its keys over the
- * pages.
+ * refuses every put of its keys from then on. The hash spreads the keys over
+ * the pages whatever bytes they share. A caller forms a key as a hash of its
+ * own name for the object.
  */
 #define KESTRIKE_OBJECT_KEY_LEN 32
 

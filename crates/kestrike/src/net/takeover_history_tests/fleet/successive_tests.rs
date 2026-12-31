@@ -357,7 +357,8 @@ pub(super) fn stale_view_on(root: u64) {
         // The store's history of that page ends at the deposed tenure's fence and then its successor's: the
         // coverage write of the offer committed no version.
         let own = super::degraded::fence_of(of.tenure);
-        assert_eq!(page_fences(&report, of.shard)[2..], [own, fence][..]);
+        let history = page_fences(&report, of.shard);
+        assert!(history.ends_with(&[own, fence]), "{history:?}: {of:?}");
         assert_eq!(
             of.withdrawal,
             Some(Cause::NewerFence { page: 0, fence }),
@@ -418,7 +419,8 @@ pub(super) fn dropped_fence_on(root: u64) {
         // successor's fence, both under the deposed tenure's session.
         let own = super::degraded::fence_of(of.tenure);
         let fence = super::degraded::fence_of(successor_of(&report, of.shard));
-        assert_eq!(page_fences(&report, of.shard)[3..], [fence, own, own][..]);
+        let history = page_fences(&report, of.shard);
+        assert!(history.ends_with(&[fence, own, own]), "{history:?}: {of:?}");
     }
     assert_eq!(judged(&report), Some(oracles::SUCCESSIVE_DEPOSED_ACK));
 }

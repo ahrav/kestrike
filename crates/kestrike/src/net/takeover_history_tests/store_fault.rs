@@ -389,6 +389,7 @@ fn judge_recovery(seen: &Seen, kept: u8) -> Result<(), Verdict> {
     clean.installed = u64::from(kept);
     // A tail is no loss that names an object, and reads issued twice and the root's decision are no losses.
     clean.suffix_tails = warm.suffix_tails;
+    clean.suffix_ends = warm.suffix_ends;
     (clean.second_reads, clean.cold_root) = (warm.second_reads, warm.cold_root);
     clean.slot_version = Some(0);
     assert_eq!(

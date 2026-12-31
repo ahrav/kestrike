@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 12 |
+| Revision | 13 |
 | Status | DRAFT |
 | Outcome | Every owner process that can serve the principal, a serving owner and a waiting standby alike, runs from a start behind the publication of a key file that holds the principal's new key; the principal's service runs from a start that holds the new key; and a request under the leaked key from the service's own address has failed at each owner that serves the principal, or, behind a takeover, a request under the new key was answered there, since a start admits one key for a principal. Or the procedure stops at a step marked `TBD - BLOCKS EXECUTION`, and each process that has not started again still admits the leaked key. |
 | Applies to / excludes | One principal of the clients' key file, the file an owner's configuration names on its `keys` line, whose key has left the custody of its service. Excludes the keys of a host in the directory file, and a change of every key in place: `Owner::rekey` replaces the keys of a serving owner at a new key epoch while no request is live, the key source loads every key at key epoch 1, and no program calls `rekey`. |
@@ -248,7 +248,13 @@ process has started again.
   leaked key. The owner's own count of the frames it dropped as `Unauthenticated` would show that refusal
   directly; its read is `TBD - BLOCKS EXECUTION`. The replies show nothing of a
   waiting standby, which no request reaches: its proof is the start of step 3.
-- **Timeout:** `{limit_ms}` and one minute for each request word.
+- **Timeout:** `{limit_ms}` and one minute for each request word, from its start: the word ends by itself inside that
+  bound. One that prints no reply line and exits 1 names its cause on the error stream and reads nothing of a key: run
+  it once more. One that has not returned by then: end its process, which writes nothing at the owner, leave the unit
+  as it stands and escalate to `{escalation_owner}`. The unit's stop takes its `TimeoutStopSec` at the most, 180 s in
+  the unit that `docs/client-host.md` states. Between that stop and the start with the new key no bound applies: the
+  client may stand stopped until the new file is written, since the owner of step 4 answers no request under the leaked
+  key. No start with the leaked key ends that wait.
 - **Deviation:** a `miss` under the leaked key exits 0: the owner admits that key, so its process did not start behind
   its host's publication, or the key file of that publication still holds the leaked key. Stop, leave the service as it runs, and escalate to `{escalation_owner}` with the
   reply and the evidence of steps 2 and 4. The `miss` under the new key exits 1: read the reply's `code=check:` fact and
