@@ -509,11 +509,33 @@ pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<T>, String> {
+    recorded_within(dir, kind, ordinal, base, state::TEXT_LIMIT)
+}
+
+/// `recorded_within` is [`recorded`] with the bound of the record's text given: it reads at most `limit` bytes
+/// of the entry and holds the text to every check of [`recorded`]. [`recorded`] reads at
+/// [`state::TEXT_LIMIT`], and the reader of a kind whose record can be longer gives that kind's bound.
+///
+/// # Errors
+///
+/// As [`recorded`]. An entry of more than `limit` bytes and one whose bytes are no UTF-8 are entries that it
+/// cannot read.
+pub(crate) fn recorded_within<T: DeserializeOwned + Serialize>(
+    dir: &Path,
+    kind: &str,
+    ordinal: u64,
+    base: &Base,
+    limit: usize,
+) -> Result<Option<T>, String> {
     let name = record_name(kind, ordinal);
-    let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let Some(text) = read else {
+    let unread = |kind: io::ErrorKind| format!("{name}: {kind:?}");
+    let read = state::read_bounded(dir, &name, limit);
+    let Some(bytes) = read.map_err(|error| unread(error.kind()))? else {
         return Ok(None);
     };
+    let text = String::from_utf8(bytes).ok();
+    let text = text.filter(|text| text.len() <= limit);
+    let text = text.ok_or_else(|| unread(io::ErrorKind::InvalidData))?;
     let unformed = || format!("{name} is no record");
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| unformed())?;
     let own = value["form"].as_u64() == Some(FORM)

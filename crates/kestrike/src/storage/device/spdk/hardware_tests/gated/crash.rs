@@ -1463,33 +1463,11 @@ impl Reused {
     /// cycle or ordinal, for one that lacks a member or holds one outside the type, and for text that is
     /// another than [`instants::line`]'s rendering of the record read.
     pub(super) fn read(exercise: &Exercise, ordinal: u64) -> Result<Option<Self>, String> {
-        let (base, name) = (&exercise.base, record_name("reuse", ordinal));
+        let base = &exercise.base;
         let key = exercise.keys.to_string().len() + 1;
         let keys = usize::try_from(exercise.keys).unwrap_or(usize::MAX);
         let limit = state::TEXT_LIMIT.saturating_add(keys.saturating_mul(2 * key));
-        let unread = |kind: std::io::ErrorKind| format!("{name}: {kind:?}");
-        let read = state::read_bounded(&base.state, &name, limit);
-        let Some(bytes) = read.map_err(|error| unread(error.kind()))? else {
-            return Ok(None);
-        };
-        let text = String::from_utf8(bytes).ok();
-        let text = text.filter(|text| text.len() <= limit);
-        let text = text.ok_or_else(|| unread(std::io::ErrorKind::InvalidData))?;
-        let unformed = || format!("{name} is no record");
-        let value: Value = serde_json::from_str(&text).map_err(|_| unformed())?;
-        let own = value["form"].as_u64() == Some(FORM)
-            && value["ordinal"].as_u64() == Some(ordinal)
-            && value["run"].as_str() == Some(&base.run)
-            && value["cycle"].as_u64() == Some(base.cycle);
-        if !own {
-            return Err(format!("{name} is of another form, run, cycle or ordinal"));
-        }
-        let record: Self = serde_json::from_value(value)
-            .map_err(|_| format!("{name} holds other members than its kind's"))?;
-        if instants::line(&record) != text {
-            return Err(unformed());
-        }
-        Ok(Some(record))
+        instants::recorded_within(&base.state, "reuse", ordinal, base, limit)
     }
 }
 
