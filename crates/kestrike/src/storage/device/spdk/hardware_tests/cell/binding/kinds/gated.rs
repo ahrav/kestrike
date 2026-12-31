@@ -26,6 +26,7 @@ use super::super::super::measure::{Reads, Steps, clock_us, tagged};
 use super::super::super::owner::{FORM, Opened};
 use super::super::super::state;
 use super::super::super::tools::{Printed, children_awaited, limits_as_errors};
+pub(super) use super::super::super::units::main_of;
 use super::super::super::units::{Live, Stopped, Systemd, Units, prefix, shown_words};
 use super::super::{Binder, Host};
 pub(super) use super::prepare::{kind_stated, prepare_command, run};
@@ -252,12 +253,6 @@ impl<U: Units> Units for ByRecord<'_, U> {
 
 pub(super) trait Mained {
     fn main_pid(&mut self, unit: &str, limit_us: u64) -> Result<u32, String>;
-}
-
-pub(super) fn main_of(text: &str) -> Option<u32> {
-    let digits = text.strip_suffix('\n')?;
-    let pid: u32 = digits.parse().ok()?;
-    (pid > 0 && pid.to_string() == digits).then_some(pid)
 }
 
 impl Mained for Systemd {

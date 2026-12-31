@@ -205,6 +205,18 @@ the cache's own owner.
   the exercise `replacement` on a volume that several hosts can reach, between a `stop` that ended with 0 and
   the next `start`. [The step replace](#the-step-replace) states its words, its requirements and its record,
   and the step that `check` runs under this event.
+- **`stop`** asks the manager to send SIGTERM to the owner's service. Systemd also sends SIGCONT so a suspended
+  process can handle the stop. The running job has half of `KESTRIKE_CELL_LIMIT_S`;
+  that deadline ends the wait, not the service. If the owner still runs, `stop` exits 1, names the unit and says
+  the owner did not end and stop sent no kill. It attempts no handback and writes no `RELEASE` line. Cut the
+  cycle. Leave the state directory, binding and reservation alone. `start` refuses the stopping unit; a later
+  explicit `stop` can wait again but does not escalate. `check` reads the open, end records and owner as before:
+  a stop timeout writes no end record and an unresponsive owner does not become a clean stop. Do not advance to
+  `release` or `wipe`. Wait for the owner to exit and confirm handback; if it is killed, reboot the host before
+  the next start. The same launch covers the fixture `owner` and `kinds-owner`, the gated `owner` and
+  `gated_owner` of the other kinds, `successor_owner`, `successor_restart_owner` and `returned_owner`. Their
+  stop jobs all have this limit. A unit started by an earlier build keeps its original stop policy. The
+  exercise's explicit `kill` is a separate act; an ordinary stop never authorizes it.
 - **`release`**, the cell's act of that name, is the cycle's last step: the cache's own owner leaves a
   reservation on the volume that no gated case releases.
 - A clean stop of the cell's own owner that is cut with `owner-authorization AlreadyExists`,
@@ -995,7 +1007,7 @@ the piece's length. A `-write` state then keeps the
 write from the device. A `-landed` state passes it on behind its `write` line, picks its completion and
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
 `held` line, publishes `cell-trip` as a record whose publish is confirmed, and parks: the owner's
-unit stays at the hold until the interruption or a `stop` ends it. The publish is three steps in their
+unit stays at the hold while the owner runs. An ordinary `stop` that times out leaves it there. The publish is three steps in their
 order. The wrapper makes the entry `cell-trip-pending` durable, its file and its directory's entry: one
 line that states the tenure as the trip record does, installed only where no entry stands at its name. It
 replaces `cell-trip` in one synced act, the cell's publish of a record. And it takes `cell-trip-pending`
@@ -1514,10 +1526,8 @@ road reads. A road that reads behind the gate pass and ahead of the cache's firs
 
 Further limits of the reading. Where the attached driver takes a read and never reports its completion, the
 read holds the owner, and nothing in the owner ends it. The start that launched the owner waits
-`KESTRIKE_CELL_LIMIT_S` for the owner's open record and then stops the owner's unit, and the service manager
-ends an owner that has not exited inside the unit's stop timeout, half the limit. So the start's limit
-bounds the start's wait, and it is the unit's stop that ends the read; an owner whose start is no longer
-there to stop it stays until `stop` or `kill`. The reader holds a record of up to 256 MiB
+`KESTRIKE_CELL_LIMIT_S` for the owner's open record and then asks to stop the owner's unit. A read that
+outlives the stop job leaves the owner running: the failed start releases nothing. Neither timeout ends the read. The reader holds a record of up to 256 MiB
 as its decoded lines, inside the replay's budget of write lines, of their pieces and of attaches. The record, the report and the start
 and tenure records are the cell's own files in a state directory of mode 0700 that the command's user owns:
 the reading and the check hold them to each other, and claim nothing against an actor who writes that

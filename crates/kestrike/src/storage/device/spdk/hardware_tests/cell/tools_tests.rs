@@ -676,6 +676,7 @@ fn a_harness_of_a_selection_writes_libtest_s_lines_alone_to_its_two_streams() {
     let (printed, said) = selected(scratch.path(), Some("--nocapture"));
     let told = [
         "cell: the owner of start 1 has ended with status 0\n",
+        "cell: the end record of start 1 states status 0\n",
         "\nmerge: ",
         "\nmeasure: ",
     ];

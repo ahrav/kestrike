@@ -1110,6 +1110,7 @@ fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a
          owner makes that proof"
             .to_owned(),
         "stop's handback of the device is another act than release".to_owned(),
+        "Do not advance to release or wipe. Wait for the owner to exit and confirm handback; if it is killed, reboot the host before the next start.".to_owned(),
         "the owner lock: WouldBlock, shows a command or an owner that holds the directory: the cell \
          waits for that command, or ends that owner with the cell's stop, and wipes nothing while it \
          holds."

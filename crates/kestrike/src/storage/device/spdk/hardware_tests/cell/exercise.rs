@@ -47,7 +47,7 @@ Run each ignored case as root in the host's PID namespace:
 where <binary> is the measure binary, whose subcommands owner, start, fill, stop and check run the cases of
 cell::commands.
 start runs the case owner as the transient unit <run>-<cycle>-<ordinal> and prints OPEN; fill writes the
-pattern and the ledger; stop ends the unit, releases the device and prints RELEASE; check reads every key,
+pattern and the ledger; a successful stop confirms the unit's end or absence, releases the device and prints RELEASE; check reads every key,
 holds each answer to the seven rules and prints RESULT and CLOCK. Behind a cold open that rule 3 admits,
 check refills each key that missed and whose last ledger line is a fill, appends each acknowledged refill to
 the ledger and reads those keys again, so a later check reads the ledger an earlier one extended. Behind a warm
@@ -209,12 +209,11 @@ open record reads accepted. A stale hit by the successor, at a version that the 
 invalidated, fails rule 1 in both arms where that last fill stands at a later version or where the former's
 fills are not credited; elsewhere an intact hit fails rule 2 in both arms behind a boundary record, and with
 no boundary record it is rule 6's to find, and the control arm leaves it unjudged.
-The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
-which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
-limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
-starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
-end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
-stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
+The stop job has half of KESTRIKE_CELL_LIMIT_S. Its timeout ends the job, not the owner. The service manager
+requests SIGTERM without a final kill; its service stop timeout and runtime limit are infinite and its watchdog
+is off. The owner drains for at most a quarter of the limit. The owner's release of the device behind its stop
+has no deadline of its own: it starts once the driver has stopped. The owner's parting behind its stop has
+seven sixteenths of the limit from its first reading of the stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
 its serve or behind it, and is unread where the clock cannot be read. Behind its release the owner reads the
 returned block node until that end. The owner attempts to publish status 1 and exits 1 where the clock is
 unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails. The end entry
@@ -223,7 +222,7 @@ the owner past that end. An open or read still held by the kernel stays on a thr
 stops waiting at the end and attempts to publish status 1. An owner that fails ahead of its serve
 hands the device back by the same release. The hand-back opens a node-read window of one whole limit
 when release returns and requires a whole read inside it. A resolution already in flight can delay
-hand-back past the window. If the service manager ends the owner before it publishes, no end record
+hand-back past the window. If the owner is killed before it publishes, no end record
 is written. A release the owner left undone is the stop case's,
 storage::device::spdk::hardware_tests::cell::commands::stop.
 Required variables:
@@ -560,8 +559,8 @@ start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 Behind a failed launch or wait, start releases the device only
-where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
-stop ends the unit and releases. start refuses a state directory that does not exist with exit 2
+where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1.
+A stop job that times out leaves a running owner's binding alone. start refuses a state directory that does not exist with exit 2
 and creates none. fill exits 0 at the pattern's end, 2 where the ledger already holds an
 act (a cycle's pattern is written once, and a cut fill leaves its cycle to check), and 1 where the owner
 refuses, answers under another session than its open record's, the channel ends, or a ledger or a pattern
@@ -605,11 +604,14 @@ the stop mark cannot be written behind an unproven stop, the owner does not end:
 writes the mark again each second, and ending it there is a killed owner. Where a start's attach refuses with
 its controller still attached, the owner does not end either: its thread parks behind the attach's refusal,
 and ending it there is a killed owner. From an unproven stop until its mark
-stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
-second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
-unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
-nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
-timeout, which is a killed owner. The owner's queue holds each Rust
+stands, the owner asks the service manager for more time, at once and then each second or each eighth of the
+command limit, whichever is shorter. Those asks do not extend the job's wait.
+If the job times out while the owner still runs, stop exits 1, names the unit, reports that the owner did not
+end and stop sent no kill, and releases nothing. Cut the cycle; leave the state directory, binding and
+reservation alone. While the unit is stopping, start refuses it. A later explicit stop may wait again, but
+does not escalate. Check still judges the last open, records and replies; a timeout creates no end record.
+Do not run the cycle's reservation release while the owner runs. Wait for its own exit and verify handback
+before reuse. If the owner is killed, reboot the host before the next start. The owner's queue holds each Rust
 line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
 and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
 of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held
@@ -665,7 +667,7 @@ scan, stop reads the listed open records up to the first it refuses, including o
 check exits 0 where it printed both RESULT and CLOCK, whether RESULT's ok reads true or false: a rule that
 fails stands in RESULT's reason_code and leaves the exit at 0. Behind inputs it took, check exits 1, with no RESULT
 unless standard output took RESULT and refused CLOCK: the last start's end record's contents are unreadable or
-malformed; behind a warm or cold open with a pattern record, the last start's owner has ended; behind a refused
+malformed; behind a warm or cold open with a pattern record, the last start has an end record; behind a refused
 open, an end record that claims a clean stop stands, the socket's
 probe fails or an owner listens and the connect fails; no owner
 answers within the limit, the channel ends or a wait reaches the limit; the owner answers another run or cycle,

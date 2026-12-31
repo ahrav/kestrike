@@ -17059,8 +17059,20 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     }
     let stated = format!("--setenv=KESTRIKE_CELL_STATE={}", bound.state.display());
     assert_eq!(count(&stated), 1, "{ahead:?}");
-    assert_eq!(named("--property=TimeoutStopSec="), 1, "{ahead:?}");
-    assert_eq!(count("--property=TimeoutStopSec=1000ms"), 1, "{ahead:?}");
+    for (property, value) in [
+        ("JobRunningTimeoutSec", "1000ms"),
+        ("JobTimeoutAction", "none"),
+        ("TimeoutStopSec", "infinity"),
+        ("KillSignal", "SIGTERM"),
+        ("SendSIGHUP", "no"),
+        ("SendSIGKILL", "no"),
+        ("RuntimeMaxSec", "infinity"),
+        ("WatchdogSec", "0"),
+    ] {
+        let option = format!("--property={property}=");
+        assert_eq!(named(&option), 1, "{ahead:?}");
+        assert_eq!(count(&format!("{option}{value}")), 1, "{ahead:?}");
+    }
     let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(
@@ -24969,6 +24981,7 @@ fn a_stop_request_in_an_exercise_open_s_warm_wait_refuses_the_open_and_keeps_the
 
 mod refused;
 mod replaced;
+mod stop_limit;
 mod takeover;
 
 /// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.

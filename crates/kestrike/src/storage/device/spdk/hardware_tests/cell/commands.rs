@@ -265,7 +265,7 @@ pub(crate) fn ceased(
 ) -> Result<(), String> {
     let unit = unit_name(base, ordinal);
     let limit = window(clock, base.limit_s).ok_or("the clock")?;
-    units.stop(&unit, limit)?;
+    units.stop(&unit, limit)?.confirmed()?;
     loop {
         let live = units.active(&prefix(base), limit)?;
         if !clock().is_some_and(|now| now < limit) {
@@ -1078,12 +1078,10 @@ pub(crate) fn returned(
     last.is_ok()
 }
 
-/// The owner's parting ends this long ahead of the unit's stop timeout, for the signal's way to the owner's first
-/// reading and the end record behind the parting: one sixteenth of the limit.
+/// Reserve one sixteenth of the command's limit for delivery of the signal and publication of the end record.
 const PARTING_RESERVE_US_PER_LIMIT_S: u64 = 62_500;
 
-/// `parting_end` is the reading at which a parting that follows a stop request read at `asked` ends: the unit's stop
-/// timeout behind `asked`, less the parting's reserve.
+/// The owner counts the stop job's budget, less its reserve, from its first observation of the request.
 pub(crate) fn parting_end(asked: Option<u64>, limit_s: u64) -> Option<u64> {
     let timeout_us = stop_timeout_ms(limit_s).checked_mul(1_000)?;
     let reserve_us = limit_s.checked_mul(PARTING_RESERVE_US_PER_LIMIT_S)?;
@@ -1329,7 +1327,7 @@ impl Hand<'_> {
 }
 
 /// Behind an unproven driver stop, this process's owner lock holds custody of the device until the stop mark
-/// stands. `extending` requests more time for the process to write the stop mark before the unit sends SIGKILL.
+/// stands. `extending` keeps notifying the manager during that hold; the stop job has its own deadline.
 fn extending(limit_s: u64) -> std::io::Result<Extending> {
     let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
     let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);
@@ -2935,8 +2933,8 @@ pub(crate) fn alone(
 }
 
 /// `stopped` propagates errors from `ended` and `stop_exit`. On success, it returns `stop_exit`'s status if `release`
-/// freed the device, or `1` otherwise. `stopped` calls `release(limit)` exactly when the second `window` call returns
-/// `Some(limit)`, even if `ended` is `Err`. `state` is the device and inode that stop expects for `base.state`.
+/// freed the device, or `1` otherwise. A failed stop job skips release, even where its main PID reads zero. Other
+/// failures still leave release its own window. `state` identifies the directory stop expects for `base.state`.
 /// `stopped` returns an error if the device or inode of the directory admitted by `release`'s settle step differs
 /// from the corresponding value in `state`.
 pub(crate) fn stopped(
@@ -2948,7 +2946,19 @@ pub(crate) fn stopped(
 ) -> Result<i32, String> {
     let ended = window(clock, base.limit_s)
         .ok_or_else(|| "the clock".to_owned())
-        .and_then(|limit| ended(base, state, units, (&mut *clock, limit)));
+        .and_then(|limit| {
+            super::units::ended_by(
+                base,
+                state,
+                units,
+                (&mut *clock, limit),
+                &mut std::thread::sleep,
+            )
+        });
+    let ended = match ended {
+        Ok(outcome) => Ok(outcome.confirmed()?),
+        Err(why) => Err(why),
+    };
     let (freed, held) = window(clock, base.limit_s).map_or((false, None), release);
     let exit = ended.and_then(|ended_now| stop_exit(&base.state, base, ended_now))?;
     if held.is_some_and(|held| held != state) {
@@ -3793,7 +3803,7 @@ pub(crate) fn checked<'p, C: Call>(
         (Opened::Refused, Ok(Some((_, true)))) => return failed(&beside_refused(last)),
         (Opened::Warm | Opened::Cold, Ok(Some((status, _)))) => {
             return failed(&format!(
-                "the owner of start {last} has ended with status {status}"
+                "the end record of start {last} states status {status}"
             ));
         }
         (Opened::Refused, Ok(Some((_, false)))) | (_, Ok(None)) => {}

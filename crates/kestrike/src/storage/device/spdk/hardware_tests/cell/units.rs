@@ -80,11 +80,24 @@ pub(crate) fn named(live: &[Live]) -> String {
     named.join(", ")
 }
 
-/// `Absent` means `systemctl stop` returned 5 (unit not loaded).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Outcome of one unit's stop, or of the stops in a cycle. `Absent` counts no unit ended by this request:
+/// the unit was not loaded (status 5), or the census found none.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Stopped {
     Ended,
     Absent,
+    /// The stop did not establish that the owner ended. Leave its binding alone.
+    Unconfirmed(String),
+}
+
+impl Stopped {
+    pub(crate) fn confirmed(self) -> Result<bool, String> {
+        match self {
+            Self::Ended => Ok(true),
+            Self::Absent => Ok(false),
+            Self::Unconfirmed(why) => Err(why),
+        }
+    }
 }
 
 pub(crate) trait Units {
@@ -472,8 +485,8 @@ pub(crate) fn run_words(
     .expect("a case's process launches every case")
 }
 
-/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
-/// `NotifyAccess=main` makes systemd accept the owner's requests to extend that wait.
+/// The deadline applies to the running job. The service stays in its stopping state until the owner exits,
+/// so a later command can still see the unit that holds the device.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
@@ -487,7 +500,17 @@ pub(crate) fn cased_words(
         "--collect".to_owned(),
         "--quiet".to_owned(),
         "--property=LimitMEMLOCK=infinity".to_owned(),
-        format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
+        format!(
+            "--property=JobRunningTimeoutSec={}ms",
+            stop_timeout_ms(limit_s)
+        ),
+        "--property=JobTimeoutAction=none".to_owned(),
+        "--property=TimeoutStopSec=infinity".to_owned(),
+        "--property=KillSignal=SIGTERM".to_owned(),
+        "--property=SendSIGHUP=no".to_owned(),
+        "--property=SendSIGKILL=no".to_owned(),
+        "--property=RuntimeMaxSec=infinity".to_owned(),
+        "--property=WatchdogSec=0".to_owned(),
         "--property=NotifyAccess=main".to_owned(),
     ];
     words.extend(
@@ -775,13 +798,34 @@ pub(crate) fn ran(
     Ok((status, text))
 }
 
-/// `systemctl stop` exits 5 for a unit systemd reports not loaded, which `stop_status` reads as `Absent`.
-pub(crate) fn stop_status(unit: &str, status: ExitStatus) -> Result<Stopped, String> {
-    match status {
-        status if status.success() => Ok(Stopped::Ended),
-        status if status.code() == Some(NOT_LOADED) => Ok(Stopped::Absent),
-        status => Err(format!("systemctl stop {unit}: {status}")),
-    }
+/// A positive main PID as `systemctl show --value` writes it.
+pub(crate) fn main_of(text: &str) -> Option<u32> {
+    let digits = text.strip_suffix('\n')?;
+    let pid: u32 = digits.parse().ok()?;
+    (pid > 0 && pid.to_string() == digits).then_some(pid)
+}
+
+/// A failed job leaves the binding in place. A positive main PID distinguishes an observed survivor from
+/// an unknown end; even a zero PID does not establish that the unit's control group is empty.
+pub(super) fn stop_unit(
+    unit: &str,
+    mut run: impl FnMut(&[String], bool) -> Result<(ExitStatus, String), Ran>,
+) -> Result<Stopped, String> {
+    let why = match run(&stop_words(unit), false) {
+        Ok((status, _)) if status.success() => return Ok(Stopped::Ended),
+        Ok((status, _)) if status.code() == Some(NOT_LOADED) => return Ok(Stopped::Absent),
+        Ok((status, _)) => format!("systemctl stop {unit}: {status}"),
+        Err(Ran::Unstarted(why)) => return Err(format!("systemctl stop {unit}: {why}")),
+        Err(Ran::Unknown(why)) => format!("systemctl stop {unit}: {why}"),
+    };
+    let seen = run(&shown_words(unit, "MainPID"), true);
+    let owner = match seen {
+        Ok((status, pid)) if status.success() && main_of(&pid).is_some() => "the owner did not end",
+        _ => "the owner's end was not confirmed",
+    };
+    Ok(Stopped::Unconfirmed(format!(
+        "{why}; {owner}; stop sent no kill"
+    )))
 }
 
 /// `Systemd` runs `systemctl` and `systemd-run`.
@@ -801,6 +845,7 @@ impl Systemd {
         stated: (bool, u64),
     ) -> Result<(ExitStatus, String), String> {
         self.ran_by(program, words, stated, &mut clock_us)
+            .map_err(String::from)
     }
 
     /// The first `clock` reading starts the `self.limit_s` window.
@@ -810,14 +855,19 @@ impl Systemd {
         words: &[String],
         (listing, enclosing_us): (bool, u64),
         clock: &mut dyn FnMut() -> Option<u64>,
-    ) -> Result<(ExitStatus, String), String> {
-        let limit_us = self.deadline_at(clock())?.min(enclosing_us);
+    ) -> Result<(ExitStatus, String), Ran> {
+        let limit_us = self
+            .deadline_at(clock())
+            .map_err(Ran::Unstarted)?
+            .min(enclosing_us);
         if !inside(clock(), limit_us) {
-            return Err(format!("{program}: the limit passed ahead of its start"));
+            return Err(Ran::Unstarted(format!(
+                "{program}: the limit passed ahead of its start"
+            )));
         }
-        let mut command = system_tool(program)?;
+        let mut command = system_tool(program).map_err(Ran::Unstarted)?;
         command.args(words);
-        ran(program, command, listing, (clock, limit_us)).map_err(String::from)
+        ran(program, command, listing, (clock, limit_us))
     }
 
     fn deadline_at(&self, now: Option<u64>) -> Result<u64, String> {
@@ -869,9 +919,9 @@ impl Units for Systemd {
     }
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
-        let ran = self.ran("systemctl", &stop_words(unit), (false, limit_us));
-        let (status, _) = ran.map_err(|error| format!("systemctl stop {unit}: {error}"))?;
-        stop_status(unit, status)
+        stop_unit(unit, |words, listing| {
+            self.ran_by("systemctl", words, (listing, limit_us), &mut clock_us)
+        })
     }
 
     fn launched_over(
@@ -970,7 +1020,7 @@ pub(crate) fn ended(
     units: &mut dyn Units,
     clock: Clock<'_>,
 ) -> Result<bool, String> {
-    ended_by(base, state, units, clock, &mut std::thread::sleep)
+    ended_by(base, state, units, clock, &mut std::thread::sleep)?.confirmed()
 }
 
 pub(crate) fn ended_by(
@@ -979,8 +1029,8 @@ pub(crate) fn ended_by(
     units: &mut dyn Units,
     (clock, limit_us): Clock<'_>,
     pause: &mut dyn FnMut(Duration),
-) -> Result<bool, String> {
-    let (mut ended_now, mut asked) = (false, Vec::new());
+) -> Result<Stopped, String> {
+    let (mut outcome, mut asked) = (Stopped::Absent, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
     let named = |left: &[(String, String)]| {
         let kept = left
@@ -1010,11 +1060,12 @@ pub(crate) fn ended_by(
         };
         if live.is_empty() {
             return match left.is_empty() {
-                true => Ok(ended_now),
+                true => Ok(outcome),
                 false => Err(named(&left).join("; ")),
             };
         }
         let mut refused = Vec::new();
+        let mut unconfirmed = false;
         for live in live {
             if !live.named {
                 refused.push(format!(
@@ -1032,15 +1083,24 @@ pub(crate) fn ended_by(
             }
             match units.stop(&live.unit, limit_us) {
                 Ok(Stopped::Ended) => {
-                    ended_now = true;
+                    outcome = Stopped::Ended;
                     asked.push(live.unit);
                 }
                 Ok(Stopped::Absent) => {}
+                Ok(Stopped::Unconfirmed(why)) => {
+                    unconfirmed = true;
+                    refused.push(why);
+                }
                 Err(error) => refused.push(error),
             }
         }
         if !refused.is_empty() {
-            return Err(beside(refused.join("; "), &left));
+            let why = beside(refused.join("; "), &left);
+            return if unconfirmed {
+                Ok(Stopped::Unconfirmed(why))
+            } else {
+                Err(why)
+            };
         }
         pause(POLL.min(Duration::from_micros(limit_us - now)));
     }

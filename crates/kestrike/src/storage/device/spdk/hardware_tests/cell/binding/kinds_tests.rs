@@ -3572,7 +3572,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let own = "The owner's release of the device behind its stop has no deadline of its own";
     assert!(shared.contains(own), "{shared}");
     let read = [
-        "The owner's parting behind its stop has an end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the stop request while it serves.",
+        "The owner's parting behind its stop has seven sixteenths of the limit from its first reading of the stop request while it serves.",
         "The end has no time left where the owner reads the stop request first ahead of its serve or behind it, and is unread where the clock cannot be read.",
         "Behind its release the owner reads the returned block node until that end.",
         "The owner attempts to publish status 1 and exits 1 where the clock is unread, time runs out before a whole read, or the read returns fewer than 4096 bytes or fails.",
@@ -3586,7 +3586,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let parting = [
         "Under these two kinds the owner's release behind its stop takes the end of the parting that the shared text states: it waits for the device until 100 ms ahead of that end.",
         "The owner admits its release, and an answer of the release, ahead of that end alone, and holds an answer at or behind that end as a refusal.",
-        "A write of the release in flight at that end can return after the end. The owner attempts to publish status 1 if the write returns before the service manager ends it.",
+        "A write of the release in flight at that end can return after the end. The owner attempts to publish status 1 when the write returns.",
         "Where that end has passed or is unread at the owner's check ahead of its release, the owner leaves the device as it stands, keeps the record for this entry's stop case, storage::device::spdk::hardware_tests::cell::binding::kinds::stop, attempts to publish status 1 and exits 1.",
         "Where the end passes during a release that returns its record, the record is gone and the owner attempts to publish status 1 and exits 1 with the block node unread.",
         "An owner that fails ahead of its open hands the device back with seven sixteenths of the limit for its release's wait, or with none where the unit's stop is already requested. The block node must answer a whole read before a separate limit ends.",
@@ -3607,7 +3607,7 @@ fn the_usage_texts_state_the_release_deadline_each_kind_holds() {
     let shared_early = [
         "An owner that fails ahead of its serve hands the device back by the same release",
         "The hand-back opens a node-read window of one whole limit when release returns and requires a whole read inside it.",
-        "If the service manager ends the owner before it publishes, no end record is written.",
+        "If the owner is killed before it publishes, no end record is written.",
         "A release the owner left undone is the stop case's, storage::device::spdk::hardware_tests::cell::commands::stop",
     ];
     for sentence in shared_early {

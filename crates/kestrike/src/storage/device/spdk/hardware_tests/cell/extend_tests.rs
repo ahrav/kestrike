@@ -307,7 +307,8 @@ impl Manager {
         root: &Path,
         read: Reader<'_>,
     ) -> Result<Self, (Owner, String)> {
-        let timeout = property(words, "TimeoutStopSec").unwrap();
+        // Model a manager with a finite service timeout so only the owner's notifications keep it alive.
+        let timeout = property(words, "JobRunningTimeoutSec").unwrap();
         let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
         let notified = property(words, "NotifyAccess") == Some("main");
         let path = root.join("notify");

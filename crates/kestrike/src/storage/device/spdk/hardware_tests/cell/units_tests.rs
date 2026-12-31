@@ -21,7 +21,7 @@ use super::units::{
     Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
     launched, list_words, live_units, named, none_above, over_budget, own_unit,
     pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
-    show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
+    show_words, stated_over, stop_exit, stop_exit_by, stop_timeout_ms, stop_unit, stop_words,
     system_tool, unit_name, waited,
 };
 
@@ -1538,7 +1538,14 @@ other-4-1.service loaded active running other
             "--collect",
             "--quiet",
             "--property=LimitMEMLOCK=infinity",
-            "--property=TimeoutStopSec=30000ms",
+            "--property=JobRunningTimeoutSec=30000ms",
+            "--property=JobTimeoutAction=none",
+            "--property=TimeoutStopSec=infinity",
+            "--property=KillSignal=SIGTERM",
+            "--property=SendSIGHUP=no",
+            "--property=SendSIGKILL=no",
+            "--property=RuntimeMaxSec=infinity",
+            "--property=WatchdogSec=0",
             "--property=NotifyAccess=main",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",
@@ -2112,14 +2119,14 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     let sleeping = ["-c".to_owned(), "sleep 5".to_owned()];
     assert_eq!(
         units.ran_by("sh", &sleeping, (false, 1_000_000), &mut fixed),
-        Err("sh: unfinished at the limit".to_owned()),
+        Err(Ran::Unknown("sh: unfinished at the limit".to_owned())),
         "a child on fixed readings is ended at the first reading of the enclosing limit it is handed"
     );
     let mut readings = [0, 0, 0, 0].into_iter();
     let mut fixed = || Some(readings.next().unwrap_or(1_000_000));
     assert_eq!(
         Systemd::new(1).ran_by("sh", &sleeping, (false, 2_000_000), &mut fixed),
-        Err("sh: unfinished at the limit".to_owned()),
+        Err(Ran::Unknown("sh: unfinished at the limit".to_owned())),
         "a child on fixed readings is ended at its own deadline where that deadline is the lesser limit"
     );
     let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
@@ -2843,11 +2850,37 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
 fn stop_reads_exit_5_as_a_unit_not_loaded_and_any_other_failure_as_an_error() {
     let unit = "made-run-1-4-1";
     let status = |code: i32| ExitStatus::from_raw(code * 256);
-    assert_eq!(stop_status(unit, status(0)), Ok(Stopped::Ended));
-    assert_eq!(stop_status(unit, status(5)), Ok(Stopped::Absent));
+    for (exit, expected) in [(0, Stopped::Ended), (5, Stopped::Absent)] {
+        let result = stop_unit(unit, |_, listing| {
+            assert!(!listing, "a completed or absent unit needs no PID read");
+            Ok((status(exit), String::new()))
+        });
+        assert_eq!(result, Ok(expected));
+    }
     for raw in [status(1), status(4), ExitStatus::from_raw(libc::SIGKILL)] {
-        let refused = stop_status(unit, raw).unwrap_err();
-        assert!(refused.contains(unit), "{refused}");
+        for (show, pid, words) in [
+            (0, "0\n", "the owner's end was not confirmed"),
+            (0, "17\n", "the owner did not end; stop sent no kill"),
+            (0, "\n", "the owner's end was not confirmed"),
+            (1, "0\n", "the owner's end was not confirmed"),
+        ] {
+            let refused = stop_unit(unit, |_, listing| {
+                Ok(if listing {
+                    (status(show), pid.into())
+                } else {
+                    (raw, String::new())
+                })
+            });
+            let Ok(Stopped::Unconfirmed(reason)) = refused else {
+                panic!("{raw}, show {show} {pid:?}: {refused:?}");
+            };
+            assert!(
+                reason.contains(words)
+                    && reason.contains(unit)
+                    && reason.contains(&raw.to_string()),
+                "{reason}"
+            );
+        }
     }
 }
 
@@ -3088,26 +3121,35 @@ fn the_unit_s_words_name_the_owner_case_they_are_given() {
         "one property a name, ahead of the executable"
     );
     assert_eq!(unsetting, words, "the other words stand as without them");
-    let case = "storage::device::spdk::hardware_tests::cell::binding::kinds::owner";
-    let mut other = cased_words(
-        "made-run-1-4-1",
-        60,
-        (&env, &[]),
-        executable,
-        (case, super::subcommands::Started::Case),
-    )
-    .unwrap();
-    let exact = other.iter().position(|word| word == "--exact").unwrap();
-    assert_eq!(other[exact + 1], case);
-    assert_eq!(
-        other
-            .iter()
-            .filter(|word| word.ends_with("::owner"))
-            .count(),
-        1
-    );
-    other[exact + 1] = OWNER_CASE.to_owned();
-    assert_eq!(other, words);
+    for suffix in [
+        "cell::binding::kinds::owner",
+        "cell::binding::kinds::gated_owner",
+        "gated::commands::owner",
+        "gated::commands::returned_owner",
+        "gated::commands::successor_owner",
+        "gated::commands::successor_restart_owner",
+    ] {
+        let case = format!("storage::device::spdk::hardware_tests::{suffix}");
+        let mut other = cased_words(
+            "made-run-1-4-1",
+            60,
+            (&env, &[]),
+            executable,
+            (&case, super::subcommands::Started::Case),
+        )
+        .unwrap();
+        let exact = other.iter().position(|word| word == "--exact").unwrap();
+        assert_eq!(other[exact + 1], case);
+        assert_eq!(other.iter().filter(|word| **word == case).count(), 1);
+        assert!(
+            other[..exact]
+                .iter()
+                .any(|word| word == "--property=SendSIGKILL=no"),
+            "{case}"
+        );
+        other[exact + 1] = OWNER_CASE.to_owned();
+        assert_eq!(other, words, "{case}");
+    }
 }
 
 const UNLISTED: &str = "systemctl list-units: exit status: 1";
@@ -3368,7 +3410,7 @@ fn ended_stops_the_units_launched_over_the_held_directory_and_names_each_unit_it
     let base = base(scratch.path());
     let other = (STATE.0, STATE.1 + 1);
     let unslept = |state, units: &mut Placed, clock: &mut dyn FnMut() -> Option<u64>| {
-        ended_by(&base, state, units, (clock, 3), &mut |_| {})
+        ended_by(&base, state, units, (clock, 3), &mut |_| {}).and_then(Stopped::confirmed)
     };
     let unit = |ordinal: u64| unit_name(&base, ordinal);
     let unread = "systemctl show made-run-1-4-6: exit status: 1";
@@ -3656,6 +3698,7 @@ impl Scripted {
         let mut pause = |pause: Duration| log.borrow_mut().push(format!("pause {pause:?}"));
         let mut listings = || Some(listed.get());
         ended_by(base, STATE, self, (&mut listings, limit_us), &mut pause)
+            .and_then(Stopped::confirmed)
     }
 }
 
