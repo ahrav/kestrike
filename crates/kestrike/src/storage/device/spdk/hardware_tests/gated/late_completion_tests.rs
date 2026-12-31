@@ -7993,21 +7993,38 @@ fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_a
  {
     use super::super::cell::ledger::{Ledger, Line};
     let cut = round_record((1, None), &[0, 1, 2, 3], (4, Some(3)), &[]);
-    let judged = round_record((2, Some(1)), &[0, 1, 2, 3], (4, Some(4)), &[]);
-    let acknowledged = cut.keys[..3].iter().map(|key| (*key, SESSION));
-    let rows = (0..4).map(|key| (key, SESSION)).chain(acknowledged);
-    let rows = rows.chain(judged.keys.iter().map(|key| (*key, NEXT_SESSION)));
-    let lines = (0..).zip(rows).map(|(seq, (key, session))| Line {
-        seq,
-        op: Op::Fill,
-        key,
-        version: 1,
-        session,
-    });
-    let ledger = Ledger {
-        lines: lines.collect(),
-        ..no_rows()
+    let lined = |rows: &[(u64, u64)]| {
+        let lines = (0..).zip(rows).map(|(seq, &(key, session))| Line {
+            seq,
+            op: Op::Fill,
+            key,
+            version: 1,
+            session,
+        });
+        Ledger {
+            lines: lines.collect(),
+            ..no_rows()
+        }
     };
+    let acknowledged = cut.keys[..3].iter().map(|key| (*key, SESSION));
+    let first: Vec<(u64, u64)> = (0..4)
+        .map(|key| (key, SESSION))
+        .chain(acknowledged)
+        .collect();
+    // The recovery's pass reads the keys in the order of their last rows. The first pass's three refills
+    // stand behind the row of key 3, whose refill the kill cut, so that key is read first.
+    let order: Vec<u64> = (filled(&lined(&first)).into_iter())
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(
+        order,
+        [3, 0, 1, 2],
+        "premise: the order of the recovery's pass behind the first pass's three refills"
+    );
+    let judged = round_record((2, Some(1)), &order, (4, Some(4)), &[]);
+    let recovered = judged.keys.iter().map(|key| (*key, NEXT_SESSION));
+    let rows: Vec<(u64, u64)> = first.iter().copied().chain(recovered).collect();
+    let ledger = lined(&rows);
     assert_eq!(
         ledger.lines.len(),
         11,
@@ -8094,16 +8111,29 @@ fn a_hit_with_other_bytes_in_the_first_start_s_reuse_record_fails_a_cycle_that_n
     let mut first = round_record((1, None), &[0, 2, 1], (2, Some(2)), &[]);
     first.other = vec![1];
     publish("reuse", 1, line(&first));
+    // A row behind each acknowledged refill of the first pass, of the first session.
+    let (_, mut book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
+    for (key, version) in [(0, 1), (2, 1)] {
+        book.append(Op::Fill, key, version, SESSION).unwrap();
+    }
+    drop(book);
     cycle.started(2, &given);
     opened(&cycle, 2, NEXT_SESSION);
-    let second = round_record((2, Some(1)), &[0, 2, 1, 3, 4], (5, Some(5)), &[]);
+    // The second start's pass reads the keys in the order of their last rows. The first pass's two refills
+    // stand behind the rows of the three keys that it refilled none of, so those three are read first.
+    let order = filled(&cycle.ledger());
+    assert_eq!(
+        order,
+        [(1, 2), (3, 2), (4, 2), (0, 1), (2, 1)],
+        "premise: the order of the second start's pass behind the first pass's two refills"
+    );
+    let keys: Vec<u64> = order.iter().map(|(key, _)| *key).collect();
+    let second = round_record((2, Some(1)), &keys, (5, Some(5)), &[]);
     publish("reuse", 2, line(&second));
-    // A row behind each acknowledged refill: two of the first session, five of the second.
-    let refills = [(0, 1, SESSION), (2, 1, SESSION)].into_iter();
-    let refills = refills.chain(ROUND.map(|(key, version)| (key, version, NEXT_SESSION)));
+    // A row behind each of the second pass's five acknowledged refills, of the second session.
     let (_, mut book) = Book::open(dir, &exercise.header()).unwrap().unwrap();
-    for (key, version, session) in refills {
-        book.append(Op::Fill, key, version, session).unwrap();
+    for (key, version) in order {
+        book.append(Op::Fill, key, version, NEXT_SESSION).unwrap();
     }
     drop(book);
     let result = json!({"ok": true, "reason_code": "opened warm"});
@@ -8515,8 +8545,11 @@ fn a_pass_that_the_kill_cut_states_the_form_killed_over_the_taken_ask_and_leaves
 /// A cut pass whose reuse record cannot be published. The pass takes the record of its first ask, a directory
 /// takes the reuse record's name inside that refill, and the channel ends at the refill of the fourth key, so
 /// the publication of the reuse record is refused at the pass's end. The pass exits 1 and leaves no settle
-/// record: `check` reads only the reuse records that stand, and a settle record that states the form `killed`
-/// beside none would let it pass the cycle without what the first pass read.
+/// record. The case shows the failed publication. The false pass that the order guards against needs the
+/// reuse record absent, as a fault between the two publications leaves it: `check` reads only the reuse
+/// records that stand, and a settle record that states the form `killed` beside none would let it pass the
+/// cycle without what the first pass read. The case's clock is scripted, so a stall of the host between the
+/// ask's window and the read of its answer fails no sound tree.
 #[test]
 fn a_cut_pass_whose_reuse_record_cannot_be_published_exits_1_and_leaves_no_settle_record() {
     let cycle = filled_by_no_owner(&late(TIMEOUT_US));
@@ -8535,16 +8568,26 @@ fn a_cut_pass_whose_reuse_record_cannot_be_published_exits_1_and_leaves_no_settl
     };
     let cut = [((Op::Fill, 3), Answer::Ends("the channel ended"))];
     let form = Some(Form::Killed);
-    let (exit, out, took) = passed_by(&cycle, &owner, form, (&cut, None), &mut clock_us);
+    // A clock that steps 100 s a reading. The pass reads it twice, for the window of its one ask and at the
+    // read that finds that ask's answer, which lies inside the ask's limit of 160 s; a reading behind those
+    // two lies past the limit, so a retry that the case does not expect ends the pass.
+    let stepped = Cell::new(0u64);
+    let mut steps = || {
+        stepped.set(stepped.get() + 100_000_000);
+        Some(stepped.get())
+    };
+    let (exit, out, took) = passed_by(&cycle, &owner, form, (&cut, None), &mut steps);
     let taken = held_record((1, SESSION), 1, (1, 0, 1));
     assert_eq!(
         (
             out.as_str(),
             took.len(),
-            Record::read(dir, base, 1).unwrap()
+            Record::read(dir, base, 1).unwrap(),
+            stepped.get()
         ),
-        (two_lines(&taken).as_str(), 8, Some(taken)),
-        "premise: the pass took the record of its first ask and the channel's end cut it at its eighth call"
+        (two_lines(&taken).as_str(), 8, Some(taken), 200_000_000),
+        "premise: the pass took the record of its first ask behind two readings of its clock, and the \
+         channel's end cut it at its eighth call"
     );
     assert!(
         reuse.is_dir(),
