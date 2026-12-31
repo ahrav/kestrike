@@ -15,10 +15,7 @@
 //!   `O_NOFOLLOW` and requires a directory on the pool's file system owned by the calling thread's user,
 //!   with mode bits for the group and other users clear.
 //! - REMOVED-BEHIND-A-STOP: [`HeldMemory::clear_released`] unlinks entries in the held directory. Its caller
-//!   shows each device stopped that could write them. For a process of several owners [`HeldMemory::proven`] states so
-//!   on the start's directory ahead of the first removal, and [`OwnerLock::admit_over`] removes what such a removal
-//!   left and nothing else: a mark of the boot that is absent shows no stop, since a person can remove it. The start of
-//!   one owner notes nothing and tries nothing again: what its lift leaves stays until the host boots.
+//!   shows each device stopped that could write them.
 
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
@@ -31,7 +28,6 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
-use super::boot_mark::BootMarkRefusal;
 use super::held_directory::HeldDirectory;
 use super::local_fs;
 use super::lock::{OwnerLock, alone_on};
@@ -51,10 +47,6 @@ fn named(state: &Metadata) -> String {
 
 const LOCKED: u32 = 0o1000;
 
-/// The mode bit of a start's directory whose files no device writes any more. Linux gives it no meaning on a
-/// directory.
-const PROVEN: u32 = 0o4000;
-
 const RANGE: &str = "owner.";
 
 fn of_a_range(name: &[u8]) -> bool {
@@ -64,8 +56,6 @@ fn of_a_range(name: &[u8]) -> bool {
 #[cfg(test)]
 thread_local! {
     pub(crate) static KILLED_AT: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-    /// A case refuses the record of a proof on every directory of the calling thread.
-    pub(crate) static UNRECORDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A case sets the page size that the directories read which the calling thread opens in a pool of ordinary files.
     pub(crate) static PAGED_RANGES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
@@ -185,26 +175,28 @@ impl Standing {
     }
 }
 
-/// `under` sums the files in the start directories of `owner`, leaving out the start directory `own`.
-fn under(owner: &Path, own: Option<&Path>) -> io::Result<Held> {
-    let mut held = Held::default();
+/// `under` sums the files in the start directories of `owner`: those of the start whose directory is or holds `own`, and
+/// those of every other start.
+fn under(owner: &Path, own: Option<&Path>) -> io::Result<(Held, Held)> {
+    let (mut mine, mut others) = (Held::default(), Held::default());
     for start in fs::read_dir(owner)? {
         let start = start?.path();
-        if own.is_some_and(|own| own.starts_with(&start)) {
-            continue;
-        }
+        let held = match own.is_some_and(|own| own.starts_with(&start)) {
+            true => &mut mine,
+            false => &mut others,
+        };
         for entry in fs::read_dir(start)? {
             let entry = entry?;
             if !of_a_range(entry.file_name().as_bytes()) {
-                held = held.with(entry.metadata()?.len());
+                *held = held.with(entry.metadata()?.len());
                 continue;
             }
             for file in fs::read_dir(entry.path())? {
-                held = held.with(file?.metadata()?.len());
+                *held = held.with(file?.metadata()?.len());
             }
         }
     }
-    Ok(held)
+    Ok((mine, others))
 }
 
 fn sized(dir: &HeldDirectory, name: &OsStr) -> io::Result<u64> {
@@ -232,20 +224,6 @@ impl fmt::Display for Standing {
 fn refused(path: &Path, why: &str) -> io::Error {
     let line = format!("{}: {why}", path.display());
     io::Error::new(io::ErrorKind::PermissionDenied, line)
-}
-
-/// The end `removed` of a removal under a proof, whose note for a later start ended `noted`. A note that failed is told
-/// where something stays, since no later start tries that again.
-fn told<T>(noted: io::Result<()>, removed: io::Result<T>) -> io::Result<T> {
-    removed.map_err(|stays| match noted {
-        Ok(()) => stays,
-        Err(unset) => {
-            let both = format!(
-                "{stays}; no later start tries what stays again: its directory took no record of the proof ({unset})"
-            );
-            io::Error::new(stays.kind(), both)
-        }
-    })
 }
 
 /// The refusal `refused` of a step behind the creation of the directory `at`, with the error of its removal beside it.
@@ -333,7 +311,8 @@ impl HeldStart {
     }
 
     /// `free` gives the reported pool total in pages; each `nodes` entry pairs a memory node ID with its free
-    /// page count.
+    /// page count. The words ask for a reboot only where the pages of this owner's earlier starts would make up what is
+    /// missing.
     pub fn short_pool(
         &self,
         wanted: u64,
@@ -355,25 +334,32 @@ impl HeldStart {
             owners
         });
         let (own, made) = (self.pool.join(&self.owner), self.made.get());
-        let mut earlier = false;
+        let mut earlier = Held::default();
         for owner in listed.unwrap_or_default() {
             let ours = owner == own;
+            let at = owner.display();
             match under(&owner, made.map(HeldMemory::path).filter(|_| ours)) {
-                Ok(held) if held.is_empty() => {}
-                Ok(held) if ours => {
-                    earlier = true;
-                    let at = owner.display();
-                    stood.push(format!(
-                        "earlier starts of this owner left {held} under {at}"
-                    ));
+                Ok((mine, others)) => {
+                    if !mine.is_empty() {
+                        stood.push(format!("this start itself holds {mine} under {at}"));
+                    }
+                    if !others.is_empty() && ours {
+                        earlier = others;
+                        stood.push(format!(
+                            "earlier starts of this owner left {others} under {at}"
+                        ));
+                    } else if !others.is_empty() {
+                        stood.push(format!(
+                            "{others} of another owner of this host, running or ended, under {at}"
+                        ));
+                    }
                 }
-                Ok(held) => stood.push(format!(
-                    "{held} of another owner of this host, running or ended, under {}",
-                    owner.display()
-                )),
-                Err(error) => stood.push(format!("{} did not read ({error})", owner.display())),
+                Err(error) => stood.push(format!("{at} did not read ({error})")),
             }
         }
+        let back = earlier.bytes / page.max(1);
+        // Whether `free` pages and those of the earlier starts hold the arena.
+        let enough = |free: u64| back > 0 && free.saturating_add(back) >= wanted;
         let stood: String = stood.iter().map(|part| format!("; {part}")).collect();
         let asked = format!("the arena takes {wanted} pages of {page} bytes and {count} are free");
         let by_node: Vec<String> = nodes
@@ -383,7 +369,8 @@ impl HeldStart {
         let under = nodes.len() > 1 && nodes.iter().any(|(_, count)| *count < wanted);
         match free {
             Some(free) if free >= wanted && under => {
-                let reboot = match earlier {
+                let least = nodes.iter().map(|(_, count)| *count).min();
+                let reboot = match least.is_some_and(enough) {
                     true => {
                         "; this owner's earlier files keep their pages until the instance reboots by a \
                          platform reset, the reboot that step M1 of RB-hold-device asks for, and a stop and \
@@ -405,10 +392,15 @@ impl HeldStart {
                  {asked}{stood}; the mapping met a limit on this start, as the hugetlb limit of its control \
                  group, and a reboot of the host lifts no such limit"
             ),
-            Some(_) if earlier => format!(
+            Some(free) if enough(free) => format!(
                 "the hugepage pool {pool} is short: {asked}{stood}; this owner's earlier files keep their \
                  pages until the instance reboots by a platform reset, the reboot that step M1 of \
                  RB-hold-device asks for, and a stop and start of the instance loses a local disk"
+            ),
+            Some(free) if !earlier.is_empty() => format!(
+                "the hugepage pool {pool} is short: {asked}{stood}; the earlier files hold {back} of its \
+                 pages, so a reboot alone leaves it short by {}: give the pool more pages",
+                wanted - free - back
             ),
             _ => format!("the hugepage pool {pool} is short: {asked}{stood}"),
         }
@@ -573,12 +565,8 @@ impl HeldRanges {
 
     fn clear(&self) -> io::Result<Held> {
         let mut removed = Held::default();
-        let noted = self.start.made().map_or(Ok(()), HeldMemory::proven);
         let all = self.ranges.iter().chain([&self.start]);
-        told(
-            noted,
-            cleared(all.filter_map(|held| held.made()), &mut removed),
-        )?;
+        cleared(all.filter_map(|held| held.made()), &mut removed)?;
         Ok(removed)
     }
 
@@ -641,84 +629,18 @@ impl OwnerLock {
         })
     }
 
-    /// Gives back the files of this directory's earlier starts under the proofs of a lift. Where `again` holds, each
-    /// start's directory takes the note by which [`OwnerLock::admit_over`] tries again what stays.
     #[cfg(any(test, kestrike_lab))]
     pub(crate) fn clear_earlier(
         &self,
         pool: &Path,
         _proven: &crate::storage::device::QuietProven,
-        again: bool,
-    ) -> (Held, io::Result<()>) {
-        self.clear_ended(pool, |start| match again {
-            true => Ok(start.proven()),
-            false => Ok(Ok(())),
-        })
-    }
-
-    /// Admits the boot as [`OwnerLock::admit_boot`] does and then gives back the files that a lift, or an end with
-    /// each stop proven, left of this directory's earlier starts. It answers with the line of what went back and what
-    /// stays, or `None` where nothing stood. What stays keeps no start from going on: the next one tries it again.
-    ///
-    /// # Errors
-    ///
-    /// The refusal of the admission, with each file left.
-    pub fn admit_over(
-        &self,
-        boot: Option<&str>,
-        pool: &Path,
-    ) -> Result<Option<String>, BootMarkRefusal> {
-        self.admit_boot(boot)?;
-        let (gone, cleared) = self.clear_ended(pool, |start| start.shown_proven().map(Ok));
-        let said: Vec<String> = self.given_back(pool, gone, &cleared, true).collect();
-        Ok((!said.is_empty()).then(|| said.join("; ")))
-    }
-
-    /// The words on `gone`, which went back to the pool, and on what `cleared` left there. `again` says that later
-    /// starts try that again.
-    pub(crate) fn given_back(
-        &self,
-        pool: &Path,
-        gone: Held,
-        cleared: &io::Result<()>,
-        again: bool,
-    ) -> impl Iterator<Item = String> {
-        let went = (!gone.is_empty())
-            .then(|| format!("{gone} of this owner's earlier starts went back to the pool"));
-        let stayed = cleared.as_ref().err().map(|error| {
-            if !again {
-                let pool = pool.display();
-                return format!("files of this owner's earlier starts under {pool} stay: {error}");
-            }
-            let own = self.directory().metadata().map(|state| named(&state));
-            let at = own.map_or(pool.to_owned(), |own| pool.join(own));
-            format!(
-                "files of this owner's earlier starts under {} stay: {error}; each later start tries again \
-                 what holds the record of a proof, and a reboot of the host gives every page back",
-                at.display()
-            )
-        });
-        went.into_iter().chain(stayed)
-    }
-
-    /// `proof` refuses a start whose devices are not shown stopped, and answers with the end of the note that a later
-    /// start goes by.
-    fn clear_ended(
-        &self,
-        pool: &Path,
-        proof: impl Fn(&HeldMemory) -> io::Result<io::Result<()>>,
     ) -> (Held, io::Result<()>) {
         let mut removed = Held::default();
         let cleared = self.each_earlier(pool, |start| {
-            let noted = proof(&start)?;
-            let mut clear = || {
-                let ranges = start.ranges()?;
-                let all = || ranges.iter().chain([&start]);
-                let _ended =
-                    (all().map(HeldMemory::shown_ended)).collect::<io::Result<Vec<_>>>()?;
-                cleared(all(), &mut removed)
-            };
-            told(noted, clear())
+            let ranges = start.ranges()?;
+            let all = || ranges.iter().chain([&start]);
+            let _ended = (all().map(HeldMemory::shown_ended)).collect::<io::Result<Vec<_>>>()?;
+            cleared(all(), &mut removed)
         });
         (removed, cleared)
     }
@@ -738,6 +660,7 @@ impl OwnerLock {
         Ok(found.into_iter().collect())
     }
 
+    #[cfg(any(test, kestrike_lab))]
     fn each_earlier(
         &self,
         pool: &Path,
@@ -910,27 +833,7 @@ impl HeldMemory {
         }
     }
 
-    /// States on the start's directory that no device writes its files any more.
-    pub(crate) fn proven(&self) -> io::Result<()> {
-        #[cfg(test)]
-        if UNRECORDED.get() {
-            return Err(io::ErrorKind::PermissionDenied.into());
-        }
-        let held = self.0.held.readable()?;
-        let mode = held.metadata()?.mode() & 0o7777;
-        held.set_permissions(Permissions::from_mode(mode | PROVEN))
-    }
-
-    fn shown_proven(&self) -> io::Result<()> {
-        match self.0.held.metadata()?.mode() & PROVEN {
-            0 => Err(refused(
-                &self.0.path,
-                "no lift and no clean end proved its devices stopped",
-            )),
-            _ => Ok(()),
-        }
-    }
-
+    #[cfg(any(test, kestrike_lab))]
     fn shown_ended(&self) -> io::Result<File> {
         let living = self.0.held.readable()?;
         let locks = living.metadata()?.mode() & LOCKED != 0;

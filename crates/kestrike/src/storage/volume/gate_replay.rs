@@ -54,11 +54,19 @@ use super::super::super::metadata::Phase;
 use super::super::{GateRefusal, GateStep};
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT, Registrant};
 use crate::failover::serving::{Cause, Event, State as Serving};
+use crate::replay_trace;
 use crate::storage::device::{DeviceStatus, RefusalReason, ReportError, ReservationCommand};
 use crate::storage::readiness::State as Readiness;
 use crate::storage::recovery::MetadataOutcome;
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/gate.qnt");
+/// The model's `step`, whose eight choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet refusal = REFUSALS.oneOf()
+    nondet ok = Set(true, false).oneOf()
+    nondet view = VIEWS.oneOf()
+    any {tick(refusal), register(ok), acquire(ok), report(view), expire, withdraw, close, timeout}
+  }";
 /// The key of the model's state record in each trace state.
 const STATE: &str = "gateCase::gate::st";
 /// The traces `bash scripts/tool.sh gate_fixtures --quint QUINT --output DIR` writes: eighteen directed
@@ -528,11 +536,9 @@ fn committed_gate_traces_replay_and_reach_every_step_choice() {
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}")),
         );
     }
-    assert!(
-        std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {tick(refusal), register(ok), acquire(ok), report(view), expire, withdraw, close, timeout}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let outcomes: BTreeSet<(&str, &str)> = reached
         .iter()
@@ -585,6 +591,13 @@ fn running(sent: u64, gate: (u64, bool)) -> Seen {
         medium: false,
         ready: "detached".into(),
     }
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_gate_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver hides one fact the model's step stands for, and the

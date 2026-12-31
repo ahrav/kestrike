@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-owner-s-refused-gets",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers read each of the seven counts of a schema-16 entry as unknown in an owner's entry. An owner states the six counts of refused GETs now, as counts of its tenure, and the invariant names where it takes each: busy, peer, table and reads from the serve core's refusals under the status of request pressure, deadline from its refusals for the time left, and followers from the waiting list of a fill. unanswered stays unknown, since no producer states it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "Six listed cases of net::get_refusals_tests each drive one cause through received frames and read 0 under the other five, so a counter that is left out or laid to another cause fails its case. a_relaunched_tenure_starts_its_counts_at_zero reads one refusal in a tenure's entry and none in the next tenure's."
+  }
+}

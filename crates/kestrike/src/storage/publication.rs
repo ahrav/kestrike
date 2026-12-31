@@ -38,7 +38,7 @@ use super::tables::Naming;
 use super::volume::Volume;
 use super::word;
 use super::writable::{FillReserveError, ReadinessRead, WritableFill, check};
-use crate::index::{Busy, RouteError, terminate};
+use crate::index::{Busy, Prefetch, RouteError, terminate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillPublishError {
@@ -341,11 +341,17 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err(FillPublishError::Incomplete);
         }
         // The bind stores the slot's record, policy link, naming and deadline lines under the pool gate. The record's writes and their terminals ran since the claim hinted those lines, so they are requested again before the first check and arrive while the checks, the expiry's clock samples and the routing run. A refusal below leaves the hints without effect: only addresses are formed.
+        // The kept tail's place, stored behind the bind, and the key's bucket, read under the shard gate, are requested here for the same reason.
         if let Some((pool, _)) = self.storage().live() {
             let slot = self.id().slot().0;
             pool.prefetch_retirement(slot);
             pool.prefetch_slot(slot);
+            if self.kept().bytes().is_some() {
+                pool.kept().hint(slot);
+            }
         }
+        self.storage()
+            .prefetch_bucket(self.record().fingerprint, true);
         if !volume.serves(self.storage()) {
             return Err(self.refuse(FillPublishError::ForeignVolume));
         }
@@ -530,14 +536,10 @@ fn install<'s, P: Platform>(
     if index.hasher.installed() != record.installed {
         return Err(refuse(FillPublishError::Superseded));
     }
+    // `publish_keeping` requested the bucket before its first check.
     let route = index
         .hasher
-        .reroute_prefetching(
-            record.fingerprint,
-            &index.geometry,
-            budget,
-            index.prefetch(true),
-        )
+        .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
         .map_err(|error| refuse(error.into()))?;
     // The grant routed this fingerprint over the same enabled shards.
     debug_assert_eq!(route.shard(), record.shard);

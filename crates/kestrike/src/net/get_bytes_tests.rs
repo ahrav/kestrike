@@ -476,6 +476,8 @@ fn an_owner_whose_clients_never_answer_holds_its_places_full_with_no_byte_at_the
             ((6, 0, 12), [0, 0]),
             "each of the six reads ended at the device and keeps its place and its buffers"
         );
+        offer(&mut scene, 0, 3, LARGE);
+        assert_eq!(scene.owner.serve_report().waited, 1);
         let seventh = offer(&mut scene, 0, 3, LARGE);
         let sent = [scene.sent(0), scene.sent(1)];
         assert!(
