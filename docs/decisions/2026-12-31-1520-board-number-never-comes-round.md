@@ -8,8 +8,9 @@ with overflow checks, as the dev and test profiles are, already
 panicked there; the release profile, which sets no overflow checks,
 wrapped the number to 0.
 
-The check holds one invariant: a method of a core reads and indexes
-the requests of the namespace it was built for, and of no other. A
+The check holds one invariant, for the methods that make the pairing
+check: such a method of a core reads and indexes the requests of the
+namespace it was built for, and of no other. A
 fetch core and an upload core keep the number they were built at, and
 their pairing checks pass where the board's address and that number
 both agree. A fragment lease keeps the number too, and
@@ -20,13 +21,22 @@ check pass for a later namespace on the board, and each method behind
 the check would index that namespace's requests by the kept core's
 slots.
 
+Three methods that take a namespace make no pairing check:
+`UploadCore::holds_share` and `UploadCore::first` of
+`crates/kestrike/src/net/upload.rs`, and `FetchCore::destined` of
+`crates/kestrike/src/net/fetch.rs`. Their caller supplies the matched
+pair: outside tests each is called by the engine's client alone, with
+the namespace the client built its cores from. A change
+under review gives `FetchCore::destined` a check of the namespace. The
+checked number says nothing of a method that makes no check.
+
 Reason: the two forms were a check in the code, or the bound stated in
 words where the number is raised, as the bound of `rx_drawn` is stated
 in `crates/kestrike/src/net/datagram.rs`. The choice goes by what the
 path costs and what the check protects. An attachment runs once for
 each namespace built, so the check lands on no path of a frame, a
-completion or a tick, and it needs no measure. What it protects is a
-check that every namespace-taking method relies on. The bound of
+completion or a tick, and it needs no measure. What it protects is the
+pairing check, which each method that makes it relies on. The bound of
 `rx_drawn` protects a count's meaning, and a check of it would stand
 on the receive path: the native transport raises that count once for
 each receive call, and another transport may raise it for each
@@ -46,11 +56,19 @@ that a hosted caller reads changes.
 The case `a_board_at_its_last_number_attaches_no_further_namespace` of
 `crates/kestrike/src/net/fetch_tests.rs` attaches a namespace under
 `u64::MAX`, runs a method of its core, and requires the next
-attachment to stop with the check's words. It rejects a wrapping
+attachment to stop with the check's words and to leave the board's
+number as it stood. It rejects a wrapping
 addition, under which the next attachment succeeds, and the plain
 addition, which stops with the overflow check's words in a test build
 and wraps in a release build. The test-only `Releases::start_board_at`
 sets the number, beside `start_wire_at`.
+
+The terminal identity catalog of
+`crates/kestrike/src/net/terminal_tests.rs` holds a family for the
+board's wire generation and none for its attachment number, before
+this change and behind it. A family there is a change of the
+obligation record that cites the catalog's probes and of the test
+inventory, and is left to a change of its own.
 
 The row of `verification/models/links.json` that anchors
 `Releases::attach` for the action `CAttach` of `tla/Identity.tla`
