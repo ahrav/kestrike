@@ -391,11 +391,13 @@
 //! - The preservation account reads the rows as they stand alone. Where
 //!   `check` passes and a point gives a reading of a label that was
 //!   attempted again, the account of that key is withheld: no entry of
-//!   the key is a member, a revived exclusion or an unknown one there, an
-//!   unserved member that no damage excuses, of a key that is not
-//!   withheld, still fails, and where no such member fails the account
-//!   answers
-//!   `Inconclusive::Republished` with the first reading's row. Where no point
+//!   the key is a member, a revived exclusion or an unknown one there.
+//!   Where no key that is not withheld has a revived exclusion or an
+//!   unserved member that no damage excuses, the account answers
+//!   `Inconclusive::Republished` with the first reading's row. A restore
+//!   of an entry of the withheld key that a recorded exclusion rules out
+//!   is passed over as well, and the account is undecided where the
+//!   revived exclusion is due in every reading. Where no point
 //!   gives a reading, as behind a capture of the label into a named cut
 //!   where the judged tenure records a row of the label, the account
 //!   runs as the rows stand, also where a restore is in doubt or an end

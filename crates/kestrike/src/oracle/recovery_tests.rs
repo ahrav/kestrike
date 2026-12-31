@@ -8473,6 +8473,31 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
     let withheld = Verdict::Inconclusive(Inconclusive::Republished { op: shared });
     let account = super::preservation::preserved(&history).map(|_| ());
     assert_eq!(account, Err(withheld), "one id on rows of two keys");
+    // A restore of an entry of the withheld key that a recorded exclusion
+    // rules out is passed over as well. T0 times out version three,
+    // evicts A and times out version five; the cut captures A; a cover of
+    // version five times out; a fact row records the exclusion of A; and
+    // T1 restores A. The revived exclusion is due at the restore in
+    // every reading, as on the base branch, and the account is undecided.
+    let mut s = Script::new();
+    publish(&mut s, A, 3, false, false);
+    s.evict(K, A);
+    publish(&mut s, A, 5, false, false);
+    let captured = s.captured(RECOVERED, (K, A), CUT, (0, 1));
+    invalidate_version(&mut s, 5, TIMED_OUT);
+    s.fact(RECOVERED, K, A, DurableFact::RecoveryExclusion);
+    s.activate(RECOVERED, Some(T1), Some(CUT));
+    s.restore(K, A, CUT);
+    let history = s.finish();
+    let passed = check(&history);
+    assert!(matches!(passed, Verdict::Pass(_)), "{passed:?}");
+    let withheld = Verdict::Inconclusive(Inconclusive::Republished { op: captured });
+    let account = super::preservation::preserved(&history).map(|_| ());
+    assert_eq!(
+        account,
+        Err(withheld),
+        "a revived exclusion of the withheld key"
+    );
     // A capture of A that recorded nothing stands ahead of the eviction:
     // it names no entry, and the verdict names the later attempt.
     let mut s = Script::new();

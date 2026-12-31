@@ -218,8 +218,9 @@ pub(crate) enum Inconclusive {
     /// activation, what is open is the time of the end, and not which
     /// publication the label names. The preservation account answers
     /// with it where `check` passes and a point gives a reading: the
-    /// account of that key is withheld, behind every unserved member that
-    /// no damage excuses of a key that is not withheld.
+    /// account of that key is withheld, where no key that is not withheld
+    /// has a revived exclusion or an unserved member that no damage
+    /// excuses.
     Republished {
         op: OpId,
     },
