@@ -1,7 +1,10 @@
-use super::{first_start, head, inputs, other_layouts, vet};
+use std::path::{Path, PathBuf};
+
+use super::{head, inputs, one_layout, other_layouts, vet};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
+use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{
     Label, LabelState, Reach, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
@@ -15,9 +18,9 @@ use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::store_tests::{client, seed_shard};
 use crate::storage::{FormatId, Head, HeadSlots, Labeled};
 
-const DRIVE: &str = "vol-0123456789abcde";
-const FIRST: &str = "vol-0123456789abcde20";
-const LAST: &str = "vol-0123456789abcde21";
+const DRIVE: &str = "vol-0123456789abcd";
+const FIRST: &str = "vol-0123456789abcd20";
+const LAST: &str = "vol-0123456789abcd21";
 const ID: FormatId = FormatId([0x44; 16]);
 
 fn entry(kind: DeviceKind, name: &str) -> NvmeBinding {
@@ -87,7 +90,7 @@ fn a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_dr
     let whole_drive = other_layouts(&whole(DeviceKind::Nvme, DRIVE), DRIVE);
     assert_eq!((whole_drive.len(), &whole_drive), (35, &ranges("9")));
     let none: [&str; 0] = [];
-    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+    for name in ["vol-0a", "vol-0123456789abcd99", "vol-0123456789abcdef"] {
         assert_eq!(
             other_layouts(&whole(DeviceKind::Nvme, name), name),
             none,
@@ -100,7 +103,7 @@ fn a_range_names_its_drive_and_the_ranges_of_the_six_other_counts_and_a_whole_dr
 }
 
 #[test]
-fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name() {
+fn a_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_by_name() {
     let plan = ranged(LAST);
     let own = volume(LAST, VolumeState::Active);
     let names = other_layouts(&plan, LAST);
@@ -116,7 +119,7 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
     let store = stored(&records);
     let before = asked(&store);
     assert_eq!(
-        first_start(&plan, &mut client(&store), Role::Fresh, &own),
+        one_layout(&plan, &mut client(&store), first_start(), &own),
         Ok(())
     );
     assert_eq!(asked(&store) - before, 34, "one read a name");
@@ -131,7 +134,7 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
     ] {
         for name in &names {
             let store = stored(&[own.clone(), volume(name, state)]);
-            let refused = first_start(&plan, &mut client(&store), Role::Fresh, &own);
+            let refused = one_layout(&plan, &mut client(&store), first_start(), &own);
             let words = format!(
                 "the drive is live under another layout: the volume record of {name} is {state:?}"
             );
@@ -141,75 +144,167 @@ fn a_first_start_of_a_range_reads_each_other_layout_once_and_refuses_a_live_one_
 }
 
 #[test]
-fn a_whole_drive_s_first_start_over_a_live_range_is_refused_with_the_other_range_never_formatted() {
+fn a_whole_drive_s_start_over_a_live_range_is_refused_with_the_other_range_never_formatted() {
     let plan = whole(DeviceKind::Nvme, DRIVE);
     let own = volume(DRIVE, VolumeState::Active);
     let store = stored(&[own.clone(), volume(LAST, VolumeState::Active)]);
-    let refused = first_start(&plan, &mut client(&store), Role::Fresh, &own);
-    let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
+    let refused = one_layout(&plan, &mut client(&store), first_start(), &own);
+    let words = "the drive is live under another layout: the volume record of vol-0123456789abcd21 is Active";
     assert_eq!(refused, Err(words.to_owned()));
     let free = stored(&[own.clone(), volume(LAST, VolumeState::Retired)]);
     let before = asked(&free);
     assert_eq!(
-        first_start(&plan, &mut client(&free), Role::Fresh, &own),
+        one_layout(&plan, &mut client(&free), first_start(), &own),
         Ok(())
     );
     assert_eq!(asked(&free) - before, 35);
 }
 
 #[test]
-fn a_failed_read_refuses_the_first_start_and_the_next_start_reads_again() {
+fn a_failed_read_refuses_the_start_and_the_next_start_reads_again() {
     let plan = ranged(LAST);
     let own = volume(LAST, VolumeState::Active);
     let store = stored(std::slice::from_ref(&own));
     let mut reader = client(&store);
     store.schedule(Arm::Unavailable);
-    let refused = first_start(&plan, &mut reader, Role::Fresh, &own).unwrap_err();
+    let refused = one_layout(&plan, &mut reader, first_start(), &own).unwrap_err();
     assert_eq!(
         refused,
-        "the read of the volume record of vol-0123456789abcde failed: Unavailable"
+        "the read of the volume record of vol-0123456789abcd failed: Unavailable"
     );
     let before = asked(&store);
-    assert_eq!(first_start(&plan, &mut reader, Role::Fresh, &own), Ok(()));
+    assert_eq!(one_layout(&plan, &mut reader, first_start(), &own), Ok(()));
     assert_eq!(asked(&store) - before, 34);
 }
 
+/// A first start asks the store whatever its directory shows.
+fn first_start() -> (Role, &'static Path) {
+    (Role::Fresh, Path::new("/nonexistent"))
+}
+
+/// A drive's root directory in which `records` stand: each the directory below the root, or none for the root
+/// itself, and the volume that its local record names, or none for a record that does not decode.
+pub(crate) fn drive_root(case: &str, records: &[(&str, Option<&str>)]) -> PathBuf {
+    let root = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), case, 0o700);
+    for (below, volume) in records {
+        let directory = root.join(below);
+        std::fs::create_dir_all(&directory).unwrap();
+        let bytes = volume.map_or(vec![0; 512], |volume| {
+            let binding = Binding {
+                instance: "i-0123456789abcdef0".to_owned(),
+                volume: volume.to_owned(),
+                attachment: "attachment".to_owned(),
+            };
+            let key = crate::failover::identity::Key::decode((1 << 32) | 1).unwrap();
+            let record = LocalRecord::fresh(binding, key, || Some([7; 16])).unwrap();
+            record.encode().unwrap().to_vec()
+        });
+        std::fs::write(directory.join("authority"), bytes).unwrap();
+    }
+    root
+}
+
 #[test]
-fn a_start_that_is_no_first_start_and_a_start_of_another_kind_make_no_read() {
+fn a_restart_reads_the_other_layouts_only_where_its_drive_s_root_shows_another_or_does_not_read() {
+    const THIRD: &str = "vol-0123456789abcd32";
+    let both = [("owner.0", Some(FIRST)), ("owner.1", Some(LAST))];
+    let beside = |more| [&both[..], &[more]].concat();
+    let (own, whole_own) = (LAST, DRIVE);
+    let rows = [
+        ("both ranges of two", own, both.to_vec(), 0),
+        ("its own alone", own, vec![("owner.1", Some(LAST))], 0),
+        ("the whole drive too", own, beside(("", Some(DRIVE))), 34),
+        (
+            "a range of three",
+            own,
+            beside(("owner.2", Some(THIRD))),
+            34,
+        ),
+        ("a damaged record", own, beside(("owner.7", None)), 34),
+        (
+            "no record of its own",
+            own,
+            vec![("owner.0", Some(FIRST))],
+            34,
+        ),
+        (
+            "the whole drive alone",
+            whole_own,
+            vec![("", Some(DRIVE))],
+            0,
+        ),
+        (
+            "a range below it",
+            whole_own,
+            vec![("", Some(DRIVE)), ("owner.0", Some(FIRST))],
+            35,
+        ),
+        ("nothing", whole_own, vec![], 35),
+    ];
+    for (row, (shown, name, records, reads)) in rows.into_iter().enumerate() {
+        let root = drive_root(&format!("layouts-{row}"), &records);
+        let (plan, state) = match name == DRIVE {
+            true => (whole(DeviceKind::Nvme, DRIVE), root.clone()),
+            false => (ranged(name), root.join("owner.1")),
+        };
+        let volume = volume(name, VolumeState::Active);
+        for (role, reads) in [
+            (Role::Restart, reads),
+            (Role::Fresh, if name == DRIVE { 35 } else { 34 }),
+        ] {
+            let store = stored(std::slice::from_ref(&volume));
+            let before = asked(&store);
+            let start = (role, state.as_path());
+            assert_eq!(
+                one_layout(&plan, &mut client(&store), start, &volume),
+                Ok(())
+            );
+            assert_eq!(
+                asked(&store) - before,
+                reads,
+                "{role:?} over a root that shows {shown}"
+            );
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    let root = drive_root("layouts-live", &beside(("", Some(DRIVE))));
+    let live = stored(&[
+        volume(LAST, VolumeState::Active),
+        volume(DRIVE, VolumeState::Active),
+    ]);
+    let state = root.join("owner.1");
+    let start = (Role::Restart, state.as_path());
+    let refused = one_layout(
+        &ranged(LAST),
+        &mut client(&live),
+        start,
+        &volume(LAST, VolumeState::Active),
+    );
+    let words =
+        format!("the drive is live under another layout: the volume record of {DRIVE} is Active");
+    assert_eq!(refused, Err(words));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_start_of_another_kind_or_under_a_name_that_no_range_takes_makes_no_read() {
     let own = volume(LAST, VolumeState::Active);
     let store = stored(&[own.clone(), volume(DRIVE, VolumeState::Active)]);
     let before = asked(&store);
-    let plan = ranged(LAST);
-    let target = crate::failover::fresh::tests::shard_record(1);
-    let roles = [
-        Role::Restart,
-        Role::Retired,
-        Role::Unnamed,
-        Role::Standby {
-            target: crate::failover::retire::Target::of(&target),
-        },
-    ];
-    for role in roles {
-        assert_eq!(
-            first_start(&plan, &mut client(&store), role, &own),
-            Ok(()),
-            "{role:?}"
-        );
-    }
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
         let kept = volume(DRIVE, VolumeState::Active);
         let plan = whole(kind, DRIVE);
         assert_eq!(
-            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            one_layout(&plan, &mut client(&store), first_start(), &kept),
             Ok(()),
             "{kind:?}"
         );
     }
-    for name in ["vol-0a", "vol-0123456789abcde99", "vol-0123456789abcdef"] {
+    for name in ["vol-0a", "vol-0123456789abcd99", "vol-0123456789abcdef"] {
         let kept = volume(name, VolumeState::Active);
         let plan = whole(DeviceKind::Nvme, name);
         assert_eq!(
-            first_start(&plan, &mut client(&store), Role::Fresh, &kept),
+            one_layout(&plan, &mut client(&store), first_start(), &kept),
             Ok(()),
             "{name}"
         );
@@ -279,7 +374,7 @@ fn a_range_above_the_first_reads_the_first_range_s_label_from_the_shard_record_t
         handed(Labeled::Committed(ID))
     );
     assert_eq!(read(&live(None)), unrecorded, "no label");
-    let elsewhere = first_shard("vol-0123456789abcde30", named(LabelState::Committed));
+    let elsewhere = first_shard("vol-0123456789abcd30", named(LabelState::Committed));
     assert_eq!(
         read(&naming(VolumeState::Active, Some(elsewhere))),
         Ok(None),
@@ -342,9 +437,9 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
         Ok(()),
         "premise: the plan's own records admit a whole drive over a live range"
     );
-    let words = "the drive is live under another layout: the volume record of vol-0123456789abcde21 is Active";
+    let words = "the drive is live under another layout: the volume record of vol-0123456789abcd21 is Active";
     assert_eq!(
-        vet(&plan, &mut client(&store), Role::Fresh, &own, &shard),
+        vet(&plan, &mut client(&store), first_start(), &own, &shard),
         Err(words.to_owned())
     );
     let before = asked(&store);
@@ -352,7 +447,7 @@ fn the_vetting_step_holds_the_records_check_and_the_read_of_the_drive_s_other_la
         layout: plan.layout(),
         ..volume(LAST, VolumeState::Active)
     };
-    let refused = vet(&plan, &mut client(&store), Role::Fresh, &misnamed, &shard);
+    let refused = vet(&plan, &mut client(&store), first_start(), &misnamed, &shard);
     assert_eq!(
         refused,
         plan.vet(&misnamed, &shard),

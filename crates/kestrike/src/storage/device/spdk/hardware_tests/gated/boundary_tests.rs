@@ -92,7 +92,7 @@ impl Former {
         publish(&record_name("open", 1), open_record(base, 1, &opened));
         drop(words);
         let gated = json!({
-            "form": 2,
+            "form": 3,
             "run": base.run,
             "cycle": base.cycle,
             "ordinal": 1,
@@ -105,6 +105,8 @@ impl Former {
             "seed": seed,
             "keys": KEYS,
             "queue": null,
+            "ceiling_ns": 1_000_000,
+            "recovery": null,
         });
         publish(&record_name("gated", 1), format!("{gated}\n"));
         Self {
@@ -852,6 +854,10 @@ fn probe_records_a_reply_that_its_operation_does_not_produce_under_the_reply_s_o
         (
             [served(Vec::new(), false), Replied::Miss],
             [Outcome::Hit, Outcome::Miss],
+        ),
+        (
+            [Replied::Refused, served(Vec::new(), false)],
+            [Outcome::Refused, Outcome::Hit],
         ),
         (
             [served(vec![7], true), Replied::Miss],

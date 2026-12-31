@@ -116,6 +116,56 @@ fn a_closed_log_refuses_every_append_and_seals_a_zero_cut() {
 }
 
 #[test]
+fn the_pending_records_are_those_with_a_part_in_a_block_that_awaits_its_write() {
+    let limits = SuffixLimits {
+        queue_blocks: 8,
+        ..LIMITS
+    };
+    let mut log = opened((limits, 16), (0, 16), 0);
+    assert_eq!(log.pending_records(), 0, "an idle log");
+    for slot in 0..3 {
+        log.append(0, &insert(slot, 10 * slot as u64)).unwrap();
+    }
+    assert_eq!(log.pending_records(), 3, "three records in the open block");
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).unwrap();
+    log.failed(lsn);
+    assert_eq!(
+        log.pending_records(),
+        3,
+        "a block whose write failed keeps its records"
+    );
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    assert_eq!(log.pending_records(), 0, "the block's write completed");
+    log.append(0, &widest()).unwrap();
+    log.append(0, &insert(4, 40)).unwrap();
+    assert_eq!(
+        log.queued().0,
+        5,
+        "premise: the wide record spans five blocks, four sealed and the open one"
+    );
+    for written in 1..=4 {
+        let (lsn, _) = take(&mut log).unwrap();
+        log.written(lsn);
+        assert_eq!(
+            log.pending_records(),
+            2,
+            "{written} of the wide record's five blocks are durable: the wrong forms count the blocks, or \
+             only the records that begin in a pending block"
+        );
+    }
+    log.seal_cut();
+    let (lsn, _) = take(&mut log).unwrap();
+    log.written(lsn);
+    assert_eq!(
+        log.pending_records(),
+        0,
+        "the fifth block's write completed"
+    );
+}
+
+#[test]
 fn a_log_takes_a_record_only_under_its_pair_and_one_with_a_record_and_no_pair_reads_as_another_tenures()
  {
     let own = (shard(), SESSION);
@@ -1197,6 +1247,7 @@ pub(crate) fn effects(record: &Record) -> (Option<Identity>, Option<&CaptureEntr
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, .. } => (Some(*identity), None),
         Record::Replace { old, new, .. } => (Some(*old), Some(new)),
+        Record::Move(_) | Record::Short { .. } => (None, None),
     }
 }
 
@@ -4077,6 +4128,47 @@ fn a_publication_waits_for_room_that_a_write_a_certification_an_extension_or_a_r
 }
 
 #[test]
+fn a_publication_waits_for_a_required_log_to_open_and_for_neither_an_unrequired_nor_a_closed_one() {
+    let limits = SuffixLimits {
+        flush_ns: 1,
+        queue_blocks: 8,
+        oldest_ns: 1 << 40,
+        uncertified: 16,
+        rest_ns: 50_000_000,
+    };
+    let reads = |log: &mut SuffixLog| (log.awaits_room(), log.room_stamp() & 0b111);
+    const SHORT: u16 = 0b001;
+    const CLOSED: u16 = 0b010;
+    const SPENT: u16 = 0b100;
+    let mut log = SuffixLog::default();
+    assert_eq!(
+        reads(&mut log),
+        (false, CLOSED),
+        "an unrequired log records nothing, so a publication passes it at once"
+    );
+    log.hold(true);
+    let held = log.room_stamp();
+    assert_eq!(
+        reads(&mut log),
+        (true, SHORT | CLOSED),
+        "the wrong form reads a log that has not opened as one that closed for good"
+    );
+    log.hold(false);
+    assert_eq!(reads(&mut log), (false, CLOSED), "the pass ended its hold");
+    assert_ne!(log.room_stamp(), held, "the hold's end moves the stamp");
+    let mut log = opened((limits, 1_027), (0, 1_024), 0);
+    assert_eq!(reads(&mut log), (false, 0), "the log opened with room");
+    assert_ne!(log.room_stamp(), held, "the open moves the stamp");
+    log.close();
+    assert!(log.required(), "premise: a closed log stays required");
+    assert_eq!(
+        reads(&mut log),
+        (false, SPENT | CLOSED),
+        "the wrong form waits at a log that closed behind its open"
+    );
+}
+
+#[test]
 fn a_command_carries_at_most_256_blocks_at_distances_up_to_255_and_ends_at_the_region_s_last_unit()
 {
     let limits = SuffixLimits {
@@ -4415,4 +4507,66 @@ fn a_hastened_block_goes_with_the_command_that_carries_the_last_block_sealed_ahe
         let taken = take_run(&mut log, 16).map(|(lsn, units)| (lsn, units.len()));
         assert_eq!(taken, Some((0, blocks)), "hastened: {hastened}");
     }
+}
+
+/// Draws records, writes, ends and floors over logs of 128 blocks that turn and keep INVALIDATE-ROOM. `alone` counts, for each field of the published state, the records that move that field alone and a published word with it, so a state that omits a field fails the case.
+#[test]
+fn a_record_that_leaves_the_published_state_moves_no_published_word() {
+    let limits = SuffixLimits {
+        queue_blocks: 16,
+        uncertified: 64,
+        ..LIMITS
+    };
+    let words = |log: &SuffixLog| (log.due(), log.ends_stamp(), log.room_stamp());
+    let mut rng = SplitMix64::new(0x05EE_D0FA_C0DE);
+    let mut unit = Box::new([0; UNIT_LEN]);
+    let (mut stood, mut alone, mut now) = (0, [0; 3], 0);
+    for round in 0..200 {
+        let mut log = opened((limits, 128), (0, 128), 0);
+        log.turns();
+        log.runs(4, [0, 1_000_000][round % 2]);
+        log.paces(1_000_000, 8);
+        for _ in 0..400 {
+            now += rng.below(3) * 10_000_000;
+            let old = wide(rng.below(64) as usize, 0, 1);
+            let record = match rng.below(12) {
+                0 => widest(),
+                1..=3 => remove(&old, Cause::Invalidate),
+                4..=6 => remove(&old, Cause::Evict),
+                _ => insert(1, 8),
+            };
+            let (state, before) = (log.published_state(), words(&log));
+            let appended = log.append(now, &record).is_ok();
+            let (left, after) = (log.published_state(), words(&log));
+            if left == state {
+                assert_eq!(after, before, "{record:?} in round {round}");
+                stood += u32::from(appended);
+            } else if after != before {
+                let fields = [left.0 != state.0, left.1 != state.1, left.2 != state.2];
+                if fields.iter().filter(|moved| **moved).count() == 1 {
+                    let field = fields.iter().position(|moved| *moved).unwrap();
+                    alone[field] += 1;
+                }
+            }
+            match rng.below(256) {
+                0..=127 => {
+                    if let Some(lsn) = log.take(&mut unit) {
+                        log.written(lsn);
+                    }
+                }
+                128..=159 => log.certified(u64::MAX),
+                160 => {
+                    log.covered(log.durable().saturating_sub(rng.below(32)));
+                    log.extend(u64::MAX);
+                }
+                161..=168 => log.hasten(log.head()),
+                169..=216 => log.flush_due(now),
+                _ => {
+                    log.seal_cut();
+                }
+            }
+        }
+    }
+    assert!(stood > 1_000, "{stood} records left the state");
+    assert!(alone.iter().all(|moved| *moved > 0), "{alone:?}");
 }

@@ -65,6 +65,7 @@ struct Attempt {
     /// [`RecoveryStatus::start_takeover`] records the nominated `(g, owner, E)` here, and [`RecoveryStatus::start`] records
     /// `None` for every kind.
     target: Option<Target>,
+    connect_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +140,21 @@ impl RecoveryStatus {
             started_us: now_us,
             outcome: Outcome::Running,
             target,
+            connect_us: None,
         });
+    }
+
+    /// `connected` records `waited_us` on the running attempt; `start` and `start_takeover` clear it.
+    pub fn connected(&mut self, waited_us: u64) {
+        if let Some(attempt) = self.last.as_mut()
+            && attempt.outcome == Outcome::Running
+        {
+            attempt.connect_us = Some(waited_us);
+        }
+    }
+
+    pub fn connect_us(&self) -> Option<u64> {
+        self.last.and_then(|attempt| attempt.connect_us)
     }
 
     /// `takeover` returns the `Recovery` value for `now_us` and the recorded target while the last attempt is a
@@ -420,6 +435,7 @@ fn withdraw_store(withdraw: &Withdraw) -> Option<&StoreError> {
         Withdraw::Store(error) => Some(error),
         Withdraw::NewerFence { .. }
         | Withdraw::Malformed { .. }
+        | Withdraw::Placement { .. }
         | Withdraw::NoPage { .. }
         | Withdraw::Unpaired => None,
     }

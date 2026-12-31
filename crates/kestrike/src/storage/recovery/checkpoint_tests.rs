@@ -5,6 +5,7 @@ use super::capture::CaptureEntry;
 use super::checkpoint::*;
 use crate::index::KeyHasher;
 use crate::net::ownership::Shard;
+use crate::storage::device::BlockWrite;
 use crate::storage::extent::ExtentLocator;
 use crate::storage::record::Crc32c;
 
@@ -2826,16 +2827,96 @@ fn a_decode_refuses_the_replay_of_another_decode() {
         cause: super::delta::Cause::Evict,
     };
     let mut other = Fed::with_suffix(units.len(), std::slice::from_ref(&removal), limits());
-    let foreign = run(other.decode.work().expect("the other decode's replay"));
-    assert!(matches!(foreign, Done::Replay(_)));
+    let folded = run(other.decode.work().expect("the other decode's replay"));
+    other.decode.landed(folded);
+    let halves: Vec<Done> = std::iter::from_fn(|| other.decode.work())
+        .map(run)
+        .collect();
+    assert!(matches!(halves[..], [Done::Lists(_), Done::Replay(_)]));
     let mut fed = Fed::new(units.len(), 4);
     let own = fed.decode.work().expect("this decode's replay");
     fed.decode.landed(run(own));
-    fed.decode.landed(foreign);
+    halves.into_iter().for_each(|half| fed.decode.landed(half));
     for (at, unit) in units.iter().enumerate() {
         fed.land(at, &unit[..]);
     }
     assert_eq!(fed.finish().load(), super::GuardedLoad::Warm(entries(60)));
+}
+
+/// Each decode's log removes one entry of the slot. A half of the other decode's settle lands between this decode's fold
+/// and its own two halves, and this decode's load lacks its own entry alone.
+#[test]
+fn a_half_of_another_decode_s_settle_stands_in_for_none_of_this_one_s() {
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
+    let folded = |entry: usize| {
+        let removal = super::delta::Record::Remove {
+            identity: super::delta::identity_of(&entries(60)[entry]),
+            cause: super::delta::Cause::Evict,
+        };
+        let mut fed = Fed::with_suffix(units.len(), &[removal], limits());
+        let fold = run(fed.decode.work().expect("the replay"));
+        fed.decode.landed(fold);
+        let halves = [(); 2].map(|()| run(fed.decode.work().expect("a half of the settle")));
+        (fed, halves)
+    };
+    for foreign in 0..2 {
+        let (_, other) = folded(9);
+        let (mut fed, own) = folded(5);
+        let other = other.into_iter().nth(foreign).expect("one of two halves");
+        fed.decode.landed(other);
+        (own.into_iter().rev()).for_each(|half| fed.decode.landed(half));
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let mut left = entries(60);
+        left.remove(5);
+        let load = fed.finish().load();
+        assert_eq!(load, super::GuardedLoad::Warm(left), "half {foreign}");
+    }
+}
+
+#[test]
+fn every_read_of_a_replay_job_is_released_once_its_replay_landed_with_a_record_or_none() {
+    const READS: u64 = 40;
+    let removal = super::delta::Record::Remove {
+        identity: super::delta::identity_of(&entries(60)[5]),
+        cause: super::delta::Cause::Evict,
+    };
+    for records in [&[][..], &[removal]] {
+        let written = super::delta_tests::packed(0, records);
+        let ancestry = [crate::failover::records::Suffix {
+            session: SESSION,
+            start: 0,
+            certified: written.len() as u64,
+            end: READS,
+        }];
+        let prefix = crate::failover::records::Layout {
+            units: crate::failover::records::FIRST_SLOT_UNIT + READS,
+            ..no_suffix()
+        };
+        let mut decode = SlotDecode::new(
+            (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+            checkpoint(5),
+            2,
+            SESSION,
+            limits(),
+            routing(4),
+            (prefix, 0, &ancestry),
+        )
+        .unwrap();
+        for lsn in 0..READS {
+            let block = written.get(lsn as usize);
+            decode.blocks(
+                lsn,
+                1,
+                block.map_or(vec![0; UNIT_LEN], |block| block.to_vec()),
+            );
+        }
+        settle(&mut decode, None);
+        let case = format!("{} records", records.len());
+        assert_eq!(decode.released(), READS as usize, "{case}");
+        assert!(decode.pending_reread().is_some(), "premise: {case}, a tail");
+    }
 }
 
 /// A second encoding's unit marks the slot as a stale write when its first row breaks the previous unit's open entry.
@@ -3025,6 +3106,45 @@ pub(crate) fn reseal_of(checkpoint: Checkpoint, unit: &mut [u8; UNIT_LEN], at: u
         unit,
     )
     .unwrap();
+}
+
+/// The payload of `unit`, a checkpoint unit in the form `write`, with the bytes from one row to the next.
+pub(crate) fn payload_of(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> (Vec<u8>, usize) {
+    let mut unit = *unit;
+    if write == BlockWrite::Sealed {
+        super::sector::gather(&mut unit);
+    }
+    let start = layout().1.header_bytes();
+    (unit[start..].to_vec(), row_stride(write))
+}
+
+/// Encodes `payload` as unit `at` of `checkpoint` in the form `write`. `payload` is as long as [`payload_of`] gives it.
+pub(crate) fn unit_with(
+    (checkpoint, at): (Checkpoint, usize),
+    write: BlockWrite,
+    payload: &[u8],
+    unit: &mut [u8; UNIT_LEN],
+) {
+    use super::super::record::{ExtentPosition, RecordIdentity, encode_header};
+    let (_, layout) = layout();
+    unit[layout.header_bytes()..].copy_from_slice(payload);
+    if write == BlockWrite::Atomic {
+        return reseal_of(checkpoint, unit, at);
+    }
+    let named = super::sector::WriteId {
+        session: checkpoint.session,
+        sequence: u64::from(checkpoint.capture) << 32 | at as u64,
+    };
+    super::sector::spread(unit);
+    super::sector::stamp(unit, named);
+    let identity = RecordIdentity {
+        key: sectored_key(checkpoint.shard),
+        allocation: named.sequence,
+        session: named.session,
+        version: u64::from(checkpoint.capture),
+    };
+    let (crc, first) = (Crc32c::detect(), ExtentPosition::FIRST);
+    encode_header(crc, &layout, &identity, first, unit).unwrap();
 }
 
 pub(crate) fn unit_0_parts(unit: &[u8]) -> u64 {

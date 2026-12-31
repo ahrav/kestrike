@@ -12,6 +12,7 @@ use crate::bind::OwnerLock;
 use crate::host::link::StatusCell;
 use crate::host::owner_body::{self, End, Entry, Kept, Step, Tenure};
 use crate::host::owners::{self, Holding, Over, Owned, Owners};
+use crate::host::range_tenure::{Devices, Place as At, Stuck};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Environment, RangeTenure, Watchdog,
@@ -44,6 +45,27 @@ enum Act {
     LosePort,
     LosePortAlone,
     LoseWatchdog,
+    Stick(Fault, Comes),
+    /// The range holds both roots of a layout with another block length, as a drive that was split otherwise before.
+    OtherSplit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    Close,
+    Release,
+    Teardown,
+    Shutdown,
+    Drain,
+    Table,
+    PortStop,
+    PortGone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comes {
+    Never,
+    Behind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +82,11 @@ enum Line {
     },
     Told(usize),
     Served(usize),
+    /// The incarnation ended with no serving turn.
+    Unserved {
+        owner: usize,
+        open: String,
+    },
     ClientDropped {
         owner: usize,
         storage: usize,
@@ -104,6 +131,7 @@ struct Range {
     runs: AtomicBool,
     read: AtomicBool,
     turns: AtomicU32,
+    window_ends: AtomicU64,
     reported: AtomicU64,
     ends: AtomicU32,
     served: Mutex<Vec<Instant>>,
@@ -111,6 +139,8 @@ struct Range {
     word: AtomicBool,
     cell: StatusCell,
 }
+
+type StuckEnd = (usize, Vec<Stuck>, Option<String>);
 
 struct Sim {
     clock: AtomicU64,
@@ -126,7 +156,74 @@ struct Sim {
     unserial: AtomicU32,
     unproven: AtomicBool,
     unwatched: AtomicBool,
+    renews: AtomicBool,
+    stuck: Mutex<Vec<StuckEnd>>,
     dir: PathBuf,
+}
+
+struct Turned(Rc<Cell<u64>>);
+
+impl ServingClock for Turned {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.0.get())
+    }
+}
+
+pub(super) struct LeftBehind {
+    pub(super) port: bool,
+    pub(super) proof: Option<DeviceStopped>,
+    pub(super) stuck: Vec<Stuck>,
+}
+
+pub(super) struct Hands<'d> {
+    sim: &'d Sim,
+    fault: Option<Fault>,
+    at: RangeTenure,
+    lease: Cell<Option<DeviceLease>>,
+}
+
+impl<'a> Devices<Reserving, Mux<'a>> for Hands<'_> {
+    type Port = ();
+    type Serial<'g>
+        = std::sync::MutexGuard<'g, ()>
+    where
+        Self: 'g;
+
+    fn serial(&self) -> std::sync::MutexGuard<'_, ()> {
+        let serial = self.sim.serial.lock();
+        serial.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn now_us(&self) -> u64 {
+        self.sim.clock.load(Ordering::Acquire)
+    }
+
+    fn pause(&self) {
+        self.sim.read(self.at.range);
+    }
+
+    fn driver(&self, disk: Reserving) -> Result<DeviceStopped, String> {
+        drop(disk);
+        if self.fault == Some(Fault::Drain) {
+            return Err("planted at the drain".to_owned());
+        }
+        let lease = self.lease.take().ok_or("the range's lease is out")?;
+        Ok(lease.drained(self.at))
+    }
+
+    fn unconnected(&self) -> Option<Reserving> {
+        None
+    }
+
+    fn port(&self, transport: Mux<'a>) -> (Option<()>, Result<(), String>) {
+        self.sim.held_serial();
+        drop(transport);
+        match self.fault {
+            Some(Fault::PortStop) => (Some(()), Err("planted at the port's stop".to_owned())),
+            Some(Fault::PortGone) => (None, Ok(())),
+            _ => (Some(()), Ok(())),
+        }
+    }
 }
 
 thread_local! {
@@ -163,6 +260,8 @@ impl Sim {
             unserial: AtomicU32::new(0),
             unproven: AtomicBool::new(false),
             unwatched: AtomicBool::new(false),
+            renews: AtomicBool::new(false),
+            stuck: Mutex::default(),
             dir,
         }
     }
@@ -283,6 +382,10 @@ impl<'s> Holding for Holder<'s> {
             (true, true) => Turn::Closing,
             (true, false) => Turn::Stopped,
         }
+    }
+
+    fn turn_beside(&mut self, now_us: u64) -> Turn {
+        self.turn(now_us)
     }
 
     fn close(&mut self, _: u64) {
@@ -481,7 +584,16 @@ impl<'s> owner_body::Owner for Rig<'s> {
         self.0.log(Line::Refused { owner, step });
     }
 
+    fn holds(&self, owner: usize) -> Option<String> {
+        let stuck = self.0.stuck.lock().unwrap();
+        let last = stuck.iter().rev().find(|(of, ..)| *of == owner)?;
+        last.2.clone()
+    }
+
     fn ended(&self, owner: usize, end: End) {
+        let holds = end.holds();
+        let stuck = (owner, end.stuck, holds);
+        self.0.stuck.lock().unwrap().push(stuck);
         self.0.log(Line::Ended {
             owner,
             kept: end.kept,
@@ -540,9 +652,27 @@ fn tenure<'s>(
     if act == Act::LoseWatchdog {
         sim.unwatched.store(true, Ordering::Release);
     }
+    if act == Act::OtherSplit {
+        *range.world.lock().unwrap() = Some(Carried(split_before()));
+    }
     let lent = Lent::take(sim, owner);
+    let (fault, comes) = match act {
+        Act::Stick(fault, comes) => (Some(fault), comes),
+        _ => (None, Comes::Behind),
+    };
+    let port = fault.map(|_| registration.device_attached());
+    let hands = Hands {
+        sim,
+        fault,
+        at,
+        lease: Cell::new(fault.and_then(|_| leased.lease.take())),
+    };
+    if fault == Some(Fault::Table) {
+        lent.world().registry.borrow_mut().budget = Some(0);
+    }
     let link = Link::default();
     let (turn, last) = (Cell::new(0_u32), Cell::new(None::<Status>));
+    let asked = Cell::new(false);
     let hooked = |_: Open| -> Option<Exit> {
         turn.set(turn.get() + 1);
         if turn.get() == 1 {
@@ -552,6 +682,10 @@ fn tenure<'s>(
         range.served.lock().unwrap().push(Instant::now());
         report.rooted(Some(FORMAT), |_| sim.rooted.store(true, Ordering::Release));
         let beside = sim.turns((owner + 1) % OWNERS) >= 3;
+        if fault.is_some() && turn.get() >= 3 && beside {
+            stop.store(true, Ordering::Release);
+            asked.set(true);
+        }
         let strikes = matches!(act, Act::StrikeInTurn(from) if turn.get() >= from && beside);
         assert!(!strikes, "planted in a turn of owner {owner}");
         let silent = matches!(act, Act::SilentFromTurn(from) if turn.get() >= from && beside);
@@ -562,11 +696,30 @@ fn tenure<'s>(
         }
         None
     };
-    let reading = |_: u32, _: &SimControl, _: &AtomicBool| {
+    let (stopping, turned) = (Cell::new(false), Rc::new(Cell::new(0_u64)));
+    let serving: Box<dyn ServingClock> = match sim.renews.load(Ordering::Acquire) {
+        true => Box::new(Turned(Rc::clone(&turned))),
+        false => Box::new(ZeroClock),
+    };
+    let reading = |readings: u32, control: &SimControl, _: &AtomicBool| {
         if let Some(status) = link.status.take() {
             last.set(Some(status));
         }
+        turned.set(u64::from(readings) * 100);
         sim.read(owner);
+        if !asked.get() || stopping.replace(true) {
+            return;
+        }
+        match fault {
+            Some(Fault::Teardown) => panic!("planted in the teardown of owner {owner}"),
+            Some(Fault::Shutdown) => control.unwind_after(1, Some(Unwind::Pick)),
+            _ => {}
+        }
+    };
+    let drain = move |control: &SimControl, reading: u32| match (fault, reading) {
+        (Some(Fault::Close), 1) => control.unwind_next(Some(Unwind::Pick)),
+        (Some(Fault::Release), 1) => control.unwind_after(1, Some(Unwind::Pick)),
+        _ => {}
     };
     let principals = entries();
     let keys = Keys {
@@ -582,13 +735,41 @@ fn tenure<'s>(
         arena: Some(arena),
         hooked: Some(Box::new(hooked)),
         reading: Box::new(reading),
+        clock: serving,
+        crowded: matches!(fault, Some(Fault::Close | Fault::Release)),
+        drain: Box::new(drain),
+        range: fault.map(|_| &hands),
+        window_ends: Some(&range.window_ends),
         run: (std::process::id(), incarnation),
         ended,
         keyed: Some((keys, key)),
         ..Drive::plain()
     };
-    let ran = incarnation_over(lent.world(), &link, drive, storage);
+    let mut ran = incarnation_over(lent.world(), &link, drive, storage);
     let ending = ran.ending.expect("the incarnation's end");
+    if fault == Some(Fault::Table) {
+        lent.world().registry.borrow_mut().budget = None;
+    }
+    let left = ran.left.take();
+    let (stuck, proof) = left.map_or_else(Default::default, |left| (left.stuck, left.proof));
+    let out = [At::Port, At::Unported];
+    match port {
+        Some(port) if stuck.iter().any(|stuck| out.contains(&stuck.place)) => {
+            std::mem::forget(port);
+        }
+        Some(port) => registration
+            .device_stopped(port.stopped())
+            .expect("the port's own proof"),
+        None => {}
+    }
+    match (hands.lease.take(), comes) {
+        (Some(lease), Comes::Never) => {
+            sim.unproven.store(true, Ordering::Release);
+            std::mem::forget(lease);
+        }
+        (lease, _) if fault.is_some() => drop(Leased { sim, at, lease }),
+        _ => {}
+    }
     let stopped = ran.custody == Some(Handed::Driver) && ending.stopped == Stopped::Custody(Ok(()));
     let lease = stopped.then(|| leased.lease.take()).flatten();
     let lease = match act {
@@ -615,6 +796,12 @@ fn tenure<'s>(
         attempts: shard_now(&lent.world().store).attempts,
         hit: ran.client == Some((SessionState::Active, Some(Fetched::Complete))),
     });
+    if turn.get() == 0 {
+        sim.log(Line::Unserved {
+            owner,
+            open: format!("{:?}", ending.open),
+        });
+    }
     let planned = ending.exit == Exit::Stopped;
     Tenure {
         label: Some(if planned {
@@ -623,6 +810,7 @@ fn tenure<'s>(
             Label::Rerun
         }),
         planned,
+        done: false,
         unpublished: ending.unpublished,
         client: Some(Probe {
             sim,
@@ -630,7 +818,23 @@ fn tenure<'s>(
             _client: ending.client,
         }),
         returned: Some(seat),
-        proof: lease.map(|lease| lease.drained(at)),
+        proof: lease.map(|lease| lease.drained(at)).or(proof),
+        stuck,
+        cause: None,
+    }
+}
+
+/// A range that awaits its first format over the two roots of another layout.
+fn split_before() -> World {
+    use crate::storage::{Slot, volume_fixture as volume};
+    let media = crate::storage::device::sim::media(volume::MEDIA);
+    for (slot, at) in [(Slot::A, 0), (Slot::B, 8192)] {
+        let root = volume::root_of_unit(8192, FormatId([0x5a; 16]), 9, slot);
+        media.borrow_mut()[at..at + 8192].copy_from_slice(&root);
+    }
+    World {
+        unformatted: Some(media),
+        ..World::fresh()
     }
 }
 
@@ -647,7 +851,18 @@ fn policy() -> Policy {
 
 fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let rig = Rig(sim);
-    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start);
+    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start, &|| false);
+    let ran = looped(sim, script, |owners| {
+        owners::run(owners, &body).expect("a time namespace the cores admit")
+    });
+    (ran.over, ran.held)
+}
+
+fn looped<'s>(
+    sim: &'s Sim,
+    script: &mut dyn FnMut(),
+    run: impl FnOnce(Owners<'_, Holder<'s>>) -> owners::Ran<Holder<'s>>,
+) -> owners::Ran<Holder<'s>> {
     let owned = |range: &'s Range| Owned {
         stop: &range.word,
         cell: &range.cell,
@@ -665,13 +880,13 @@ fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
         holder: Holder(sim),
         ranges: &ranges,
         policy: policy(),
+        ended: None,
         time: &Source::INITIAL,
         stop: &sim.stop,
         now_us: &mut now_us,
         park: &mut park,
     };
-    let ran = owners::run(owners, &body).expect("a time namespace the cores admit");
-    (ran.over, ran.held)
+    run(owners)
 }
 
 impl Sim {
@@ -688,6 +903,11 @@ impl Sim {
             (mapped - unmapped) as u64
         };
         logs.iter().map(left).sum()
+    }
+
+    fn live(&self) -> u64 {
+        let logs = self.logs.lock().unwrap();
+        logs.iter().map(|log| log.live_bytes() as u64).sum()
     }
 }
 
@@ -1060,15 +1280,24 @@ fn an_end_whose_registration_still_counts_a_device_keeps_its_arena_and_its_owner
             let (over, held) = ran(&sim, &mut script);
             let siblings = if act == Act::LoseLease { 2 } else { 1 };
             let lines = sim.lines();
+            let ends_as = match act {
+                Act::LoseLease => Over::Requested,
+                _ => Over::Done,
+            };
             assert_eq!(
                 (over, held),
-                (Over::Requested, vec![0]),
-                "{act:?}: the loop names the owner: {lines:?}"
+                (ends_as, vec![0]),
+                "{act:?}: the loop names the owner, and behind a lost port it returns once both owners ended: {lines:?}"
             );
             let (kept, unwound, noted, unproven, undone) = ends(&lines, 0)[0];
             assert!(
                 kept.storage == 0 && kept.arena > 0,
                 "{act:?}: the storage is finalized and the arena stays registered and mapped: {lines:?}"
+            );
+            assert_eq!(
+                sim.live(),
+                kept.arena,
+                "{act:?}: a thread that the owner left behind can still read the arena: {lines:?}"
             );
             assert_eq!(
                 (unwound, noted, unproven, undone),
@@ -1179,6 +1408,53 @@ fn a_start_that_a_part_refuses_runs_the_end_from_that_part_and_the_range_starts_
     });
 }
 
+/// The second range of a drive that was split otherwise before holds the roots of the earlier layout. Its owner's
+/// first start is refused by its format ahead of the first serving turn. An owner that took the process's end with it
+/// would end a neighbour whose range is sound.
+#[test]
+fn an_owner_whose_range_holds_another_split_s_roots_ends_ahead_of_live_and_its_sibling_serves_on() {
+    let id = format!(
+        "{MODULE}::an_owner_whose_range_holds_another_split_s_roots_ends_ahead_of_live_and_its_sibling_serves_on"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let sim = Sim::new(0);
+        sim.act(1, &[Act::OtherSplit]);
+        let mut from = None;
+        let mut script = || {
+            if from.is_none() && sim.ranges[1].ends.load(Ordering::Acquire) > 0 {
+                from = Some(sim.turns(0));
+            }
+            if from.is_some_and(|from| sim.turns(0) >= from + 3) {
+                sim.stop.store(true, Ordering::Release);
+            }
+        };
+        let (over, held) = ran(&sim, &mut script);
+        let lines = sim.lines();
+        assert_eq!((over, held), (Over::Requested, Vec::new()), "{lines:?}");
+        let refused = Line::Unserved {
+            owner: 1,
+            open: "Refused(Fresh(Activation(Held(Roots(FormatMismatch)))))".to_owned(),
+        };
+        let short = position(&lines, 0, |line| *line == refused);
+        let ended =
+            |of| move |line: &Line| matches!(line, Line::Ended { owner, .. } if *owner == of);
+        let own = position(&lines, short, ended(1));
+        let sibling = position(&lines, 0, ended(0));
+        assert!(
+            own < sibling,
+            "the sibling serves on behind the refused owner's end: {lines:?}"
+        );
+        assert_eq!(sim.count(&Line::Served(1)), 0, "{lines:?}");
+        let (began, unsettled) = (sim.began(0), opens(&lines, 0).len());
+        assert_eq!(
+            (began, unsettled),
+            (1, 1),
+            "one incarnation, to the process's stop: {lines:?}"
+        );
+        settled(&sim, &lines);
+    });
+}
+
 #[test]
 fn a_panic_of_a_maker_leaves_the_frame_and_the_loop_ends_the_sibling_by_its_word() {
     let id = format!(
@@ -1268,3 +1544,6 @@ impl Sim {
         }
     }
 }
+
+#[path = "incarnation_range_tenure_tests.rs"]
+mod range_tenure;

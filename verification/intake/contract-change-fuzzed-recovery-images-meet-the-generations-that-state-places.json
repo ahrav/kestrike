@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fuzzed-recovery-images-meet-the-generations-that-state-places",
+  "kind": "contract-change",
+  "changed": "The invariant of the record fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse, in three clauses and two limits, with its tests. The record ran over four stored generations, whose slots are of form 0 and whose blocks hold records of kinds 1 to 3, and the judge encoded every accepted slot in form 0, so a slot of form 2 that a reader accepts failed ENCODES-BACK with no fault in the decoder or in the encoder. The record now runs over six: an atomic slot of form 2 and two atomic blocks with a record of kind 4 and one of kind 5 stand beside them. The judge encodes an accepted slot of form 2 through the cut that a capture hands the encoder, with the place that the decode read for each entry. The limits name the place beside the read mark as a field that the load property leaves out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's property, ENCODES-BACK of storage::recovery_judge, stands as it was; its statement for a slot now reaches form 2. The case the_generations_that_state_places_hold_the_entries_written_by_hand_in_form_2_and_in_kinds_4_and_5 holds the two new files to entries laid out by hand, and the walk of single edited bytes and the seeded sweep run over both."
+  }
+}

@@ -2,25 +2,26 @@
 //! journal blocks, held as one [`RecoveryVerdict`] an image.
 //!
 //! An image is judged beside its stored generation, the committed fixture of its length that differs from it in the
-//! fewest units, the atomic one at a tie, so an image whose units all differ meets the atomic readers alone. A unit
-//! that differs is damaged where a checksum it stores fails the judge's own computation over the unit's fields, and
-//! intact where all of them hold. An image of no generation's length is refused: the verdict is agreement, with no
-//! load and no property checked.
+//! fewest units, the atomic one that states no place at a tie, so an image whose units all differ meets the atomic
+//! readers alone. A unit that differs is damaged where a checksum it stores fails the judge's own computation over the
+//! unit's fields, and intact where all of them hold. An image of no generation's length is refused: the verdict is
+//! agreement, with no load and no property checked.
 //!
 //! - ENTRIES-OF-THE-STORED-IMAGE: where every differing unit is damaged, a load refuses, or each entry it installs
-//!   equals an entry of the stored generation field for field. A slot loads through [`SlotDecode`]. Blocks replay as
-//!   one suffix, once with the certified end at the suffix's end and once at its start, so a first hole is damage in
-//!   the one run and can be the tail in the other. A read the load asks for a second time returns the same bytes. A
-//!   load installs what the decode or the replay hands on as installable. The warm attach behind it does not run: it
-//!   refuses a load with a withheld entry and leaves out an entry that is expired or live-only.
+//!   equals an entry of the stored generation in every field of [`CaptureEntry`]. A slot loads through [`SlotDecode`].
+//!   Blocks replay as one suffix, once with the certified end at the suffix's end and once at its start, so a first
+//!   hole is damage in the one run and can be the tail in the other. A read the load asks for a second time returns the
+//!   same bytes. A load installs what the decode or the replay hands on as installable. The warm attach behind it does
+//!   not run: it refuses a load with a withheld entry and leaves out an entry that is expired or live-only.
 //! - ENCODES-BACK: an accepted journal block sealed again from its decoded parts equals its bytes, and so does an
-//!   accepted slot of the written form encoded again from its entries. An accepted slot of the compact form, which no
-//!   build writes, loads the same entries as its encoding. A slot is accepted where every unit decodes and the load
-//!   installs every entry of it, none withheld. The sealer and the encoder fill buffers that hold other bytes, so a
-//!   byte that one of them leaves unwritten differs. This holds for the image and for a copy whose differing units the
-//!   judge seals again, over which the load also runs to its end. The judge writes checksums and no write identity, so
-//!   a sealed block with an edited identity in a later sector stays refused in the copy, under checksums that hold. A
-//!   checkpoint unit of the sealed encoding stays in the copy as it is.
+//!   accepted slot of the written form encoded again from its entries, and one of the form that states places from its
+//!   entries and the places its decode read. An accepted slot of the compact form, which no build writes, loads the
+//!   same entries as its encoding. A slot is accepted where every unit decodes and the load installs every entry of it,
+//!   none withheld. The sealer and the encoder fill buffers that hold other bytes, so a byte that one of them leaves
+//!   unwritten differs. This holds for the image and for a copy whose differing units the judge seals again, over which
+//!   the load also runs to its end. The judge writes checksums and no write identity, so a sealed block with an edited
+//!   identity in a later sector stays refused in the copy, under checksums that hold. A checkpoint unit of the sealed
+//!   encoding stays in the copy as it is.
 //! - WHOLE-UNITS-ALONE: a journal block's buffer that is empty, ends inside the header, or is one byte short of a unit
 //!   or one byte past it reads as unread. So does each unit that a slot read does not hold whole, in an empty read, in
 //!   one that ends inside the second unit's header and in one a byte short. This holds for the image and the copy. A
@@ -41,24 +42,27 @@
 //! from the judge's own computation.
 //!
 //! The entries that ENTRIES-OF-THE-STORED-IMAGE expects are the literals of `recovery::stored_generation_tests` and
-//! `recovery::sector_tests`, the cases that hold the stored generations. The limits, the layouts, the unit header's
+//! `recovery::sector_tests`, the cases that hold the stored generations. Those of the two generations that state places
+//! are the judge's own, and one of its cases holds both files to them. The limits, the layouts, the unit header's
 //! offsets and the damage rule are the judge's own copies, so none of them comes from a decoder.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::index::{KeyHasher, KeyPair};
 use crate::net::ownership::Shard;
 
 use super::device::BlockWrite;
+use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::checkpoint::{
-    Checkpoint, Counted, EncodeRefusal, Loaded, Member, Members, SlotDecode, SlotLoad, UNIT_LEN,
-    Units, encode_counted, run,
+    Checkpoint, Counted, Cut, EncodeRefusal, Loaded, Member, Members, SlotDecode, SlotLoad,
+    UNIT_LEN, Units, encode_counted, run,
 };
 use super::recovery::delta::{self, Block, BlockHole, Change, Part, Record};
 use super::recovery::delta_replay::patch;
-use super::recovery::{CaptureEntry, LoadLimits};
+use super::recovery::{CaptureEntry, Captured, LoadLimits, SideList};
+use super::tail_page::{ReadPlaces, TailPlace};
 
 /// Where a unit's payload starts: 108 bytes of fixed header fields, then a chunk table of two 4-byte entries.
 const HEADER: usize = 116;
@@ -69,6 +73,7 @@ const SPARE: usize = 112;
 /// Where unit 0 of a slot states the slot's form, behind its row, entry and unit counts, and the compact form there.
 const SLOT_FORM: std::ops::Range<usize> = HEADER + 20..HEADER + 24;
 const COMPACT_FORM: u32 = 1;
+const PLACED_FORM: u32 = 2;
 
 /// Unit 0 of a slot sets `STATES_HAND` in the word at `STATED` when it records an eviction hand.
 const STATED: usize = HEADER + 24;
@@ -103,6 +108,7 @@ const FOREIGN: &str =
 const LENGTH: &str = "a buffer of another length than a unit's is not refused as unread";
 const BLOCK: &str = "an accepted journal block sealed again differs from its bytes";
 const SLOT: &str = "an accepted slot of the written form encoded again differs from its bytes";
+const PLACED: &str = "an accepted slot that states places encoded again differs from its bytes";
 const COMPACT: &str = "an accepted slot of the compact form loads other entries than its encoding";
 
 /// `Stated` supplies the encoder with an accepted slot's `entries`, the read mark of each in `marks`, the key pair
@@ -163,8 +169,8 @@ const SESSION: u64 = 0x0000_0003_0000_0004;
 const SHARD: u32 = 7;
 const CAPTURE: u32 = 5;
 
-/// The stored generations, each atomic one ahead of the sealed one of its length.
-static GENERATIONS: LazyLock<[Generation; 4]> = LazyLock::new(|| {
+/// The stored generations, of each length the atomic one that states no place first.
+static GENERATIONS: LazyLock<[Generation; 6]> = LazyLock::new(|| {
     let shard = |shard| Shard::new(shard).expect("a generation's shard is in range");
     let checkpoint = Checkpoint {
         shard: shard(SHARD),
@@ -180,6 +186,9 @@ static GENERATIONS: LazyLock<[Generation; 4]> = LazyLock::new(|| {
         shard: shard(SHARD),
         session: SESSION,
         lsn: 0x21,
+    };
+    let entries = |placed: Vec<(CaptureEntry, Option<u64>)>| {
+        placed.into_iter().map(|(entry, _)| entry).collect()
     };
     [
         Generation {
@@ -221,6 +230,21 @@ static GENERATIONS: LazyLock<[Generation; 4]> = LazyLock::new(|| {
                 numbered(4, 0x0102_0304_0506_0722, 32, 1),
                 numbered(7, 1, 4096, 600),
             ],
+        },
+        Generation {
+            bytes: include_bytes!("recovery/fixtures/checkpoint-placed-1.slot"),
+            write: BlockWrite::Atomic,
+            format: Format::Slot(checkpoint),
+            entries: entries(placed_slot()),
+        },
+        Generation {
+            bytes: include_bytes!("recovery/fixtures/delta-placed-1.blocks"),
+            write: BlockWrite::Atomic,
+            format: Format::Blocks(Block {
+                lsn: 0x0000_0000_F304_0541,
+                ..atomic
+            }),
+            entries: entries(placed_inserts()),
         },
     ]
 });
@@ -318,6 +342,114 @@ fn atomic_inserts() -> Vec<CaptureEntry> {
             tail: 0x0789,
             extents: (0..600).map(|at| 0x0000_0100_0000_4000 + at).collect(),
         },
+    ]
+}
+
+/// The entries of `checkpoint-placed-1.slot`, each with the unit of the tail page that its row states. The second and
+/// the third share one page and hold the fewest and the most tail bytes a row of it takes. The first and the last end
+/// in units of their own.
+fn placed_slot() -> Vec<(CaptureEntry, Option<u64>)> {
+    let mut long = vec![0x0000_0260_0000_0800];
+    long.extend((1..45).map(|at| 0x0000_0100_0000_0900 + at));
+    vec![
+        (
+            CaptureEntry {
+                key: *b"checkpoint placed 1: long.......",
+                allocation: 0x0000_0031_0000_0007,
+                session: 0x0000_0003_0000_0002,
+                version: 0x0203_0405_0607_0841,
+                deadline_ns: 0x4455_6677_8899_AAC1,
+                lifetime_ms: 0x3B3C_3D41,
+                tail: 0x0234,
+                extents: long,
+            },
+            None,
+        ),
+        (
+            CaptureEntry {
+                key: *b"checkpoint placed 1: least tail.",
+                allocation: 0x0000_0032_0000_0008,
+                session: 0x0000_0003_0000_0004,
+                version: 0x0203_0405_0607_0842,
+                deadline_ns: 0x5566_7788_99AA_BBC2,
+                lifetime_ms: 0x4B4C_4D42,
+                tail: 0x1001,
+                extents: vec![0x0000_0400_0000_0A00],
+            },
+            Some(0x000A_B1C2),
+        ),
+        (
+            CaptureEntry {
+                key: *b"checkpoint placed 1: most tail..",
+                allocation: 0x0000_0033_0000_0009,
+                session: 0x0000_0003_0000_0002,
+                version: 0x0203_0405_0607_0843,
+                deadline_ns: 0x6677_8899_AABB_CCD3,
+                lifetime_ms: 0x5B5C_5D43,
+                tail: 0x1080,
+                extents: vec![0x0000_0100_0000_0A10],
+            },
+            Some(0x000A_B1C2),
+        ),
+        (
+            CaptureEntry {
+                key: *b"checkpoint placed 1: own tail...",
+                allocation: 0x0000_0034_0000_000A,
+                session: 0x0000_0003_0000_0004,
+                version: 0x0203_0405_0607_0844,
+                deadline_ns: 0x7788_99AA_BBCC_DDE4,
+                lifetime_ms: 0x6B6C_6D44,
+                tail: 0x0345,
+                extents: vec![0x0000_0200_0000_0A20],
+            },
+            None,
+        ),
+    ]
+}
+
+/// The inserts of `delta-placed-1.blocks`, each with the place its record states: a record of kind 4, the new entry of
+/// one of kind 5, and one of kind 1 that spans both blocks. The removal of the second names no entry of these.
+fn placed_inserts() -> Vec<(CaptureEntry, Option<u64>)> {
+    vec![
+        (
+            CaptureEntry {
+                key: *b"delta placed 1: INSERT placed...",
+                allocation: 0x0000_0011_0000_0001,
+                session: 0x0000_0006_0000_0006,
+                version: 0x0102_0304_0506_0731,
+                deadline_ns: 0x1122_3344_5566_7791,
+                lifetime_ms: 0x0A0B_0C11,
+                tail: 0x1023,
+                extents: vec![0x0000_03A0_0000_1234],
+            },
+            Some(0x000C_D1E2),
+        ),
+        (
+            CaptureEntry {
+                key: *b"delta placed 1: REPLACE new.....",
+                allocation: 0x0000_0015_0000_0005,
+                session: 0x0000_0006_0000_0008,
+                version: 0x0102_0304_0506_0735,
+                deadline_ns: 0x2233_4455_6677_88A5,
+                lifetime_ms: 0x1B1C_1D25,
+                tail: 0x1080,
+                extents: vec![0x0000_0200_0000_2010],
+            },
+            Some(0x000C_D1E3),
+        ),
+        (
+            CaptureEntry {
+                key: *b"delta placed 1: INSERT wide.....",
+                allocation: 0x0000_0016_0000_0006,
+                session: 0x0000_0006_0000_000A,
+                version: 0x0102_0304_0506_0736,
+                deadline_ns: 0x3344_5566_7788_99B6,
+                lifetime_ms: 0x2B2C_2D36,
+                tail: 0x0789,
+                extents: (0..600).map(|at| 0x0000_0100_0000_4000 + at).collect(),
+            },
+            None,
+        ),
     ]
 }
 
@@ -439,6 +571,11 @@ impl Generation {
     /// other read, so a read it asks for again is that one with the same bytes. Each call draws other hash keys. No
     /// verdict depends on them: the one destination takes every key, and [`installed`] leaves out `Loaded::print`.
     fn loaded(&self, checkpoint: Checkpoint, bytes: &[u8]) -> SlotLoad {
+        self.placed(checkpoint, bytes).0
+    }
+
+    /// [`loaded`](Self::loaded) with the places its rows state.
+    fn placed(&self, checkpoint: Checkpoint, bytes: &[u8]) -> (SlotLoad, Arc<ReadPlaces>) {
         let units = self.units() as u32;
         let prefix = Layout {
             units: FIRST_SLOT_UNIT,
@@ -456,6 +593,8 @@ impl Generation {
             (prefix, 0, &[]),
         )
         .expect("the units fill the layout's slot and one destination takes every key");
+        let places = Arc::new(ReadPlaces::new(LIMITS.slot_count));
+        decode.reading_places(Arc::clone(&places));
         let read = || bytes.to_vec();
         let mut next = decode.window(0, units, read());
         while let Some(work) = next {
@@ -465,9 +604,8 @@ impl Generation {
                 decode.window(0, units, read())
             });
         }
-        decode
-            .finish()
-            .expect("every unit landed and every job ran")
+        let load = decode.finish();
+        (load.expect("every unit landed and every job ran"), places)
     }
 
     /// The live entries of a replay of `bytes` as one suffix from `first` whose first `certified` blocks lie below
@@ -503,7 +641,7 @@ impl Generation {
         let held = |holds: bool, fails| if holds { Ok(()) } else { Err(fails) };
         match self.format {
             Format::Slot(checkpoint) => {
-                let load = self.loaded(checkpoint, bytes);
+                let (load, places) = self.placed(checkpoint, bytes);
                 let Some(entries) = accepted(&load) else {
                     return Ok(());
                 };
@@ -518,8 +656,16 @@ impl Generation {
                 let (write, units) = ((crc, self.write), self.units() as u32);
                 // The encode fills buffers that hold other bytes, so a byte it leaves unwritten differs.
                 let mut kept = vec![Box::new([!0; UNIT_LEN]); units as usize];
-                let encoded = encode_counted(write, checkpoint, members, units, &mut kept)
-                    .expect("a slot holds the entries it loads");
+                let states_places = bytes[SLOT_FORM] == PLACED_FORM.to_le_bytes();
+                let fails = if states_places { PLACED } else { SLOT };
+                let encoded = if states_places {
+                    let place = |entry: &CaptureEntry| places.of(&delta::identity_of(entry));
+                    let cut = placed_cut(&stated, place);
+                    encode_counted(write, checkpoint, (&cut, cut.counted()), units, &mut kept)
+                } else {
+                    encode_counted(write, checkpoint, members, units, &mut kept)
+                };
+                let encoded = encoded.expect("a slot holds the entries it loads");
                 let mut encoded = flat(&encoded);
                 // A slot that mixes forms is refused, so unit 0 speaks for it. The compact form alone need not encode
                 // back to its bytes.
@@ -528,14 +674,14 @@ impl Generation {
                     if let Some((slot, session)) = other {
                         let first = &mut encoded.as_chunks_mut::<UNIT_LEN>().0[0];
                         if first[HAND_SLOT..HAND_SESSION.end] != [0; 16] {
-                            return Err(SLOT);
+                            return Err(fails);
                         }
                         first[HAND_SLOT..HAND_SLOT + 8]
                             .copy_from_slice(&u64::from(slot).to_le_bytes());
                         first[HAND_SESSION].copy_from_slice(&session.to_le_bytes());
                         CHECKSUMS.into_iter().for_each(|crc| write_crc(first, crc));
                     }
-                    return held(seals_to(&encoded, bytes), SLOT);
+                    return held(seals_to(&encoded, bytes), fails);
                 }
                 let again = self.loaded(checkpoint, &encoded);
                 let same = accepted(&again) == Some(entries) && self::marks(&again) == marks;
@@ -599,6 +745,28 @@ impl Generation {
         };
         if refused { Ok(()) } else { Err(LENGTH) }
     }
+}
+
+/// The cut that a capture hands the encoder where its storage shares tail pages: what `stated` holds, with the place
+/// `place` gives each entry.
+fn placed_cut(stated: &Stated<'_>, place: impl Fn(&CaptureEntry) -> Option<TailPlace>) -> Cut {
+    let (mut cut, budget) = (Cut::new(), EngineBudget::new(usize::MAX));
+    for (entry, &visited) in stated.entries.iter().zip(stated.marks) {
+        let captured = Captured {
+            visited,
+            place: place(entry),
+        };
+        cut.push_captured(entry, captured, &budget)
+            .expect("the allocator serves the judge");
+    }
+    if let Some(pair) = stated.pair {
+        cut.key(pair);
+    }
+    if stated.hand {
+        cut.state_marks();
+    }
+    cut.save(SideList::default().stating_places((Some(LIMITS.payload_end), true)));
+    cut
 }
 
 fn flat(units: &Units) -> Vec<u8> {
@@ -686,7 +854,24 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         payload.extend_from_slice(&head.count.to_le_bytes());
         let whole = (head.count == 1).then(|| Record::decode(head.kind, body));
         match whole.flatten() {
-            Some(record) => changed(&record).write(&mut payload),
+            Some(Record::Move(moved)) => moved.write(&mut payload),
+            Some(Record::Short { old, cause, new }) => {
+                let place = delta::place_of(head.kind, body);
+                old.write(cause, place.is_some(), &mut payload);
+                let (removed, inserted) = (None, new.as_ref());
+                Change {
+                    removed,
+                    inserted,
+                    place: None,
+                }
+                .write(&mut payload);
+                payload.extend(place.map(u64::to_le_bytes).into_iter().flatten());
+            }
+            Some(record) => {
+                changed(&record).write(&mut payload);
+                let place = delta::place_of(head.kind, body).map(u64::to_le_bytes);
+                payload.extend(place.into_iter().flatten());
+            }
             None => payload.extend_from_slice(body),
         }
     }
@@ -698,8 +883,13 @@ fn changed(record: &Record) -> Change<'_> {
         Record::Insert(entry) => (None, Some(entry)),
         Record::Remove { identity, cause } => (Some((identity, *cause)), None),
         Record::Replace { old, cause, new } => (Some((old, *cause)), Some(new)),
+        Record::Move(_) | Record::Short { .. } => (None, None),
     };
-    Change { removed, inserted }
+    Change {
+        removed,
+        inserted,
+        place: None,
+    }
 }
 
 #[cfg(test)]

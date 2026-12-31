@@ -36,16 +36,26 @@
 //! worker idle, and [`Reserved::begin`] stamps the deadline's start under
 //! the lock and wakes the worker.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+
+use kept_threads::forget_payload;
 
 /// The process supervisor, which can fence this endpoint and reset its
 /// devices or host. [`contain`](Self::contain) runs on the watchdog's thread
 /// when a teardown missed its deadline, possibly while the owner thread is
 /// still inside a stalled call, so `contain` works only with state shared
-/// across threads. Dropping the watchdog waits for `contain` to return, so the
-/// owner thread stays parked until the supervisor has acted on the request.
+/// across threads. Dropping the watchdog waits until `contain` has returned or
+/// unwound, so the owner thread stays parked until the supervisor has acted
+/// on the request or its `contain` has panicked.
+/// A `contain` that panics has contained nothing: the watchdog's worker ends
+/// with the panic, and the watchdog's drop then joins a thread that has
+/// unwound and returns with nothing contained; a port's stop passes the
+/// panic to the stop's caller, and a port dropped on a thread that already
+/// unwinds ends it in its drop. Such a drop asks at most once: through its stop,
+/// or itself where its stop panicked ahead of its request.
 pub trait Supervisor: Send + Sync {
     fn contain(&self);
 
@@ -57,6 +67,29 @@ pub trait Supervisor: Send + Sync {
 
     fn leaves(&self) -> bool {
         false
+    }
+
+    fn shares(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Asked(AtomicU32);
+
+impl Asked {
+    pub fn requests(&self) -> u32 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+impl Supervisor for Asked {
+    fn contain(&self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn shares(&self) -> bool {
+        true
     }
 }
 
@@ -461,6 +494,7 @@ impl Rearmable {
     /// joins the worker where a worker handle remains, so
     /// `Supervisor::contain` has returned or unwound before `disarm` returns;
     /// a later `disarm` call finds the worker joined and returns the flag.
+    /// The payload of a `contain` that unwound is forgotten and never dropped.
     /// With the flag clear, the worker idles until the next
     /// [`rearm`](Self::rearm).
     pub(crate) fn disarm(&mut self) -> bool {
@@ -475,7 +509,7 @@ impl Rearmable {
             state.expired
         };
         if expired && let Some(thread) = self.0.thread.take() {
-            let _ = thread.join();
+            forget_payload(thread.join());
         }
         expired
     }
@@ -548,13 +582,15 @@ impl Drop for Watchdog {
     /// reading, wakes the worker and joins it. A worker that decided expiry,
     /// or that finds an expiry one of the owner's checks latched, contains before
     /// it ends, so that containment runs to its return before the drop
-    /// returns.
+    /// returns. The payload of a panic that ended the worker is forgotten and
+    /// never dropped: its destructor is the supervisor's own code, which could
+    /// panic or block inside this drop.
     fn drop(&mut self) {
         let (lock, wake) = &*self.shared;
         lock.lock().unwrap_or_else(PoisonError::into_inner).done = true;
         wake.notify_all();
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            forget_payload(thread.join());
         }
     }
 }

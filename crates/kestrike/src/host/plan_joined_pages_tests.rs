@@ -1,10 +1,11 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    Captured, DeviceKind, Round, SLOTS, SOURCES, Upload, Volume, WINDOW, configured, created,
-    first_generation, fresh_tests, media, nvme_facts, planned_on, put, shared_table, single,
-    single_reach_tenure_on, turning_key, volume_record,
+    AskedTwice, CHECKED, Captured, DeviceKind, Plan, Round, SLOTS, SOURCES, Upload, Volume, WINDOW,
+    configured, cpus, created, first_generation, fresh_tests, mapped, media, nvme_facts, put,
+    shared_table, single, single_reach_tenure_on, turning_key, volume_record,
 };
+use crate::bind::NvmeBinding;
 use crate::failover::records::{Reach, VolumeRecord};
 use crate::host::Exit;
 use crate::host::config::Config;
@@ -31,8 +32,25 @@ struct Load {
 }
 
 fn fills(sizes: &[usize], pace: u64, rounds: u64) -> Load {
+    fills_from(None, sizes, pace, rounds, |_| Some(0))
+}
+
+fn fills_from(
+    range: Option<&str>,
+    sizes: &[usize],
+    pace: u64,
+    rounds: u64,
+    begins: impl Fn(u32) -> Option<u64>,
+) -> Load {
     let config = drive();
-    let plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    let drive = mapped(DeviceKind::Nvme);
+    let bound = NvmeBinding {
+        volume: range.map_or_else(|| drive.volume.clone(), str::to_owned),
+        ..drive
+    };
+    let plan = Plan::of(&config, cpus(), Some(&bound))
+        .map(AskedTwice::paced)
+        .expect("the configuration plans");
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()
@@ -73,6 +91,9 @@ fn fills(sizes: &[usize], pace: u64, rounds: u64) -> Load {
             return;
         }
         for (lane, (upload, name)) in uploads.iter_mut().enumerate() {
+            if name.is_none() && begins(next).is_none_or(|begins| at < begins) {
+                continue;
+            }
             let client = &mut round.clients[lane % 2];
             let name_of = *name.get_or_insert_with(|| {
                 next += 1;
@@ -139,4 +160,53 @@ fn one_turn_joins_more_pages_than_the_eight_commands_its_puts_may_submit() {
     let load = fills(&[1_000; 256], 1, 400);
     let longest = load.commands.iter().map(|command| command.2).max();
     assert!(longest > Some(8), "{longest:?}");
+}
+
+#[test]
+fn a_fill_that_comes_in_the_turn_in_which_a_held_page_leaves_goes_with_that_page() {
+    let commands = |fifth: Option<u64>| {
+        let load = fills_from(None, &[1_000; 5], 64, 1_000, |next| match next {
+            0..4 => Some(200 + 8 * u64::from(next)),
+            4 => fifth,
+            _ => None,
+        });
+        let fills = 4 + u64::from(fifth.is_some());
+        assert_eq!((load.published, load.refused), (fills, 0), "{load:?}");
+        let sent = load.commands.iter().map(|command| (command.0, command.2));
+        sent.collect::<Vec<_>>()
+    };
+    for checked in [false, true] {
+        CHECKED.set(checked);
+        let four = commands(None);
+        assert_eq!(four[..3], [(203, 1), (211, 1), (219, 1)], "{checked}");
+        let [(left, 1)] = four[3..] else {
+            panic!("the fourth fill's page waits for one of the three commands: {four:?}");
+        };
+        assert!(left > 227, "{four:?}");
+        for early in 0..4 {
+            let sent = commands(Some(left - 3 - early));
+            let joined = [(203, 1), (211, 1), (219, 1), (left, 2)];
+            assert_eq!(sent, joined, "a checking thread stands: {checked}, {early}");
+        }
+        assert_eq!(commands(Some(left - 2)).len(), 5, "{checked}");
+    }
+    CHECKED.set(false);
+}
+
+#[test]
+fn an_owner_of_one_of_four_ranges_holds_a_lone_page_for_a_round_and_not_until_its_slow_command_ends()
+ {
+    let first_three = |range| {
+        let load = fills_from(range, &[1_000; 6], 64, 1_000, |next| {
+            (next < 6).then(|| 200 + 8 * u64::from(next))
+        });
+        assert_eq!(
+            (load.published, load.refused),
+            (6, 0),
+            "{range:?}: {load:?}"
+        );
+        [0, 1, 2].map(|at| load.commands[at].0)
+    };
+    assert_eq!(first_three(None), [203, 211, 219]);
+    assert_eq!(first_three(Some("vol-0123456789abcd43")), [203, 212, 220]);
 }

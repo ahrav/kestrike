@@ -273,6 +273,8 @@ fn a_tool_s_capture_holds_one_non_blocking_reader_on_the_tool_s_output_pipe() {
 
 const SIGNALLED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_stream_of_signals_does_not_hold_a_tool_s_capture_past_its_limit";
 const AWAITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_command_started_with_sigchld_ignored_keeps_its_children_until_it_waits";
+#[cfg(kestrike_tsan)]
+const BESIDE_ATOMICS: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::each_child_executes_beside_threads_of_atomic_operations";
 const LIMITED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_write_of_the_command_that_meets_the_file_size_limit_is_a_named_error_and_no_signal";
 const FULL_STREAM: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::a_refused_input_exits_2_where_the_error_stream_is_a_full_device";
 const FULL_LAUNCH: &str = "storage::device::spdk::hardware_tests::cell::commands_tests::an_unstarted_launch_releases_its_record_where_the_error_stream_is_a_full_device";
@@ -1484,6 +1486,38 @@ fn a_capture_under_a_signal_each_200_microseconds_ends_at_its_limit() {
     );
     assert_eq!(refused, 0);
     scratch.held();
+}
+
+#[cfg(kestrike_tsan)]
+#[test]
+fn each_child_executes_beside_threads_of_atomic_operations() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    crate::exact_child::run(BESIDE_ATOMICS, Duration::from_secs(600), || {
+        let stopped = AtomicBool::new(false);
+        let refused = std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    let word = AtomicU64::new(0);
+                    while !stopped.load(Ordering::Acquire) {
+                        word.fetch_add(1, Ordering::AcqRel);
+                    }
+                });
+            }
+            let refused =
+                (0..2000).find_map(|_| {
+                    match crate::exact_child::ExactChild::spawn_under("true", &[], "", &[]) {
+                        Ok(child) => {
+                            let _ = child.finish(Instant::now() + CHILD_WAIT);
+                            None
+                        }
+                        Err(error) => Some(error),
+                    }
+                });
+            stopped.store(true, Ordering::Release);
+            refused
+        });
+        assert!(refused.is_none(), "{refused:?}");
+    });
 }
 
 // The case runs in a fresh child of the test executable that runs only this case, since a disposition is the process's.

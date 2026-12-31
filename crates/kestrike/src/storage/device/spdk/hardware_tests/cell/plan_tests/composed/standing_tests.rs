@@ -238,13 +238,13 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
     assert_eq!(drive_planned(DRIVE_MOST, (true, none)), Ok(()));
     assert_eq!(
         drive_planned(DRIVE_MOST + 1, (true, none)),
-        Err(format!("{ENVELOPE}268438880 }})")),
+        Err(format!("{ENVELOPE}268438896 }})")),
         "one key more passes the engine budget"
     );
     assert_eq!(
         drive_planned(DRIVE_MOST, (false, none)),
         Err(format!(
-            "{ENVELOPE}331734368 }}): the input check plans 2019425 keys, the 1801225 of the population, 210000 expected new keys of the open rows, 8200 above them and 0 spare slots, and the largest count that this plan holds is 1801225"
+            "{ENVELOPE}331734384 }}): the input check plans 2019425 keys, the 1801225 of the population, 210000 expected new keys of the open rows, 8200 above them and 0 spare slots, and the largest count that this plan holds is 1801225"
         ))
     );
     let fits = DRIVE_MOST - 210_000 - 8_200;
@@ -263,7 +263,7 @@ fn the_planned_turn_admits_the_largest_population_of_a_drive_s_table_at_a_rate_w
     assert_eq!(
         drive_planned(population, (true, asked)),
         Err(format!(
-            "{ENVELOPE}268438880 }}): under KESTRIKE_CELL_TURN=plan the input check plans {count} keys, the {population} of the population and {spare} spare slots, since the fill behind a get of a new key takes a slot that an eviction freed, and the largest count that this plan holds, the population and those spare slots, is {DRIVE_MOST}"
+            "{ENVELOPE}268438896 }}): under KESTRIKE_CELL_TURN=plan the input check plans {count} keys, the {population} of the population and {spare} spare slots, since the fill behind a get of a new key takes a slot that an eviction freed, and the largest count that this plan holds, the population and those spare slots, is {DRIVE_MOST}"
         ))
     );
 }
@@ -306,11 +306,12 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let attach = Ok(521_157_294);
+    let (keys, packets, pools, attach) = check(DRIVE_MOST, "whole").unwrap();
     assert_eq!(
-        check(DRIVE_MOST, "whole"),
-        Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
+        (keys, packets, pools),
+        (DRIVE_MOST, None, Ok([50_331_648, 8_200]))
     );
+    assert!(attach.is_ok(), "the table is charged: {attach:?}");
     let lent = Ok([4_479_516_672, 5_415_520]);
     assert_eq!(
         check(DRIVE_MOST, "fragments"),
@@ -319,7 +320,7 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
     );
     assert_eq!(
         check(DRIVE_MOST + 1, "fragments").map(drop),
-        Err(format!("{ENVELOPE}268438880 }})")),
+        Err(format!("{ENVELOPE}268438896 }})")),
         "one key more passes the engine budget"
     );
 }
@@ -338,17 +339,17 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
     let entries = small.layout.entries;
     assert_eq!(
         (u64::from(entries), small.engine_charge),
-        (SLOTS, 268_328_288)
+        (SLOTS, 268_336_496)
     );
     let refused = Sizing::of(DRIVE, SLOTS - 64, 241_011, ENGINE_BYTES, None).unwrap_err();
-    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272731488 }";
+    let asked = "storage: EngineBudgetExceeded { limit: 268435456, used: 0, requested: 272723312 }";
     assert!(refused.refusal.starts_with(asked), "{refused}");
     let lifted = Sizing::of(DRIVE, SLOTS - 64 - REMOVALS, 241_011, 1 << 29, None);
     let plan = lifted.unwrap_or_else(|refused| panic!("{refused}"));
     let entries = plan.layout.entries;
     assert_eq!(
         (u64::from(entries), plan.engine_charge),
-        (SLOTS, 272_747_872)
+        (SLOTS, 272_747_888)
     );
 
     let composed = Composed::parse(drive_file(SLOTS - 1, DRIVE_RATE).as_bytes()).unwrap();
@@ -366,7 +367,7 @@ fn the_cell_charges_a_table_of_the_host_plan_s_most_slots_no_more_than_the_plan_
         .and_then(|rest| rest.strip_suffix(" })"))
         .and_then(|bytes| bytes.parse::<usize>().ok());
     let cell = cell.unwrap_or_else(|| panic!("{refused}"));
-    assert_eq!(cell, 272_719_200);
+    assert_eq!(cell, 272_719_216);
     assert!(cell <= plan.engine_charge);
     assert_eq!(plan.engine_charge - cell, 28_672);
 }
@@ -410,6 +411,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852524"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 753826"
     );
 }

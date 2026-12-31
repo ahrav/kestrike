@@ -18,9 +18,7 @@
 //!   commands of one block. A writer states a distance below [`COMMAND_BLOCKS`]. A reader admits a distance below
 //!   [`COMMAND_BLOCKS_READ`] on every device kind. `decode` returns `Content` if the distance exceeds the block's
 //!   LSN.
-//! - A body is an INSERT (key, allocation, session, version, deadline, lifetime, tail, extent count and locators), a
-//!   REMOVE (the identity and a cause byte) or a REPLACE (a REMOVE body then an INSERT body) in one record.
-//!   RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
+//! - RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
 //!   decodes whole, every part arrived and [`Record::decode`] returning it. What each half of a decoded REPLACE then
 //!   does is the replay's: FRONTIER and NO-SKIP of `delta_replay`, under which the REMOVE half excludes its identity
 //!   also where the INSERT half fails the reader's check, which leaves a content hole in place of the insert.
@@ -29,6 +27,7 @@
 use std::borrow::Cow;
 
 pub use crate::failover::records::delta_blocks as blocks;
+use crate::index::Key;
 use crate::net::ownership::Shard;
 
 use super::super::device::BlockWrite;
@@ -164,6 +163,90 @@ pub enum Record {
         cause: Cause,
         new: CaptureEntry,
     },
+    Move(Move),
+    Short {
+        old: Short,
+        cause: Cause,
+        new: Option<CaptureEntry>,
+    },
+}
+
+pub type Name = (u64, u64);
+
+pub fn name_of(identity: &Identity) -> Name {
+    (identity.allocation, identity.session)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Removed {
+    pub name: Name,
+    pub rest: Option<(Key, u64)>,
+}
+
+impl Removed {
+    pub fn names(&self, entry: &Identity) -> bool {
+        self.name == name_of(entry)
+            && (self.rest).is_none_or(|rest| rest == (entry.key, entry.version))
+    }
+
+    pub fn whole(&self) -> Option<Identity> {
+        let ((allocation, session), (key, version)) = (self.name, self.rest?);
+        Some(Identity {
+            key,
+            allocation,
+            session,
+            version,
+        })
+    }
+}
+
+impl From<Identity> for Removed {
+    fn from(identity: Identity) -> Self {
+        Self {
+            name: name_of(&identity),
+            rest: Some((identity.key, identity.version)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Short {
+    pub allocation: u64,
+    pub session: Option<u64>,
+}
+
+impl Short {
+    pub fn removed(self, own: u64) -> Removed {
+        Removed {
+            name: (self.allocation, self.session.unwrap_or(own)),
+            rest: None,
+        }
+    }
+
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn write(&self, cause: Cause, placed: bool, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.allocation.to_le_bytes());
+        let earlier = if self.session.is_some() { EARLIER } else { 0 };
+        out.push(cause as u8 | earlier | if placed { PLACED } else { 0 });
+        let session = self.session.map(u64::to_le_bytes);
+        out.extend(session.into_iter().flatten());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Move {
+    pub identity: Identity,
+    pub from: u64,
+    pub to: u64,
+}
+
+#[cfg(any(test, fuzzing))]
+impl Move {
+    pub(crate) fn write(&self, out: &mut Vec<u8>) {
+        put_identity(out, &self.identity);
+        out.extend_from_slice(&self.from.to_le_bytes());
+        out.extend_from_slice(&self.to.to_le_bytes());
+    }
 }
 
 const INSERT: u8 = 1;
@@ -173,24 +256,33 @@ const REPLACE: u8 = 3;
 pub(crate) const INSERT_PLACED: u8 = 4;
 /// The INSERT half of a REPLACE body of kind `REPLACE_PLACED` ends with the eight bytes of its entry's place.
 pub(crate) const REPLACE_PLACED: u8 = 5;
+pub(crate) const MOVE: u8 = 6;
+pub(crate) const REMOVE_SHORT: u8 = 7;
+pub(crate) const REPLACE_SHORT: u8 = 8;
+
+const EARLIER: u8 = 0x80;
+const PLACED: u8 = 0x40;
 
 #[cfg(test)]
 thread_local! {
-    /// When `KINDS_TO_REPLACE` is true, a part of kind `INSERT_PLACED` or `REPLACE_PLACED` fails its block's content check.
-    pub(crate) static KINDS_TO_REPLACE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// `KINDS_READ` holds the highest kind byte this thread's reader admits.
+    pub(crate) static KINDS_READ: std::cell::Cell<u8> = const { std::cell::Cell::new(REPLACE_SHORT) };
 }
 
 /// The highest kind byte a block's part may state.
 fn kinds_read() -> u8 {
     #[cfg(test)]
-    if KINDS_TO_REPLACE.with(std::cell::Cell::get) {
-        return REPLACE;
-    }
-    REPLACE_PLACED
+    return KINDS_READ.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    REPLACE_SHORT
 }
+
+const PLACE_LEN: usize = 8;
 
 /// The bytes of a REMOVE body.
 pub(super) const REMOVE_LEN: usize = 57;
+pub(super) const MOVE_LEN: usize = 72;
+pub(super) const SHORT_LEN: usize = 9;
 /// The bytes of an INSERT body before its extents.
 pub(super) const INSERT_FIXED: usize = 72;
 /// The bytes of the widest body, a REPLACE of `EXTENT_LIMIT` extents.
@@ -208,6 +300,7 @@ pub(super) const fn replace_len(extents: usize) -> usize {
 pub struct Change<'a> {
     pub removed: Option<(&'a Identity, Cause)>,
     pub inserted: Option<&'a CaptureEntry>,
+    pub place: Option<u64>,
 }
 
 /// The kind byte and body length of a [`Change`] whose entry, when it has one, passed [`shaped`]; only
@@ -228,14 +321,24 @@ impl Change<'_> {
     /// The change's [`Frame`], or `None` for a change with neither half or an entry that fails [`shaped`];
     /// `sorted` is the check's scratch space.
     pub fn frame(&self, sorted: &mut Vec<u64>) -> Option<Frame> {
-        let kind = match (self.removed, self.inserted) {
-            (None, Some(_)) => INSERT,
-            (Some(_), None) => REMOVE,
-            (Some(_), Some(_)) => REPLACE,
-            (None, None) => return None,
+        let kind = match (self.removed, self.inserted, self.place) {
+            (None, Some(_), None) => INSERT,
+            (None, Some(_), Some(_)) => INSERT_PLACED,
+            (Some(_), None, _) => REMOVE,
+            (Some(_), Some(_), None) => REPLACE,
+            (Some(_), Some(_), Some(_)) => REPLACE_PLACED,
+            (None, None, _) => return None,
         };
-        let mut wide =
-            |entry| shaped_in(entry, sorted).then_some(INSERT_FIXED + 8 * entry.extents.len());
+        let mut wide = |entry: &CaptureEntry| {
+            let (shaped, place) = match self.place {
+                Some(place) => (
+                    apart(entry) && names_apart(entry.extents[0], place),
+                    PLACE_LEN,
+                ),
+                None => (shaped_in(entry, sorted), 0),
+            };
+            shaped.then_some(INSERT_FIXED + 8 * entry.extents.len() + place)
+        };
         let len =
             self.removed.map_or(0, |_| REMOVE_LEN) + self.inserted.map_or(Some(0), &mut wide)?;
         Some(Frame { kind, len })
@@ -256,6 +359,9 @@ impl Change<'_> {
             for extent in &entry.extents {
                 out.extend_from_slice(&extent.to_le_bytes());
             }
+            if let Some(place) = self.place {
+                out.extend_from_slice(&place.to_le_bytes());
+            }
         }
     }
 }
@@ -269,14 +375,22 @@ impl Record {
             Self::Insert(entry) => Change {
                 removed: None,
                 inserted: Some(entry),
+                place: None,
             },
             Self::Remove { identity, cause } => Change {
                 removed: Some((identity, *cause)),
                 inserted: None,
+                place: None,
             },
             Self::Replace { old, cause, new } => Change {
                 removed: Some((old, *cause)),
                 inserted: Some(new),
+                place: None,
+            },
+            Self::Move(_) | Self::Short { .. } => Change {
+                removed: None,
+                inserted: None,
+                place: None,
             },
         }
     }
@@ -293,16 +407,27 @@ impl Record {
 
     /// The record of kind byte `kind` with body `bytes`, or `None` when the bytes are not exactly one body.
     pub fn decode(kind: u8, bytes: &[u8]) -> Option<Self> {
-        match halves(kind, bytes)? {
-            (None, Some(new)) => Some(Self::Insert(new.entry())),
-            (Some((identity, cause)), None) => Some(Self::Remove { identity, cause }),
-            (Some((old, cause)), Some(new)) => Some(Self::Replace {
-                old,
-                cause,
-                new: new.entry(),
-            }),
-            (None, None) => None,
+        if kind == MOVE {
+            return moved(bytes).map(Self::Move);
         }
+        let (removed, inserted) = halves(kind, bytes, 0)?;
+        let new = inserted.map(|new| new.entry());
+        let Some((_, cause)) = removed else {
+            return new.map(Self::Insert);
+        };
+        if matches!(kind, REMOVE_SHORT | REPLACE_SHORT) {
+            let (old, ..) = short(bytes)?;
+            return Some(Self::Short { old, cause, new });
+        }
+        let identity = identity(bytes);
+        Some(match new {
+            Some(new) => Self::Replace {
+                old: identity,
+                cause,
+                new,
+            },
+            None => Self::Remove { identity, cause },
+        })
     }
 }
 
@@ -338,12 +463,12 @@ impl Inserted<'_> {
     }
 }
 
-pub type Halves<'a> = (Option<(Identity, Cause)>, Option<Inserted<'a>>);
+pub type Halves<'a> = (Option<(Removed, Cause)>, Option<Inserted<'a>>);
 
-/// `halves` returns the REMOVE and INSERT halves when `bytes` encodes exactly one valid body for `kind`; otherwise it
-/// returns `None`.
+/// `halves` returns the REMOVE and INSERT halves when `bytes` encodes exactly one valid body for `kind` in a block of
+/// session `own`; otherwise it returns `None`.
 #[inline]
-pub fn halves(kind: u8, bytes: &[u8]) -> Option<Halves<'_>> {
+pub fn halves(kind: u8, bytes: &[u8], own: u64) -> Option<Halves<'_>> {
     match kind {
         INSERT => inserted(bytes).map(|new| (None, Some(new))),
         REMOVE => removal(bytes).map(|old| (Some(old), None)),
@@ -358,13 +483,22 @@ pub fn halves(kind: u8, bytes: &[u8]) -> Option<Halves<'_>> {
             let new = placed(&bytes[REMOVE_LEN..])?;
             Some((Some(old), Some(new)))
         }
+        REMOVE_SHORT => {
+            let (old, cause, place, rest) = short(bytes)?;
+            (!place && rest.is_empty()).then(|| (Some((old.removed(own), cause)), None))
+        }
+        REPLACE_SHORT => {
+            let (old, cause, place, rest) = short(bytes)?;
+            let new = if place { placed(rest) } else { inserted(rest) }?;
+            Some((Some((old.removed(own), cause)), Some(new)))
+        }
         _ => None,
     }
 }
 
 #[cfg(any(test, fuzzing))]
 pub fn place_of(kind: u8, body: &[u8]) -> Option<u64> {
-    halves(kind, body)?.1?.place
+    halves(kind, body, 0)?.1?.place
 }
 
 fn put_identity(out: &mut Vec<u8>, identity: &Identity) {
@@ -390,10 +524,37 @@ fn identity(bytes: &[u8]) -> Identity {
     }
 }
 
-fn removal(bytes: &[u8]) -> Option<(Identity, Cause)> {
+fn cause(byte: u8) -> Option<Cause> {
     let causes = [Cause::Evict, Cause::Invalidate, Cause::Expire];
-    let cause = *causes.get(usize::from(*bytes.get(56)?))?;
-    (bytes.len() == REMOVE_LEN).then(|| (identity(bytes), cause))
+    causes.get(usize::from(byte)).copied()
+}
+
+fn removal(bytes: &[u8]) -> Option<(Removed, Cause)> {
+    let cause = cause(*bytes.get(56)?)?;
+    (bytes.len() == REMOVE_LEN).then(|| (identity(bytes).into(), cause))
+}
+
+fn short(bytes: &[u8]) -> Option<(Short, Cause, bool, &[u8])> {
+    let (head, rest) = bytes.split_first_chunk::<SHORT_LEN>()?;
+    let mark = head[8];
+    let (session, rest) = match mark & EARLIER {
+        0 => (None, rest),
+        _ => {
+            let (session, rest) = rest.split_first_chunk::<8>()?;
+            (Some(u64::from_le_bytes(*session)), rest)
+        }
+    };
+    let allocation = u64_at(head, 0);
+    let cause = cause(mark & !(EARLIER | PLACED))?;
+    Some((
+        Short {
+            allocation,
+            session,
+        },
+        cause,
+        mark & PLACED != 0,
+        rest,
+    ))
 }
 
 fn inserted(bytes: &[u8]) -> Option<Inserted<'_>> {
@@ -410,10 +571,14 @@ fn placed(bytes: &[u8]) -> Option<Inserted<'_>> {
         return None;
     };
     let place = u64::from_le_bytes(*place);
-    let (start, end) = span(extent);
-    let named = (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place);
+    let named = set_apart(extent, new.tail) && names_apart(extent, place);
     let place = Some(place);
-    (named && set_apart(extent, new.tail)).then_some(Inserted { place, ..new })
+    named.then_some(Inserted { place, ..new })
+}
+
+fn names_apart(extent: u64, place: u64) -> bool {
+    let (start, end) = span(extent);
+    (1..LOCATOR_START_LIMIT).contains(&place) && !(start..end).contains(&place)
 }
 
 fn laid(bytes: &[u8]) -> Option<Inserted<'_>> {
@@ -430,7 +595,17 @@ fn laid(bytes: &[u8]) -> Option<Inserted<'_>> {
     Some(new)
 }
 
-#[cfg(any(test, fuzzing))]
+pub fn moved(bytes: &[u8]) -> Option<Move> {
+    let bytes: &[u8; MOVE_LEN] = bytes.try_into().ok()?;
+    let [from, to] = [56, 64].map(|at| u64_at(bytes, at));
+    let units = 1..LOCATOR_START_LIMIT;
+    (units.contains(&from) && units.contains(&to)).then(|| Move {
+        identity: identity(bytes),
+        from,
+        to,
+    })
+}
+
 pub fn apart(entry: &CaptureEntry) -> bool {
     let [extent] = entry.extents[..] else {
         return false;
@@ -686,6 +861,12 @@ pub fn restate(payload: &mut [u8], distance: u64) {
         "a decode admits the distance"
     );
     payload[COMMAND_AT] = distance as u8;
+}
+
+/// The first eight bytes of `payload` encode the sequence number of the record whose part begins the payload.
+pub fn first_seq(payload: &[u8]) -> Option<u64> {
+    let seq = payload.first_chunk::<COUNT_AT>()?;
+    Some(u64::from_le_bytes(*seq))
 }
 
 // The unit header and `COMMAND_AT` place the distance byte in the first sector.
@@ -1023,12 +1204,13 @@ impl Assembler {
 
     /// The REMOVE half of an open REPLACE whose first part arrived whole, for the partial-record control.
     #[cfg(test)]
-    pub(crate) fn open_removal(&self) -> Option<Identity> {
-        let (_, open) = self
-            .open
-            .as_ref()
-            .filter(|(head, _)| matches!(head.kind, REPLACE | REPLACE_PLACED))?;
-        removal(open.get(..REMOVE_LEN)?).map(|(identity, _)| identity)
+    pub(crate) fn open_removal(&self, own: u64) -> Option<Removed> {
+        let (head, open) = self.open.as_ref()?;
+        match head.kind {
+            REPLACE | REPLACE_PLACED => removal(open.get(..REMOVE_LEN)?).map(|(old, _)| old),
+            REPLACE_SHORT => short(open).map(|(old, ..)| old.removed(own)),
+            _ => None,
+        }
     }
 
     /// Drops the open record and the sequence after a hole.
@@ -1037,9 +1219,19 @@ impl Assembler {
     }
 }
 
-pub fn identities<'a>(&(head, body): &Part<'a>) -> impl Iterator<Item = Identity> + use<'a> {
-    let first = body.get(..REMOVE_LEN - 1).filter(|_| head.index == 0);
-    let new = body.get(REMOVE_LEN..2 * REMOVE_LEN - 1);
-    let new = new.filter(|_| head.index == 0 && matches!(head.kind, REPLACE | REPLACE_PLACED));
-    first.into_iter().chain(new).map(identity)
+pub fn names<'a>(&(head, body): &Part<'a>, own: u64) -> impl Iterator<Item = Name> + use<'a> {
+    let whole = |at: usize| {
+        let name = body.get(at + 32..at + 48)?;
+        Some((u64_at(name, 0), u64_at(name, 8)))
+    };
+    let named = match head.kind {
+        _ if head.index > 0 => [None, None],
+        REPLACE | REPLACE_PLACED => [whole(0), whole(REMOVE_LEN)],
+        REMOVE_SHORT | REPLACE_SHORT => match short(body) {
+            Some((old, .., rest)) => [Some(old.removed(own).name), whole(body.len() - rest.len())],
+            None => [None, None],
+        },
+        _ => [whole(0), None],
+    };
+    named.into_iter().flatten()
 }

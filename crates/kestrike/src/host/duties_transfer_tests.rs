@@ -105,6 +105,8 @@ thread_local! {
     /// on the first turn where `due(duties)` returns true.
     static LARGE_FILL: Cell<Option<(Due, usize)>> = const { Cell::new(None) };
     static LARGE_FILLED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The error that ended the FILL of [`LARGE`], where one did.
+    static LARGE_REFUSED: Cell<Option<crate::storage::FillPublishError>> = const { Cell::new(None) };
     /// In each harness tenure, the first `GATE_SEALED` turns satisfying `duties.roll_sealed()` consume the gate
     /// budget. The harness holds the pool gate only on those turns where `busy_turn` is false.
     static GATE_SEALED: Cell<u32> = const { Cell::new(0) };
@@ -762,6 +764,7 @@ fn requested_with(
             let mut filling: super::tests::Filling<'_> = None;
             let mut filling_large: super::tests::Filling<'_> = None;
             LARGE_FILLED.set(None);
+            LARGE_REFUSED.set(None);
             GATED_TURNS.set(0);
             let volume_clock = stage.clock.clone();
             let mut clocked = None;
@@ -855,6 +858,7 @@ fn requested_with(
                             u64::MAX,
                         );
                         LARGE_FILLED.set(published.map(|published| published.is_ok()));
+                        LARGE_REFUSED.set(published.and_then(Result::err));
                     }
                     let freeze = FREEZE_AT.with(Cell::get);
                     if freeze.is_some()
@@ -6661,7 +6665,7 @@ fn an_exit_that_meets_under(
             let (delivered_at, handed_at, counts, quarantined) = &probe;
             let storage = owner.storage();
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let named = cut.is_some();
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             if owner.transfer().is_some() && handed_at.get().is_none() {
@@ -6911,6 +6915,13 @@ fn a_roll_that_falls_due_between_the_units_of_a_spaced_pass_takes_the_standing_c
     assert_eq!(met.passes, (1, 1), "{met:?}");
 }
 
+/// The pass inside which the first restart of [`a_restart_sent_again`] ends at its deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    MeetsAPass,
+    StartsItsExit,
+}
+
 /// What [`a_restart_sent_again`] showed.
 #[derive(Debug)]
 struct Again {
@@ -6930,7 +6941,12 @@ struct Again {
 /// whose own deadline is 1 ms reaches the tenure in the wait between the second pass's two unit writes and resumes
 /// `deadline`. A second restart is delivered on the first turn behind that resume on which the pass stands at
 /// `meets`, with the end of the resume's 60 seconds moved `aged_us` back.
-fn a_restart_sent_again(above: u64, lets: u64, meets: Meets, aged_us: u64) -> Again {
+fn a_restart_sent_again(
+    above: u64,
+    lets: u64,
+    meets: Meets,
+    (first, aged_us): (First, u64),
+) -> Again {
     use super::capture::{Pass, Unit};
     use crate::failover::report::Resume;
     const QUIET: u64 = 3;
@@ -6948,7 +6964,7 @@ fn a_restart_sent_again(above: u64, lets: u64, meets: Meets, aged_us: u64) -> Ag
             let storage = owner.storage();
             session.set(Some(owner.tenure().get()));
             let opened = duties.open() == super::Open::Opened;
-            let cut = duties.own_cut(owner);
+            let cut = duties.own_cut(owner).map(|(_, cut)| cut);
             let idle = storage.with_suffix(|log| log.idle()) == Ok(true);
             let ends = storage.with_suffix(|log| (log.head(), log.exit_reach()));
             let over = cut
@@ -6987,14 +7003,23 @@ fn a_restart_sent_again(above: u64, lets: u64, meets: Meets, aged_us: u64) -> Ag
                     asked = 1;
                 }
                 0 if ended == 1 && cut.is_some() => phase = 1,
-                1 if quiet && over.is_some_and(|(head, cut, _)| head - cut >= above) => {
-                    capture.policy.changed_bytes(u64::MAX);
-                    phase = 2;
-                }
+                1 if quiet && over.is_some_and(|(head, cut, _)| head - cut >= above) => match first
+                {
+                    First::MeetsAPass => {
+                        capture.policy.changed_bytes(u64::MAX);
+                        phase = 2;
+                    }
+                    First::StartsItsExit => {
+                        let record = read.expect("the tenure holds its record");
+                        duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 300));
+                        duties.view_at = 0;
+                        phase = 3;
+                    }
+                },
                 1 if quiet => append(),
                 2 if between => {
                     let record = read.expect("the tenure holds its record");
-                    duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 1_000));
+                    duties.deliver(&request_at(&record, Kind::Restart, 2, 2, 100));
                     duties.view_at = 0;
                     phase = 3;
                 }
@@ -7007,6 +7032,7 @@ fn a_restart_sent_again(above: u64, lets: u64, meets: Meets, aged_us: u64) -> Ag
                     duties.view_at = 0;
                     phase = 4;
                 }
+                3 if resumed && quiet => capture.policy.changed_bytes(u64::MAX),
                 _ => {}
             }
         },
@@ -7053,7 +7079,8 @@ fn past_half() -> u64 {
 #[test]
 fn a_restart_sent_again_drops_the_pass_within_the_region_less_what_a_pass_lets_in() {
     let margin = super::step_tests::wide().margin;
-    let again = a_restart_sent_again(past_half(), margin, Meets::Between, 0);
+    let met = (First::MeetsAPass, 0);
+    let again = a_restart_sent_again(past_half(), margin, Meets::Between, met);
     let (head, cut, half) = again.met.expect("the second request was delivered");
     assert!(
         head - cut > half && head - cut <= 2 * half - margin,
@@ -7082,7 +7109,8 @@ fn a_restart_sent_again_past_the_reach_or_a_minute_later_waits_for_the_pass() {
     let margin = super::step_tests::wide().margin;
     let region = crate::storage::warm_sim::region();
     for (lets, aged_us) in [(region, 0), (margin, 60_000_000)] {
-        let again = a_restart_sent_again(past_half(), lets, Meets::Between, aged_us);
+        let met = (First::MeetsAPass, aged_us);
+        let again = a_restart_sent_again(past_half(), lets, Meets::Between, met);
         let (head, cut, half) = again.met.expect("the second request was delivered");
         assert!(head - cut > half, "the premise: {again:?}");
         assert_eq!(
@@ -7095,11 +7123,27 @@ fn a_restart_sent_again_past_the_reach_or_a_minute_later_waits_for_the_pass() {
     }
 }
 
+#[test]
+fn a_restart_sent_again_behind_one_that_ended_inside_its_exit_drops_a_pass_within_the_same_reach() {
+    let margin = super::step_tests::wide().margin;
+    let started = (First::StartsItsExit, 0);
+    let again = a_restart_sent_again(past_half(), margin, Meets::Between, started);
+    let (head, cut, half) = again.met.expect("the second request was delivered");
+    assert!(head - cut > half, "premise: {again:?}");
+    assert_eq!(
+        (&again.exit, again.passes),
+        (&Exit::Rerun(crate::host::Rerun::Planned), (1, 1)),
+        "the first restart started its machine and ended at its deadline, and the second drops the pass behind it: {again:?}"
+    );
+    assert_eq!(again.record.cut, cut, "the standing checkpoint: {again:?}");
+}
+
 /// The request sent again while the pass's Publish is on the lane waits for that Publish, inside the reach too.
 #[test]
 fn a_restart_sent_again_at_the_pass_s_publish_waits_for_the_publish() {
     let margin = super::step_tests::wide().margin;
-    let again = a_restart_sent_again(past_half(), margin, Meets::Published, 0);
+    let met = (First::MeetsAPass, 0);
+    let again = a_restart_sent_again(past_half(), margin, Meets::Published, met);
     assert!(again.met.is_some(), "the second request was delivered");
     assert_eq!(
         again.exit,
@@ -7339,5 +7383,58 @@ fn a_kept_checkpoint_stands_only_while_the_view_and_the_read_name_it() {
         seen.get(),
         Some([true, false, false, false]),
         "named by both, a view of a later cut, no read, and the cut of an earlier checkpoint: {met:?}"
+    );
+}
+
+/// A request accepted while a due roll waits for its admission takes over the tenure's exit with the checkpoint for
+/// which the roll dropped the pass: it starts over that checkpoint up to three quarters of the region, and runs a
+/// pass of its own one block past them. An accepted restart starts no elective pass (`Duties::restart_accepted`);
+/// beside an accepted transfer one starts while the log goes on, and the transfer drops it as well.
+#[test]
+fn a_request_accepted_behind_a_due_roll_s_drop_starts_over_the_checkpoint_the_roll_kept() {
+    use crate::failover::planned::ExitKind;
+    let region = crate::storage::warm_sim::region();
+    let behind_the_roll = |request: fn(&ShardRecord) -> Vec<u8>, behind: u64| {
+        let kept = Rc::new(Cell::new(None));
+        let probe = Rc::clone(&kept);
+        let looks = move |_: &TestOwner<'_>, duties: &mut TestDuties<'_>| {
+            if probe.get().is_none() {
+                let record = *(duties.read.as_ref())
+                    .expect("the tenure holds its record")
+                    .value();
+                let waits = duties.roll_waits_over(record.cut);
+                duties.deliver(&request(&record));
+                probe.set(Some(waits));
+            }
+        };
+        let met = an_exit_whose_log_goes_on((Asks::Roll, Meets::Between), (behind, region), looks);
+        assert_eq!(
+            kept.get(),
+            Some(true),
+            "premise: the roll kept its cut and waits: {met:?}"
+        );
+        (met.started, met.passes)
+    };
+    let half = region / 2;
+    let ran = [
+        behind_the_roll(restart_request, half + 1),
+        behind_the_roll(restart_request, kept_reach()),
+        behind_the_roll(transfer_request, kept_reach()),
+        behind_the_roll(restart_request, kept_reach() + 1),
+    ];
+    let restart = Some(ExitKind::Restart);
+    let transfer = Some(ExitKind::Transfer {
+        target: crate::failover::takeover::tests::c_host(),
+    });
+    assert_eq!(
+        ran,
+        [
+            (restart, (1, 1)),
+            (restart, (1, 1)),
+            (transfer, (1, 2)),
+            (restart, (2, 1)),
+        ],
+        "the wrong form ends the roll's kept cut at the request's acceptance, and the request runs the pass that the \
+         roll dropped"
     );
 }

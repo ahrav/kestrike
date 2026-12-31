@@ -1,26 +1,54 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use crate::storage::owner_fixture::{
-    Device, Shape, arena, publish, sequence_storage_for_puts, storage, storage_filling,
+    Device, Shape, SimControl, arena, publish, sequence_storage_for_puts, storage, storage_filling,
     storage_reading_ahead,
 };
 use crate::storage::volume_fixture::{arena_sized, attach_with};
-use crate::storage::{CpuSet, Crc32c, EngineBudget, take_ring_words};
+use crate::storage::{Crc32c, EngineBudget, take_ring_words};
 
 use super::auth::KeyRing;
+use super::client::Client;
 use super::datagram::{HEADER_LEN, PeerId};
 use super::fetch::{Outcome, Releases};
 use super::frame::{AUTHENTICATED_LEN, Direction, Header, Kind, Status, put_body_at};
 use super::geometry::FRAGMENT_LEN;
 use super::hit_walk::{Keyed, ThreadWalk};
-use super::link::{Faults, network};
+use super::link::{Faults, LinkEnd, Net, network};
 use super::owner::DropReason;
 use super::owner_tests::{
     Mux, OWNER, PRINCIPALS, RECEIPT_TURNS, TestOwner, client, collect, drive, entries, key, open,
     payload, pool, start_on,
 };
-use super::put_tests::{Scene, request, scene_roomy_over};
+use super::put_ebs_checks_tests::{checked, seated};
+use super::put_tests::{Scene, hits_answered, request, scene_roomy_over};
 use super::put_turn_tests::{THREE, Upload, free, piece, ready};
 
 const FRAGMENT: usize = FRAGMENT_LEN as usize;
+
+fn driven<'m>(
+    clients: &mut [&mut Client<'m, LinkEnd<'m>>],
+    owner: &mut TestOwner<'_, '_, '_>,
+    control: &SimControl,
+    nets: &[Rc<RefCell<Net<'_>>>],
+    start: u64,
+    turns: u64,
+    mut done: impl FnMut(&mut [&mut Client<'m, LinkEnd<'m>>]) -> bool,
+) -> u64 {
+    for turn in start..start + turns {
+        let mut ended = false;
+        drive(clients, owner, control, nets, turn, 1, |clients| {
+            ended = done(clients);
+            ended
+        });
+        if ended {
+            return turn + 1;
+        }
+        hits_answered(owner);
+    }
+    start + turns
+}
 
 fn a_get_over_two_read_buffers(walked: bool) -> ((u64, u64), u64, u32) {
     let (metadata, body) = (10, 3 * FRAGMENT + 5);
@@ -213,8 +241,7 @@ fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit(
     publish(&storage, &mut device, &key(1), metadata, &object);
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
-    let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpus: Vec<usize> = permitted.cpus().take(2).collect();
+    let cpus = seated(2);
     let [_, _] = cpus[..] else {
         return;
     };
@@ -233,7 +260,7 @@ fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit(
         .get(key(1), metadata as u32, body as u32, now, wait)
         .unwrap();
     let mut bytes = Vec::new();
-    drive(
+    driven(
         &mut [&mut client],
         &mut owner,
         &control,
@@ -241,7 +268,6 @@ fn an_owner_with_two_named_cpus_has_each_thread_hash_one_command_of_a_large_hit(
         turn,
         6_000_000,
         |clients| {
-            std::thread::yield_now();
             collect(clients[0], id, &mut bytes);
             clients[0].outcome(id).is_some()
         },
@@ -360,8 +386,7 @@ fn an_owner_with_three_named_cpus_hashes_each_byte_of_a_cut_hit_once() {
     publish(&storage, &mut device, &key(1), 0, &object);
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
-    let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpus: Vec<usize> = permitted.cpus().take(3).collect();
+    let cpus = seated(3);
     if cpus.len() < 3 {
         return;
     }
@@ -377,7 +402,7 @@ fn an_owner_with_three_named_cpus_hashes_each_byte_of_a_cut_hit_once() {
     let (now, wait) = (turn * 100, 600_000_000);
     let id = client.get(key(1), 0, LARGE as u32, now, wait).unwrap();
     let mut bytes = Vec::new();
-    drive(
+    driven(
         &mut [&mut client],
         &mut owner,
         &control,
@@ -385,7 +410,6 @@ fn an_owner_with_three_named_cpus_hashes_each_byte_of_a_cut_hit_once() {
         turn,
         6_000_000,
         |clients| {
-            std::thread::yield_now();
             collect(clients[0], id, &mut bytes);
             clients[0].outcome(id).is_some()
         },
@@ -475,8 +499,7 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
     publish(&storage, &mut device, &key(1), metadata, &object);
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
-    let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let cpu = seated(1)[0];
     let mut budget = EngineBudget::new(1 << 20);
     let plain = owner.start_bytes().expect("the owner's charges");
     let mut charged = Vec::new();
@@ -501,7 +524,7 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             .get(key(1), metadata as u32, body as u32, now, wait)
             .unwrap();
         let mut bytes = Vec::new();
-        turn = drive(
+        turn = driven(
             &mut [&mut client],
             &mut owner,
             &control,
@@ -509,13 +532,8 @@ fn an_owner_whose_checks_run_on_a_named_cpu_has_that_thread_sum_and_digest_a_hit
             turn,
             6_000_000,
             |clients| {
-                let had = bytes.len();
                 collect(clients[0], id, &mut bytes);
-                let ended = clients[0].outcome(id).is_some();
-                if !ended && bytes.len() == had {
-                    rest();
-                }
-                ended
+                clients[0].outcome(id).is_some()
             },
         );
         assert_eq!(client.outcome(id), Some(Outcome::Complete));
@@ -565,8 +583,7 @@ fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
     }
     let (mut owner, control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
-    let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let cpu = seated(1)[0];
     owner
         .check_bodies_on(&[cpu], &mut EngineBudget::new(1 << 20))
         .expect("the checking thread starts");
@@ -582,7 +599,7 @@ fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
             .get(key(*name), *metadata as u32, *body as u32, now, wait)
             .unwrap();
         let mut bytes = Vec::new();
-        turn = drive(
+        turn = driven(
             &mut [&mut client],
             &mut owner,
             &control,
@@ -590,7 +607,6 @@ fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
             turn,
             6_000_000,
             |clients| {
-                std::thread::yield_now();
                 collect(clients[0], id, &mut bytes);
                 clients[0].outcome(id).is_some()
             },
@@ -612,12 +628,7 @@ fn the_owner_counts_each_hit_s_bytes_under_the_keyed_hash_and_under_the_crc() {
 const PEER: usize = 1;
 const OTHER: usize = 0;
 
-/// An upload's own 30 s end it after 300,000 rounds of the scene's clock.
 const ROUNDS: u64 = 400_000;
-
-fn rest() {
-    std::thread::sleep(std::time::Duration::from_micros(50));
-}
 
 pub(super) fn wrongly_tagged(scene: &Scene<'_, '_>, peer: usize, frame: &[u8]) -> Vec<u8> {
     let mut header: [u8; HEADER_LEN] = *frame.first_chunk().expect("a whole header");
@@ -720,7 +731,7 @@ fn run(scene: &mut Scene<'_, '_>, fills: &mut [Fill<'_>]) {
             return;
         }
         if idle {
-            rest();
+            checked(scene);
         }
     }
     let left: Vec<_> = (fills.iter())
@@ -736,15 +747,12 @@ fn hit(scene: &mut Scene<'_, '_>, name: u8) -> (Option<Outcome>, Vec<u8>, usize)
         .expect("the client admits the GET");
     let (mut bytes, mut outcome) = (Vec::new(), None);
     for _ in 0..ROUNDS {
-        let had = bytes.len();
         scene.read_round(OTHER);
+        hits_answered(&scene.owner);
         collect(&mut scene.clients[OTHER], id, &mut bytes);
         outcome = scene.clients[OTHER].outcome(id);
         if outcome.is_some() {
             break;
-        }
-        if bytes.len() == had {
-            rest();
         }
     }
     assert!(scene.clients[OTHER].retire(id), "the ended GET retires");
@@ -767,8 +775,7 @@ fn fills_cross_on_the_checking_thread(len: usize, ahead: bool, wrong: bool) {
     let storage = sequence_storage_for_puts(largest, shape, (6, THREE.put.puts, 6));
     scene_roomy_over(storage, THREE, &PRINCIPALS, |mut scene| {
         scene.owner.lend_ahead(ahead);
-        let permitted = CpuSet::current().expect("the thread's affinity reads");
-        let cpu = permitted.cpus().last().expect("a permitted CPU");
+        let cpu = seated(1)[0];
         let mut budget = EngineBudget::new(1 << 20);
         (scene.owner.check_bodies_on(&[cpu], &mut budget)).expect("the checking thread starts");
         assert_eq!(
@@ -867,9 +874,9 @@ fn unauthenticated(scene: &Scene<'_, '_>) -> u64 {
 }
 
 #[test]
-fn a_fill_of_4_096_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishes_and_its_hit_through_that_thread_returns_its_bytes()
+fn a_fill_of_8_193_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishes_and_its_hit_through_that_thread_returns_its_bytes()
  {
-    for len in [4_096, 253_888] {
+    for len in [8_193, 253_888] {
         for ahead in [true, false] {
             fills_cross_on_the_checking_thread(len, ahead, false);
         }
@@ -879,7 +886,7 @@ fn a_fill_of_4_096_and_of_253_888_bytes_checked_on_a_named_cpu_s_thread_publishe
 #[test]
 fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_nothing_serves_no_hit_and_frees_its_place()
  {
-    for len in [4_096, 253_888] {
+    for len in [8_193, 253_888] {
         for ahead in [true, false] {
             fills_cross_on_the_checking_thread(len, ahead, true);
         }
@@ -890,8 +897,7 @@ fn a_wrong_tag_in_the_middle_fragment_of_a_fill_checked_on_the_thread_publishes_
 /// bytes when the budget refuses the next one, and one that gives up the volume's one set of takers with it.
 #[test]
 fn a_start_of_the_checks_that_the_budget_refuses_part_way_keeps_each_charge_and_starts_later() {
-    let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let cpu = seated(1)[0];
     let started = |limit: Option<usize>| {
         let storage = storage(8);
         let buffers = arena(8);
@@ -918,8 +924,6 @@ fn a_start_of_the_checks_that_the_budget_refuses_part_way_keeps_each_charge_and_
     assert_eq!(started(Some(whole - 1)), whole);
 }
 
-/// Each checking thread has job and verdict queues of its own. The expected charges are equal steps: the
-/// second and the third thread add the same bytes, and a thread the owner charged before adds none.
 #[test]
 fn an_owner_charges_its_budget_for_the_queues_of_each_checking_thread_beyond_the_first() {
     let storage = storage(8);
@@ -929,8 +933,7 @@ fn an_owner_charges_its_budget_for_the_queues_of_each_checking_thread_beyond_the
     let device = Device::new(&storage, &buffers);
     let (mut owner, _control) =
         start_on(OWNER, &storage, device, &receive, Mux::new(vec![owner_end]));
-    let permitted = CpuSet::current().expect("the thread's affinity reads");
-    let cpu = permitted.cpus().last().expect("a permitted CPU");
+    let cpu = seated(1)[0];
     let plain = owner.start_bytes().expect("the owner's charges");
     let mut budget = EngineBudget::new(1 << 24);
     let mut used = |owner: &mut TestOwner<'_, '_, '_>, threads: usize| {

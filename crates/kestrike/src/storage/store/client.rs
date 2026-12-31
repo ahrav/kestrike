@@ -46,6 +46,13 @@
 //!   write once more, as [`Ask::Rest`]. After a silent ask, the call returns the second ask's acknowledged
 //!   commit, and [`StoreError::Unknown`] for every other reply, because the silent ask may have moved the
 //!   version. Both asks expect one version, so at most one of them commits.
+//! - PAGE-WRITES: every coverage page the client writes names [`PageFormat::Hashed`], the one format this build
+//!   writes, and the client sends no request for a page that names another: where no earlier check of the call
+//!   refuses it, a create or a replacement of such a page returns [`StoreError::Codec`] with `CodecError::Version`.
+//!   A replacement names the format of the page it replaces, or it breaks the page's successor rule and returns
+//!   [`StoreError::Successor`] before any request. So a page read in format 1 is stored in format 2 by one write
+//!   alone, a tenure's fence write ([`Client::fence_within`]), which holds its pages to the rule without that
+//!   clause, and no caller of another write changes a stored page's format.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -64,8 +71,8 @@ use crate::failover::flip::{
 use crate::failover::loss::{self, Cause, Receipt};
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, Record, ShardRecord, SuccessorRule,
-    TenureBinding, VolumeId, VolumeRecord,
+    CodecError, CoveragePage, Host, NamedCheckpoint, Namespace, PageFormat, Record, ShardRecord,
+    SuccessorRule, TenureBinding, VolumeId, VolumeRecord,
 };
 use crate::failover::retire::{Admitted, Retirement, Stale, Target};
 use crate::failover::standbys::Census;
@@ -785,8 +792,12 @@ impl Tracked for CoveragePage {
     }
 
     /// A page decodes back exactly when its entry count fits the encoding's `u32` length field, so the client
-    /// encodes a page that names `key` once.
+    /// encodes a page that names `key` once. A page that names another format than the one this build writes
+    /// returns `Version` (PAGE-WRITES).
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
+        if self.format != PageFormat::Hashed {
+            return Err(CodecError::Version);
+        }
         u32::try_from(self.entries.len()).map_err(|_| CodecError::Length)?;
         self.names(key)
             .then(|| self.encode())
@@ -984,6 +995,10 @@ struct Beside {
 }
 
 type Group<'g, R> = (&'g mut Vec<(Key, Write)>, &'g mut Vec<(usize, R)>);
+
+/// The rule a replacement is held to over the value it replaces: the record's successor rule, or for a fence's
+/// page writes [`CoveragePage::fences`].
+type Rule<R> = fn(&R, &R) -> Result<(), SuccessorRule>;
 
 pub type Watch = Box<dyn FnMut(u64, u64) + Send>;
 
@@ -1429,7 +1444,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     }
 
     /// Creates the shard's `B` empty coverage pages, each by conditional create, and then its shard record. A page
-    /// create refused on its condition passes only when the page it finds is empty at [`Version::FIRST`], so a call
+    /// create refused on its condition passes only when the page it finds is empty at [`Version::FIRST`], in the
+    /// format this build writes or the one before it, so a call
     /// that ended with an unknown outcome or a crash can be repeated and a page another writer changed refuses. The
     /// check reads the page through the store directly, outside [`Client::read`], because the client adopts no page
     /// state from it and keeps no watermark mark for a page it creates. It judges the page it finds against a mark
@@ -1495,7 +1511,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.mark
             .check(key, (version, (page.fence, 0)))
             .map_err(|regression| self.regress(regression))?;
-        Ok(version == Version::FIRST && page == CoveragePage::default())
+        // The empty page a build of the earlier format created blocks nothing under either format, so it counts as
+        // unwritten as this build's does.
+        Ok(version == Version::FIRST && page.blank())
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the caller checked
@@ -1536,16 +1554,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<Read<R>, StoreError>> {
-        self.replace_within(usize::MAX, writes)
+        let results = self.batch(|client| client.exact_all(usize::MAX, R::succeeds, writes));
+        self.settle(results)
     }
 
-    /// `replace_within` sizes store calls for records of at most `bytes` bytes.
-    pub(in crate::storage) fn replace_within<'r, R: Tracked + 'r>(
+    /// A tenure's fence writes of `pages`: [`Client::replace_all`] with store calls sized for pages of at most
+    /// `bytes` bytes, and with each page held to [`CoveragePage::fences`] in place of its successor rule. So it is
+    /// the one write that stores in format 2 a page read in format 1 (PAGE-WRITES); its caller has asked the table
+    /// of the formats for each page it read.
+    pub(in crate::storage) fn fence_within<'r>(
         &mut self,
         bytes: usize,
-        writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
-    ) -> Vec<Result<Read<R>, StoreError>> {
-        let results = self.batch(|client| client.exact_all(bytes, writes));
+        pages: impl IntoIterator<Item = (&'r Read<CoveragePage>, CoveragePage)>,
+    ) -> Vec<Result<Read<CoveragePage>, StoreError>> {
+        let results = self.batch(|client| client.exact_all(bytes, CoveragePage::fences, pages));
         self.settle(results)
     }
 
@@ -1572,7 +1594,13 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let mut held = Beside::default();
         let width = self.width(usize::MAX) - 1;
         let group = (&mut held.issued, &mut held.passed);
-        self.stage(&mut pages, width, group, &mut held.results);
+        self.stage(
+            &mut pages,
+            width,
+            CoveragePage::succeeds,
+            group,
+            &mut held.results,
+        );
         let outer = self.beside.replace(held);
         let led = panic::catch_unwind(AssertUnwindSafe(|| lead(&mut *self)));
         let held = std::mem::replace(&mut self.beside, outer).unwrap_or_default();
@@ -1586,7 +1614,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             if !issued.is_empty() {
                 client.send((&mut issued, &mut passed), &mut results);
             }
-            client.exact_all(usize::MAX, pages)
+            client.exact_all(usize::MAX, CoveragePage::succeeds, pages)
         });
         results.extend(rest);
         (self.settle(results), led)
@@ -1660,6 +1688,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn exact_all<'r, R: Tracked + 'r>(
         &mut self,
         bytes: usize,
+        rule: Rule<R>,
         writes: impl IntoIterator<Item = (&'r Read<R>, R)>,
     ) -> Vec<Result<(Read<R>, bool), StoreError>> {
         let mut writes = writes.into_iter().peekable();
@@ -1667,7 +1696,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         let width = self.width(bytes);
         let (mut issued, mut passed) = (Vec::with_capacity(AT_ONCE), Vec::with_capacity(AT_ONCE));
         loop {
-            self.stage(&mut writes, width, (&mut issued, &mut passed), &mut results);
+            let group = (&mut issued, &mut passed);
+            self.stage(&mut writes, width, rule, group, &mut results);
             if issued.is_empty() {
                 debug_assert!(writes.peek().is_none(), "an empty group ends the input");
                 break;
@@ -1681,6 +1711,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         &mut self,
         writes: &mut std::iter::Peekable<impl Iterator<Item = (&'r Read<R>, R)>>,
         width: usize,
+        rule: Rule<R>,
         (issued, passed): Group<'_, R>,
         results: &mut Vec<Result<(Read<R>, bool), StoreError>>,
     ) {
@@ -1689,7 +1720,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 writes.next_if(|(read, _)| !issued.iter().any(|(key, _)| *key == read.key))
         {
             let lent = self
-                .permits(read, &next)
+                .permits(read, &next, rule)
                 .and_then(|()| self.same_store(read, &next))
                 .and_then(|()| {
                     next.lend(&read.key, sealed::Loan(()))
@@ -1747,13 +1778,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
-        self.permits(read, &next)?;
+        self.permits(read, &next, R::succeeds)?;
         self.exact_one(read, next)
     }
 
-    fn permits<R: Tracked>(&self, read: &Read<R>, next: &R) -> Result<(), StoreError> {
+    /// Whether `next` may replace `read` under `rule`, the record's successor rule for every write but a fence's
+    /// ([`Client::fence_within`]).
+    fn permits<R: Tracked>(
+        &self,
+        read: &Read<R>,
+        next: &R,
+        rule: Rule<R>,
+    ) -> Result<(), StoreError> {
         self.admit()?;
-        next.succeeds(&read.value).map_err(StoreError::Successor)?;
+        rule(next, &read.value).map_err(StoreError::Successor)?;
         next.admits(&read.value).map_err(StoreError::Successor)
     }
 
@@ -2468,8 +2506,8 @@ mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
 #[cfg(test)]
-mod view_pair_tests;
+test_module! { mod view_pair_tests; }
 #[cfg(test)]
-mod volume_mark_tests;
+test_module! { mod volume_mark_tests; }
 #[cfg(test)]
 mod volume_memo_tests;

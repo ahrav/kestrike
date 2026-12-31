@@ -150,8 +150,6 @@ impl Model {
         vec![turned.expect("a part holds the volume's run"), volume]
     }
 
-    /// The units a long run counts for the choice: its length, and for the run that ends at the payload's end
-    /// the units from its start to the last part's even end, one stride past that part's first unit.
     fn counted(&self, (start, len): (u64, u64)) -> u64 {
         let count = self.begins.len() as u64;
         if count == 1 || start + len != self.units {
@@ -356,6 +354,19 @@ fn histories_on_volumes_of_eight_parts_place_where_the_model_places() {
     }
 }
 
+/// 40 GiB take four parts and 13 GiB two.
+#[test]
+fn histories_on_volumes_of_four_and_of_two_parts_place_where_the_model_places() {
+    for (units, parts) in [(40 * GIB, 4), (13 * GIB + 5, 2)] {
+        assert_eq!(begins(units, 8).len(), parts, "premise");
+        for seed in 1..=3 {
+            history(units, 8, 8192, &[2, 3, 4, 59], 6000, seed);
+            history(units, 8, 64, &[1, 7, 59, 600], 4000, seed);
+            counted_history(units, 8, 8192, &[2, 3, 4, 59], (6000, seed), true);
+        }
+    }
+}
+
 #[test]
 fn histories_whose_index_drops_runs_keep_each_placement_in_one_part_and_the_placeable_count() {
     for seed in 1..=3 {
@@ -435,6 +446,31 @@ fn a_paced_fill_gives_each_half_of_a_period_half_of_its_records() {
         }
     }
     allocator.check(METADATA_UNITS);
+}
+
+/// The parts of a smaller payload keep the two halves of a period level as well: of each 4,096 records of a fill into
+/// an empty volume of 40 GiB, and of one of 13 GiB, each half takes 2,048 and 41 at the most either way. The wrong
+/// form, one stream, puts each 4,096 records whole into one half, since they are 944 MiB.
+#[test]
+fn a_paced_fill_of_four_and_of_two_parts_gives_each_half_of_a_period_half_of_its_records() {
+    for units in [40 * GIB, 13 * GIB] {
+        let mut tables = Tables::new(units, 4096);
+        let mut allocator = tables.parted(8);
+        let mut low = 0;
+        for record in 1..=(units - 6 * GIB) / 59 {
+            let start = reserve(&mut allocator, 59).expect("free units");
+            low += u64::from((METADATA_UNITS + start) % PERIOD_UNITS < PERIOD_UNITS / 2);
+            if record % 4096 == 0 {
+                let level = (2007..=2089).contains(&low);
+                assert!(
+                    level,
+                    "{units} units: {low} of the 4,096 records to record {record}"
+                );
+                low = 0;
+            }
+        }
+        allocator.check(METADATA_UNITS);
+    }
 }
 
 /// The held units are the first 20 of the payload and the first 20 of part 2, so the free units below part 2 cross
@@ -623,11 +659,6 @@ fn an_index_miss_past_many_edge_stretches_ends_inside_the_work_bound() {
     allocator.check(METADATA_UNITS);
 }
 
-/// A payload of 512 GiB that asks for eight parts has a share of 64 GiB, `2^24` units, and a stride one step of
-/// 256 MiB longer. Parts 0 to 6 hold a free run longer than the `2^24 - 1` units an index key's length field
-/// counts, so their seven keys hold one length and the runs take turns by part; part 7 holds the remaining
-/// 16,318,467 units. The free units hold 2,274,876 charges of 59 units, 4 past a multiple of 8, so the turn
-/// begins at part 4 and steps one part down with each record of 59 units: parts 4 down to 0.
 #[test]
 fn runs_of_2_24_units_and_more_take_turns_by_part() {
     let stride = (1 << 24) + 65_536;
@@ -691,12 +722,6 @@ fn the_turn_reaches_a_part_whose_long_runs_stand_in_an_earlier_leaf() {
     allocator.check(METADATA_UNITS);
 }
 
-/// Eight parts of a fresh volume hold one run each: parts 1 to 6 a stride, part 0 three units less, part 7 the
-/// rest. With a record out in parts 6 and 5, a new record goes to part 3, the longest run among the parts with
-/// zero records out across their half of the period; with one record out in each of parts 0 through 6, the allocator selects part 7,
-/// the shortest. With two out in parts 0 to
-/// 6 and one in part 7 it goes to part 7 again, and with every part at two it goes to part 6, the most units
-/// among equals.
 #[test]
 fn a_new_record_goes_to_the_part_with_the_fewest_records_out_and_then_the_most_units() {
     let part = |part: u64| (part * STRIDE).saturating_sub(3);
@@ -885,12 +910,12 @@ fn address_order_and_several_parts_refuse_each_other() {
     assert!(text.contains("takes its parts once"), "{text}");
 }
 
-/// A count other than 1 and 8 is refused as well, with the tables unchanged.
+/// A count that no payload takes is refused as well, with the tables unchanged.
 #[test]
-fn a_part_count_other_than_one_and_eight_is_refused() {
+fn a_part_count_other_than_one_two_four_and_eight_is_refused() {
     let mut tables = Tables::new(512 * GIB, 4096);
     tables.parted(1);
-    for count in [0, 12, 16, 32, 64] {
+    for count in [0, 3, 5, 6, 7, 12, 16, 32, 64] {
         let text = refused(&mut tables, |allocator| allocator.place_in_parts(count));
         assert!(text.contains(&format!("takes no {count} parts")), "{text}");
     }
@@ -1053,19 +1078,18 @@ fn a_hold_at_a_part_s_first_unit_counts_its_floor_on_a_payload_that_the_parts_do
 /// Asserts the rule of the begins for `count` parts of a payload. Parts 1 and up start a stride apart, the stride
 /// is the least length at or above the share that is an odd number of steps past whole periods, the device
 /// address of each start is a whole number of steps, the `count` starts stand at `count` different steps, every
-/// part but the first and the last spans the stride, and the last part is longer than one period and no longer
-/// than the stride. Each part's range, read at its first and its last unit, is the part's own.
+/// part but the first and the last spans the stride, and the last part is longer than one period and passes the
+/// stride by fewer than `count` units and the prefix's units past a step. Each part's range, read at its first and its last unit, is the part's own.
 fn assert_begins(payload_units: u64, offset_units: u64, count: u64) {
     assert_eq!(part_count(payload_units, 8), count, "{payload_units} units");
     let begins: Vec<u64> = (0..count)
         .map(|part| part_begin(payload_units, offset_units, count, part))
         .collect();
     let (step, share) = (PERIOD_UNITS / count, payload_units / count);
-    let stride = begins[2] - begins[1];
+    let stride = begins[1] + offset_units % step;
     assert!(share <= stride && stride - share < 2 * step, "{stride}");
     assert_eq!(stride % PERIOD_UNITS % (2 * step), step, "{stride}");
     assert_eq!(begins[0], 0);
-    assert_eq!(begins[1], stride - offset_units % step);
     let mut steps = vec![offset_units % PERIOD_UNITS / step];
     for pair in begins[1..].windows(2) {
         assert_eq!(pair[1] - pair[0], stride);
@@ -1078,7 +1102,10 @@ fn assert_begins(payload_units: u64, offset_units: u64, count: u64) {
     steps.sort_unstable();
     assert_eq!(steps, (0..count).collect::<Vec<u64>>());
     let last = payload_units - begins[count as usize - 1];
-    assert!(PERIOD_UNITS < last && last < stride + count, "{last}");
+    assert!(
+        PERIOD_UNITS < last && last < stride + count + offset_units % step,
+        "{last}"
+    );
     let ends = begins.iter().skip(1).chain([&payload_units]);
     for (&begin, &end) in begins.iter().zip(ends) {
         for unit in [begin, begin + 1, end - 1] {
@@ -1118,16 +1145,62 @@ fn each_part_begins_at_its_own_step_of_2_gib_on_three_volume_sizes() {
     }
 }
 
-/// A payload takes eight parts from 48 GiB, where an eighth holds three periods of 2 GiB, at every size above,
-/// and one part below. A configuration that asks for fewer than eight parts gets one.
+/// A payload takes the most parts of eight, four and two whose share holds three periods of 2 GiB: eight from 48 GiB,
+/// four from 24 GiB, two from 12 GiB, and one part below. A configuration that asks for fewer parts gets no more than
+/// it asks for.
+///
+/// The wrong form gives eight or one, so a payload of 47 GiB takes its new records in one stream.
 #[test]
-fn a_payload_takes_eight_parts_from_48_gib_and_one_part_below() {
+fn a_payload_takes_the_most_parts_of_eight_four_and_two_whose_share_holds_three_periods() {
     for units in [48 * GIB, 384 * GIB, 8192 * GIB] {
-        assert_eq!(part_count(units, 8), 8);
-        assert_eq!(part_count(units, 1), 1);
-        assert_eq!(part_count(units, 7), 1);
+        assert_eq!(
+            [8, 7, 4, 3, 2, 1].map(|asked| part_count(units, asked)),
+            [8, 4, 4, 2, 2, 1]
+        );
     }
-    assert_eq!(part_count(48 * GIB - 1, 8), 1);
+    let rows = [
+        (48 * GIB - 1, 4),
+        (40 * GIB, 4),
+        (24 * GIB, 4),
+        (24 * GIB - 1, 2),
+        (12 * GIB, 2),
+        (12 * GIB - 1, 1),
+        (GIB, 1),
+    ];
+    for (units, count) in rows {
+        assert_eq!(part_count(units, 8), count, "{units} units");
+        assert_eq!(part_count(units, 1), 1, "{units} units");
+    }
+}
+
+/// The rule of the begins on payloads of four and of two parts, at the least size of each, one unit under the next
+/// count's, and at sizes that the count does not divide, behind prefixes that end inside a step and past the middle of
+/// a period.
+#[test]
+fn each_part_of_four_and_of_two_begins_at_its_own_step_and_the_last_holds_more_than_a_period() {
+    for offset in [3, 16, 300_000, PERIOD_UNITS - 1] {
+        for units in [
+            24 * GIB,
+            24 * GIB + 7,
+            40 * GIB,
+            41 * GIB + 12_345,
+            48 * GIB - 1,
+        ] {
+            assert_begins(units, offset, 4);
+        }
+        for units in [12 * GIB, 12 * GIB + 7, 17 * GIB + 12_345, 24 * GIB - 1] {
+            assert_begins(units, offset, 2);
+        }
+    }
+    // By hand: a fourth of 40 GiB is 10 GiB, five whole periods, so the stride is one step of 512 MiB more. Half of 12
+    // GiB is 6 GiB, three periods, and the stride one step of 1 GiB more, so part 1 begins at 7 GiB and holds 5.
+    for part in 1..4 {
+        assert_eq!(
+            part_begin(40 * GIB, 16, 4, part),
+            part * (10 * GIB + GIB / 2) - 16
+        );
+    }
+    assert_eq!(part_begin(12 * GIB, 16, 2, 1), 7 * GIB - 16);
 }
 
 /// One part of 12,582,912 units holds 213,269 charges of 59 units. Of the eight parts, the seven of 1,638,397 and

@@ -867,12 +867,10 @@ fn a_target_the_word_does_not_compute_is_passed_over() {
     assert_eq!(lines.lines().count(), 1);
     assert!(lines.starts_with("MEASURE {\"target\": \"made.origin-load\""));
     assert!(!stderr(&run).contains("made.raw-"), "{}", stderr(&run));
-    let (workload, output) = (path("workload.json"), path("fio.json"));
-    let receipt = made_receipt(
-        &read(&golden("job.fio")),
-        "/dev/made",
-        &read(&golden("fio.json")),
-    );
+    let workload = path("workload.json");
+    let bytes = named_output(HELD);
+    let output = scratch.file("fio.json", bytes.as_bytes());
+    let receipt = made_receipt(&read(&golden("job.fio")), HELD, bytes.as_bytes());
     let receipt = scratch.file("fio.receipt", receipt.as_bytes());
     let args = [
         "fio",
@@ -1424,35 +1422,59 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     process, /proc/self/status, and refuses the run by the rules stated for it below; refuses a \
     --device, --fio, --job, --output \
     or --receipt whose resolution \
-    passes through a mount of type proc in that list, where a name such as /dev/stdout names one \
-    file in fio-run and another in fio and a name through /proc/PID/cwd or /proc/self/fd can \
+    passes through a mount of type proc in that list, where a --fio such as /proc/self/exe names \
+    one executable in fio-run and another when /usr/bin/env resolves it for exec and a name \
+    through /proc/PID/cwd or /proc/self/fd can \
     name one file at one step of fio-run and another at a later step, and one whose resolution \
     meets an existing directory or \
     file on a device that no row of that list names; opens --device once with no create, a block \
     device with \
-    O_EXCL so that one mounted or held open exclusively is refused from that open to the second \
-    read below, requires a block device or a regular file, and reads its device number, inode, \
+    O_EXCL so that one mounted or held open exclusively is refused from that open to the last \
+    read of its identity below, requires a block device or a regular file, and reads its device number, inode, \
     device type and file type through that descriptor; refuses a block device that holds fewer \
-    bytes than the span, read by a seek to its end through that descriptor; takes DEVICE from \
-    the path by the colon rule above and holds it to the rules of form above; refuses where two \
+    bytes than the span, read by a seek to its end through that descriptor; refuses a path that \
+    gives no DEVICE by the colon rule and the rules of form above; opens its own descriptor \
+    directory, /proc/self/fd; opens the directory of --job, of --output and of --receipt once \
+    each, as a path-only descriptor that it holds to its exit, and refuses one of the three that \
+    ends in no file name, as a name with a slash at its end does; refuses where two \
     of --job, --output, --receipt and the name of --receipt with .part behind it name one file \
-    of one directory, compared by the directory's resolved path and the last name, or where one \
+    of one directory, compared by the held directories' device and inode and the last name, or where one \
     of them exists, syncs the directory of --output and the directory of --receipt and refuses \
     the run where one of them is not synced, and makes --job with the fio-job text, --output \
     empty and the .part name, each by an exclusive create at mode 0644, which the kernel reduces \
     by the process's umask or, in a directory with a default ACL, sets from 0644 and that ACL in \
-    the umask's place; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path \
-    that holds no '=', and exactly the arguments of the command above behind it, so that fio \
-    starts with SIGUSR1 blocked, standard input null and its standard output on the tool's \
+    the umask's place; reads the identity of --device by its name again directly ahead of fio's \
+    start and refuses the run there, ahead of any write of fio's, where the name names another file than \
+    the one it holds; starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path \
+    that holds no '=', and behind it exactly the arguments of the command above, in which \
+    DEVICE, FILE and JOBFILE each read /proc/self/fd/0/N, N the number of the descriptor that \
+    fio-run holds of --device, of the output and of the job file, so that fio \
+    starts with SIGUSR1 blocked, standard input fio-run's descriptor directory and its standard output on the tool's \
     standard error, and waits for its exit with no timeout and no retry, so a caller bounds the \
     run; /usr/bin/env is the env of GNU coreutils 8.31 or later: it exits 125 where it fails \
     itself, as an env that does not take the option does, and fio-run reports that as fio's \
     status; reads the identity of \
-    --device again and requires the first, holding the first descriptor open from the first read \
-    to the second; requires that --output still names the file it made, which fio truncates and \
+    --device by its name once more and requires the first, holding the first descriptor open from the first read \
+    to the last; requires that --output still names the file it made, which fio truncates and \
     writes, refuses it empty, syncs it and its directory and reads it under its 16 MiB bound \
-    through the descriptor of its create; and writes the receipt whole, syncs it and its \
-    directory and exits 0. --job and --output stand with ./ ahead of them or as absolute paths, \
+    through the descriptor of its create; reads the identity of each of the three directories by \
+    its path, its device and inode, and requires the held one's; and writes the receipt whole, syncs it and its \
+    directory and exits 0. Behind its opens of the three directories fio-run makes, checks, \
+    links and removes --job, --output, --receipt and the .part name as the last name in \
+    the directory it holds, /proc/self/fd/D/NAME with D the number of that directory's \
+    descriptor, and syncs that directory by /proc/self/fd/D. So a directory put at the path \
+    behind that open gains no entry, loses none and \
+    has no file written. Two looks read the name that the caller gave and decide no write: the \
+    one that refuses a name that exists, and one more at --receipt ahead of fio's start. The \
+    absence a run rests on is that of the exclusive creates and of the link, in the held \
+    directories. A device's name or a directory's path that names another file or directory at \
+    one of the reads above ends the run with both identities, no receipt and the .part name \
+    removed. One that is unread there, and a device's name that names neither a block device nor a \
+    regular file, ends it with that error in the identities' place. The removal is the one \
+    stated below. The three directories are read last ahead of the receipt's write and link: a \
+    directory replaced behind that read leaves the receipt in the directory that fio-run holds, \
+    and fio-run puts none in the one at the path. A message names each name as the caller gave it. \
+    --job and --output stand with ./ ahead of them or as absolute paths, \
     and --device, --fio, --job and --output are UTF-8. env starts --fio through execvp, which \
     hands a file that the kernel refuses with ENOEXEC to /bin/sh, so ahead of its creates \
     fio-run refuses a --fio that is absent or no regular file, reads up to the first 256 bytes \
@@ -1466,8 +1488,9 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     with ENOEXEC for a cause outside them, such as a script whose #! line names an interpreter \
     that is itself a text file with no #! line, or a text file that opens with the ELF magic, \
     which some shells run. The mount list is read twice, ahead of \
-    the creates: a procfs mounted behind those reads is not seen, nor a name that names another \
-    file in fio through a file system of another type. On kernels before 5.8 a mount removed \
+    the creates: a procfs mounted behind those reads is not seen, nor a --fio that resolves to \
+    another executable at exec through a file system of another type. On kernels before 5.8 a \
+    mount removed \
     during one read can hide the next row, and two equal reads narrow that and do not close it, \
     so fio-run refuses those kernels. fio-run refuses a name where a component of its \
     resolution, the working directory of a relative name among them, reports a device number \
@@ -1476,7 +1499,7 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     refuses a name through them. \
     fio-run trusts the mount list of the mount namespace it runs in, and a process with the \
     right to mount there can put another list over the name; the release name above, the status \
-    name read below and \
+    name read below, fio-run's descriptor directory and \
     the descriptor texts stand under the same trust. A relative name is walked from the \
     working directory: fio-run refuses it where that directory stands on a mount of type proc in \
     the list, and where the path the directory reports names another directory than the one \
@@ -1522,26 +1545,35 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     run in sessions of their own. A caller that ends a run starts fio-run in a process group of \
     its own, ends that group and waits until no process of the run, fio's jobs included, uses \
     DEVICE before DEVICE is used again. The operator verifies that DEVICE is disposable and that \
-    nothing else uses it until fio exits, keeps DEVICE, and --device with it, naming that device \
-    from fio-run's first read of its identity to the second, and keeps every directory that the \
-    resolution of --device, --fio, --job, --output and --receipt passes through, a directory \
-    reached through a symbolic link included, and the file that --fio resolves to, writable by \
-    no account other than the operator's \
-    and root's during the run: fio-run opens --device and starts --fio through /usr/bin/env by \
-    name, fio opens DEVICE, \
-    --job and --output by name, and fio-run makes --job, --output and the .part name, checks \
-    those names and --receipt, links the .part name to --receipt, removes the .part name and \
-    --receipt and syncs the directories of --output and --receipt by name, so another account \
-    that can rename or replace a directory on those paths can make one of those steps act on \
-    another file of the same name, and one that can write the file that --fio resolves to \
-    decides which program fio-run starts. A process running as the \
+    nothing else uses it until fio exits. fio writes the device and the output that fio-run \
+    holds, whatever their names name behind fio-run's opens, and the operator's rule covers what \
+    fio-run takes by name. For the whole run it covers --fio, which fio-run reads once and \
+    starts later by name through /usr/bin/env: every directory that its resolution passes \
+    through, and the file it resolves to. Up to fio-run's opens it covers --workload, --shape, \
+    --devices, --device, --job, --output and --receipt: every directory traversed in resolving \
+    those paths or any device path read from --devices, the workload, shape and devices files, \
+    which fio-run reads once by name \
+    ahead of those opens, and --device itself or each name of the devices file, which names a \
+    disposable device at its open. In those spans each directory, one reached through a \
+    symbolic link included, those three files and the file that --fio resolves to are writable by \
+    no account other than the operator's and root's: another account that can rename or replace \
+    a directory ahead of an open can make fio-run hold and write another device or another \
+    directory, one that can write the devices file decides which devices those are, and one that \
+    can write the file that --fio resolves to \
+    decides which program fio-run starts. The directory in which each of --job, --output and \
+    --receipt stands stays so until fio-run exits: fio-run holds that directory and not the \
+    entries in it, and its look at an entry and its unlink of that entry are two steps. \
+    A process running as the \
     operator can write, replace or remove the job file, the output, the .part name and the \
     receipt at any time, and neither their mode nor a comparison of fio-run stops it: until \
     fio-run exits, the operator's other processes leave these files, their contents and their \
     names alone. The receipt is one JSON object of form 1 with the members form (1), \
     workload_sha256 (the workload file's SHA-256), job_sha256 (the fio-job text's), arguments \
-    (the argument vector, --fio first), device, output_sha256 (the output's SHA-256) and status \
-    (fio's exit status, 0). device holds path (the path given), word (DEVICE), dev and ino (the \
+    (the argument vector, --fio first, in which DEVICE is word and FILE and JOBFILE are --output \
+    and --job as the caller gave them, where fio is handed the descriptors that hold those two \
+    files), device, output_sha256 (the output's SHA-256) and status \
+    (fio's exit status, 0). device holds path (the path given), word (/proc/self/fd/0/N, the \
+    name of the descriptor of the device that fio was handed), dev and ino (the \
     st_dev and st_ino of the file the path names), rdev (its st_rdev: a block device's number, \
     and 0 for a regular file), type (block or regular) and length (the byte length read behind \
     fio's exit). fio-run writes the members in this order, and measure-judge fio takes them in \
@@ -1567,18 +1599,22 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
     --receipt holds \
     the staged file, as where another process of the operator linked the staged file at the \
     receipt's name ahead of fio-run's link, fio-run removes the receipt again in the same way \
-    and exits 1. A .part name found absent is reported as absent. fio opens DEVICE by name \
-    itself, so the two reads of the identity bracket its open and do not pin it: a replacement \
-    during the run that leaves the same identity at the second read is not seen, and the length, \
+    and exits 1. A .part name found absent is reported as absent. A read of the identity shows \
+    what the name names at that read: a name that names another device for a time between two \
+    reads is not seen, and fio's writes stay on the device that fio-run holds. The look at a \
+    device's type and the open behind it are two steps there: a special file put at the name \
+    between them can be opened, with the effects of that open, before fio-run refuses the run. \
+    The length, \
     which the prefill extends for a short regular file, is no part of the identity compared. A \
     receipt is the runner's record of one fio process and no proof against a forged receipt or \
     output. measure-judge fio takes --receipt FILE, read up to 1 MiB. With --targets and no \
     receipt it refuses the output as unbound, ahead of a read of the targets file. With a \
-    receipt it refuses, each by its own reason and in this order, a receipt that is malformed or \
+    receipt it refuses, each by its own reason and in this order, a receipt that is malformed, \
+    as one whose device word is no /proc/self/fd/0/N is, or \
     of another form than 1, one of another workload file, one of another fio-job text than the \
-    workload file derives, one whose argument vector is not the command above for its DEVICE and \
+    workload file derives, one whose argument vector is not the command above for its device word and \
     the span, all four ahead of a read of the output, one of another output than the bytes read \
-    under --output, and an output whose global file name is not the receipt's DEVICE; then it \
+    under --output, and an output whose global file name is not the receipt's device word; then it \
     judges the output as above. With no --targets and no receipt it prints the seven lines, and \
     standard error calls them diagnostic: the judge then checks the one name above and nothing \
     of the run that wrote it.";
@@ -1586,6 +1622,12 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
 #[test]
 fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
     let text = manual();
+    let opening = "FILE and JOBFILE each read /proc/self/fd/0/N";
+    assert!(
+        text.lines().any(|line| line.starts_with(opening)),
+        "the operator's text of the raw ceiling run asks the operator to find the line of this help \
+         that opens with {opening:?}: {text}"
+    );
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     assert_eq!(
         flat.matches(FIO_RUN_USAGE).count(),
@@ -1602,31 +1644,38 @@ fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
         "opens --device once with no create,",
         "requires a block device or a regular file, and reads its device number, inode, device \
          type and file type through that descriptor; refuses a block device that holds fewer \
-         bytes than the span, read by a seek to its end through that descriptor; takes DEVICE \
-         from the path by the colon rule above and holds it to the rules of form above;",
+         bytes than the span, read by a seek to its end through that descriptor; refuses a path \
+         that gives no DEVICE by the colon rule and the rules of form above;",
         "starts /usr/bin/env --block-signal=USR1 with --fio, an absolute path that holds no '=', \
-         and exactly the arguments of the command above behind it, so that fio starts with \
-         SIGUSR1 blocked, standard input null and its standard output on the tool's standard \
+         and behind it exactly the arguments of the command above, in which DEVICE, FILE and \
+         JOBFILE each read /proc/self/fd/0/N, N the number of the descriptor that fio-run holds \
+         of --device, of the output and of the job file, so that fio starts with \
+         SIGUSR1 blocked, standard input fio-run's descriptor directory and its standard output \
+         on the tool's standard \
          error, and waits for its exit with no timeout and no retry, so a caller bounds the run;",
         "and fio-run reports that as fio's status; reads the \
-         identity of --device again and requires the first,",
+         identity of --device by its name once more and requires the first,",
         "and writes the receipt whole, syncs it and its directory and exits 0.",
-        "and the length, which the prefill extends for a short regular file, is no part of the \
+        "The length, which the prefill extends for a short regular file, is no part of the \
          identity compared.",
         "The receipt is one JSON object of form 1 with the members form (1), workload_sha256 \
          (the workload file's SHA-256), job_sha256 (the fio-job text's), arguments (the argument \
-         vector, --fio first), device, output_sha256 (the output's SHA-256) and status (fio's \
-         exit status, 0). device holds path (the path given), word (DEVICE), dev and ino (the \
+         vector, --fio first, in which DEVICE is word and FILE and JOBFILE are --output and --job \
+         as the caller gave them, where fio is handed the descriptors that hold those two files), \
+         device, output_sha256 (the output's SHA-256) and status (fio's \
+         exit status, 0). device holds path (the path given), word (/proc/self/fd/0/N, the name of \
+         the descriptor of the device that fio was handed), dev and ino (the \
          st_dev and st_ino of the file the path names), rdev (its st_rdev: a block device's \
          number, and 0 for a regular file), type (block or regular) and length (the byte length \
          read behind fio's exit).",
         "measure-judge fio takes --receipt FILE, read up to 1 MiB.",
         "With a receipt it refuses, each by its own reason and in this order, a receipt that is \
-         malformed or of another form than 1, one of another workload file, one of another \
+         malformed, as one whose device word is no /proc/self/fd/0/N is, or of another form than \
+         1, one of another workload file, one of another \
          fio-job text than the workload file derives, one whose argument vector is not the \
-         command above for its DEVICE and the span, all four ahead of a read of the output, one \
+         command above for its device word and the span, all four ahead of a read of the output, one \
          of another output than the bytes read under --output, and an output whose global file \
-         name is not the receipt's DEVICE; then it judges the output as above.",
+         name is not the receipt's device word; then it judges the output as above.",
     ] {
         assert_eq!(flat.matches(sentence).count(), 1, "{sentence}: {text}");
     }
@@ -1829,7 +1878,7 @@ fn both_words_refuse_a_workload_whose_class_takes_no_whole_percent() {
 #[test]
 fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filter() {
     let scratch = Bench::new();
-    let made = String::from_utf8(read(&golden("fio.json"))).expect("UTF-8");
+    let made = named_output(HELD);
     let reversed = made.replacen("\"bw_min\" : 633553", "\"bw_min\" : 655361", 1);
     assert_ne!(made, reversed);
     let output = scratch.file("reversed.json", reversed.as_bytes());
@@ -1838,7 +1887,7 @@ fn a_late_fio_refusal_leaves_standard_output_empty_with_or_without_a_target_filt
         br#"{"kind": "made", "targets": [{"id": "made.raw-read-p50"}]}"#,
     );
     let workload = path("workload.json");
-    let receipt = made_receipt(&read(&golden("job.fio")), "/dev/made", reversed.as_bytes());
+    let receipt = made_receipt(&read(&golden("job.fio")), HELD, reversed.as_bytes());
     let receipt = scratch.file("reversed.receipt", receipt.as_bytes());
     let plain = ["fio", "--workload", &workload, "--output", &output];
     let filtered = [&plain[..], &["--receipt", &receipt, "--targets", &one]].concat();
@@ -2531,15 +2580,22 @@ fn each_shape_usage_names_the_run_that_starts_the_job_and_no_start_by_hand() {
         device's whole span and the write rate writes over it. Each name is a disposable device \
         with nothing else using it";
     let held = "reads each name's identity again directly ahead of fio's start and refuses the \
-        run there, ahead of any write and with both identities, where a name names another file \
-        than the one it holds; and starts fio --size=BYTES --output-format=json --output='FILE' \
-        'JOBFILE' with that directory as fio's standard input. /proc/self/fd/0/N then names, in \
-        fio and in each of its jobs, the file that fio-run's descriptor N holds: the kernel binds \
+        run there, ahead of any write of fio's, where a read fails or an identity differs: a \
+        failed read reports its error, and a difference reports both identities; and starts fio \
+        --size=BYTES --output-format=json --output='FILE' \
+        'JOBFILE' with that directory as fio's standard input, and FILE and JOBFILE the names of \
+        fio-run's descriptors of --output and --job. With --device as with --shape, \
+        /proc/self/fd/0/N names, in \
+        fio and in each of its jobs, the file that fio-run's descriptor N holds. That the kernel \
+        resolves the name of a descriptor to the file it holds is an assumption that fio-run does \
+        not check. The kernel binds \
         an open descriptor directory to its process and not to that process's number, so the \
-        name opens the held device while fio-run lives and opens no file once fio-run has \
+        name opens the held file while fio-run keeps descriptor N open, which it does through \
+        fio's exit, and opens no file once fio-run has \
         exited. Two facts of fio carry that, and both were read with fio 3.32: it keeps standard \
-        input as inherited, by processes and by threads, and it opens a job's filename with \
-        open(2). A name that is pointed at another file behind fio-run's open so leaves fio's \
+        input as inherited, by processes and by threads, and it opens a filename with \
+        open(2), and the job file and its output by calls that follow a name's last link as \
+        open(2) does. A name that is pointed at another file behind fio-run's open so leaves fio's \
         writes on the device fio-run admitted.";
     let texts = [
         (super::manual(), TAPE_SHAPE, false),
@@ -2617,9 +2673,21 @@ fn both_shape_words_refuse_a_shape_or_devices_file_past_1_mib_or_absent_with_exi
 
 const SPAN: u64 = 1 << 30;
 
-/// The `--output` file name keys each call's fixtures and records in the stand-in's directory.
+/// The `--output` file name keys each call's fixtures and records in the stand-in's directory. The
+/// stand-in opens the device, the job file and the output by the words it was handed, as fio does.
+/// `named` gives the path of the file behind a descriptor's name, which the stand-in reads for that
+/// key and for each name it moves or removes. The report's global file name is the device word the
+/// stand-in was handed, whatever name the fixture holds there, as fio states the word it was handed.
+/// The fixture `renames` holds pairs of names, one pair a line: the stand-in renames each first name
+/// to its second ahead of every open of a word, then appends one line to the device through its word.
 const STAND_IN: &str = r#"#!/bin/sh
 dir=${0%/*}
+named() {
+  case $1 in
+    /proc/self/fd/*) readlink "$1" ;;
+    *) printf '%s\n' "$1" ;;
+  esac
+}
 out= job= device=
 for arg in "$@"; do
   case $arg in
@@ -2628,12 +2696,17 @@ for arg in "$@"; do
   esac
   job=$arg
 done
-name=${out##*/}
+made=$(named "$out")
+name=${made##*/}
 echo start >> "$dir/$name.starts"
 printf '%s\0' "$@" > "$dir/$name.args"
+if [ -f "$dir/$name.renames" ]; then
+  while read -r from to; do mv -T "$from" "$to" || exit 1; done < "$dir/$name.renames"
+  printf 'written by the stand-in\n' >> "$device" || exit 1
+fi
 cat "$job" > "$dir/$name.job"
 [ -f "$dir/$name.modes" ] &&
-  stat -c %a "$job" "$out" "$dir/${name%.json}.receipt.part" > "$dir/$name.seen"
+  stat -L -c %a "$job" "$out" "$dir/${name%.json}.receipt.part" > "$dir/$name.seen"
 if [ -f "$dir/$name.stdin" ]; then
   cat > "$dir/$name.read"
   echo "stand-in on standard output"
@@ -2645,7 +2718,7 @@ if [ -f "$dir/$name.hold" ]; then
   i=0
   while [ ! -f "$dir/$name.go" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
 fi
-[ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$device"
+[ -f "$dir/$name.swap" ] && mv "$dir/$name.swap" "$(named "$device")"
 if [ -f "$dir/$name.template" ]; then
   set -- $(sed -n 's/^filename=//p' "$job" | awk '!seen[$0]++')
   sed -e "s|@0@|$1|g" -e "s|@1@|$2|g" "$dir/$name.template" > "$out" || exit 1
@@ -2653,11 +2726,12 @@ if [ -f "$dir/$name.template" ]; then
 fi
 if [ -f "$dir/$name.repoint" ]; then
   while read -r link target; do ln -sfn "$target" "$link"; done < "$dir/$name.repoint"
-  for file in $(sed -n 's/^filename=//p' "$job" | sort -u); do
+  for file in $(sed -n 's/^filename=//p' "$job" | awk '!seen[$0]++'); do
+    stat -L -c %i "$file" >> "$dir/$name.inodes" || exit 1
     printf 'written by the stand-in\n' >> "$file" || exit 1
   done
 fi
-[ -f "$dir/$name.gone" ] && rm "$device"
+[ -f "$dir/$name.gone" ] && rm "$(named "$device")"
 [ -f "$dir/$name.foreign" ] && {
   mv "$dir/${name%.json}.receipt.part" "$dir/${name%.json}.receipt.aside" &&
   cat "$dir/$name.foreign" > "$dir/${name%.json}.receipt.part"
@@ -2674,10 +2748,10 @@ fi
 }
 [ -f "$dir/$name.grow" ] && truncate -s "$(cat "$dir/$name.grow")" "$device"
 [ -f "$dir/$name.plant" ] && cat "$dir/$name.plant" > "$dir/${name%.json}.receipt"
-[ -f "$dir/$name.fifo" ] && { rm "$out"; mkfifo "$out"; exit 0; }
+[ -f "$dir/$name.fifo" ] && { rm "$made"; mkfifo "$made"; exit 0; }
 [ -f "$dir/$name.empty" ] && exit 0
-cat "$dir/$name.report" > "$out" || exit 1
-[ -f "$dir/$name.seal" ] && chmod 300 "${out%/*}"
+sed "s|^\( *\"filename\" : \)\".*\"|\1\"$device\"|" "$dir/$name.report" > "$out" || exit 1
+[ -f "$dir/$name.seal" ] && chmod 300 "${made%/*}"
 [ -f "$dir/$name.status" ] && exit "$(cat "$dir/$name.status")"
 [ -f "$dir/$name.kill" ] && kill -KILL $$
 exit 0
@@ -2704,33 +2778,67 @@ fn invoked(fio: &str, word: &str, output: &str, job: &str) -> Vec<String> {
     ]
 }
 
-/// `receipt_text` takes a colon-free `path`, so the path is also fio's word for it.
+/// `descriptor` returns N of a word `/proc/self/fd/0/N`, the name of a descriptor above the three
+/// standard ones.
+fn descriptor(word: &str) -> u32 {
+    let number = word.strip_prefix("/proc/self/fd/0/");
+    let number = number.and_then(|number| number.parse().ok());
+    let number = number.unwrap_or_else(|| panic!("{word:?} is no descriptor's name"));
+    assert!(number > 2, "{word}");
+    number
+}
+
+/// `handed` returns the words of the device, the output and the job file that the stand-in recorded
+/// in a run with `--device`, the names of three descriptors.
+fn handed(dir: &Path, name: &str) -> [String; 3] {
+    let args = String::from_utf8(read(&dir.join(format!("{name}.json.args")))).expect("UTF-8");
+    let words: Vec<&str> = args.split_terminator('\0').collect();
+    let [device, _, _, output, job] = words[..] else {
+        panic!("{name}: {words:?}");
+    };
+    let device = device.strip_prefix("--filename=").expect("the device");
+    let output = output.strip_prefix("--output=").expect("the output");
+    let words = [device, output, job];
+    let numbers = std::collections::BTreeSet::from(words.map(descriptor));
+    assert_eq!(numbers.len(), 3, "{name}: {words:?}");
+    words.map(str::to_owned)
+}
+
 fn receipt_text(
     job: &[u8],
     arguments: &[String],
-    path: &str,
+    [path, word]: [&str; 2],
     output: &[u8],
     stat: (u64, u64, u64),
 ) -> String {
-    assert!(!path.contains(':'), "{path}");
     let arguments: Vec<String> = arguments.iter().map(|word| json_text(word)).collect();
     let (dev, ino, length) = stat;
     format!(
         "{{\"form\": 1, \"workload_sha256\": \"{}\", \"job_sha256\": \"{}\", \"arguments\": [{}], \
-         \"device\": {{\"path\": {path}, \"word\": {path}, \"dev\": {dev}, \"ino\": {ino}, \
+         \"device\": {{\"path\": {}, \"word\": {}, \"dev\": {dev}, \"ino\": {ino}, \
          \"rdev\": 0, \"type\": \"regular\", \"length\": {length}}}, \"output_sha256\": \"{}\", \
          \"status\": 0}}\n",
         hexdigest(&read(&golden("workload.json"))),
         hexdigest(job),
         arguments.join(", "),
+        json_text(path),
+        json_text(word),
         hexdigest(output),
-        path = json_text(path),
     )
 }
 
-fn made_receipt(job: &[u8], path: &str, output: &[u8]) -> String {
-    let arguments = invoked("/usr/bin/fio", path, "/run/fio.json", "./job.fio");
-    receipt_text(job, &arguments, path, output, (2049, 12, SPAN))
+/// `HELD` is the device word of the made receipts and the global file name of the outputs they bind.
+const HELD: &str = "/proc/self/fd/0/9";
+
+fn made_receipt(job: &[u8], word: &str, output: &[u8]) -> String {
+    let arguments = invoked("/usr/bin/fio", word, "/run/fio.json", "./job.fio");
+    receipt_text(
+        job,
+        &arguments,
+        ["/dev/made", word],
+        output,
+        (2049, 12, SPAN),
+    )
 }
 
 fn named_output(word: &str) -> String {
@@ -2885,14 +2993,20 @@ fn a_shape_run_s_fio_writes_the_devices_fio_run_holds_and_no_byte_of_a_file_a_na
             &words[at % 2],
             "each section names the two devices in order"
         );
-        let number = word
-            .strip_prefix("/proc/self/fd/0/")
-            .expect("a descriptor's name");
-        assert!(number.parse::<u32>().is_ok_and(|fd| fd > 2), "{word}");
+        descriptor(word);
     }
     let doubled = [WRITTEN, WRITTEN].concat();
     assert_eq!(read(Path::new(&first)), doubled);
     assert_eq!(read(Path::new(&second)), doubled);
+    let inodes = [&first, &second].map(|file| {
+        let stat = fs::metadata(file).expect("the file's metadata reads");
+        format!("{}\n", stat.ino())
+    });
+    assert_eq!(
+        text_at(at("held", "json.inodes")),
+        inodes.concat(),
+        "the job names the devices in the order of the devices file"
+    );
     let device = |name: &str, word: &str, file: &str| {
         let stat = fs::metadata(file).expect("the file's metadata reads");
         format!(
@@ -2914,19 +3028,20 @@ fn a_shape_run_s_fio_writes_the_devices_fio_run_holds_and_no_byte_of_a_file_a_na
         hexdigest(b"{}\n"),
     );
     assert_eq!(read(Path::new(&at("held", "receipt"))), receipt.as_bytes());
-    let args = read(Path::new(&at("held", "json.args")));
-    let vector: Vec<&[u8]> = args.split(|byte| *byte == 0).collect();
-    let span = format!("--size={SPAN}");
-    let output = format!("--output={}", at("held", "json"));
-    let job = at("held", "fio");
-    let expected: [&[u8]; 5] = [
-        span.as_bytes(),
-        b"--output-format=json",
-        output.as_bytes(),
-        job.as_bytes(),
-        b"",
-    ];
-    assert_eq!(vector, expected);
+    let args = String::from_utf8(read(Path::new(&at("held", "json.args")))).expect("UTF-8");
+    let vector: Vec<&str> = args.split_terminator('\0').collect();
+    let [span, "--output-format=json", output, job] = vector[..] else {
+        panic!("{vector:?}");
+    };
+    assert_eq!(span, format!("--size={SPAN}"));
+    let output = output.strip_prefix("--output=").expect("the output");
+    let numbers = [one, two, output, job].map(descriptor);
+    let apart = std::collections::BTreeSet::from(numbers);
+    assert_eq!(
+        apart.len(),
+        4,
+        "the two devices and the two files: {vector:?}"
+    );
 
     let twice = scratch.file("twice.txt", format!("{first}\n{named}\n").as_bytes());
     let run = shape_run(&dir, &fio, &twice, "twice");
@@ -2934,6 +3049,40 @@ fn a_shape_run_s_fio_writes_the_devices_fio_run_holds_and_no_byte_of_a_file_a_na
     let one_device = format!("measure-judge: fio-run: {first:?} and {named:?} name one device\n");
     assert_eq!(stderr(&run), one_device);
     unmade(&dir, "twice");
+}
+
+#[test]
+fn a_shape_run_whose_last_device_s_name_names_another_file_behind_fio_s_exit_is_refused() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let fio = stand_in(&dir);
+    let (first, second) = (scratch.file("a.img", b""), scratch.file("b.img", b""));
+    let other = scratch.file("other.img", OTHER);
+    let link = scratch_path(&dir, "link");
+    std::os::unix::fs::symlink(&second, &link).expect("the link is made");
+    let devices = scratch.file("devices.txt", format!("{first}\n{link}\n").as_bytes());
+    scratch.file("last.json.report", b"{}\n");
+    scratch.file("last.json.repoint", format!("{link} {other}\n").as_bytes());
+    let admitted = regular_identity(&second);
+    let run = shape_run(&dir, &fio, &devices, "last");
+    let refusal = format!(
+        "measure-judge: fio-run: {link:?} names another file behind fio's exit: {admitted} ahead \
+         of it, {} behind it\n",
+        regular_identity(&other)
+    );
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    for held in [&first, &second] {
+        assert_eq!(read(Path::new(held)), WRITTEN, "fio wrote the held device");
+    }
+    assert_eq!(
+        read(Path::new(&other)),
+        OTHER,
+        "no byte reached the other file"
+    );
+    for end in ["receipt", "receipt.part"] {
+        let gone = lookup_error(&dir.join(format!("last.{end}")));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "last.{end}");
+    }
 }
 
 #[test]
@@ -2958,6 +3107,258 @@ fn a_held_device_whose_name_names_another_file_is_refused_with_both_identities()
         regular_identity(&other)
     );
     assert_eq!(held.read_again("ahead of fio's start", words), Err(refusal));
+}
+
+/// `text_at` reads the file at `path` as text, so a failed comparison prints words.
+fn text_at(path: impl AsRef<Path>) -> String {
+    String::from_utf8(read(path.as_ref())).expect("UTF-8")
+}
+
+#[test]
+fn a_file_moved_onto_the_device_s_name_behind_the_check_takes_no_byte_of_fio_s() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let fio = stand_in(&dir);
+    let (device, other) = (scratch.file("a.img", b""), scratch.file("b.img", OTHER));
+    let aside = scratch_path(&dir, "aside.img");
+    let identities = [&device, &other].map(|file| regular_identity(file));
+    scratch.file("moved.json.report", named_output(&device).as_bytes());
+    let renames = format!("{device} {aside}\n{other} {device}\n");
+    scratch.file("moved.json.renames", renames.as_bytes());
+    let run = collected(&dir, &fio, &device, "moved");
+    assert_eq!(
+        text_at(&device),
+        String::from_utf8_lossy(OTHER),
+        "no byte reached the file that took the device's name"
+    );
+    assert_eq!(
+        text_at(&aside),
+        String::from_utf8_lossy(WRITTEN),
+        "fio wrote the held device"
+    );
+    let refusal = format!(
+        "measure-judge: fio-run: {device:?} names another file behind fio's exit: {} ahead of it, \
+         {} behind it\n",
+        identities[0], identities[1]
+    );
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    assert!(run.stdout.is_empty());
+    handed(&dir, "moved");
+    for end in ["receipt", "receipt.part"] {
+        let gone = lookup_error(&dir.join(format!("moved.{end}")));
+        assert_eq!(gone, Some(std::io::ErrorKind::NotFound), "moved.{end}");
+    }
+}
+
+const PLANTED: &str = "a file of the directory that took the name\n";
+
+/// `Taker` is what takes a directory's name behind its open: nothing, or another directory, which is
+/// empty or holds a file of the name given.
+enum Taker<'n> {
+    Nothing,
+    Empty,
+    With(&'n str),
+}
+
+/// `replaced` runs `fio-run` with the job file, the output and the receipt in the directories `job`,
+/// `output` and `receipt` of `scratch`: at `r.fio`, `r.json` and `r.receipt`, and each at the one name
+/// `r.json` where `taker` is nothing. Ahead of its first open the stand-in moves the directory `name`
+/// to `held` and puts `taker` at its name. `replaced` returns the run and the refusal that names
+/// `name`.
+fn replaced(scratch: &Bench, name: &str, taker: &Taker<'_>) -> (Output, String) {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch.path().to_path_buf();
+    let fio = stand_in(&dir);
+    for made in ["job", "output", "receipt", "other"] {
+        fs::create_dir(dir.join(made)).expect("the directory is made");
+    }
+    if let Taker::With(planted) = taker {
+        scratch.file(&format!("other/{planted}"), PLANTED.as_bytes());
+    }
+    let [named, other, held] = [name, "other", "held"].map(|name| scratch_path(&dir, name));
+    let identities = [&named, &other].map(|directory| {
+        let stat = fs::metadata(directory).expect("the directory's metadata reads");
+        let (dev, ino) = (stat.dev(), stat.ino());
+        format!("DirectoryIdentity {{ dev: {dev}, ino: {ino} }}")
+    });
+    let moved = format!("{named} {held}\n");
+    let (refusal, renames) = match taker {
+        Taker::Nothing => (
+            format!("{named:?}: No such file or directory (os error 2)"),
+            moved,
+        ),
+        Taker::Empty | Taker::With(_) => (
+            format!(
+                "{named:?} names another directory behind fio's exit: {} ahead of it, {} behind it",
+                identities[0], identities[1]
+            ),
+            format!("{moved}{other} {named}\n"),
+        ),
+    };
+    let device = scratch.file("a.img", b"");
+    scratch.file("r.json.report", named_output(&device).as_bytes());
+    scratch.file("r.json.renames", renames.as_bytes());
+    scratch.file("r.json.fds", b"");
+    let [job, receipt] = match taker {
+        Taker::Nothing => ["job/r.json", "receipt/r.json"],
+        Taker::Empty | Taker::With(_) => ["job/r.fio", "receipt/r.receipt"],
+    };
+    let run = judge(
+        &RunArgs {
+            workload: &path("workload.json"),
+            device: &device,
+            fio: &fio,
+            job: &scratch_path(&dir, job),
+            output: &scratch_path(&dir, "output/r.json"),
+            receipt: &scratch_path(&dir, receipt),
+        }
+        .args(),
+    );
+    (run, format!("measure-judge: fio-run: {refusal}\n"))
+}
+
+/// `entries` returns the names in the directory `name` of `dir`, in order.
+fn entries(dir: &Path, name: &str) -> Vec<String> {
+    let listed = fs::read_dir(dir.join(name)).expect("the directory lists");
+    let mut names: Vec<String> = listed
+        .map(|entry| entry.expect("the entry reads").file_name())
+        .map(|name| name.into_string().expect("UTF-8"))
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_job_directory_replaced_behind_its_open_gives_fio_no_other_job_text() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let (run, refusal) = replaced(&scratch, "job", &Taker::With("r.fio"));
+    assert_eq!(
+        text_at(dir.join("r.json.job")),
+        text_at(golden("job.fio")),
+        "fio read the job text that fio-run wrote"
+    );
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    assert_eq!(text_at(dir.join("job/r.fio")), PLANTED);
+    assert_eq!(entries(&dir, "receipt"), Vec::<String>::new());
+}
+
+#[test]
+fn an_output_directory_replaced_behind_its_open_has_no_file_written_or_truncated() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let (run, refusal) = replaced(&scratch, "output", &Taker::With("r.json"));
+    assert_eq!(
+        text_at(dir.join("output/r.json")),
+        PLANTED,
+        "the file at the output's name keeps its bytes"
+    );
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    let [word, ..] = handed(&dir, "r");
+    assert_eq!(
+        text_at(dir.join("held/r.json")),
+        named_output(&word),
+        "fio wrote the held output"
+    );
+    assert_eq!(entries(&dir, "receipt"), Vec::<String>::new());
+}
+
+#[test]
+fn a_receipt_directory_replaced_behind_its_open_gains_no_entry_and_the_held_one_keeps_no_stage() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let (run, refusal) = replaced(&scratch, "receipt", &Taker::Empty);
+    assert_eq!(
+        entries(&dir, "held"),
+        Vec::<String>::new(),
+        "the held directory keeps no .part name and no receipt"
+    );
+    assert_eq!(entries(&dir, "receipt"), Vec::<String>::new());
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    let held = text_at(dir.join("r.json.fds.seen"));
+    let stage = scratch_path(&dir, "held/r.receipt.part");
+    assert_eq!(
+        held.lines().filter(|open| *open == stage).count(),
+        1,
+        "while fio runs the .part file stands in the directory held for the receipt: {held}"
+    );
+}
+
+#[test]
+fn a_receipt_directory_moved_away_behind_its_open_refuses_the_run_and_keeps_no_stage() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let (run, refusal) = replaced(&scratch, "receipt", &Taker::Nothing);
+    assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+    assert_eq!(
+        entries(&dir, "held"),
+        Vec::<String>::new(),
+        "the held directory keeps no .part name and no receipt"
+    );
+    let gone = lookup_error(&dir.join("receipt"));
+    assert_eq!(gone, Some(std::io::ErrorKind::NotFound));
+}
+
+/// `descriptor_limited` bounds the descriptors that `command` holds open at one time to `count`.
+fn descriptor_limited(command: &mut Command, count: u64) {
+    use std::os::unix::process::CommandExt;
+    let bound = libc::rlimit {
+        rlim_cur: count,
+        rlim_max: count,
+    };
+    // SAFETY: the closure runs in the child between fork and exec. It calls `setrlimit`, a
+    // system call that takes no lock and allocates nothing, and reads `errno`.
+    unsafe {
+        command.pre_exec(move || match libc::setrlimit(libc::RLIMIT_NOFILE, &bound) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
+}
+
+/// The case raises the bound of open descriptors one at a time, from 3, until a run's refusal names
+/// the descriptor directory: that run held every descriptor of the steps ahead of that open and had
+/// none left for it. It runs with two devices, since the reads ahead of the devices' opens hold
+/// two descriptors at one time and one device leaves the descriptor directory the second. Each run
+/// takes names of its own, so a file that a run under another bound made stands apart.
+#[test]
+fn a_descriptor_directory_that_does_not_open_refuses_the_run_ahead_of_every_create() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let fio = stand_in(&dir);
+    let (first, second) = (scratch.file("a.img", b""), scratch.file("b.img", b""));
+    let devices = scratch.file("devices.txt", format!("{first}\n{second}\n").as_bytes());
+    let (workload, shape) = (path("workload.json"), path("shape.json"));
+    let unopened = "measure-judge: fio-run: /proc/self/fd: Too many open files (os error 24)\n";
+    let refused = (3..32).find_map(|count| {
+        let name = format!("bound-{count}");
+        let at = |end: &str| scratch_path(&dir, &format!("{name}.{end}"));
+        let (job, output, receipt) = (at("fio"), at("json"), at("receipt"));
+        let mut command = judge_command(&[
+            "fio-run",
+            "--workload",
+            &workload,
+            "--shape",
+            &shape,
+            "--devices",
+            &devices,
+            "--fio",
+            &fio,
+            "--job",
+            &job,
+            "--output",
+            &output,
+            "--receipt",
+            &receipt,
+        ]);
+        descriptor_limited(&mut command, count);
+        let run = crate::restart::bounded(command, std::time::Duration::from_secs(120));
+        (stderr(&run) == unopened).then_some((name, run))
+    });
+    let (name, run) = refused.expect("one bound leaves the descriptor directory no descriptor");
+    assert_eq!(run.status.code(), Some(1));
+    assert!(run.stdout.is_empty());
+    unmade(&dir, &name);
 }
 
 #[test]
@@ -3109,6 +3510,14 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
         assert!(word.starts_with("/proc/self/fd/0/"), "{word}");
         scratch.file("named.receipt", text.replacen(word, files[0], 1).as_bytes())
     };
+    let (padded, padded_word) = {
+        let word = text.split("\"word\": \"").nth(1).expect("a word");
+        let word = word.split('"').next().expect("the word's end");
+        let number = word.strip_prefix("/proc/self/fd/0/").expect("a descriptor");
+        let padded = format!("/proc/self/fd/0/0{number}");
+        let receipt = text.replacen(&format!("\"{word}\""), &format!("\"{padded}\""), 1);
+        (scratch.file("padded.receipt", receipt.as_bytes()), padded)
+    };
     let deeper = scratch.file(
         "deeper.json",
         &read(&golden("shape.json"))
@@ -3156,6 +3565,14 @@ fn fio_shape_judges_an_output_under_the_receipt_of_its_run_and_refuses_each_othe
                 "the receipt's devices[0].word {:?} is no /proc/self/fd/0/N of a descriptor \
                  number N",
                 files[0]
+            ),
+        ),
+        (
+            shape_judged(&devices, &output, Some(&padded), &shape),
+            &padded,
+            format!(
+                "the receipt's devices[0].word {padded_word:?} is no /proc/self/fd/0/N of a \
+                 descriptor number N"
             ),
         ),
     ];
@@ -3232,20 +3649,25 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     assert!(run.stdout.is_empty());
     let (first_output, first_job) = (at("first.json"), at("first.fio"));
-    let vector = invoked(&fio, &device, &first_output, &first_job);
+    let [word, opened_output, opened_job] = handed(&dir, "first");
+    let vector = invoked(&fio, &word, &opened_output, &opened_job);
     let recorded: Vec<u8> = vector[1..]
         .iter()
         .flat_map(|word| [word.as_bytes(), b"\0"].concat())
         .collect();
     assert_eq!(read(&dir.join("first.json.args")), recorded);
     assert_eq!(read(&dir.join("first.json.job")), job);
+    let first = named_output(&word);
+    assert_eq!(read(Path::new(&first_output)), first.as_bytes());
     let stat = fs::metadata(&device).expect("the device's metadata reads");
     let identity = (
         std::os::unix::fs::MetadataExt::dev(&stat),
         std::os::unix::fs::MetadataExt::ino(&stat),
         SPAN,
     );
-    let receipt = receipt_text(&job, &vector, &device, first.as_bytes(), identity);
+    let vector = invoked(&fio, &word, &first_output, &first_job);
+    let named = [device.as_str(), &word];
+    let receipt = receipt_text(&job, &vector, named, first.as_bytes(), identity);
     assert_eq!(read(&dir.join("first.receipt")), receipt.as_bytes());
     assert!(!dir.join("first.receipt.part").exists());
     let first_receipt = at("first.receipt");
@@ -3256,11 +3678,11 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
         &judged(&second_output, Some(&first_receipt)),
         "the receipt is of another output",
     );
-    let arguments = invoked(&fio, &device, &second_output, &inherited_job);
+    let arguments = invoked(&fio, &word, &second_output, &inherited_job);
     let changed = receipt_text(
         inherited.as_bytes(),
         &arguments,
-        &device,
+        named,
         second.as_bytes(),
         identity,
     );
@@ -3269,11 +3691,10 @@ fn an_output_whose_earlier_section_inherited_another_file_meets_no_targets_file(
         &judged(&second_output, Some(&changed)),
         "the receipt is of another fio-job text",
     );
-    let arguments = invoked(&fio, &other, &second_output, &inherited_job);
-    let of_other = receipt_text(&job, &arguments, &other, second.as_bytes(), identity);
+    let of_other = receipt_text(&job, &arguments, named, second.as_bytes(), identity);
     let of_other = scratch.file("other.receipt", of_other.as_bytes());
     let named = format!(
-        "the output's global file name {device:?} is not the receipt's device word {other:?}"
+        "the output's global file name {device:?} is not the receipt's device word {word:?}"
     );
     refused(&judged(&second_output, Some(&of_other)), &named);
 }
@@ -3503,7 +3924,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     }
     let run = collected(&dir, &fio, &device, "failed");
     no_receipt("failed", &run, "fio ended with exit status: 3");
-    let report = named_output(&device);
+    let report = named_output(&handed(&dir, "failed")[0]);
     assert_eq!(read(&dir.join("failed.json")), report.as_bytes());
     let lost = scratch.sparse("lost.img", SPAN);
     scratch.file("lost.json.report", named_output(&lost).as_bytes());
@@ -3545,7 +3966,11 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         .expect("the binary starts");
     assert_eq!(status.code(), Some(1));
     let text = String::from_utf8(read(&err)).expect("UTF-8");
-    assert!(text.contains("resolves through /proc"), "{text}");
+    assert_eq!(
+        text,
+        "measure-judge: fio-run: \"/dev/stdout\" resolves through /proc or another procfs mount, \
+         where a name can name another file at a later step of fio-run\n"
+    );
     assert!(read(&out).is_empty());
     assert!(!dir.join("stdout.fio").exists());
     assert!(!dir.join("stdout.json.args").exists());
@@ -3655,8 +4080,8 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     for sentence in [
         "refuses where two of --job, --output, --receipt and the name of --receipt with .part \
-         behind it name one file of one directory, compared by the directory's resolved path and \
-         the last name, or where one of them exists,",
+         behind it name one file of one directory, compared by the held directories' device and \
+         inode and the last name, or where one of them exists,",
         "makes --job with the fio-job text, --output empty and the .part name, each by an \
          exclusive create at mode 0644, which the kernel reduces by the process's umask or, in a \
          directory with a default ACL, sets from 0644 and that ACL in the umask's place;",
@@ -3690,9 +4115,6 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
          processes can run in sessions of their own. A caller that ends a run starts fio-run in \
          a process group of its own, ends that group and waits until no process of the run, \
          fio's jobs included, uses DEVICE before DEVICE is used again.",
-        "fio opens DEVICE by name itself, so the two reads of the identity bracket its open and do \
-         not pin it: a replacement during the run that leaves the same identity at the second \
-         read is not seen,",
         "A receipt is the runner's record of one fio process and no proof against a forged \
          receipt or output.",
         "With --targets and no receipt it refuses the output as unbound, ahead of a read of the \
@@ -3732,7 +4154,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     no_receipt("killed", &run, "fio ended with signal: 9");
     assert_eq!(
         read(&dir.join("killed.json")),
-        named_output(&device).as_bytes()
+        named_output(&handed(&dir, "killed")[0]).as_bytes()
     );
     let planted = b"a receipt that another writer placed";
     scratch.file("planted.json.report", named_output(&device).as_bytes());
@@ -3842,6 +4264,28 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         );
         assert!(!dir.join("one.json").exists(), "{job} {output}");
     }
+    for (at, tail) in [(0, "/"), (1, "/."), (2, "/")] {
+        let mut names =
+            ["fio", "json", "receipt"].map(|end| scratch_path(&dir, &format!("ended.{end}")));
+        names[at].push_str(tail);
+        let run = judge(
+            &RunArgs {
+                workload: &workload,
+                device: &device,
+                fio: &fio,
+                job: &names[0],
+                output: &names[1],
+                receipt: &names[2],
+            }
+            .args(),
+        );
+        let refusal = format!(
+            "measure-judge: fio-run: {:?} ends in no file name\n",
+            names[at]
+        );
+        assert_eq!((run.status.code(), stderr(&run)), (Some(1), refusal));
+        unmade(&dir, "ended");
+    }
     scratch.file("fifo.json.fifo", b"");
     let run = collected(&dir, &fio, &device, "fifo");
     no_receipt(
@@ -3849,9 +4293,7 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         &run,
         "the path names another file than the one fio-run made",
     );
-    assert!(!dir.to_str().expect("UTF-8").contains(':'));
     let colon = scratch.sparse(r"c\:d:e.img", SPAN);
-    let word = format!("{}/{}", dir.to_str().expect("UTF-8"), r"c\\:d\:e.img");
     for name in ["semi;colon.img", "hash#.img", "trail.img "] {
         let bad = scratch.sparse(name, SPAN);
         let run = collected(&dir, &fio, &bad, "bad-word");
@@ -3861,14 +4303,10 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
         assert!(!dir.join("bad-word.fio").exists(), "{name}");
         assert!(!dir.join("bad-word.json.args").exists(), "{name}");
     }
-    scratch.file("colon.json.report", named_output(&word).as_bytes());
+    scratch.file("colon.json.report", named_output(&colon).as_bytes());
     let run = collected(&dir, &fio, &colon, "colon");
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    let recorded = String::from_utf8(read(&dir.join("colon.json.args"))).expect("UTF-8");
-    assert!(
-        recorded.starts_with(&format!("--filename={word}\0")),
-        "{recorded}"
-    );
+    let [word, ..] = handed(&dir, "colon");
     let receipt = String::from_utf8(read(&dir.join("colon.receipt"))).expect("UTF-8");
     let named = format!(
         "\"path\": {}, \"word\": {}",
@@ -3893,12 +4331,37 @@ fn fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused() {
     assert_eq!(run.stdout, read(&golden("raw-measures.txt")));
 }
 
+/// The three readers of a receipt take a device's word by `held_number`.
+#[test]
+fn a_device_s_word_is_a_descriptor_s_name_in_its_one_spelling() {
+    use kestrike_tools::tools::measure_judge::held_number;
+    for (word, number) in [
+        ("/proc/self/fd/0/0", Some(0)),
+        ("/proc/self/fd/0/9", Some(9)),
+        ("/proc/self/fd/0/10", Some(10)),
+        ("/proc/self/fd/0/", None),
+        ("/proc/self/fd/0/09", None),
+        ("/proc/self/fd/0/+9", None),
+        ("/proc/self/fd/0/9/a", None),
+        ("/proc/self/fd/0/9 ", None),
+        ("/proc/self/fd/0/4294967296", None),
+        ("/proc/self/fd/1/9", None),
+        ("/proc/self/fd/9", None),
+        (" /proc/self/fd/0/9", None),
+    ] {
+        assert_eq!(held_number(word), number, "{word:?}");
+    }
+}
+
 #[test]
 fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets() {
     let scratch = Bench::new();
-    let (workload, output) = (path("workload.json"), path("fio.json"));
-    let bytes = read(&golden("fio.json"));
-    let bound = made_receipt(&read(&golden("job.fio")), "/dev/made", &bytes);
+    let workload = path("workload.json");
+    let bytes = named_output(HELD).into_bytes();
+    let output = scratch.file("held.json", &bytes);
+    let bound = made_receipt(&read(&golden("job.fio")), HELD, &bytes);
+    let another = "/proc/self/fd/0/8";
+    let handed = format!("\"--filename={HELD}\"");
     let workload_digest = hexdigest(&read(&golden("workload.json")));
     let other = "0".repeat(64);
     let closed = ", \"status\": 0}";
@@ -3945,16 +4408,29 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
             Some("the receipt is of another output"),
         ),
         (
-            edited("\"word\": \"/dev/made\"", "\"word\": \"/dev/b\""),
-            Some("device.word is not the word"),
+            edited(&format!("\"word\": \"{HELD}\""), "\"word\": \"/dev/made\""),
+            Some(
+                "the receipt's device.word \"/dev/made\" is no /proc/self/fd/0/N of a descriptor \
+                 number N",
+            ),
+        ),
+        (
+            made_receipt(&read(&golden("job.fio")), "/proc/self/fd/0/09", &bytes),
+            Some(
+                "the receipt's device.word \"/proc/self/fd/0/09\" is no /proc/self/fd/0/N of a \
+                 descriptor number N",
+            ),
         ),
         (
             edited(&hexdigest(&read(&golden("job.fio"))), &other),
             Some("the receipt is of another fio-job text"),
         ),
         (
-            made_receipt(&read(&golden("job.fio")), "/dev/b", &bytes),
-            Some("the output's global file name \"/dev/made\" is not the receipt's device word"),
+            made_receipt(&read(&golden("job.fio")), another, &bytes),
+            Some(
+                "the output's global file name \"/proc/self/fd/0/9\" is not the receipt's device \
+                 word \"/proc/self/fd/0/8\"",
+            ),
         ),
         ("[]".to_owned(), Some("the receipt is no JSON object")),
         (
@@ -3978,7 +4454,7 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
             Some("an argument is no string"),
         ),
         (
-            edited("\"--filename=/dev/made\"", "\"--filename=/dev/b\""),
+            edited(&handed, &format!("\"--filename={another}\"")),
             Some("arguments are not fio's command"),
         ),
         (
@@ -4006,8 +4482,8 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
         ),
         (
             edited(
-                "{\"path\": \"/dev/made\", \"word\": \"/dev/made\",",
-                "{\"word\": \"/dev/made\", \"path\": \"/dev/made\",",
+                &format!("{{\"path\": \"/dev/made\", \"word\": \"{HELD}\","),
+                &format!("{{\"word\": \"{HELD}\", \"path\": \"/dev/made\","),
             ),
             None,
         ),
@@ -4036,7 +4512,7 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
             Some("arguments are not fio's command"),
         ),
         (
-            made_receipt(&read(&golden("job.fio")), "/dev/b", &bytes).replacen(
+            made_receipt(&read(&golden("job.fio")), another, &bytes).replacen(
                 &hexdigest(&bytes),
                 &other,
                 1,
@@ -4171,11 +4647,11 @@ fn each_receipt_that_does_not_bind_the_output_is_refused_with_or_without_targets
         );
     }
     let made = String::from_utf8(bytes.clone()).expect("UTF-8");
-    let named = "\"filename\" : \"/dev/made\",\n    ";
-    assert_eq!(made.matches(named).count(), 1);
-    let unnamed = made.replacen(named, "", 1);
+    let named = format!("\"filename\" : \"{HELD}\",\n    ");
+    assert_eq!(made.matches(&named).count(), 1);
+    let unnamed = made.replacen(&named, "", 1);
     let unnamed_output = scratch.file("unnamed.json", unnamed.as_bytes());
-    let receipt = made_receipt(&read(&golden("job.fio")), "/dev/made", unnamed.as_bytes());
+    let receipt = made_receipt(&read(&golden("job.fio")), HELD, unnamed.as_bytes());
     let receipt = scratch.file("unnamed.receipt", receipt.as_bytes());
     let run = judge(&[
         "fio",
@@ -4369,7 +4845,8 @@ fn two_collectors_of_one_output_start_one_child() {
     assert!(!dir.join("b.receipt").exists());
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     let receipt = String::from_utf8(read(&dir.join("a.receipt"))).expect("UTF-8");
-    let digest = hexdigest(named_output(&device).as_bytes());
+    let [word, ..] = handed(&dir, "shared");
+    let digest = hexdigest(named_output(&word).as_bytes());
     let bound = format!("\"output_sha256\": \"{digest}\"");
     assert!(receipt.contains(&bound), "{receipt}");
 }
@@ -4438,7 +4915,8 @@ fn an_output_directory_that_takes_no_sync_behind_fio_s_exit_refuses_the_receipt(
         0o300,
         "the stand-in takes the read right of the output's directory behind its write"
     );
-    assert_eq!(read(Path::new(&output)), named_output(&device).as_bytes());
+    let [word, ..] = handed(&dir, "s");
+    assert_eq!(read(Path::new(&output)), named_output(&word).as_bytes());
     fs::remove_file(&output).expect("the output is removed");
     fs::remove_dir(&out).expect("the directory is removed");
     if listed {
@@ -4715,13 +5193,16 @@ fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
     let workload = scratch.file("flush-mixed.json", flushed.as_bytes());
     let job = tool(&["fio-job", "--workload", &workload]);
     assert_eq!(job.status.code(), Some(0), "{}", stderr(&job));
-    let output = path("fio-flush-mixed.out");
-    let bytes = read(&golden("fio-flush-mixed.out"));
+    let recorded = String::from_utf8(read(&golden("fio-flush-mixed.out"))).expect("UTF-8");
+    assert_eq!(recorded.matches("\"device.img\"").count(), 1);
+    let bytes = recorded.replacen("device.img", HELD, 1).into_bytes();
+    let output = scratch.file("fio-flush-mixed.out", &bytes);
     assert!(bytes.starts_with(b"fio: bs_unaligned may not work with raw io\n"));
     let digests = (hexdigest(made.as_bytes()), hexdigest(flushed.as_bytes()));
     let targets = raw_targets(&scratch);
-    let other = "the output's global file name \"device.img\" is not the receipt's device word";
-    for (word, reason) in [("device.img", None), ("/dev/b", Some(other))] {
+    let other = "the output's global file name \"/proc/self/fd/0/9\" is not the receipt's device \
+                 word \"/proc/self/fd/0/8\"";
+    for (word, reason) in [(HELD, None), ("/proc/self/fd/0/8", Some(other))] {
         let receipt = made_receipt(&job.stdout, word, &bytes).replace(&digests.0, &digests.1);
         let name = format!("{}.receipt", word.replace('/', "-"));
         let receipt = scratch.file(&name, receipt.as_bytes());
@@ -4754,9 +5235,11 @@ fn a_receipt_binds_an_output_behind_the_notice_lines_of_an_unaligned_split() {
 fn the_receipt_and_output_bounds_take_their_limit_and_refuse_one_byte_more() {
     let scratch = Bench::new();
     let dir = scratch.path().to_path_buf();
-    let (workload, output) = (path("workload.json"), path("fio.json"));
+    let workload = path("workload.json");
     let job = read(&golden("job.fio"));
-    let bound = made_receipt(&job, "/dev/made", &read(&golden("fio.json")));
+    let bytes = named_output(HELD);
+    let output = scratch.file("held.json", bytes.as_bytes());
+    let bound = made_receipt(&job, HELD, bytes.as_bytes());
     let targets = raw_targets(&scratch);
     let mebibyte: usize = 1 << 20;
     for (length, code) in [(mebibyte, Some(0)), (mebibyte + 1, Some(1))] {
@@ -4781,7 +5264,8 @@ fn the_receipt_and_output_bounds_take_their_limit_and_refuse_one_byte_more() {
     }
     let fio = stand_in(&dir);
     let device = scratch.sparse("a.img", SPAN);
-    let report = named_output(&device);
+    // A report with no file name keeps its length through the stand-in.
+    let report = "{}";
     let limit = 16 * mebibyte;
     for (name, length, code) in [("at", limit, Some(0)), ("past", limit + 1, Some(1))] {
         let padded = format!("{report}{}", " ".repeat(length - report.len()));
@@ -4935,12 +5419,13 @@ fn relative_names_resolve_from_the_collector_s_working_directory() {
         .output()
         .expect("the binary starts");
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
-    let recorded = String::from_utf8(read(&dir.join("rel.json.args"))).expect("UTF-8");
-    assert!(
-        recorded.ends_with("\0--output=./rel.json\0./rel.fio\0"),
-        "{recorded:?}"
-    );
-    assert!(dir.join("rel.receipt").exists());
+    let [word, ..] = handed(&dir, "rel");
+    let report = named_output(&word);
+    assert_eq!(read(&dir.join("rel.json")), report.as_bytes());
+    assert_eq!(read(&dir.join("rel.fio")), read(&golden("job.fio")));
+    let receipt = String::from_utf8(read(&dir.join("rel.receipt"))).expect("UTF-8");
+    let named = "\"--output=./rel.json\", \"./rel.fio\"], ";
+    assert!(receipt.contains(named), "{receipt}");
     let twice = RunArgs {
         workload: &workload,
         device: &device,
@@ -5564,13 +6049,14 @@ fn unmade(dir: &Path, name: &str) {
 fn bound(dir: &Path, fio: &str, device: &str, name: &str) {
     use std::os::unix::fs::MetadataExt;
     let at = |end: &str| scratch_path(dir, &format!("{name}.{end}"));
-    let vector = invoked(fio, device, &at("json"), &at("fio"));
+    let [word, ..] = handed(dir, name);
+    let vector = invoked(fio, &word, &at("json"), &at("fio"));
     let stat = fs::metadata(device).expect("the device's metadata reads");
     let receipt = receipt_text(
         &read(&golden("job.fio")),
         &vector,
-        device,
-        named_output(device).as_bytes(),
+        [device, &word],
+        named_output(&word).as_bytes(),
         (stat.dev(), stat.ino(), SPAN),
     );
     assert_eq!(
@@ -6149,29 +6635,28 @@ fn a_working_directory_the_process_searches_and_cannot_read_runs_a_relative_name
             .current_dir(&closed)
             .output()
             .expect("the binary starts");
-        let vector = invoked(&fio, device, &names[1], &names[0]);
-        let receipt = receipt_text(
-            &read(&golden("job.fio")),
-            &vector,
-            device,
-            named_output(device).as_bytes(),
-            (stat.dev(), stat.ino(), SPAN),
-        );
-        (run, fs::read(&names[2]), receipt.into_bytes())
+        let published = fs::read(&names[2]);
+        (run, names, published)
     };
-    let runs = (ran("near", "a.img"), ran("rooted", device));
+    let runs = [("near", "a.img"), ("rooted", device)];
+    let runs = runs.map(|(name, device)| (name, device, ran(name, device)));
     mode(0o700);
     fs::remove_file(device).expect("the device's file is removed");
     fs::remove_dir(&closed).expect("the directory is removed");
-    for (row, (run, published, receipt)) in [
-        ("a relative --device", runs.0),
-        ("every name absolute", runs.1),
-    ] {
-        assert_eq!(run.status.code(), Some(0), "{row}: {}", stderr(&run));
+    for (name, device, (run, [job, output, _], published)) in runs {
+        assert_eq!(run.status.code(), Some(0), "{name}: {}", stderr(&run));
+        let [word, ..] = handed(&dir, name);
+        let receipt = receipt_text(
+            &read(&golden("job.fio")),
+            &invoked(&fio, &word, &output, &job),
+            [device, &word],
+            named_output(&word).as_bytes(),
+            (stat.dev(), stat.ino(), SPAN),
+        );
         assert_eq!(
             published.ok(),
-            Some(receipt),
-            "{row}: the receipt is published"
+            Some(receipt.into_bytes()),
+            "{name}: the receipt is published"
         );
     }
     if readable {
@@ -6371,7 +6856,11 @@ fn a_staged_file_linked_at_the_receipt_s_name_ahead_of_the_publication_is_withdr
         "early.json.starts",
     ];
     assert_eq!(left, stands);
-    assert_eq!(read(&dir.join("early.json")), report.as_bytes());
+    let [word, ..] = handed(&dir, "early");
+    assert_eq!(
+        read(&dir.join("early.json")),
+        named_output(&word).as_bytes()
+    );
     assert_eq!(read(&dir.join("early.fio")), read(&golden("job.fio")));
 }
 
@@ -6692,10 +7181,16 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
     let plain = ["plain.fio", "plain.json", "plain.receipt"].map(|name| scratch_path(&dir, name));
     let through = |name: &str| format!("/proc/self/cwd/{name}");
     let rooted = format!("/proc/self/root{fio}");
-    for (program, job, output) in [
-        (&fio, &through("p.fio"), &plain[1]),
-        (&fio, &plain[0], &through("p.json")),
-        (&rooted, &plain[0], &plain[1]),
+    let [at_a_later_step, in_fio] = ["at a later step of fio-run", "in fio"].map(|place| {
+        format!(
+            " resolves through /proc or another procfs mount, where a name can name another file \
+             {place}\n"
+        )
+    });
+    for (program, job, output, reason) in [
+        (&fio, &through("p.fio"), &plain[1], &at_a_later_step),
+        (&fio, &plain[0], &through("p.json"), &at_a_later_step),
+        (&rooted, &plain[0], &plain[1], &in_fio),
     ] {
         let args = RunArgs {
             workload: &workload,
@@ -6713,8 +7208,7 @@ fn a_job_an_output_or_an_fio_path_through_proc_is_refused_with_no_file_made() {
         let named = format!("{program} {job} {output}");
         assert_eq!(run.status.code(), Some(1), "{named}: {}", stderr(&run));
         assert!(run.stdout.is_empty(), "{named}");
-        let reason = "resolves through /proc or another procfs mount";
-        assert!(stderr(&run).contains(reason), "{named}: {}", stderr(&run));
+        assert!(stderr(&run).ends_with(reason), "{named}: {}", stderr(&run));
         for made in [
             "p.fio",
             "p.json",
@@ -7808,6 +8302,136 @@ fn refused_sync(dir: &Path) -> std::io::Result<()> {
 fn noting_sync(dir: &Path) -> std::io::Result<()> {
     noted(dir)?;
     (Publication::SYSTEM.directory_sync)(dir)
+}
+
+/// `installed_apart` publishes `WROTE` through `installed` under names that act in the directory
+/// `held` of `dir` and show the directory `shown`, which is empty. With `linked`, the staged file
+/// stands at the receipt's name in `held` ahead of the publication.
+fn installed_apart(dir: &Path, linked: bool, calls: Publication) -> Result<Option<String>, String> {
+    use kestrike_tools::tools::measure_judge::{Named, fresh, installed};
+    let [held, shown] = ["held", "shown"].map(|name| dir.join(name));
+    for made in [&held, &shown] {
+        fs::create_dir_all(made).expect("the directory is made");
+    }
+    let [path_at, path_shown] = [&held, &shown].map(|made| made.join("r.receipt"));
+    let [part_at, part_shown] = [&held, &shown].map(|made| made.join("r.receipt.part"));
+    let staged = fresh(&part_at, linked).expect("the stage is made");
+    if linked {
+        fs::hard_link(&part_at, &path_at).expect("the stage is linked");
+    }
+    let path = Named {
+        at: &path_at,
+        shown: &path_shown,
+    };
+    let part = Named {
+        at: &part_at,
+        shown: &part_shown,
+    };
+    installed(path, part, staged, WROTE, calls)
+}
+
+#[test]
+fn a_receipt_is_published_in_the_directory_acted_on_and_the_shown_one_gains_no_entry() {
+    let scratch = Bench::new();
+    let dir = scratch.path().to_path_buf();
+    let calls = Publication {
+        directory_sync: noting_sync,
+        ..Publication::SYSTEM
+    };
+    assert_eq!(installed_apart(&dir, false, calls), Ok(None));
+    assert_eq!(entries(&dir, "held"), ["r.receipt", "sync.saw"]);
+    assert_eq!(read(&dir.join("held/r.receipt")), WROTE);
+    assert_eq!(
+        text_at(dir.join("held/sync.saw")),
+        "stands\n",
+        "one sync, behind the link"
+    );
+    assert_eq!(entries(&dir, "shown"), Vec::<String>::new());
+}
+
+/// Each row refuses the publication at one step. The receipt is looked up, removed and its removal
+/// synced in the directory acted on, and each message gives the shown name. The row of the erring
+/// unlink puts a foreign file at both shown names, so a look by a shown name finds another file.
+#[test]
+fn a_receipt_is_withdrawn_in_the_directory_acted_on_and_the_shown_one_gains_no_entry() {
+    let scratch = Bench::new();
+    let noting = Publication {
+        directory_sync: noting_sync,
+        ..calls(errored_link)
+    };
+    let rows = [
+        (
+            "the link reports an error",
+            false,
+            noting,
+            "; the receipt is removed",
+            vec!["sync.saw"],
+            "absent\n",
+        ),
+        (
+            "the directory is not synced",
+            false,
+            Publication {
+                directory_sync: refused_once_sync,
+                ..Publication::SYSTEM
+            },
+            "; the receipt is removed",
+            vec!["sync.saw"],
+            "stands\nabsent\n",
+        ),
+        (
+            "the unlink reports an error behind the removal",
+            false,
+            Publication {
+                unlink: lost_unlink,
+                ..noting
+            },
+            "the unlink reports an error, and the name is absent behind it",
+            vec!["sync.saw", "unlink.calls"],
+            "absent\n",
+        ),
+        (
+            "the staged file is not synced",
+            true,
+            Publication {
+                staged_sync: refused_staged_sync,
+                ..noting
+            },
+            "holds the staged file, which is written and not synced",
+            vec!["r.receipt"],
+            "",
+        ),
+    ];
+    for (at, (row, linked, calls, said, left, saw)) in rows.into_iter().enumerate() {
+        let dir = scratch.path().join(at.to_string());
+        let foreign = row == "the unlink reports an error behind the removal";
+        let shown = ["r.receipt", "r.receipt.part"].map(|name| dir.join("shown").join(name));
+        if foreign {
+            fs::create_dir_all(dir.join("shown")).expect("the directory is made");
+            for name in &shown {
+                fs::write(name, FOREIGN).expect("the foreign file is written");
+            }
+        }
+        let refusal = installed_apart(&dir, linked, calls).expect_err(row);
+        assert!(refusal.contains(said), "{row}: {refusal}");
+        assert!(!refusal.contains("/held"), "{row}: {refusal}");
+        assert_eq!(entries(&dir, "held"), left, "{row}: {refusal}");
+        let synced = fs::read_to_string(dir.join("held/sync.saw")).unwrap_or_default();
+        assert_eq!(synced, saw, "{row}");
+        if !foreign {
+            assert_eq!(entries(&dir, "shown"), Vec::<String>::new(), "{row}");
+            continue;
+        }
+        assert_eq!(entries(&dir, "shown"), ["r.receipt", "r.receipt.part"]);
+        for name in &shown {
+            assert_eq!(read(name), FOREIGN, "{row}: {name:?} keeps its bytes");
+            let absent = format!(
+                "{name:?}: the unlink reports an error, and the name is absent behind it: \
+                 {UNLINK_ERROR}"
+            );
+            assert!(refusal.contains(&absent), "{row}: {refusal}");
+        }
+    }
 }
 
 fn removing_sync(dir: &Path) -> std::io::Result<()> {

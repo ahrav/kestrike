@@ -93,6 +93,7 @@ fn the_reader_gives_each_value_its_field_and_each_whole_number_its_member() {
     let paths = [&settings.plan, &settings.tape, &settings.samples];
     let named = ["/run/plan", "/run/tape", "/run/samples"];
     assert_eq!(paths.map(|path| path.as_path()), named.map(Path::new));
+    assert_eq!(settings.page_command, None);
     let tuning = settings.tuning;
     let waits = (tuning.get_wait_us, tuning.put_wait_us, tuning.pause_us);
     assert_eq!((tuning.slots, waits), (4, (1_000_001, 1_000_002, 1_003)));
@@ -195,6 +196,31 @@ fn a_missing_an_unknown_and_a_repeated_name_are_each_refused() {
     let bare = format!("{}key={key}\n", text(&LINES[..56]));
     let refused = Settings::read(&bare).err();
     assert_eq!(refused, Some("line 57 holds no value".to_owned()));
+}
+
+/// STATED SETTINGS, the one name that may be absent: a file that holds `page_command` with an
+/// absolute path reads, a space in the path among its bytes, and its members stay the 49 whole
+/// numbers, since a path is none. NO BYTE OF THE FILE IN A SENTENCE: a relative path, here the
+/// key's own digits alone and under a directory, and an empty value are refused under the
+/// setting's name, and a second line of the name by its number. A reader that refused the
+/// name, took a relative path, kept the second line or answered with the value fails.
+#[test]
+fn page_command_may_stand_once_as_an_absolute_path_and_adds_no_member() {
+    let key = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    let with = |value: &str| format!("{}page_command {value}\n", text(&LINES));
+    let read = Settings::read(&with("/opt/kestrike/page command"));
+    let read = read.expect("a file with the name reads");
+    let command = Path::new("/opt/kestrike/page command");
+    assert_eq!(read.page_command.as_deref(), Some(command));
+    assert_eq!(read.members.len(), 49);
+    for value in [key, &format!("bin/{key}"), ""] {
+        let refused = Settings::read(&with(value)).err();
+        let formed = "page_command is out of its form";
+        assert_eq!(refused.as_deref(), Some(formed), "{value:?}");
+    }
+    let twice = format!("{}page_command /{key}\n", with("/bin/true"));
+    let above = "line 59 names a setting that a line above it names";
+    assert_eq!(Settings::read(&twice).err().as_deref(), Some(above));
 }
 
 /// A value out of its form is refused under its name: a number that is not its own digits or

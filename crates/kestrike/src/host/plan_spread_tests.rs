@@ -6,8 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::pace::{Projected, Steps, UnitCommands, sum};
 use super::{
-    BEGUN, LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, WHOLE_SLOT, configured, hdd_facts,
-    holding_mib, opened, planned_on, rotating, single_reach_served,
+    BEGUN, LAB, REQUESTS, ROUND_US, Round, SlotRun, Stepping, TURN_ROUNDS, WHOLE_SLOT, configured,
+    hdd_facts, holding_mib, opened, planned_on, recorded_on, rotating, single_reach_served, topped,
 };
 use crate::bind::DeviceKind;
 use crate::failover::planned::Kind;
@@ -22,25 +22,19 @@ use crate::storage::SuffixRefusal;
 
 const REGION: u64 = 65_539;
 /// The time of one command at which a pass over 480,000 objects at 64 MiB a second takes 8 s in place of 1.4.
-const LOADED_US: u64 = 21_700;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Meets {
-    /// The request finds a pass under way.
-    Pass,
-    /// The request finds none, so the exit runs its own.
-    Rest,
-}
+const LOADED_US: u64 = 86_800;
 
 #[derive(Debug, Clone, Copy)]
 struct Scene {
     members: u64,
+    region: u64,
+    walk_slots: Option<u32>,
     fills: Steps,
     span_us: u64,
     /// The time of each command of a pass behind the tenure's first publication.
     unit_us: u64,
     /// A restart is asked once the head stands more than this many blocks above the cut.
-    stop: Option<(Meets, u64)>,
+    stop: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -58,7 +52,12 @@ struct Ran {
 }
 
 fn ran(scene: Scene) -> Ran {
-    let _memory = holding_mib(900);
+    // An owner of a million objects holds 330 MiB, and one of 630,000 or fewer 220.
+    let _memory = holding_mib(match scene.members {
+        ..=630_000 => 230,
+        630_001..=1_000_000 => 340,
+        _ => 2_300,
+    });
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: scene.members,
@@ -66,8 +65,15 @@ fn ran(scene: Scene) -> Ran {
         engine_bytes: 2 * ENGINE_BYTES,
         ..configured()
     };
-    let plan = planned_on(&config, DeviceKind::Hdd).expect("the sizing plans");
-    assert_eq!(delta_blocks(&plan.layout()), REGION, "premise");
+    let plan = match scene.region {
+        REGION => planned_on(&config, DeviceKind::Hdd),
+        region => {
+            let recorded = topped(scene.members, region - 3);
+            recorded_on(&config, Some(DeviceKind::Hdd), &recorded)
+        }
+    };
+    let plan = plan.expect("the sizing plans");
+    assert_eq!(delta_blocks(&plan.layout()), scene.region, "premise");
     let volume = rotating(&plan, config.volume_bytes);
     let _projected = Projected;
     project_members(Some(scene.members));
@@ -97,6 +103,9 @@ fn ran(scene: Scene) -> Ran {
         rounds += 1;
         if !open {
             open = rounds.is_multiple_of(50) && opened(&volume);
+            if open {
+                TURN_ROUNDS.set(4);
+            }
             return;
         }
         let read = (round.storage).with_suffix(|log| (log.head(), log.headroom()));
@@ -104,11 +113,11 @@ fn ran(scene: Scene) -> Ran {
             return;
         };
         let elapsed = now - *from.get_or_insert(now);
+        volume.blank_behind(&plan.layout(), now);
         least_left = least_left.min(left);
         let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
         let above = head - volume.shard().cut;
-        let met = (scene.stop)
-            .is_some_and(|(meets, blocks)| running == (meets == Meets::Pass) && above > blocks);
+        let met = (scene.stop).is_some_and(|blocks| running && above > blocks);
         if asked.is_none() && met {
             let deadline = NonZeroU32::new(u32::MAX).expect("a deadline above zero");
             let request = transfer_tests::sealed_by(&volume.shard(), Kind::Restart, 1, deadline);
@@ -129,6 +138,7 @@ fn ran(scene: Scene) -> Ran {
     };
     let stepping = Stepping {
         view_us: 500_000,
+        walk_slots: scene.walk_slots,
         ..LAB
     };
     let exit = single_reach_served(
@@ -164,6 +174,8 @@ fn each<const N: usize>(scenes: [Scene; N]) -> [(Scene, Ran); N] {
 
 const LARGE: Scene = Scene {
     members: 480_000,
+    region: REGION,
+    walk_slots: None,
     fills: &[(0, 7_150)],
     span_us: 120_000_000,
     unit_us: ROUND_US,
@@ -180,7 +192,7 @@ fn an_owner_on_a_rotating_disk_refuses_no_fill_for_the_journal_s_room_under_smal
         fills,
         span_us,
         unit_us,
-        stop: None,
+        ..LARGE
     };
     let runs = each([
         row(480_000, SMALL, 80_000_000, ROUND_US),
@@ -202,6 +214,39 @@ fn an_owner_on_a_rotating_disk_refuses_no_fill_for_the_journal_s_room_under_smal
         [(0, 0); 5],
         "the fills refused for the journal's room and otherwise. At the long interval each pass here would let in more \
          than half the region, so the owner reckons and runs it at the paced one"
+    );
+}
+
+#[test]
+fn an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_second_over_3_000_000_objects_and_refuses_none()
+ {
+    let new = Config {
+        keys_max: 3_000_000,
+        volume_bytes: 12_800 << 30,
+        engine_bytes: 32 * ENGINE_BYTES,
+        ..configured()
+    };
+    let new = planned_on(&new, DeviceKind::Hdd).expect("the new volume plans");
+    let scene = Scene {
+        members: 3_000_000,
+        region: delta_blocks(&new.layout()),
+        // 119 slots a turn of 100 us take the plan's 840 ns each.
+        walk_slots: Some(4 * 119),
+        fills: &[(0, 125_000)],
+        span_us: 60_000_000,
+        unit_us: 10_000,
+        stop: None,
+    };
+    let run = ran(scene);
+    assert_eq!(run.exit, Exit::Stopped, "{scene:?}: {run:?}");
+    assert!(
+        run.begun.len() >= 2 && run.taken / 24 > scene.region,
+        "premise, a pass of the whole table follows another, and the journal turns: {run:?}"
+    );
+    assert_eq!(
+        (run.taken, run.refused),
+        (sum(scene.fills, scene.span_us), (0, 0)),
+        "{scene:?}: {run:?}"
     );
 }
 
@@ -231,7 +276,7 @@ fn a_restart_asked_inside_a_slow_pass_on_a_rotating_disk_drops_it_past_half_the_
         members,
         span_us: 300_000_000,
         unit_us: LOADED_US,
-        stop: Some((Meets::Pass, above)),
+        stop: Some(above),
         ..LARGE
     };
     let runs = each([
@@ -255,28 +300,21 @@ fn a_restart_asked_inside_a_slow_pass_on_a_rotating_disk_drops_it_past_half_the_
 }
 
 #[test]
-fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_and_runs_its_own_at_it_on_a_rotating_disk()
- {
-    let row = |members, fills, meets| Scene {
-        members,
-        fills,
-        stop: Some((meets, REGION / 2)),
+fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_on_a_rotating_disk() {
+    let runs = each([Scene {
+        fills: &[(0, 20_000)],
+        stop: Some(REGION / 2),
         ..LARGE
-    };
-    let runs = each([
-        row(480_000, &[(0, 20_000)], Meets::Pass),
-        row(200_000, &[(0, 23_400)], Meets::Rest),
-    ]);
+    }]);
     for (scene, run) in runs {
         assert_eq!(
             (&run.exit, run.resumed, run.published),
             (&Exit::Rerun(Rerun::Planned), 0, true),
             "{scene:?}: the exit takes the checkpoint of a pass that ends behind the request: {run:?}"
         );
-        let stopped_us = run.stopped_us.expect("premise: the restart was asked");
         assert!(
-            stopped_us < 9_000_000,
-            "{scene:?}: at the long interval the pass that the exit runs takes 19 s, past the cap of 10: {run:?}"
+            run.stopped_us.is_some_and(|us| us < 9_000_000),
+            "{scene:?}: {run:?}"
         );
     }
 }

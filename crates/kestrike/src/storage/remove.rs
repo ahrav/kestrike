@@ -260,6 +260,8 @@ enum Step<'k> {
         at: Option<u64>,
         /// The pair's identity as the caller copied it under the pool gate; `None` takes that gate for it.
         named: Option<&'k Identity>,
+        /// The suffix uses this PUT count to determine whether it can admit the removal.
+        granted: u64,
     },
     /// The step commits either way: the ordering point of an invalidation
     /// of `key`. The hold revokes `key`'s current attempt when `spares`
@@ -297,6 +299,13 @@ impl<'k> Step<'k> {
     fn named(self) -> Option<&'k Identity> {
         match self {
             Self::OnlyIfFound { named, .. } => named,
+            Self::Always { .. } | Self::Required => None,
+        }
+    }
+
+    fn granted(self) -> Option<u64> {
+        match self {
+            Self::OnlyIfFound { granted, .. } => Some(granted),
             Self::Always { .. } | Self::Required => None,
         }
     }
@@ -348,7 +357,7 @@ impl<P: Platform> Storage<P> {
         &self,
         fingerprint: u64,
         id: AllocationId,
-        (refuse_replacing, at, named): (bool, Option<u64>, Option<&Identity>),
+        (refuse_replacing, at, named, granted): (bool, Option<u64>, Option<&Identity>, u64),
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Retirement<'_, P>, RemoveError> {
@@ -368,6 +377,7 @@ impl<P: Platform> Storage<P> {
                 refuse: refuse_replacing,
                 at,
                 named,
+                granted,
             },
             |candidate, budget| {
                 budget.debit(WorkKind::Comparison)?;
@@ -399,7 +409,7 @@ impl<P: Platform> Storage<P> {
         budget: &mut WorkBudget,
     ) -> Result<RetireOutcome, RemoveError> {
         let fingerprint = self.route(key).map_or(0, |route| route.fingerprint());
-        self.remove_exact(fingerprint, id, (false, None, None), tries, budget)
+        self.remove_exact(fingerprint, id, (false, None, None, 0), tries, budget)
             .map(Retirement::record)
     }
 
@@ -842,8 +852,10 @@ fn clear_member(
     };
     let slot = id.slot_index();
     let mut capture = pool.capture_membership_guard().map_err(Refusal::from)?;
-    let saving = capture.needs_save(pool.capture_step(&capture, slot), slot);
-    let cause = step.cause().filter(|_| capture.suffix.required());
+    let member = pool.capture_step(&capture, slot);
+    let saving = capture.needs_save(member, slot);
+    let pending = member == 0 && pool.tail_places().pends(slot);
+    let cause = (step.cause()).filter(|_| capture.suffix.required() && !pending);
     // Every returning path below ends the pool hold through `release`, so the hold's drop is a panic under it, in the identity read, the commit or the entry copy, and that drop poisons the gate also when a thread that was already unwinding took it.
     let named = step.named();
     let mut access = ((saving || (cause.is_some() && named.is_none()))
@@ -862,13 +874,17 @@ fn clear_member(
     if !saving && let Some(access) = access.take() {
         access.release();
     }
-    let recorded = removal.is_some();
+    let recorded = removal.is_some() || pending;
     // From the commit on, a panic under the capture guard interrupts a membership change: after the suffix append the record names a removal whose mapping may still stand, and after the commit the member's step word may still be set. The walk guard poisons the capture as that panic unwinds, also when a thread that was already unwinding took the mutex. Every path below returns through `returned`.
     let walk = PoisonOnUnwind(&mut capture);
     let cleared = clear(tables, found, step, joint, budget, || {
         let Some(removal) = removal else {
             return Ok(());
         };
+        if (step.granted()).is_some_and(|puts| !walk.0.suffix.admits_removal(puts)) {
+            pool.suffix_wake(&walk.0.suffix);
+            return Err(Ending::History);
+        }
         let Some(now) = now() else {
             return Err(Ending::History);
         };
@@ -878,6 +894,9 @@ fn clear_member(
         Ok(cleared) => cleared.removed,
         Err(_) => None,
     };
+    if removed.is_some() && pending {
+        pool.tail_places().unpend(slot);
+    }
     // The drain keeps the entry in the recoverable set, so a later pass's cut would omit it.
     if removed.is_some() && step.cause().is_none() {
         walk.0.drained();

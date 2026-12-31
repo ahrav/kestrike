@@ -21,7 +21,7 @@ use super::device::Disk;
 use super::fill;
 use super::gate::{GateError, GateGuard};
 use super::image::{FillCustody, NO_RECORD};
-use super::lease::{Credit, ExtentLease, Preowned};
+use super::lease::{Credit, ExtentLease, Preowned, ReadRight};
 use super::os::Platform;
 use super::owner::Storage;
 use super::place_claim::{self, Claimed, FILL_CREDITS, return_credits};
@@ -38,7 +38,7 @@ use super::tables::Naming;
 use super::volume::Volume;
 use super::word;
 use super::writable::{FillReserveError, ReadinessRead, WritableFill, check};
-use crate::index::{Busy, RouteError, terminate};
+use crate::index::{Busy, Prefetch, RouteError, terminate};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillPublishError {
@@ -46,7 +46,6 @@ pub enum FillPublishError {
     ForeignVolume,
     /// The volume is lost; no record was bound and no shard gate taken.
     Lost,
-    /// A write of the record is outstanding or failed, or the record was never wholly submitted; no record was bound and no shard gate taken.
     Incomplete,
     /// The in-bracket sample was at or past the deadline.
     Expired,
@@ -302,7 +301,6 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// An `IndexFull` refusal whose commit would have exhausted the shard's sequence also makes the shard terminal, where every lookup refuses `Contended`, so that incumbent stays stored and stops being readable.
     /// Publication visibility is scoped to the live process; a new storage starts with an empty index.
     ///
-    /// The record must be ready on `volume`: every unit reached a successful terminal and none failed ([`is_ready`](Self::is_ready)).
     /// The last write terminal released the write set's right before readiness, so a right still counted refuses at the anchor's install.
     ///
     /// # Errors
@@ -315,11 +313,11 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
-        let mut kept = Kept::Nothing;
+        let (mut fill, mut kept) = (self, Kept::Nothing);
         let published =
-            self.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
-        if let Kept::Fill(fill) = kept {
-            let _ = fill.refuse(FillPublishError::Contended);
+            fill.publish_keeping(volume, (expires_at_ticks, None), tries, budget, &mut kept);
+        if kept == Kept::Fill {
+            fill.refuse(FillPublishError::Contended);
         }
         published
     }
@@ -332,19 +330,28 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     ///
     /// As [`publish`](Self::publish).
     pub fn publish_keeping<D: Disk>(
-        self,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         (expires_at_ticks, turn): (u64, Option<u64>),
         tries: usize,
         budget: &mut WorkBudget,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
+        if self.spent {
+            return Err(FillPublishError::Incomplete);
+        }
         // The bind stores the slot's record, policy link, naming and deadline lines under the pool gate. The record's writes and their terminals ran since the claim hinted those lines, so they are requested again before the first check and arrive while the checks, the expiry's clock samples and the routing run. A refusal below leaves the hints without effect: only addresses are formed.
+        // The kept tail's place, stored behind the bind, and the key's bucket, read under the shard gate, are requested here for the same reason.
         if let Some((pool, _)) = self.storage().live() {
             let slot = self.id().slot().0;
             pool.prefetch_retirement(slot);
             pool.prefetch_slot(slot);
+            if self.kept().bytes().is_some() {
+                pool.kept().hint(slot);
+            }
         }
+        self.storage()
+            .prefetch_bucket(self.record().fingerprint, true);
         if !volume.serves(self.storage()) {
             return Err(self.refuse(FillPublishError::ForeignVolume));
         }
@@ -352,10 +359,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if volume.is_lost() {
             return Err(self.refuse(FillPublishError::Lost));
         }
-        if !self.authority_current(volume) {
-            return Err(self.refuse(FillPublishError::Closed));
-        }
-        if !self.is_ready(volume) {
+        if !self.ready_and_current(volume) {
+            if !self.authority_current(volume) {
+                return Err(self.refuse(FillPublishError::Closed));
+            }
             if self.bound != 0 {
                 return self.publish_bound(volume, tries, budget, kept);
             }
@@ -372,8 +379,8 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             return Err(self.unbound(volume, error, kept));
         }
         let (id, tail) = (self.id(), self.kept());
-        let mut this = ManuallyDrop::new(self);
-        this.end_writes(volume);
+        self.spent = true;
+        self.end_writes(volume);
         // The reservation's credits: returned by any refusal before custody
         // names them, an unwind included.
         let owed = Owed {
@@ -387,25 +394,24 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if let Some(hook) = AFTER_BIND.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        Self::install_bound(this, volume, authority, owed, tries, budget, kept)
+        self.install_bound(volume, authority, owed, tries, budget, kept)
     }
 
     #[cold]
     #[inline(never)]
     fn unbound<D: Disk>(
-        self,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         error: CompleteError,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> FillPublishError {
         if error == CompleteError::Gate(GateError::Contended) {
-            let mut fill = self;
-            fill.busy = true;
-            *kept = Kept::Fill(fill);
+            self.busy = true;
+            *kept = Kept::Fill;
             return FillPublishError::Contended;
         }
         let storage = self.storage();
-        let (reservation, record) = self.into_parts(volume);
+        let (reservation, record) = self.take_parts(volume);
         let owed = Owed {
             storage,
             count: FILL_CREDITS,
@@ -423,56 +429,72 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     #[cold]
     #[inline(never)]
     fn publish_bound<D: Disk>(
-        self,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         tries: usize,
         budget: &mut WorkBudget,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
         let authority = volume.serving_token();
         let owed = Owed {
             storage: self.storage(),
             count: usize::from(self.bound),
         };
-        let this = ManuallyDrop::new(self);
-        Self::install_bound(this, volume, authority, owed, tries, budget, kept)
+        self.spent = true;
+        self.install_bound(volume, authority, owed, tries, budget, kept)
     }
 
     #[inline(always)]
     fn install_bound<D: Disk>(
-        mut this: ManuallyDrop<Self>,
+        &mut self,
         volume: &mut Volume<'s, 'a, P, D>,
         authority: Option<crate::failover::serving::Token>,
         owed: Owed<'s, P>,
         tries: usize,
         budget: &mut WorkBudget,
-        kept: &mut Kept<'s, 'a, P>,
+        kept: &mut Kept,
     ) -> Result<ExtentLease<'s, P>, FillPublishError> {
-        let storage = this.storage();
-        let id = this.id();
+        let storage = self.storage();
+        let id = self.id();
         #[cfg(not(test))]
         let completed = Completed::new(storage, id);
         #[cfg(test)]
-        let completed = Completed::new(storage, id, this.record().key);
+        let completed = Completed::new(storage, id, self.record().key);
         let mut completed = ManuallyDrop::new(completed);
         let candidate = Candidate {
             completed: &mut completed,
-            record: this.record(),
+            record: self.record(),
         };
         let mut busy = 0;
-        let installed = install(storage, candidate, owed, tries, budget, &mut busy, || {
-            volume
-                .admit_authority(crate::failover::serving::Operation::Fill, authority)
-                .is_ok()
-                && !volume.is_lost()
-        });
+        let member = self.layout().is_member();
+        let paged = member && storage.pool().tail_places().is_answering(id.slot_index());
+        let page = (member, paged, volume.answered());
+        let installed = install(
+            storage,
+            candidate,
+            owed,
+            tries,
+            budget,
+            &mut busy,
+            page,
+            || {
+                volume
+                    .admit_authority(crate::failover::serving::Operation::Fill, authority)
+                    .is_ok()
+                    && !volume.is_lost()
+            },
+        );
+        if paged && installed.is_ok() {
+            let right = ReadRight::new(storage, id);
+            volume.hold_answered(right, self.record().fingerprint, self.kept());
+        }
         match busy {
             0 => {}
             FOLLOWED => *kept = Kept::Followed,
             credits => {
-                this.bound = credits;
-                this.busy = true;
-                *kept = Kept::Fill(ManuallyDrop::into_inner(this));
+                self.bound = credits;
+                (self.busy, self.spent) = (true, false);
+                *kept = Kept::Fill;
             }
         }
         installed
@@ -481,17 +503,15 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
 
 const FOLLOWED: u8 = u8::MAX;
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the caller moves the fill from this place into its own record without an allocation"
-)]
-pub enum Kept<'s, 'a, P: Platform> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
     Nothing,
-    Fill(WritableFill<'s, 'a, P>),
+    Fill,
     Followed,
 }
 
 #[inline(always)]
+#[expect(clippy::too_many_arguments)]
 fn install<'s, P: Platform>(
     storage: &'s Storage<P>,
     candidate: Candidate<'_, 's, P>,
@@ -499,6 +519,7 @@ fn install<'s, P: Platform>(
     tries: usize,
     budget: &mut WorkBudget,
     busy: &mut u8,
+    (member, paged, answered): (bool, bool, usize),
     authorized: impl Fn() -> bool,
 ) -> Result<ExtentLease<'s, P>, FillPublishError> {
     let record = candidate.record;
@@ -515,14 +536,10 @@ fn install<'s, P: Platform>(
     if index.hasher.installed() != record.installed {
         return Err(refuse(FillPublishError::Superseded));
     }
+    // `publish_keeping` requested the bucket before its first check.
     let route = index
         .hasher
-        .reroute_prefetching(
-            record.fingerprint,
-            &index.geometry,
-            budget,
-            index.prefetch(true),
-        )
+        .reroute_prefetching(record.fingerprint, &index.geometry, budget, Prefetch::NONE)
         .map_err(|error| refuse(error.into()))?;
     // The grant routed this fingerprint over the same enabled shards.
     debug_assert_eq!(route.shard(), record.shard);
@@ -579,7 +596,7 @@ fn install<'s, P: Platform>(
         *busy = FOLLOWED;
         return Err(refuse(released(guard, FillPublishError::Contended)));
     }
-    let mode = Mode::Lease { retained };
+    let mode = Mode::Lease { retained, paged };
     // Custody names the candidate before the first step under the gate, so an unwind at any later cut leaves the claims discoverable rather than guessed.
     let custody = Custody {
         record: fills.view.custody,
@@ -641,8 +658,10 @@ fn install<'s, P: Platform>(
         let incumbent = placement.incumbent;
         let saving = (incumbent.map(|id| id.slot_index()))
             .filter(|&slot| capture.needs_save(pool.capture_step(&capture, slot), slot));
-        let recording = capture.suffix.required();
-        if saving.is_none() && !recording {
+        let removes = |old: AllocationId| !pool.tail_places().pends(old.slot_index());
+        let required = capture.suffix.required();
+        let recording = required && (!paged || incumbent.is_some_and(removes));
+        if saving.is_none() && !required {
             return Ok((capture, None, None));
         }
         // A recorded publication adds the candidate's extent rows and removes its incumbent's when the incumbent
@@ -654,19 +673,23 @@ fn install<'s, P: Platform>(
         let member = |id: AllocationId| pool.capture_step(&capture, id.slot_index()) != 0;
         let rows = || {
             let leaving = incumbent
-                .filter(|&old| member(old))
+                .filter(|&old| member(old) || !removes(old))
                 .map_or(0, |old| pool.capture_rows(old.slot_index()));
             #[cfg(test)]
             if MEMBER_COUNT.with(std::cell::Cell::get) {
                 return (pool.eligible.load(Ordering::Relaxed) + usize::from(leaving == 0)) as u64;
             }
-            let joined =
-                pool.member_rows.load(Ordering::Relaxed) + pool.capture_rows(id.slot_index());
+            let joined = pool.member_rows.load(Ordering::Relaxed)
+                + pool.capture_rows(id.slot_index())
+                + answered as u64;
             joined.saturating_sub(leaving)
         };
         let slots = pool.descriptor().slot_count;
-        if recording && capture.suffix.past_entry_cap(rows(), slots) {
+        if required && capture.suffix.past_entry_cap(rows(), slots) {
             return Err(Some(unrecorded(&capture.suffix)));
+        }
+        if saving.is_none() && !recording {
+            return Ok((capture, None, None));
         }
         // The copies and the record's refusal end the pool hold through `release`, so its drop is a panic of either copy. That drop poisons the gate, and the walk guard the capture, also when a thread that was already unwinding took them.
         let mut access = (attempts(|| pool.try_lock_quiet(), tries, budget).0)
@@ -684,7 +707,9 @@ fn install<'s, P: Platform>(
         let replaced = if recording {
             let mut tables = access.tables();
             let copied = pool.capture_entry_into(&mut tables, id.slot_index(), &mut walk.0.scratch);
-            copied.map(|_| Some(incumbent.map(|old| pool.capture_identity(&tables, old))))
+            let old = incumbent.filter(|&old| removes(old));
+            let old = old.map(|old| pool.capture_identity(&tables, old));
+            copied.map(|captured| Some((captured, old)))
         } else {
             Ok(None)
         };
@@ -694,8 +719,10 @@ fn install<'s, P: Platform>(
         // under every state.
         let replaced = replaced.map_err(|_| Some(FillPublishError::History(SuffixShort::Room)))?;
         let change = match replaced {
-            Some(replaced) => {
-                let frame = (pool.capture_frame(&mut capture, evicting(&replaced)))
+            Some((captured, replaced)) => {
+                let frame = (!paged)
+                    .then(|| pool.capture_frame(&mut capture, evicting(&replaced), captured))
+                    .transpose()
                     .map_err(|_| Some(unrecorded(&capture.suffix)))?;
                 Some((replaced, frame))
             }
@@ -728,6 +755,8 @@ fn install<'s, P: Platform>(
     let expires_at_s = candidate.completed.expires_at_s();
     let verdict = if closed {
         Err(FillPublishError::Closed)
+    } else if member && pool.tail_places().is_lost(id.slot_index()) {
+        Err(FillPublishError::Incomplete)
     } else {
         match sample {
             None => Err(FillPublishError::ClockUnavailable),
@@ -747,7 +776,7 @@ fn install<'s, P: Platform>(
             let recorded = change.is_some();
             if let Some((replaced, frame)) = change {
                 let now = sample.ok_or(FillPublishError::ClockUnavailable)?;
-                (pool.capture_record(&mut capture, now, evicting(&replaced), Some(frame)))
+                (pool.capture_record(&mut capture, now, evicting(&replaced), frame))
                     .map_err(|_| unrecorded(&capture.suffix))?;
             }
             Ok((capture, saved, recorded))
@@ -760,10 +789,15 @@ fn install<'s, P: Platform>(
                 None => {}
             }
             if let Some(incumbent) = placement.incumbent {
-                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded);
+                let left = pool.tail_places().unpend(incumbent.slot_index());
+                pool.capture_unpublish(&mut capture, incumbent.slot_index(), recorded || left);
             }
-            pool.capture_insert(&capture, id.slot_index());
-            capture.joined(recorded);
+            if paged {
+                pool.tail_places().pend(id.slot_index());
+            } else {
+                pool.capture_insert(&capture, id.slot_index());
+                capture.joined(recorded);
+            }
             store(&tables.hold, &route, id, &placement);
             custody.advance(phase::STORED);
             cut(Cut::MidStores);
@@ -880,9 +914,9 @@ fn refused(record: &AttemptRecord<'_>, error: FillPublishError) -> FillPublishEr
 
 impl<P: Platform> WritableFill<'_, '_, P> {
     /// Refuses the publication before the record is bound and the shard gate taken: records `error`'s terminal, then ends the fill as its drop does, which can try the pool gate.
-    fn refuse(self, error: FillPublishError) -> FillPublishError {
+    fn refuse(&mut self, error: FillPublishError) -> FillPublishError {
         let error = refused(self.record(), error);
-        drop(self);
+        self.dispose();
         error
     }
 }

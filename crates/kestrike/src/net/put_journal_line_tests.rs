@@ -361,14 +361,14 @@ fn a_turn_whose_grants_are_spent_visits_no_put_of_the_line_and_the_next_turn_goe
             "premise: three wait"
         );
         take_progress_visits();
-        GRANTS_AT.set(1);
+        GRANTS_AT.set(Some(1));
         log(&scene, |log| log.extend(16));
         let turns = [(); 4].map(|()| {
             scene.polls(1);
             let granted = [1, 0].map(|peer| answers(&mut scene, peer).len());
             (take_progress_visits(), granted)
         });
-        GRANTS_AT.set(32);
+        GRANTS_AT.set(None);
         assert_eq!(
             turns,
             [(1, [1, 0]), (1, [0, 1]), (1, [1, 0]), (0, [0, 0])],
@@ -741,18 +741,43 @@ fn begun_at(scene: &mut Scene<'_, '_>, peer: usize, name: u8, version: u64) -> (
     (at, serial)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Body {
+    Unsent,
+    Writing,
+    Written,
+}
+
 #[test]
 fn an_invalidate_the_full_journal_refuses_still_ends_an_upload_that_holds_a_run() {
-    let ends = |written: bool| {
+    let ends = |body: Body, opened: bool| {
         run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
             let _store = fenced(&mut scene);
             let resident = begun_at(&mut scene, 0, 10, 2);
             supplied(&mut scene, 0, 10, resident);
             let put = begun_at(&mut scene, 1, 10, 8);
-            open_log(&scene, 0);
-            if written {
-                supplied(&mut scene, 1, 10, put);
+            if opened {
+                open_log(&scene, 0);
+            } else {
+                log(&scene, |log| log.hold(true));
             }
+            match body {
+                Body::Written => supplied(&mut scene, 1, 10, put),
+                Body::Writing => {
+                    let before = scene.owner.volume_report().writes_submitted;
+                    let (data, sent) =
+                        scene.fragment_from(1, put.0, put.1, 10, &payload(100, 23), 0);
+                    scene.inject_edited(1, &data, &sent, |_| {});
+                    scene.polls(3);
+                    assert_eq!(
+                        scene.owner.volume_report().writes_submitted - before,
+                        1,
+                        "premise: the body's write stands at the device"
+                    );
+                }
+                Body::Unsent => {}
+            }
+            let written = body == Body::Written;
             let report = scene.owner.put_report();
             assert_eq!(
                 (
@@ -762,7 +787,7 @@ fn an_invalidate_the_full_journal_refuses_still_ends_an_upload_that_holds_a_run(
                     scene.live()
                 ),
                 (u32::from(written), 1, true, 1),
-                "premise: version 2 is resident, and version 8 holds its run, its body written: {written}, {report:?}"
+                "premise: version 2 is resident, and version 8 holds its run, its body {body:?}, {report:?}"
             );
             let _ = scene.replies(1);
             let mut budget = WorkBudget::new(1 << 12);
@@ -774,24 +799,48 @@ fn an_invalidate_the_full_journal_refuses_still_ends_an_upload_that_holds_a_run(
                 Err(InvalidateError::History),
                 "premise: the journal takes no record of the removal"
             );
-            if !written {
+            scene.polls(2);
+            if body == Body::Unsent {
                 supplied(&mut scene, 1, 10, put);
             }
-            log(&scene, |log| log.extend(16));
+            scene.turns(4);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1)
+                        .into_iter()
+                        .filter(|(kind, _)| *kind != Kind::PutAck)
+                        .collect::<Vec<_>>(),
+                    (report.record_waiters, report.failed_publish, scene.live())
+                ),
+                (
+                    vec![(Kind::PutError, Some(Status::Contended))],
+                    (0, u64::from(body != Body::Unsent), 0)
+                ),
+                "the upload ends with the journal as short as it was; its body at the refused copy: {body:?}, the log \
+                 open: {opened}: {report:?}"
+            );
+            if opened {
+                log(&scene, |log| log.extend(16));
+            } else {
+                open_log(&scene, 16);
+            }
             scene.turns(12);
             assert_eq!(
                 (
                     answers(&mut scene, 1),
                     scene.owner.put_report().published,
-                    scene.live(),
                     scene.visible(10)
                 ),
-                (vec![(Kind::PutError, Some(Status::Contended))], 1, 0, true),
-                "the journal's room comes and version 8 is never published, and version 2 stays; written ahead of the \
-             refused copy: {written}"
+                (vec![], 1, true),
+                "the journal's room comes and version 8 is never published, and version 2 stays; its body at the \
+                 refused copy: {body:?}, the log open: {opened}"
             );
         })
     };
-    ends(true);
-    ends(false);
+    for body in [Body::Unsent, Body::Writing, Body::Written] {
+        for opened in [true, false] {
+            ends(body, opened);
+        }
+    }
 }

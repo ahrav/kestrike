@@ -114,7 +114,15 @@ const SHARED_PAGE_HEADER: u32 = 4;
 const SHARED_PAGE_UNIT: u32 = 4;
 const SHARED_PAGE_RECORD: u32 = 5;
 const SHARED_PAGE_READ: bool = true;
-const SHARED_PAGE_WRITTEN: bool = false;
+const SHARED_PAGE_WRITTEN: bool = AttachShape::SHARES_TAILS;
+
+const MOVED_PAGE_RECORD: u32 = 6;
+const MOVED_PAGE_READ: bool = true;
+const MOVED_PAGE_WRITTEN: bool = false;
+
+const SHORT_REMOVAL_RECORD: u32 = 7;
+const SHORT_REMOVAL_READ: bool = true;
+const SHORT_REMOVAL_WRITTEN: bool = false;
 
 const _: () = assert!(
     SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,
@@ -125,6 +133,24 @@ const _: () = assert!(
         && SHARED_PAGE_UNIT == crate::storage::CHECKPOINT_MARKED_VERSION + 1
         && SHARED_PAGE_RECORD == AttachShape::RUN_FORMS_READ.1 + 1,
     "each version of a shared page is the next one of its family, so a read range that reaches it has no gap"
+);
+const _: () = assert!(
+    MOVED_PAGE_READ || !MOVED_PAGE_WRITTEN,
+    "a build that writes a MOVE declares that it starts over a volume that holds one"
+);
+const _: () = assert!(
+    MOVED_PAGE_RECORD == SHARED_PAGE_RECORD + 1
+        && (SHARED_PAGE_READ || !MOVED_PAGE_READ)
+        && (SHARED_PAGE_WRITTEN || !MOVED_PAGE_WRITTEN),
+    "a MOVE's version follows that of the records with a place, so a range that reaches it holds theirs"
+);
+const _: () = assert!(
+    SHORT_REMOVAL_READ || !SHORT_REMOVAL_WRITTEN,
+    "a build that writes a short removal declares that it starts over a volume that holds one"
+);
+const _: () = assert!(
+    SHORT_REMOVAL_RECORD == MOVED_PAGE_RECORD + 1 && (MOVED_PAGE_READ || !SHORT_REMOVAL_READ),
+    "a short removal's version follows that of a MOVE, so a range that reaches it holds every version below it"
 );
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
@@ -321,6 +347,13 @@ impl FormatSet {
     /// directions, beside a build that reads and writes format 2 alone.
     ///
     /// The receipt's write range names the formats this build may introduce.
+    ///
+    /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
+    /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
+    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions. The read
+    /// of format 1 is narrower than the row states: a tenure takes a format-1 page of a one-page shard and an
+    /// empty unsaturated one, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so
+    /// the row admits a writer of format 1 whose pages on a shard of two or more pages this build would refuse.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {
@@ -344,7 +377,16 @@ impl FormatSet {
                     version(records::LIMITS_VERSION),
                 ),
             },
-            Family::CoveragePage => Versions::one(version(records::PAGE_VERSION)),
+            Family::CoveragePage => Versions {
+                reads: (
+                    version(records::PREFIX_PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+                writes: (
+                    version(records::PAGE_VERSION),
+                    version(records::PAGE_VERSION),
+                ),
+            },
             Family::Census => Versions::one(version(standbys::CENSUS_VERSION)),
             Family::Receipt => Versions {
                 reads: (
@@ -419,6 +461,8 @@ impl FormatSet {
             },
         }))
         .sharing(SHARED_PAGE_READ, SHARED_PAGE_WRITTEN)
+        .moving(MOVED_PAGE_READ, MOVED_PAGE_WRITTEN)
+        .shortening(SHORT_REMOVAL_READ, SHORT_REMOVAL_WRITTEN)
     }
 
     pub(super) fn sharing(mut self, read: bool, written: bool) -> Self {
@@ -434,6 +478,28 @@ impl FormatSet {
             if written {
                 row.writes.1 = version;
             }
+        }
+        self
+    }
+
+    pub(super) fn moving(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = MOVED_PAGE_RECORD;
+        }
+        if written {
+            run.writes.1 = MOVED_PAGE_RECORD;
+        }
+        self
+    }
+
+    pub(super) fn shortening(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = SHORT_REMOVAL_RECORD;
+        }
+        if written {
+            run.writes.1 = SHORT_REMOVAL_RECORD;
         }
         self
     }

@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 
 use super::super::super::statistics::StatisticsHandle;
 use super::cap::Capped;
-use super::counted::{asked, beside, form_of, late_ns, logged, said, seated, stand, unattended};
+use super::counted::sealed::{Lived, readied};
+use super::counted::{asked, form_of, late_ns, logged, played, said, seated, stand, unattended};
 use super::inputs_tests::{admitted, given, refusal};
 use super::loads::{Ask, Load, Pace, Tenure};
 use super::loads_tape::{Road, restarted};
@@ -19,8 +20,8 @@ use super::peer::{Form, Watch};
 use super::phases::Ran;
 use super::record::{Attached, Provenance, cell_ended};
 use super::shipped::{
-    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, STORE_MS,
-    Seats, Sign, Sizes, counts, life,
+    Behind, Card, Control, Device, KILLED, LeftOut, Marks, Parts, Passed, Plan, Report, Room,
+    STORE_MS, Seats, Sign, Sizes, counts, life, near,
 };
 use super::sim::Sim;
 use super::timed::Row;
@@ -105,6 +106,7 @@ pub(super) struct Simulated<'a> {
     pub(super) connects: u32,
     /// The monotonic instant of each turn of the owner's clock.
     pub(super) turns: Vec<u64>,
+    pub(super) life: Option<(&'a Control, u64)>,
 }
 
 impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
@@ -149,6 +151,16 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     }
 
     fn turn(&mut self, ticks_ns: u64) {
+        if let Some((control, slows_ns)) = self.life
+            && control.live.load(Ordering::Acquire)
+        {
+            let clock = || super::loads::clock().expect("a reading");
+            let until = clock() + slows_ns;
+            if slows_ns > 0 && control.phase.load(Ordering::Acquire) > 0 {
+                super::loads::turns::idle_until(until);
+                while clock() < until {}
+            }
+        }
         self.turns.extend(monotonic_ns());
         self.sim.service();
         self.platform.ticks(&[Some(ticks_ns)]);
@@ -159,21 +171,27 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     }
 }
 
-struct Ground {
+pub(super) struct Ground {
     setup: Setup,
     mapped: NvmeBinding,
-    plan: Plan,
-    store: Behind,
-    marks: Marks,
+    pub(super) plan: Plan,
+    pub(super) store: Behind,
+    pub(super) marks: Marks,
     media: Option<Media>,
     turns: Vec<u64>,
+    pub(super) slows_ns: u64,
 }
 
 fn monotonic_ns() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
-fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
+pub(super) fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
+    let recovery = crate::host::plan::recovery_cpus().expect("recovery processors");
+    ground_on(recovery.0, kind, store_ms)
+}
+
+pub(super) fn ground_on(recovery: CpuSet, kind: DeviceKind, store_ms: u64) -> Ground {
     let mapped = entry(kind);
     let setup = bound(&mapped);
     let instance = owner_records(&setup).binding.instance.clone();
@@ -183,9 +201,7 @@ fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
         &mapped,
         (&setup.state, instance),
         Seats {
-            recovery: crate::host::plan::recovery_cpus()
-                .expect("recovery processors")
-                .0,
+            recovery,
             ..Seats::unplaced()
         },
         store_ms,
@@ -200,6 +216,7 @@ fn ground(kind: DeviceKind, store_ms: u64) -> Ground {
         marks: Marks::laid(&state).expect("the watermark file"),
         media: None,
         turns: Vec::new(),
+        slows_ns: 0,
     }
 }
 
@@ -209,6 +226,17 @@ fn lived(
     load: &mut Load,
     (asks, kill): (&[Ask<'_>], bool),
 ) -> Tenure<Report> {
+    lived_keeping(ground, incarnation, load, (asks, kill), false).tenure
+}
+
+pub(super) fn lived_keeping(
+    ground: &mut Ground,
+    incarnation: u64,
+    load: &mut Load,
+    (asks, kill): (&[Ask<'_>], bool),
+    keeps: bool,
+) -> Lived {
+    let ahead = super::loads::clock().expect("a reading");
     let storage = ground
         .plan
         .storage(TestPlatform::heap(4096))
@@ -224,6 +252,7 @@ fn lived(
         sim.media = Rc::clone(media);
     }
     ground.media = Some(Rc::clone(&sim.media));
+    let control = Control::default();
     let device = RefCell::new(Simulated {
         sim,
         lock: &ground.setup.lock,
@@ -232,13 +261,14 @@ fn lived(
         platform: &storage.platform,
         connects: 0,
         turns: Vec::new(),
+        life: Some((&control, ground.slows_ns)),
     });
     let (card, far, wires) = Card::laid(&ground.plan);
-    let control = Control::default();
     control.kill.store(kill, Ordering::Relaxed);
+    readied(load, &control, asks).expect("the load plans the life");
     let moved = || card.moved();
     let mut clocks = || Ok(ScriptedClock::trusted());
-    let tenure = beside(
+    let tenure = played(
         &control,
         (far, wires),
         (load, asks, unattended()),
@@ -266,15 +296,21 @@ fn lived(
             Card::close(lived.transport)?;
             Ok(lived.report)
         },
+        keeps,
     );
-    let tenure = tenure.expect("the load's thread returns");
+    let (tenure, rounds) = tenure.expect("the load's thread returns");
     assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
     ground.turns = device.into_inner().turns;
-    tenure
+    Lived {
+        tenure,
+        rounds,
+        ahead,
+        command: super::loads::Flags::command(&control),
+    }
 }
 
 const KEYS: u64 = 8;
-const CLASSES: [Class; 2] = [
+pub(super) const CLASSES: [Class; 2] = [
     Class {
         metadata: 64,
         body: 4_096,
@@ -381,9 +417,23 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             &report.stood,
             &report.commands,
             &report.record_waits,
+            &report.command_waits,
+            &report.journal_least_room,
             &report.dropped_by,
         ];
-        assert_eq!(phased.map(Vec::len), [asks.len(); 10], "{report:?}");
+        assert_eq!(phased.map(Vec::len), [asks.len(); 12], "{report:?}");
+        for (least, ends) in report.journal_least_room.iter().zip(&report.journal) {
+            let free = ["/begin/blocks_free", "/end/blocks_free"].map(|end| ends.pointer(end)?.as_u64());
+            let free = free.map(|free| free.expect("the free blocks of an open log"));
+            let least = least.as_u64().expect("the phase's least room");
+            assert!(least <= free[0].min(free[1]), "{start}: {least} of {ends}");
+        }
+        for (seconds, commands) in report.drive_seconds.iter().zip(&report.commands) {
+            let listed = seconds.as_array().expect("a list of seconds").iter();
+            let sizes = listed.flat_map(|second| (4..8).map(|at| second[at].as_u64()));
+            let written = sizes.sum::<Option<u64>>();
+            assert_eq!(written, commands["writes"]["count"].as_u64(), "{start}: {seconds}");
+        }
         for phase in &report.phase_work {
             let of = |path: &str| phase.pointer(path).and_then(serde_json::Value::as_u64);
             let of = |path: &str| of(path).unwrap_or_else(|| panic!("{path}: {phase}"));
@@ -462,12 +512,12 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
     }
 }
 
-/// The plan holds 1,024 keys, so the owner evicts at least 140 of the 1,164 that the first life fills. The owner behind the
+/// The owner behind the
 /// stop answers each key that the first one answered, but for as many as were evicted.
 #[test]
 fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_answered() {
     let _memory = crate::host::plan::tests::holding_mib(330);
-    const LAID: u64 = 1_100;
+    const LAID: u64 = 1_092;
     const FILLS: u64 = 64;
     for kind in [DeviceKind::Hdd, DeviceKind::Nvme] {
         let _supplied = crate::storage::device::assume_supplies(kind);
@@ -494,7 +544,7 @@ fn a_restart_on_a_full_volume_of_hdd_and_nvme_serves_what_the_owner_ahead_of_it_
                 assert_eq!((counts.0, counts.1), ("held", LAID + FILLS), "{kind:?}");
                 assert_eq!(counts.2 + counts.3, LAID + FILLS, "{kind:?}");
                 assert!(
-                    counts.2 <= SIZES.keys_max && evicted >= 140,
+                    counts.2 <= SIZES.keys_max && evicted >= 132,
                     "{kind:?} {counts:?}"
                 );
                 answered = counts.2;
@@ -554,6 +604,26 @@ fn a_phase_states_the_passes_between_its_own_ends_and_the_longest_that_ended_ins
     passed.turned(at(5, 4, 20_000), 190_000);
     let each = [(170_000, Some(190_000)), (190_000, None)];
     assert_eq!(passed.closed(), stated((1, 1, 20), "a pass at work", &each));
+}
+
+/// The log fills to 5 blocks of its end inside the phase and a pass frees 90, so both ends of the phase show 60 or more.
+#[test]
+fn a_phase_states_the_least_room_of_the_log_where_a_pass_freed_it_between_the_phase_s_ends() {
+    let mut room = Room::default();
+    let _ahead = room.closed(Some((0, 100)));
+    for read in [(40, 60), (95, 5), (97, 93)] {
+        room.looked(Some(read));
+    }
+    // The look behind the pass holds its head of 97 against the end of 100 that stood ahead of the pass.
+    assert_eq!(room.closed(Some((120, 70))), 3);
+    // The next phase begins with the last look: nothing of the phase before is in its least.
+    room.looked(Some((130, 60)));
+    assert_eq!(room.closed(Some((131, 159))), 59);
+    // A log that closed states what it had; one that opened again is held against its own end alone.
+    room.looked(None);
+    room.looked(Some((10, 90)));
+    assert_eq!(room.closed(None), 90);
+    assert_eq!(room.closed(None), serde_json::Value::Null);
 }
 
 #[test]
@@ -681,6 +751,27 @@ fn product() -> [(&'static str, String); 2] {
 }
 
 #[test]
+fn a_run_that_names_its_turn_is_refused_a_processor_of_another_node_by_its_number() {
+    let node = |cpu: u32| Some(u32::from(cpu >= 96));
+    let turned = |pairs: &[(&'static str, String)]| {
+        let pairs: Vec<_> = product().into_iter().chain(pairs.to_vec()).collect();
+        let turned = asked(&words(&pairs)).expect("the words read");
+        turned.expect("the product's owner is named")
+    };
+    let cpus = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+    let named = turned(&[("TURN_CPU", "97".to_owned())]);
+    let whole: Vec<usize> = (108..115).collect();
+    assert_eq!(named.on_one_node(cpus(&whole), &node), Ok(()));
+    let mut crossed = whole.clone();
+    crossed.extend([8, 95]);
+    let refused = "KESTRIKE_CELL_TURN_CPU: 97: each processor of the run on its node, 1: 2 lie off it, 8 the first";
+    let read = named.on_one_node(cpus(&crossed), &node);
+    assert_eq!(read, Err(refused.to_owned()));
+    let unnamed = turned(&[]);
+    assert_eq!(unnamed.on_one_node(cpus(&crossed), &node), Ok(()));
+}
+
+#[test]
 fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
     let permitted = CpuSet::current().expect("the thread's affinity reads");
     let turn = |word: &str| stand(&words(&[("TURN_CPU", word.to_owned())]));
@@ -717,7 +808,6 @@ fn a_named_processor_takes_the_turn_s_thread_and_leaves_its_permitted_set() {
 
 #[test]
 fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches() {
-    let _memory = crate::host::plan::tests::holding_mib(790);
     let commit = "0123456789abcdef0123456789abcdef01234567";
     let pairs = [
         ("OWNER", "product".to_owned()),
@@ -738,8 +828,10 @@ fn the_record_of_each_life_names_its_boot_its_build_its_commit_and_both_switches
     assert_eq!(of("executable"), "test");
     assert_eq!(of("commit"), commit);
     assert_eq!(of("measure"), cfg!(feature = "measure"));
-    let program = std::fs::read("/proc/self/exe").expect("the executable reads");
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(&program);
+    let mut program = <sha2::Sha256 as sha2::Digest>::new();
+    crate::exact_child::executable_blocks(|block| sha2::Digest::update(&mut program, block))
+        .expect("the executable reads");
+    let digest = sha2::Digest::finalize(program);
     let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(of("program_sha256"), digest);
     assert_eq!((&record["exit"], build.len()), (&1.into(), 5), "{record}");
@@ -794,6 +886,9 @@ fn each_wrong_word_of_the_shipped_owner_is_refused_by_its_name_ahead_of_any_file
         ("BESIDE_RELEASE", "{", "a JSON value"),
         ("COMPARE", "half", "whole or edges"),
         ("LISTING_MS", "1001", "0 to 1000"),
+        ("TTL_S", "0", "1 to 4294967"),
+        ("TTL_S", "4294968", "1 to 4294967"),
+        ("TTL_S", "6h", digits),
     ];
     for (name, word, rule) in words {
         let refused = format!("KESTRIKE_CELL_{name}: {word}: {rule}");
@@ -862,6 +957,23 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
         assert_eq!(refusal(&whole, &[]).as_deref(), Some(refused));
     }
     std::fs::write(path, &sized).unwrap();
+    for word in ["begin", "window", "whole"] {
+        assert_eq!(refusal(&whole, &[("PREPARES", word)]), None, "{word}");
+    }
+    let worded = refusal(&whole, &[("PREPARES", "soon")]);
+    let rule = "KESTRIKE_CELL_PREPARES: soon: authority, begin, window or whole";
+    assert_eq!(worded.as_deref(), Some(rule));
+    std::fs::write(path, sized.replace("nvme", "hdd")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None, "premise: the words pass on hdd");
+    let unheld = refusal(&whole, &[("PREPARES", "begin")]).expect("hdd takes no fragment ahead");
+    let why = "the plan of hdd takes no fragment ahead of its READY";
+    assert!(unheld.ends_with(why), "{unheld}");
+    for word in ["window", "whole"] {
+        let unheld = refusal(&whole, &[("PREPARES", word)]).expect("hdd takes no window ahead");
+        let why = "the plan of hdd takes no window ahead of its READY";
+        assert!(unheld.ends_with(why), "{word}: {unheld}");
+    }
+    std::fs::write(path, &sized).unwrap();
     let laid = refusal(&whole, &[("YOUNG_KEYS", "9")]);
     let rule = "KESTRIKE_CELL_YOUNG_KEYS: 9: at most the 8 keys that the workload lays";
     assert_eq!(laid.as_deref(), Some(rule));
@@ -893,6 +1005,42 @@ fn a_word_that_the_product_s_plan_refuses_ends_the_check_ahead_of_the_state_dire
     let small = refusal(&whole, &[("ENGINE_BYTES", "4096")]).expect("4096 bytes");
     let names = "KESTRIKE_CELL_ENGINE_BYTES, KESTRIKE_CELL_WORKLOAD: ";
     assert!(small.starts_with(names), "{small}");
+    assert!(!scratch.path().join("state").exists());
+}
+
+/// At these rates the command's arena takes 47 pages and the owner's 60, each by its own plan.
+#[test]
+fn a_share_of_huge_pages_holds_the_owner_s_arena_beside_the_command_s() {
+    let scratch = Scratch::new();
+    let whole = given(
+        &admitted(&scratch),
+        &[
+            ("OWNER", "product"),
+            ("SINCE_TRIM_BYTES", "0"),
+            ("CLASS", "characterization"),
+            ("ADMITTED_SERIAL", "vol0123456789abcdef0"),
+            ("CAPACITY_BYTES", "274877906944"),
+            ("ATTACHED_HOSTS", "1"),
+            ("VOLUME_IOPS", "64000"),
+            ("VOLUME_BYTES_PER_SEC", "4194304000"),
+        ],
+    );
+    let path = whole.get("KESTRIKE_CELL_WORKLOAD").unwrap();
+    let made = std::fs::read_to_string(path).unwrap();
+    let kinded = made.replace("\"kind\":\"made\"", "\"kind\":\"ebs\"");
+    std::fs::write(path, kinded.replace("1048576", "253888")).unwrap();
+    assert_eq!(refusal(&whole, &[]), None, "a run that states no share");
+    let above = |share: u64| {
+        format!(
+            "hugepages: the command's arena and its owners' take 107 pages of 2 MiB, above the share of {share}"
+        )
+    };
+    for share in [47, 60, 106] {
+        let refused = refusal(&whole, &[("HUGEPAGES", &share.to_string())]);
+        assert_eq!(refused, Some(above(share)));
+    }
+    let held = refusal(&whole, &[("HUGEPAGES", "107")]);
+    assert!(held.is_none_or(|why| !why.contains("above the share")));
     assert!(!scratch.path().join("state").exists());
 }
 
@@ -1203,6 +1351,11 @@ const REACHES: [(&str, &str, &str); 43] = [
     ("shipped.rs", "owner.hits_hashed", "reads a count"),
     ("shipped.rs", "owner.put_report", "reads counters"),
     ("shipped.rs", "owner.report", "reads counters"),
+    (
+        "shipped.rs",
+        "owner.recovery_report",
+        "reads the count of a warm load once a life",
+    ),
     ("shipped.rs", "owner.serve_report", "reads counters"),
     (
         "shipped.rs",
@@ -1211,10 +1364,9 @@ const REACHES: [(&str, &str, &str); 43] = [
     ),
     (
         "shipped.rs",
-        "owner.service_disk",
-        "runs the driver's housekeeping while it owes a statistics page: the product's turn has no such call, so this is work of the reading alone, and each such turn counts as work",
+        "owner.storage",
+        "reads the journal's log, and the pool's count once a life",
     ),
-    ("shipped.rs", "owner.storage", "reads the journal's log"),
     ("shipped.rs", "owner.volume_report", "reads counters"),
     (
         "shipped.rs",
@@ -1276,6 +1428,7 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "loads_tape.rs",
         "memory.rs",
         "peer.rs",
+        "counted/sealed.rs",
         "shipped.rs",
     ];
     let found: Vec<(String, String)> = (files.iter())
@@ -1370,4 +1523,40 @@ fn no_file_of_a_counted_run_takes_a_step_of_the_product_s_turn() {
         "// owner.poll(now)\nconst NOTE: &str = \"owner.poll(now)\"; seats.owner.is_some();";
     assert_eq!(reaches(quiet), std::collections::BTreeSet::new());
 }
+
+/// The value rules count a restart and a refill from the instant the start begins, and the arena's registration is a step of the start. A registration needs a device's host, so the case reads the order of the steps in the source.
+#[test]
+fn the_start_s_instant_is_read_once_the_arena_stands_and_ahead_of_its_registration() {
+    let source = crate::oracle::guard_tests::tokens(include_str!("shipped.rs")).concat();
+    let (_, start) = source.split_once("fndriven(").expect("the counted life");
+    let steps = [
+        "=plan.arena(",
+        "control.commanded();",
+        "ArenaRegistration::register(",
+        "life(Parts{",
+    ];
+    let places = steps.map(|step| {
+        let places: Vec<_> = start.match_indices(step).map(|(at, _)| at).collect();
+        assert_eq!(places.len(), 1, "{step}");
+        places[0]
+    });
+    assert!(places.is_sorted(), "{places:?}");
+}
+}
+
+/// Checks on the other node would read each body across the link between the two, so a set that spans both keeps them on
+/// the owner's. No set is refused for its nodes: one with nothing on the owner's keeps the product's choice.
+#[test]
+fn the_checks_stand_on_the_owner_s_node_where_its_set_spans_two() {
+    let node_of = |cpu: usize| Some(u32::from(cpu >= 96));
+    let checks = |picked: &[usize], set: &[usize], node: Option<u32>| {
+        near(picked, CpuSet::from_cpus(set).unwrap(), node, node_of)
+    };
+    let (far, both) = ([97, 98, 99], [4, 5, 6, 7, 97, 98, 99]);
+    assert_eq!(checks(&far, &both, Some(0)), [5, 6, 7]);
+    assert_eq!(checks(&far, &[5, 97, 98, 99], Some(0)), [5]);
+    assert_eq!(checks(&far, &both, Some(1)), far);
+    assert_eq!(checks(&[4, 5, 6], &both, Some(0)), [4, 5, 6]);
+    assert_eq!(checks(&far, &[96, 97, 98, 99], Some(0)), far);
+    assert_eq!(checks(&far, &both, None), far);
 }

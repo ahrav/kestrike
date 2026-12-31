@@ -168,18 +168,7 @@
 //!   record stores it as they read it (ACTIVATION-FENCE).
 //!   Every step judges its volume against the record of the shard its caller names.
 //! - RETIRE-UNDER-NAMED-SHARD: a retirement step writes for a volume that its shard read names in no role only
-//!   where the volume record names the shard the step was given. [`Reconciler::retire`] holds every write it makes
-//!   to that, the settling write for a volume already retired included; [`Reconciler::retire_spare`] holds its
-//!   third case to it, and its first case where the shard record does not name the volume spare. Each judges the
-//!   volume read it already made, after the `Named` check of its shard read and before any write, and refuses
-//!   [`ReconcileError::ForeignVolume`] for a record that names another shard and for a record that names none. A
-//!   record names none for a shard's first volume until a flip displaces it, and for a replacement whose receipt
-//!   read `Created` before any write named it, which no later step names (SHARD-FROM-RECORDS); such a
-//!   volume retires through none of these writes, and no receipt stands in for the name. A flip activates only a
-//!   spare whose record names its shard, so the record of a volume that a flip made active names the shard that
-//!   names it active, and a step given another shard writes no retired state for it. The removal of a spare the shard
-//!   record names (the second case of `retire_spare`) returns [`ReconcileError::ForeignVolume`] before any write
-//!   unless the volume record names the step's shard (ACTIVE-NOT-RETIRED).
+//!   if the volume record names the step's shard.
 //! - ACTIVE-NOT-RETIRED: the reconciler writes a volume's retired state only while every shard record names
 //!   another volume active. [`Reconciler::retire`] and [`Reconciler::retire_spare`] make that write.
 //!   Each step makes the write only for a volume record that names the step's shard.
@@ -204,11 +193,6 @@
 //!   The spare slot of the step's shard is weaker evidence than the name on the volume record.
 //!   [`Reconciler::add_spare`] writes the slot for a volume record that names the shard.
 //!   A writer of the shard record that skips the volume read can write the slot over another shard's first volume.
-//!   A spare slot needs no premise about its writer. Where a slot that a writer other than
-//!   [`Reconciler::add_spare`] wrote names another shard's first volume, the volume record's shard is unset:
-//!   `retire_spare` returns `ForeignVolume` for it, and a flip of the slot's shard returns `ForeignVolume` before
-//!   any write and names no shard on it (NAME-UNDER-NAMED-SHARD). So no step of the slot's shard gives that record
-//!   the name that the removal's check reads, whether the flip is refused, fails or is repeated.
 //! - RETIRE-AFTER-ISSUED-CREATE: a retirement step writes the retired state of a volume that its shard read names
 //!   in no role, and whose record reads short of active, only after a read of the shard's replacement receipt
 //!   that does not read issued. A create under a receipt stores its volume record before the receipt records the
@@ -247,18 +231,6 @@
 //!   that already names the volume spare returns as it is, with no write, whatever the volume record names. So no
 //!   call of this step names a volume spare that another shard's create made, or that another shard's flip
 //!   activated or displaced, and none names another shard's first volume.
-//!   `Reconciler::flip` and [`Reconciler::flip_for`] read the record of the spare they activate and the record
-//!   of the active volume they displace before their first write. They refuse `ForeignVolume` when the spare's
-//!   record names another shard or none, as `add_spare` refuses the volume it would name, and when the displaced
-//!   volume's record names another shard. A flip therefore names its shard only on a spare whose record already
-//!   names it: its write of the spare's record stores the value it read, so a flip that fails behind that write, by
-//!   a hold, a moved shard record or a lost reply, leaves no name that the spare's record lacked. A spare that a
-//!   shard record names and whose record names no shard is activated by no flip. The displaced volume's record may
-//!   name none, as the shard's first volume does, and the flip names its shard on it (SHARD-FROM-RECORDS); that
-//!   volume is the one the flip's own shard read names active. Where two shard records name one spare, the flip of
-//!   the shard that the spare's record names goes on, and the other shard's flip refuses at its read of the
-//!   record. A volume whose record names a shard is therefore named spare, activated and displaced by these steps
-//!   under that shard alone.
 //!   [`Reconciler::record_standby`], [`enroll_standby`] and [`Reconciler::designate`] judge the active volume they
 //!   are given by `flip::volume_state`, which refuses a record that names another shard (HOLD-UNDER-NAMED-SHARD in
 //!   [`flip`](crate::failover::flip)): `serving` is false for such a volume, so each refuses it before its write,
@@ -846,9 +818,15 @@ impl DeposedInstance<'_> {
     }
 }
 
-/// One complete control-plane attachment listing of the witnessed volume, with `at`, the caller's clock reading
-/// taken before the listing request is sent ([`Settle`]); `instances` holds every record the listing returned. A
-/// listing shows an instance absent only when every record it returned is a canonical instance ID other than that
+/// One complete control-plane attachment listing of the witnessed volume, with `at`, a reading of the caller's
+/// clock ([`Settle`]): the earlier of two listings carries the reading of the survey that follows it, and the later
+/// its own survey's, taken before its listing request is sent; `instances` holds every record the listing returned.
+/// The earlier listing's `at` so bounds its read from above and not from below. The reconciler checks the readings
+/// it is handed: the two [`Settle::settle`] apart, and the earlier that far behind [`Settle::requested`]. That the
+/// earlier listing's own survey stands that far behind the request is the caller's to hold: the zone loop keeps a
+/// first listing only at a survey that does, in its fence step (`ZoneLoop::fence`) and in its release step
+/// (`ZoneLoop::release`).
+/// A listing shows an instance absent only when every record it returned is a canonical instance ID other than that
 /// instance.
 #[derive(Debug, Clone, Copy)]
 pub struct Listing<'a> {
@@ -1436,12 +1414,6 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         Ok(read)
     }
 
-    /// Creates the shard's `B` empty coverage pages and then its shard record, each by conditional create. The
-    /// caller runs it under the shard-provisioning principal; the long-running reconciler principal is denied the
-    /// first page create. `first` identifies the newly provisioned active volume, whose record the provisioning
-    /// principal cannot read. A call that finds the shard record returns it without a page write, so a retry after an
-    /// unknown outcome makes only what the first call left absent.
-    ///
     /// # Errors
     ///
     /// [`ReconcileError::Unclean`] before any request for a record that names a spare, a standby, a checkpoint, a cut,
@@ -1529,12 +1501,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     ) -> Result<FirstProvisioned, ReconcileError> {
         layout.check_floor().map_err(ReconcileError::Layout)?;
         first_instance(reach, instance)?;
-        let record = VolumeRecord {
-            state: VolumeState::Fresh,
-            next: 1,
-            events: Vec::from([first_attach(host, era, instance)]),
-            ..provisioning(shard, volume, layout)
-        };
+        let record = first_volume((shard, volume), layout, (host, era), instance);
         match self.client.create(Key::Volume(volume), record) {
             Err(StoreError::Refused(Refusal::Condition)) => Err(ReconcileError::Conflict),
             created => {
@@ -2723,7 +2690,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// Records the entry `witness` names gone by one exact-version replace, once two settled listings show its
     /// instance detached (GONE-AFTER-CLEAN-LISTINGS): the host's latest entry is still that entry, ended with no
     /// recorded pair; `listings` holds exactly two listings, in either order, at least `timing.settle` apart; the
-    /// earlier listing falls at least `timing.settle` after `timing.requested`; and both listings show the instance
+    /// earlier listing stands at least `timing.settle` after `timing.requested` by the reading it carries
+    /// ([`Listing`]); and both listings show the instance
     /// absent ([`Listing`]). A retry that finds that entry gone and bound to the witnessed instance writes nothing.
     /// The gone mark writes the volume record alone.
     ///
@@ -4082,7 +4050,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// The shard read must equal the witness's target, active volume and spare and stand at the witness's shard
     /// version, which the flip's exact-version shard commit then expects. `flip_to` requires `fenced(&fence)` and a
     /// receipt at the witness's receipt version, on its first receipt read and on its last, matching
-    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. A receipt write behind the last
+    /// `witness.request`, `witness.attempt` and `Phase::Created(witness.spare.0)`. `fenced` holds the two listings
+    /// `fence.timing.settle` apart and the earlier that far behind `fence.timing.requested`, each by the reading it
+    /// carries ([`Listing`]). A receipt write behind the last
     /// read leaves the shard commit its condition. Between the spare's write and the shard commit the flip writes
     /// the displaced record with the mark (FLIP-MARK); the three writes commit one by one, so an error behind the
     /// first leaves the earlier ones committed.
@@ -4971,6 +4941,20 @@ fn provisioning(shard: Shard, volume: VolumeId, layout: Layout) -> VolumeRecord 
         pairs: Vec::new(),
         events: Vec::new(),
         shard: Some(shard),
+    }
+}
+
+pub(crate) fn first_volume(
+    (shard, volume): (Shard, VolumeId),
+    layout: Layout,
+    (host, era): (Host, u32),
+    instance: Option<InstanceId>,
+) -> VolumeRecord {
+    VolumeRecord {
+        state: VolumeState::Fresh,
+        next: 1,
+        events: Vec::from([first_attach(host, era, instance)]),
+        ..provisioning(shard, volume, layout)
     }
 }
 

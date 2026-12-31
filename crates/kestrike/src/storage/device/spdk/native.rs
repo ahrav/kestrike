@@ -9,6 +9,8 @@ use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
+use super::super::config::IO_UNIT;
+use super::completion_ring::ring_bytes;
 use super::limits::NamespaceFacts;
 
 /// How the library points a controller's commands at memory.
@@ -33,7 +35,7 @@ impl Pointers {
     pub(super) fn segments(self) -> u16 {
         match self.sgl {
             true => self.sges,
-            false if self.page as usize == super::super::config::IO_UNIT => u16::MAX,
+            false if self.page as usize == IO_UNIT => u16::MAX,
             false => 0,
         }
     }
@@ -228,6 +230,29 @@ pub unsafe trait Native {
         opts: &sys::spdk_nvme_io_qpair_opts,
     ) -> *mut sys::spdk_nvme_qpair;
 
+    /// `completion_ring` returns zeroed memory for `entries` completion entries, or null if allocation fails.
+    ///
+    /// # Safety
+    ///
+    /// `ctrlr` is attached.
+    unsafe fn completion_ring(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl;
+
+    /// # Safety
+    ///
+    /// `ring` must still denote the live allocation returned by [`completion_ring`](Self::completion_ring), and the
+    /// controller that received it must be detached.
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>);
+
+    /// Whether the phase tag of the status word at `status` equals `phase`.
+    ///
+    /// # Safety
+    ///
+    /// `status` points to a status word of a live completion ring.
+    unsafe fn posted(status: *const u16, phase: u16) -> bool;
+
     /// `spdk_nvme_ctrlr_register_timeout_callback`.
     ///
     /// # Safety
@@ -271,11 +296,11 @@ pub unsafe trait Native {
         arg: *mut c_void,
     ) -> i32;
 
-    /// `writev` calls `spdk_nvme_ns_cmd_writev` with I/O flags `0`.
+    /// `writev` submits each accepted list as one NVMe Write command.
     ///
     /// # Safety
     ///
-    /// The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+    /// The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
     unsafe fn writev(
         ns: *mut sys::spdk_nvme_ns,
         qpair: *mut sys::spdk_nvme_qpair,
@@ -303,6 +328,22 @@ pub unsafe trait Native {
     ///
     /// The caller meets the named SPDK function's requirements.
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
+
+    /// `spdk_nvme_qpair_reap_completions`, which the crate's twelfth native patch adds: the completion poll of
+    /// [`process_completions`](Self::process_completions) that releases no submission on an I/O queue pair made
+    /// with delayed submission, live through the call and polled by one thread, whose callbacks neither free
+    /// the pair nor poll it again. It writes the completion queue's head doorbell as any poll does and no
+    /// submission doorbell: each entry written since the last ring stays unrung until the next
+    /// `process_completions`, one that the poll itself writes again for a completion the library retries among
+    /// them. Every connect of the shipped driver sets the transport's retry count to 0, so the library writes no
+    /// command again on a controller the product connects.
+    ///
+    /// # Safety
+    ///
+    /// The caller meets the requirements of `spdk_nvme_qpair_process_completions`. `qpair` stays live through
+    /// the call and is polled by this thread alone, and no completion callback the poll runs frees `qpair` or
+    /// polls it again.
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32;
 
     /// `spdk_nvme_ctrlr_is_failed`.
     ///
@@ -576,6 +617,30 @@ unsafe impl Native for Spdk {
         unsafe { sys::spdk_nvme_ctrlr_alloc_io_qpair(ctrlr, opts, size_of_val(opts)) }
     }
 
+    unsafe fn completion_ring(
+        ctrlr: *mut sys::spdk_nvme_ctrlr,
+        entries: u32,
+    ) -> *mut sys::spdk_nvme_cpl {
+        let len = ring_bytes(entries);
+        // SAFETY: The caller supplies an attached `ctrlr`.
+        unsafe {
+            let align = len.next_power_of_two().max(IO_UNIT);
+            let node = sys::spdk_nvme_ctrlr_get_numa_id(ctrlr);
+            sys::spdk_zmalloc(len, align, std::ptr::null_mut(), node, sys::SPDK_MALLOC_DMA).cast()
+        }
+    }
+
+    unsafe fn free_completion_ring(ring: NonNull<sys::spdk_nvme_cpl>) {
+        // SAFETY: The caller supplies the live allocation that `spdk_zmalloc` returned.
+        unsafe { sys::spdk_free(ring.as_ptr().cast()) }
+    }
+
+    #[inline(always)]
+    unsafe fn posted(status: *const u16, phase: u16) -> bool {
+        // SAFETY: The caller supplies a status word of a live completion ring.
+        unsafe { status.read_volatile() & 1 == phase }
+    }
+
     unsafe fn register_timeout(
         ctrlr: *mut sys::spdk_nvme_ctrlr,
         io_us: u64,
@@ -630,9 +695,9 @@ unsafe impl Native for Spdk {
             sys::spdk_nvme_req_next_sge_cb,
         ),
     ) -> i32 {
-        // SAFETY: The caller must satisfy the safety requirements of `spdk_nvme_ns_cmd_writev`.
+        // SAFETY: The caller must satisfy the safety requirements of `spdk_sys_nvme_ns_writev_whole`.
         unsafe {
-            sys::spdk_nvme_ns_cmd_writev(ns, qpair, lba, count, callback, arg, 0, reset, next)
+            sys::spdk_sys_nvme_ns_writev_whole(ns, qpair, lba, count, callback, arg, reset, next)
         }
     }
 
@@ -653,6 +718,12 @@ unsafe impl Native for Spdk {
     unsafe fn process_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
         // SAFETY: the caller meets the SPDK function's requirements.
         unsafe { sys::spdk_nvme_qpair_process_completions(qpair, limit) }
+    }
+
+    #[inline(always)]
+    unsafe fn reap_completions(qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> i32 {
+        // SAFETY: the caller meets the patched function's requirements.
+        unsafe { sys::spdk_nvme_qpair_reap_completions(qpair, limit) }
     }
 
     #[inline(always)]

@@ -1142,10 +1142,10 @@ fn unread(error: std::io::Error) -> String {
 }
 
 /// `none_above` refuses an entry above the last start `last` at the name of a record that only an owner of a
-/// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, successor,
-/// returned and gated records and its record of its last status, the pending, fence, overwrite and readback
-/// records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that this
-/// history holds no start of.
+/// start writes: the open, end, tenure, took and ready records, a gated owner's endings, instant, loaded, successor,
+/// returned and gated records and its record of its last status, the pending, fence, overwrite, readback and
+/// late records of its recording disk, and the fixture owner's hold record. Such an entry is of a tenure that
+/// this history holds no start of.
 ///
 /// # Errors
 ///
@@ -1209,7 +1209,7 @@ pub(crate) fn stop_exit_with(
         }
     }
     let mut opened = false;
-    for kind in ["ready"].into_iter().chain(DISK) {
+    for kind in ["ready", "hold"].into_iter().chain(DISK) {
         for ordinal in ordinals(dir, kind).map_err(unread)? {
             if opening(dir, ordinal, base)?.is_none() {
                 let name = record_name(kind, ordinal);

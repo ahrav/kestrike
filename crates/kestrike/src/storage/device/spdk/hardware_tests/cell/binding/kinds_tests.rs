@@ -7309,6 +7309,26 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
 }
 
 #[test]
+fn a_start_and_an_owner_of_another_kind_than_ebs_refuse_the_word_of_volume_in_service() {
+    let scratch = Scratch::checked();
+    let word = ("EXERCISE", "volume-in-service");
+    let nvme = [(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)];
+    let hdd = [(KIND, "hdd"), (VOLUME, VOLUME_ID)];
+    for (stated, workload) in [(&nvme[..], "nvme"), (&hdd[..], "hdd")] {
+        let words = var(&[stated, &[word]].concat());
+        let kind = |binder, word: Option<&str>| owned(&words, binder, word);
+        let binder = || Binder::new(Host::system(), scratch.path().to_owned());
+        let start = super::super::super::holds::owning(&words, &kind)(binder(), Some(workload));
+        let owner = owned(&words, binder(), Some(workload)).unwrap();
+        let owner = super::super::super::commands::in_service(&words, &*owner);
+        for refused in [start.map(drop), owner.map(drop)] {
+            let refused = refused.expect_err(workload);
+            assert!(refused.starts_with("KESTRIKE_CELL_EXERCISE: "), "{refused}");
+        }
+    }
+}
+
+#[test]
 fn the_gated_fill_reuse_and_check_hold_an_nvme_cycle_to_the_one_reading_of_the_kind_s_word() {
     let nvme = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL), (KIND, "nvme")];
     let cycle = Cycle::of("nvme", &nvme, LOCAL_SERIAL);
@@ -7549,9 +7569,9 @@ fn the_gated_fill_reuse_and_check_hold_the_stated_words_to_the_cycle_s_records()
             let name = record_name("gated", 1);
             let start = |played: Option<&[&str]>| {
                 let mut value = serde_json::json!({
-                    "form": 2, "run": base.run, "cycle": base.cycle, "ordinal": 1,
+                    "form": 3, "run": base.run, "cycle": base.cycle, "ordinal": 1,
                     "owner": "gated", "why": "w", "checkpoint_named": false, "seeded": [],
-                    "first_publish": null, "seed": 1, "keys": 1, "queue": null,
+                    "first_publish": null, "seed": 1, "keys": 1, "queue": null, "ceiling_ns": 1, "recovery": null,
                 });
                 if let Some(played) = played {
                     value["played"] = played.into();

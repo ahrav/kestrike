@@ -5,11 +5,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::tests::{
     Wire, attachment, content, custody_reading, endpoint_on, host_over, inline, release_from,
-    warm_volume,
+    warm_volume, warm_volume_holding,
 };
 use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ShardRecord, VolumeRecord, delta_blocks};
+use crate::failover::report::{Exceeded, Observed};
 use crate::failover::restart::tests::{own, shard_now, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Deposing, Event, State};
@@ -35,10 +36,10 @@ use crate::storage::store::Key;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{object_key, storage};
+use crate::storage::warm_sim::{block_unit, object_key, region, storage};
 use crate::storage::{
-    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, MetadataOutcome, RecoveryPhase,
-    RecoveryReport, Storage,
+    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, IO_UNIT, MetadataOutcome,
+    RecoveryPhase, RecoveryReport, Storage,
 };
 
 /// The microseconds one round lasts.
@@ -77,6 +78,9 @@ pub(crate) struct Rounds<'w> {
     pub(crate) control: SimControl,
     pub(crate) now: Rc<Cell<u64>>,
     turn: Cell<u64>,
+    /// [`Rounds::round`] latches `capped` before panicking when `turn >= ROUND_CAP`. `Stage::serve_until` and
+    /// `Stage::teardown` panic when it is set.
+    capped: Cell<bool>,
     pub(crate) frozen: Cell<bool>,
     /// The bytes `serve` wrote to its record sink so far.
     record: Rc<RefCell<Vec<u8>>>,
@@ -102,12 +106,16 @@ pub(crate) fn journal_units(layout: &Layout) -> Range<u64> {
 /// Injects `DeviceStatus::Kernel(-5)` into at most one pending write whose first unit lies in `units`. The function
 /// returns `true` exactly when a write receives the fault.
 pub(crate) fn end_second_use(control: &SimControl, units: &Range<u64>) -> bool {
+    end_use(control, units, DeviceStatus::Kernel(-5))
+}
+
+pub(crate) fn end_use(control: &SimControl, units: &Range<u64>, status: DeviceStatus) -> bool {
     let ready = control.ready(Ready::Execute);
     let candidates = control.candidates(Ready::Execute);
     for (token, candidate) in ready.into_iter().zip(candidates) {
         let [.., write, _, _, high, mid, low] = candidate.0;
         let unit = u64::from(u32::from_be_bytes([0, high, mid, low]));
-        let failure = Fault::Status(DeviceStatus::Kernel(-5));
+        let failure = Fault::Status(status);
         if write == 1 && units.contains(&unit) && control.try_fault(token, failure).is_ok() {
             return true;
         }
@@ -184,7 +192,9 @@ impl Rounds<'_> {
     /// Runs one round and returns its time, the owner's next poll time.
     pub(crate) fn round(&self) -> u64 {
         let turn = self.turn.get();
-        assert!(turn < ROUND_CAP.with(Cell::get), "the tenure never ended");
+        let capped = turn >= ROUND_CAP.with(Cell::get);
+        self.capped.set(self.capped.get() || capped);
+        assert!(!capped, "the tenure never ended");
         ROUND_START.with(|observer| {
             if let Some(observer) = observer.borrow_mut().as_mut() {
                 observer(turn, &self.control);
@@ -576,6 +586,7 @@ fn settled<D: crate::storage::Disk>(shorted: Shorted<'_, D>) -> Short {
     let (_, outcome) = custody_reading(&custody);
     eprintln!("the bring-up ended {exit:?} with {outcome:?}");
     drop(release_from(custody, || shorted.rounds.round()));
+    assert!(!shorted.rounds.capped.get(), "the tenure never ended");
     (exit, outcome)
 }
 
@@ -611,6 +622,34 @@ pub(crate) struct Shorted<'w, D: crate::storage::Disk = Reserving> {
     /// `given` identifies the checkpoint supplied to the bring-up's load, or is `None` if the load received none.
     pub(crate) given: Option<crate::failover::records::NamedCheckpoint>,
     pub(crate) arena: &'w BufferArena<TestPlatform>,
+}
+
+impl<'w, D: crate::storage::Disk> Shorted<'w, D> {
+    /// Hands the bring-up to [`settle`](crate::host::incarnation::settle) under a qualified gate, with a client of
+    /// `store` of its own and the checkpoint that the load was given. It panics where the settlement holds anything but the
+    /// driver, and where the bound of rounds was spent.
+    pub(crate) fn settled(
+        self,
+        link: &crate::host::link::Link,
+        store: &Shared,
+    ) -> crate::host::incarnation::Settled<'w, 'w, 'w, TestPlatform, D, Mux<'w>> {
+        let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+        let settled = crate::host::incarnation::settle(
+            &HostGate::qualified(),
+            self.unbrought,
+            &mut store_client(store),
+            self.given,
+            &mut recovery,
+            (&link.status, std::num::NonZeroU32::MIN),
+            (|| self.rounds.round(), 1_000_000),
+        );
+        assert!(!self.rounds.capped.get(), "the tenure never ended");
+        assert!(
+            matches!(settled.held, crate::host::incarnation::Held::Driver { .. }),
+            "the settled start releases its custody down to the driver"
+        );
+        settled
+    }
 }
 
 /// A same-host restart of `identity` over the store and media of `volume` and the reservation table `registry`.
@@ -736,6 +775,7 @@ fn staged_on<D: crate::storage::Disk, C, R>(
         control,
         now,
         turn: Cell::new(0),
+        capped: Cell::new(false),
         frozen: Cell::new(false),
         record: Rc::default(),
         sink: Cell::new(Answer::Accept),
@@ -834,6 +874,7 @@ impl<'w, D: crate::storage::Disk> Stage<'w, D> {
             &mut Sink(rounds),
             self.patience,
         );
+        assert!(!rounds.capped.get(), "the tenure never ended");
         let served = match served {
             Served::Ended { exit, shutdown } => TestServed {
                 exit,
@@ -849,12 +890,14 @@ impl<'w, D: crate::storage::Disk> Stage<'w, D> {
 
     /// `teardown` of `owner` over the stage's rounds.
     fn teardown(&self, owner: TestOwner<'w, D>) -> TestTeardown<'w, D> {
-        teardown(
+        let torn = teardown(
             &HostGate::qualified(),
             owner,
             || self.rounds.round(),
             self.patience,
-        )
+        );
+        assert!(!self.rounds.capped.get(), "the tenure never ended");
+        torn
     }
 }
 
@@ -1040,17 +1083,73 @@ fn the_recovery_line_is_written_once_after_the_first_safe_hit() {
             "-",
             "longest-store-call-us",
             "-",
+            "volume",
+            "vol-0123456789abcdef0",
         ]
         .map(str::to_owned);
-        let expected: Vec<String> = counts
-            .iter()
-            .flat_map(|(label, count)| [(*label).to_owned(), count.to_string()])
+        let ends = ["suffix-ends", "-"].map(str::to_owned);
+        let pair = |(label, count): &(&str, u64)| [(*label).to_owned(), count.to_string()];
+        let expected: Vec<String> = (counts[..7].iter().flat_map(pair))
+            .chain(ends)
+            .chain(counts[7..].iter().flat_map(pair))
             .chain(failed)
             .chain(waits)
             .collect();
         assert_eq!(fields[HEAD + PHASE * phases.len()..], expected[..]);
         assert_eq!((warm.installed, warm.omitted), (4, 0));
     });
+}
+
+/// `suffix-ends` prints one word for each tail hole: what its block held. An unwritten block and a written block
+/// that was zeroed both print `blank`.
+#[test]
+fn the_recovery_line_names_what_the_block_held_where_each_log_ended() {
+    let start = region();
+    let volume = |damaged: bool| {
+        let (store, media, _) = warm_volume_holding((0, 2), damaged, |replace, _| vec![replace]);
+        (store, media)
+    };
+    let zeroed = volume(false);
+    let at = block_unit(start) as usize * IO_UNIT;
+    zeroed.1.borrow_mut()[at..at + IO_UNIT].fill(0);
+    let rows = [
+        (volume(false), "blank"),
+        (volume(true), "header"),
+        (zeroed, "blank"),
+    ];
+    for (volume, ends) in rows {
+        let lines = staged_over(volume, |mut stage| {
+            let mut get: Option<(RequestId, Vec<u8>)> = None;
+            let served = stage.serve(
+                |rounds, _, stop| {
+                    let active = rounds.client.borrow().state() == SessionState::Active;
+                    let (id, bytes) = match &mut get {
+                        Some(get) => get,
+                        None if active => get.insert((rounds.get(1), Vec::new())),
+                        None => return,
+                    };
+                    if let Some(outcome) = rounds.fetched(*id, bytes) {
+                        assert_eq!(outcome, Fetched::Complete);
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |_, _| {},
+            );
+            assert_eq!(served.exit, Exit::Stopped, "{ends}");
+            stage.rounds.lines()
+        });
+        let [line] = &lines[..] else {
+            panic!("{ends}: one line a tenure: {lines:?}");
+        };
+        let fields: Vec<&str> = line.split(' ').collect();
+        let tails = fields.iter().position(|field| *field == "suffix-tails");
+        let tails = tails.expect("the count of tails");
+        assert_eq!(
+            fields[tails..tails + 4],
+            ["suffix-tails", "1", "suffix-ends", ends],
+            "{line}"
+        );
+    }
 }
 
 #[test]
@@ -1244,6 +1343,21 @@ fn a_drain_past_the_callers_patience_returns_the_owner_with_its_blockers() {
         stage.patience = u64::MAX;
         assert!(stage.teardown(owner).is_ok());
     });
+}
+
+#[test]
+fn a_round_cap_that_fires_inside_a_teardown_fails_its_case() {
+    ROUND_CAP.set(200);
+    let case = crate::sim::unwind::caught(|| {
+        staged(|mut stage| {
+            let served = stopped_with_a_held_read(&mut stage, |_, _| {});
+            kept(served.teardown);
+        });
+    });
+    ROUND_CAP.set(20_000);
+    let failure =
+        case.expect_err("the wrong form passes: the teardown contains the panic of the cap");
+    assert!(failure.ends_with("the tenure never ended"), "{failure}");
 }
 
 /// A device that returns the read on the last poll the caller's patience admits: the teardown drains and returns
@@ -1459,6 +1573,26 @@ fn admin_calls() -> [usize; 3] {
         .map(|wanted| calls.iter().filter(|&&call| call == wanted).count())
 }
 
+fn exceeded_of(step: u64) -> Exceeded {
+    Exceeded {
+        volume_iops_us: 7 * step,
+        volume_throughput_us: 8 * step,
+        instance_iops_us: 9 * step,
+        instance_throughput_us: 10 * step,
+    }
+}
+
+fn device_part(
+    store: &Shared,
+    owner: &mut TestOwner<'_>,
+    now: u64,
+) -> (Option<Exceeded>, Option<u64>) {
+    observe(store, owner, now);
+    let entry = owner.report_entry(now, &Observed::UNAVAILABLE);
+    let entry = entry.expect("an owner that observed its records states an entry");
+    (entry.exceeded, entry.grown_bytes)
+}
+
 fn a_millisecond_a_round(rounds: &Rounds<'_>) {
     rounds.skip.set(rounds.skip.get() + 1_000 - ROUND_US);
 }
@@ -1481,6 +1615,7 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
             let start = stage.rounds.turn.get();
             let (changed, last) = (Cell::new(None), Cell::new(0));
             let notes = Cell::new(DeviceNotes::default());
+            let (store, stated) = (stage.store.clone(), Cell::new(None));
             let served = stage.serve(
                 |rounds, turn, stop| {
                     a_millisecond_a_round(rounds);
@@ -1495,6 +1630,9 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
                 |owner, now| {
                     last.set(now);
                     notes.set(owner.volume_report().notes);
+                    if now % 100_000 < 1_000 {
+                        stated.set(device_part(&store, owner, now).1);
+                    }
                 },
             );
             assert_eq!(served.exit, exit, "{name}");
@@ -1506,6 +1644,7 @@ fn a_namespace_that_shrinks_under_a_serving_owner_ends_the_tenure_and_one_that_g
                 now: 2 * bound,
             });
             assert_eq!(notes.get().grown, grown, "{name}");
+            assert_eq!(stated.get(), grown.map(|grown| grown.now), "{name}");
             if grown.is_none() {
                 assert!(
                     waited <= 1_010_000,
@@ -1522,9 +1661,10 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
     let mut instance = statistics_page(3, &[]);
     instance[..4].copy_from_slice(&0xEC2C_0D7E_u32.to_le_bytes());
     type Case = (&'static str, Option<[u8; 4096]>, fn());
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         ("never", None, || {}),
         ("failed", answered, || ScriptedAdmin::fail_next_page(0x0004)),
+        ("failed-behind-a-good-one", answered, || {}),
         ("refused", answered, || {
             ScriptedAdmin::refuse_next_page(-libc::ENOMEM)
         }),
@@ -1540,9 +1680,13 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
             plant();
             let start = stage.rounds.turn.get();
             let (mut get, mut outcome) = (None, None);
+            let (store, stated) = (stage.store.clone(), RefCell::new(Vec::new()));
             let served = stage.serve(
                 |rounds, turn, stop| {
                     a_millisecond_a_round(rounds);
+                    if name == "failed-behind-a-good-one" && turn == start + 1_500 {
+                        ScriptedAdmin::fail_next_page(0x0004);
+                    }
                     if turn == start + 4_500 {
                         get = Some((rounds.get(1), Vec::new()));
                     }
@@ -1553,8 +1697,21 @@ fn a_statistics_page_that_fails_or_never_comes_leaves_the_tenure_serving() {
                         stop.store(true, Ordering::Release);
                     }
                 },
-                idle,
+                |owner, now| {
+                    if now % 100_000 < 1_000 {
+                        stated.borrow_mut().push(device_part(&store, owner, now).0);
+                    }
+                },
             );
+            let mut stated = stated.into_inner();
+            stated.dedup();
+            let page = Some(exceeded_of(3));
+            let expected = match name {
+                "failed" | "refused" | "listless" => vec![None, page],
+                "failed-behind-a-good-one" => vec![None, page, None, page],
+                _ => vec![None],
+            };
+            assert_eq!(stated, expected, "{name}");
             assert_eq!(served.exit, Exit::Stopped, "{name}");
             assert!(served.teardown.is_ok(), "{name}");
             assert_eq!(outcome, Some(Fetched::Complete), "{name}");
@@ -1585,6 +1742,7 @@ fn a_serving_owner_reads_its_device_s_statistics_once_a_second_and_none_behind_i
         let start = stage.rounds.turn.get();
         let turn_of = Cell::new(0);
         let serving = Cell::new(None);
+        let store = stage.store.clone();
         let mut asked: Vec<u64> = Vec::new();
         let served = stage.serve(
             |rounds, turn, stop| {
@@ -1600,6 +1758,8 @@ fn a_serving_owner_reads_its_device_s_statistics_once_a_second_and_none_behind_i
                 }
                 if turn_of.get() == 5_000 {
                     let counters = owner.volume_report().statistics;
+                    let stated = device_part(&store, owner, now);
+                    assert_eq!(stated, (Some(exceeded_of(3)), None));
                     serving.set(Some((admin_calls(), services() - before, counters)));
                     owner.authority_event(Event::Withdraw(Cause::Unheld), now);
                 }
@@ -2340,68 +2500,67 @@ fn attempted_once(answer: Answer) {
     });
 }
 
-/// GETs 1 and 2 have their reads at the frozen device when the client cancels both, so the owner keeps both
-/// records and refuses the two GETs the client sends into the freed slots.
+/// The client cancels GETs 1 and 2 while the frozen device holds their reads, so the owner keeps both records and
+/// refuses the two GETs the client sends into the freed slots. Behind both refusals the device runs, and the script
+/// sets `stop` once `ends` returns true.
+pub(crate) fn refusing_two_gets<'w>(
+    mut ends: impl FnMut() -> bool,
+) -> impl FnMut(&Rounds<'w>, u64, &AtomicBool) {
+    let mut held: Vec<RequestId> = Vec::new();
+    let mut asked: Vec<RequestId> = Vec::new();
+    let mut step = 0;
+    move |rounds, _, stop| match step {
+        0 if rounds.client.borrow().state() == SessionState::Active => {
+            rounds.frozen.set(true);
+            held = vec![rounds.get(1), rounds.get(2)];
+            step = 1;
+        }
+        1 if rounds.control.pending() >= 2 => {
+            for id in &held {
+                rounds.client.borrow_mut().cancel(*id);
+            }
+            step = 2;
+        }
+        2 => {
+            held.retain(|id| !rounds.client.borrow_mut().retire(*id));
+            if held.is_empty() {
+                asked = vec![rounds.get(1), rounds.get(2)];
+                step = 3;
+            }
+        }
+        3 => {
+            asked.retain(|id| match rounds.fetched(*id, &mut Vec::new()) {
+                Some(outcome) => {
+                    assert_eq!(outcome, Fetched::Pressure(Status::RequestPressure));
+                    false
+                }
+                None => true,
+            });
+            if asked.is_empty() {
+                rounds.frozen.set(false);
+                step = 4;
+            }
+        }
+        4 if ends() => stop.store(true, Ordering::Release),
+        _ => {}
+    }
+}
+
 #[test]
 fn a_tenure_that_refused_gets_writes_their_counts_by_cause_once_at_its_end() {
     staged(|mut stage| {
-        let mut held: Vec<RequestId> = Vec::new();
-        let mut asked: Vec<RequestId> = Vec::new();
-        let (mut step, mut pressed) = (0, 0);
         let tenure = Cell::new(None);
-        let served = stage.serve(
-            |rounds, _, stop| match step {
-                0 if rounds.client.borrow().state() == SessionState::Active => {
-                    rounds.frozen.set(true);
-                    held = vec![rounds.get(1), rounds.get(2)];
-                    step = 1;
-                }
-                1 if rounds.control.pending() >= 2 => {
-                    for id in &held {
-                        rounds.client.borrow_mut().cancel(*id);
-                    }
-                    step = 2;
-                }
-                2 => {
-                    held.retain(|id| !rounds.client.borrow_mut().retire(*id));
-                    if held.is_empty() {
-                        asked = vec![rounds.get(1), rounds.get(2)];
-                        step = 3;
-                    }
-                }
-                3 => {
-                    asked.retain(|id| match rounds.fetched(*id, &mut Vec::new()) {
-                        Some(outcome) => {
-                            let refused = Fetched::Pressure(Status::RequestPressure);
-                            pressed += u64::from(outcome == refused);
-                            false
-                        }
-                        None => true,
-                    });
-                    if asked.is_empty() {
-                        rounds.frozen.set(false);
-                        stop.store(true, Ordering::Release);
-                        step = 4;
-                    }
-                }
-                _ => {}
-            },
-            |owner, _| {
-                let volume = owner.tenure().active();
-                tenure.set(Some((owner.authority_report().tenure, volume)));
-            },
-        );
+        let served = stage.serve(refusing_two_gets(|| true), |owner, _| {
+            let volume = owner.tenure().active();
+            tenure.set(Some((owner.authority_report().tenure, volume)));
+        });
         assert_eq!(served.exit, Exit::Stopped);
         assert!(served.teardown.is_ok(), "the owner shut down");
-        assert_eq!(
-            pressed, 2,
-            "the client read `RequestPressure` for both GETs"
-        );
         let ((generation, epoch), volume) = tenure.get().expect("a serving turn ran the duties");
         assert_eq!(
             stage.rounds.lines(),
             [format!(
-                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 volume {}",
+                "get-refusals g {} a {} busy 0 peer 2 table 0 reads 0 deadline 0 followers 0 volume {}",
                 generation.get(),
                 epoch.get(),
                 volume.as_str()

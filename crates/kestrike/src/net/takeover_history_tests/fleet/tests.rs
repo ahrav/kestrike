@@ -345,6 +345,9 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v123-a-hold-s-row-names-the-first-report-sealed-under-it-and-a-composition-s-hold-reaches-the-agent-through-its-cell",
         b"fleet-v124-a-paused-host-s-clock-runs-on-and-a-flip-request-for-a-tenure-its-record-left-counts-apart-and-each-get-no-watch-judges-counts",
         b"fleet-v125-a-cold-tenure-of-the-drawn-cycles-takes-the-standing-policy-and-no-capture-pass-by-time",
+        b"fleet-v125-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
+        b"fleet-v126-a-watch-counts-the-record-view-of-a-deposed-tenure-apart-from-the-serving-tenure-s-views",
+        b"fleet-v126-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -4745,6 +4748,7 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         fence: fence(tenure),
         saturated,
         entries,
+        ..CoveragePage::default()
     };
     let own_key = |low| {
         move |_: &Cell| {
@@ -4829,6 +4833,7 @@ fn a_saturated_page_excludes_a_captured_object_at_every_version() {
             fence: super::degraded::fence_of(T),
             saturated,
             entries,
+            ..CoveragePage::default()
         };
         client.replace(&read, value).expect("the page commits");
         cell.unsettled.push((1, page, T));

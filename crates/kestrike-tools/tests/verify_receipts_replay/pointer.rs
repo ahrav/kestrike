@@ -20,6 +20,7 @@ use std::path::Path;
 use super::json::{self, Object, Value};
 use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
 use super::{ADMIT, CommandLine};
+use crate::row_support::each_row;
 use Edit::{Append, Aside, Bytes, Copied, Cut, Link, Remove, Set, Sparse, Without, Write};
 
 /// The checkout the fixture copies the Quint models, the binder's runner and the binder's record
@@ -2577,10 +2578,12 @@ const CASES: &[Case] = &[
 ];
 
 /// Fails unless each of `cases` runs as it states. `run` gives a case's run, and the failure names each case whose
-/// run departs from it, with the run's exit status and both its streams.
-fn each_runs_as_stated(cases: &[Case], run: impl Fn(&Case) -> Ran) {
-    let departs = |case| difference(case, &run(case));
-    let differences: Vec<String> = cases.iter().filter_map(departs).collect();
+/// run departs from it, in the table's order, with the run's exit status and both its streams. The cases run side
+/// by side: each writes below a scratch directory of its own and hands its working directory and environment to its
+/// children alone.
+fn each_runs_as_stated(cases: &[Case], run: impl Fn(&Case) -> Ran + Sync) {
+    let departing = each_row(cases, |case| difference(case, &run(case)));
+    let differences: Vec<String> = departing.into_iter().flatten().collect();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
