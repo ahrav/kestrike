@@ -85,7 +85,9 @@ fn a_read_lets_no_more_frames_come_whole_than_have_a_place() {
         assert_eq!(frames, whole, "{room} places");
         // What is left is the front of one frame, and without a place no byte that would end it.
         if room < 5 {
+            let before = crate::instrument::allocations();
             let left = bank.fill(&mut stream, 0, &mut pass, &mut || at);
+            assert_eq!(crate::instrument::allocations(), before, "tail read");
             assert!(matches!(left, Ok(Left::More)));
             assert_eq!(bank.all().len(), 46);
             assert_eq!(stream.0.borrow().sent.len(), 235 - bytes);
