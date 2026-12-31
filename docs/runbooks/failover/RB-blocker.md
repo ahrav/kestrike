@@ -1509,8 +1509,8 @@ session. The dropping incarnation ends held; the next one bumps `E`,
 fences every coverage page again and opens cold, where its own checks pass and its bootstrap refuses nothing, so the
 record then reads the same `g`, `E` two higher than before the refused restart, and no checkpoint. An incarnation whose
 fallback unwinds behind the commit ends `Rerun(Unwound)` in the place of the hold (`settle`, module
-`host::incarnation`), and no next start follows by itself on a lab host: where the `run` ends, it ends with status 9, an end of its
-store cycle that is not proven, behind which the supervisor starts no child and the unit stays down until an operator
+`host::incarnation`), and no next start follows by itself on a lab host: where the `run` ends, it ends with status 9, and its end line
+says whether its store cycle ended or is not proven. Behind that status the supervisor starts no child and the unit stays down until an operator
 has made the `reset` ([RB-activation](RB-activation.md) states what follows status 9). A `run` that cannot show its
 device out of reach ends by itself only on a host that is listed to run with no IOMMU. On every other host it keeps
 its process: `status` prints

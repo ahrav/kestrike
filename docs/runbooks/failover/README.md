@@ -1075,7 +1075,9 @@ A step that asks whether the owner of a shard serves asks it by this check:
    stamp `sealed_at_us` is a best-effort reading of the writer's wall clock, and gives one only with a stated
    bound on the error between that clock and the reader's. This tree specifies neither the age nor a read that
    bounds the time, so a reader leaves the check unproven. On a lab build's own host the two clocks are one,
-   and there the reader records the age that he took.
+   and the stamp is still no less than the writer's stamp before it: behind a clock that stepped back, an old
+   report can carry a recent stamp. There the reader records the age that he took where evidence bounds the
+   steps of that clock, and leaves the check unproven where none does.
 
 The `sequence` orders the seals and dates none of them. Where a step needs a status from behind an event, as from
 behind a recovery, no order of seals shows it: the owner takes its status ahead of publishing it, and that status
