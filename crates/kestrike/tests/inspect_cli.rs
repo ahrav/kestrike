@@ -3300,15 +3300,16 @@ mod plan_word {
 
     use super::{inspect, scratch, status};
 
-    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+    const PLAN: &str = "give plan --config <file> [--layout <words>], or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>] [--layout <words>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
   --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  --layout is the layout of a volume that stands, in the words of the line layout: that kestrike-record prints of its volume record, as one quoted argument, units <n> slots <n> slot_units <n> entries <n>; the plan is then the one that a start with these values makes over that volume, by its record, and values under which no start lays that volume out are refused as the start refuses them; the start also holds the volume's name and the shard's reach to its device, which the option does not see; without it the plan is of a start over a new volume and says nothing of one that stands
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
   every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another, and beside --layout with the count of the recorded volume alone; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
-  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
+  --config stands with --layout alone or by itself and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates, and holds each key of the file, its clients among them; a file that names several owners is refused, and that refusal is no verdict on their starts; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
@@ -3653,6 +3654,20 @@ mod plan_word {
                 "ebs body_check_threads=0 tails_lack_bytes=-\n".to_owned()
             )
         );
+        let over = |entries: &str| {
+            let layout = format!("units 4228 slots 4 slot_units 30 entries {entries}");
+            run(&[words[0], words[1], "--layout".as_ref(), layout.as_ref()])
+        };
+        assert_eq!(
+            over("1156"),
+            run(&words),
+            "the layout that a new volume takes"
+        );
+        let (ended, printed, said) = over("1157");
+        assert_eq!((ended, said.as_str()), (Some(1), ""), "{printed}");
+        let refused = "the values of keys_max, object_bytes are refused: the volume record holds another layout than \
+            the plan's: Layout { units: 4228, slots: 4, slot_units: 30, entries: 1157 } against ";
+        assert!(printed.starts_with(refused), "{printed}");
         let nvme = line(DeviceKind::Nvme, "");
         assert_eq!(
             nvme,
@@ -3661,6 +3676,19 @@ mod plan_word {
                 "nvme body_check_threads=3 tails_lack_bytes=-\n".to_owned()
             )
         );
+        let text = fs::read_to_string(&file).unwrap();
+        let (small, large) = (
+            "volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\n",
+            "volume_bytes=68719476736\nkeys_max=600000\nobject_bytes=1024\n",
+        );
+        assert!(text.contains(small), "premise");
+        fs::write(&file, text.replacen(small, large, 1)).unwrap();
+        for units in ["75628", "321388"] {
+            let layout = format!("units {units} slots 4 slot_units 14808 entries 607080");
+            let given = [words[0], words[1], "--layout".as_ref(), layout.as_ref()];
+            let (ended, printed, said) = run(&given);
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{units}: {printed}");
+        }
         let (hdd, rest) = line(DeviceKind::Hdd, "");
         assert_eq!(hdd, [Some(1), Some(48), Some(8)]);
         assert_eq!(
@@ -3741,6 +3769,75 @@ mod plan_word {
                 "layout units=321388 slots=4 slot_units=14808 entries=607080 delta_blocks=262147"
             )
         );
+    }
+
+    /// A start over a volume that stands plans by its record: the figures are those of the recorded layout, whichever
+    /// region a new volume takes under the same values, and one key more has no such layout. A command that planned a
+    /// new volume beside `--layout` prints the other region in the first row and exits 0 in the last two.
+    #[test]
+    fn plan_over_a_recorded_layout_is_the_plan_of_a_start_over_that_volume() {
+        let rates = [
+            "--volume-iops",
+            "256000",
+            "--volume-bytes-per-sec",
+            "4000000000",
+        ];
+        let of = |keys: &str, rates: &[&str], units: &str| {
+            let layout = format!("units {units} slots 4 slot_units 14808 entries 607080");
+            let words = [rates, &["--layout", &layout]].concat();
+            stated(["68719476736", keys, "1024"], &words)
+        };
+        let fields = |text: &str, line: usize| -> Vec<u64> {
+            let line = text.lines().nth(line).expect("the line");
+            let values = line.split(' ').filter_map(|field| field.split_once('='));
+            values
+                .map(|(_, value)| value.parse().expect("a count"))
+                .collect()
+        };
+        let (narrow, wide) = (of("600000", &rates, "75628"), of("600000", &[], "321388"));
+        assert_eq!(
+            (narrow.0, wide.0),
+            (Some(0), Some(0)),
+            "{narrow:?} {wide:?}"
+        );
+        assert_eq!(fields(&narrow.1, 1), [75_628, 4, 14_808, 607_080, 16_387]);
+        assert_eq!(fields(&wide.1, 1), [321_388, 4, 14_808, 607_080, 262_147]);
+        let sizing = ["68719476736", "600000", "1024"];
+        // By hand from the record: a pass writes 14,808 units, one each 8,192 bytes of the kind's pressed rate, over the
+        // half of the 16,387 blocks that a pass leaves the log. On ebs the first half of that half goes at half the rate.
+        let journal = |text: &str| text.lines().nth(5).map(str::to_owned);
+        assert_eq!(
+            journal(&narrow.1).as_deref(),
+            Some("journal ebs_blocks_a_second=25323")
+        );
+        let record = "units 75628 slots 4 slot_units 14808 entries 607080";
+        for (kind, blocks) in [("nvme", 27_015), ("hdd", 4_532)] {
+            let words = ["--kind", kind, "--layout", record];
+            let (ended, printed, said) = stated(sizing, &words);
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{kind}: {printed}");
+            assert_eq!(fields(&printed, 1), fields(&narrow.1, 1), "{kind}");
+            let carries = format!("journal {kind}_blocks_a_second={blocks}");
+            assert_eq!(journal(&printed), Some(carries), "{kind}");
+            let new = stated(sizing, &words[..2]).1;
+            assert_ne!(fields(&new, 1), fields(&narrow.1, 1), "{kind}: premise");
+        }
+        let new = stated(sizing, &[]);
+        assert_eq!(fields(&new.1, 1), fields(&narrow.1, 1), "premise");
+        assert!(
+            fields(&wide.1, 3)[0] > fields(&new.1, 3)[0],
+            "a start over the longer region charges more: {} {}",
+            wide.1,
+            new.1
+        );
+        for (keys, units) in [("600001", "75628"), ("599999", "321388")] {
+            let (ended, printed, said) = of(keys, &[], units);
+            assert_eq!((ended, said.as_str()), (Some(1), ""), "{printed}");
+            assert_eq!(printed.lines().count(), 2, "{printed}");
+            assert!(
+                printed.contains("; a `keys_max` of 600000 plans the recorded layout"),
+                "{printed}"
+            );
+        }
     }
 
     fn of_kind(words: &[&str]) -> (Option<i32>, String, String) {
@@ -3827,7 +3924,7 @@ mod plan_word {
             (Some(2), String::new(), said)
         };
         let required =
-            "--volume-bytes, --keys-max and --object-bytes are required, or --config alone";
+            "--volume-bytes, --keys-max and --object-bytes are required, or --config without them";
         assert_eq!(run(&[]), refused(required));
         let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
         assert_eq!(run(&two.map(OsStr::new)), refused(required));
@@ -3934,6 +4031,25 @@ mod plan_word {
                     "{name} {outside:?}"
                 );
             }
+        }
+        for outside in [
+            "",
+            "units 4228 slots 4 slot_units 30",
+            "units 4228 slots 4 slot_units 30 entries 1156 ",
+            "units=4228 slots=4 slot_units=30 entries=1156",
+            "units 04228 slots 4 slot_units 30 entries 1156",
+            "slots 4 units 4228 slot_units 30 entries 1156",
+            "units 4228 slots 4 slot_units 30 entries 4294967296",
+        ] {
+            let words = "--layout needs the words of a record's line, units <n> slots <n> slot_units <n> entries <n>";
+            let given = ["--layout", outside];
+            assert_eq!(
+                stated(["1073741824", "1024", "4096"], &given),
+                refused(words),
+                "{outside:?}"
+            );
+            let given = ["--config", "/nowhere/owner.conf", "--layout", outside];
+            assert_eq!(run(&given.map(OsStr::new)), refused(words), "{outside:?}");
         }
         let bytes = OsString::from_vec(vec![b'1', 0xff]);
         let unreadable = [
