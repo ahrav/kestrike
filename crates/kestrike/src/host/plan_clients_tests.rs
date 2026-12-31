@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 
 use super::{
     AskedTwice, CLASSED_KEYS, LIMITS, PUTS as PUTS_REPORT, Peer, QUEUE, ROUND_US, Round, SLOTS,
-    SOURCES, Upload, Volume, configured, get, hdd_puts, lab, object_key, planned, planned_on, put,
-    standing, tenure, turning_key, uploads,
+    SOURCES, Upload, Volume, configured, cpus, get, hdd_puts, lab, mapped, object_key, planned,
+    planned_on, put, standing, tenure, turning_key, uploads,
 };
 use crate::bind::DeviceKind;
 use crate::host::Exit;
@@ -1167,6 +1167,114 @@ fn a_lone_client_holds_every_get_place_beside_its_puts_and_again_at_once_behind_
         [(GETS, GETS); 2],
         "in each of two bursts, the reads that stood at the device at once and the GETs served"
     );
+}
+
+/// One client of an owner that starts over a rated `ebs` volume holds 32 hits on 32 keys at once, and each
+/// ends with the bytes of its own key.
+///
+/// The plan is the one a start gives ([`Plan::starting`]) the lab configuration where it states 16,000
+/// operations and 4,194,304,000 bytes a second over a mapped `ebs` device: a table of 96 commands with 70
+/// GETs. The configuration names two clients, so the one that asks holds the 18 places it owns and 14 of the
+/// 34 common ones. While the device answers no command, each of the 32 reads stands at it and no hit has
+/// ended. Once it answers, each request ends `Complete` with its key's object, 1,024 bytes of the key's
+/// number. An owner that gave a hit the range of another key's object while that object's read was out would
+/// still serve a burst on one key. Here such a hit ends without its key's bytes: `Missing` where the read's
+/// header check finds the other key, and with the other key's bytes where no check did.
+///
+/// The case shows the derived plan under the serving gate over the simulated driver. It is no run on a
+/// device.
+#[test]
+fn one_client_of_a_rated_start_holds_32_hits_on_32_keys_at_once_and_each_ends_with_its_key_s_bytes()
+{
+    const HITS: usize = 32;
+    SLOTS.set(Some(HITS as u32));
+    let config = Config {
+        volume_iops: Some(16_000),
+        volume_bytes_per_sec: Some(4_194_304_000),
+        ..lab().0
+    };
+    LIMITS.set(Some(config.limits));
+    let ebs = mapped(DeviceKind::Ebs);
+    let plan = Plan::starting(&config, cpus(), Some(&ebs));
+    let plan = plan.expect("a start plans both stated rates over ebs");
+    let owner = &plan.owner;
+    assert_eq!(
+        (plan.depth(), plan.shaped().gets, plan.shaped().puts),
+        (96, 70, 23)
+    );
+    assert_eq!(
+        (owner.peer_requests - owner.put.peer_puts, owner.common_gets),
+        (18, 34),
+        "the GET places one of the two clients owns and the common ones"
+    );
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let object = |key: usize| vec![key as u8; 1024];
+    let (mut seed, mut seeded) = (None, 0);
+    let mut asked = Vec::new();
+    let mut fetches: Vec<Fetch> = Vec::new();
+    let mut gots: Vec<Got> = vec![None; HITS];
+    let (mut rounds, mut held) = (0_u64, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let (now, control) = (round.now, round.control);
+        let client = &mut round.clients[0];
+        if seeded < HITS {
+            let named = (object_key(seeded as u8 + 1), 0);
+            let published = put(client, &mut seed, named, &object(seeded + 1), now).0;
+            seeded += usize::from(published == Some(UploadOutcome::Published));
+        } else if asked.is_empty() {
+            round.pace.set(u64::MAX);
+            for key in 1..=HITS as u8 {
+                asked.push(client.get(object_key(key), 1 << 16, 1 << 20, now, 2_000_000));
+            }
+            fetches = (asked.iter().flatten())
+                .map(|id| Some((*id, Vec::new())))
+                .collect();
+        } else if held.is_none() {
+            rounds += 1;
+            if rounds == 300 {
+                let standing =
+                    control.accepted(Operation::Read) - control.delivered(Operation::Read);
+                let ended = (fetches.iter().flatten())
+                    .filter(|(id, _)| client.outcome(*id).is_some())
+                    .count();
+                held = Some((standing, ended));
+                round.pace.set(1);
+            }
+        } else {
+            for (key, (got, fetch)) in gots.iter_mut().zip(&mut fetches).enumerate() {
+                if got.is_none() {
+                    *got = get(client, fetch, object_key(key as u8 + 1), now);
+                }
+            }
+            let ended = gots.iter().flatten().count();
+            round.stop.store(ended == fetches.len(), Ordering::Relaxed);
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (1, false), script);
+    SLOTS.set(None);
+    LIMITS.set(None);
+    assert_eq!(exit, Exit::Stopped);
+    assert_eq!(
+        asked.iter().filter(|sent| sent.is_ok()).count(),
+        HITS,
+        "the client's table refuses none of the 32: {asked:?}"
+    );
+    assert_eq!(
+        held,
+        Some((HITS, 0)),
+        "the reads that stood at the device at once, and the hits that had ended beside them"
+    );
+    for (key, got) in gots.iter().enumerate() {
+        let (outcome, bytes) = got.as_ref().expect("the tenure stops behind the last end");
+        assert_eq!(
+            (*outcome, bytes.len(), bytes.first()),
+            (Fetched::Complete, 1024, Some(&(key as u8 + 1))),
+            "the hit on key {}: its end, its length and its first byte",
+            key + 1
+        );
+        assert!(*bytes == object(key + 1), "the hit on key {}", key + 1);
+    }
 }
 
 #[test]

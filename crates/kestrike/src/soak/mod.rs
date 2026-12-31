@@ -1481,7 +1481,13 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// poll's reading and `whole` is false, the judgment has nothing to mark and the call ends behind the poll.
     /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
     /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
-    /// holds written and not yet released as it stands, one the poll wrote among them.
+    /// holds written and not yet released as it stands, one the poll wrote among them. On a device of kind
+    /// `nvme` the poll can also leave a read that the shipped driver accepted and keeps, written to no queue of
+    /// the device: a take's pick whose output has room tries to write that read to its queue pair
+    /// (`SpdkDisk::submit_held`) and rings no submission doorbell for it, so no take releases it either. The
+    /// read stays kept where that pick finds the driver not running, where it finds the driver's registration
+    /// no longer ready, which turns the driver gone, and where the native layer refuses the read, which fails
+    /// the driver.
     ///
     /// The taking has three exits: an idle take, an empty ledger, where no verdict is left for a take to change,
     /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
