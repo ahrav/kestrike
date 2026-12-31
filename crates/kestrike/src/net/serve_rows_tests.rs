@@ -507,7 +507,7 @@ fn a_wake_and_an_end_empty_their_requests_answer_behind_an_earlier_one() {
     }
 }
 
-/// A ring's history under the check that [`polled`] runs behind each poll. Two requests of one session stand live, and the ring of three entries drains one frame in each millisecond while a poll runs each half of one. Up to the fifth poll each poll's receive step brings two frames of the first request and one of the second; the first request then wakes, and up to the ninth poll each step brings two frames of the second, which then ends with an ERROR. Each frame queues an answer or shares one, six and seventeen of the twenty-three by the schedule, and none drops: the ring never queues more than the two requests' answers; no PARKED frame names the first request from the poll of its wake on or the second from the poll of its end on, since the wake and the end each run ahead of that poll's send, with an answer of the request queued and a token of the pacer free; and the second's ERROR leaves once. Behind at least one poll the ring queued two live answers, of the two requests, so the check compared entries.
+/// A ring's history under the check that [`polled`] runs behind each poll. Two requests of one session stand live, and the ring of three entries drains one frame in each millisecond while a poll runs each half of one. Up to the fifth poll each poll's receive step brings two frames of the first request and one of the second; the first request then wakes, and up to the ninth poll each step brings two frames of the second, which then ends with an ERROR. Each frame queues an answer or shares one, six and seventeen of the twenty-three by the schedule, and none drops: the ring never queues more than the two requests' answers; no PARKED frame names the first request from the poll of its wake on or the second from the poll of its end on, since the wake and the end each run ahead of that poll's send, with an answer of the request queued and a token of the pacer free; and the second's ERROR leaves once. The history keeps of each frame its session's epoch and its key beside its poll, its kind and its wire request: each frame names one of the two requests under the session's epoch and the key that the answers were queued under, the ERROR among them. Behind at least one poll the ring queued two live answers, of the two requests, so the check compared entries.
 #[test]
 fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
     let mut core = ringed(3, 1);
@@ -550,7 +550,7 @@ fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
         sent.extend(
             frames
                 .into_iter()
-                .map(|(kind, _, request, _)| (poll, kind, request)),
+                .map(|(kind, epoch, request, key)| (poll, kind, epoch, request, key)),
         );
     }
     assert!(
@@ -563,17 +563,25 @@ fn a_ring_queues_one_live_answer_for_a_request_behind_every_poll() {
         [6, 17, 0],
         "the answers that the history's 23 frames queued, shared and dropped"
     );
-    let stale = |&&(poll, kind, request): &&(u64, Kind, u64)| {
+    let key = requests[0].key;
+    let stale = |&&(poll, kind, _, request, _): &&(u64, Kind, u64, u64, [u8; 32])| {
         kind == Kind::Parked
             && ((request == wires[0] && poll >= wake) || (request == wires[1] && poll >= end))
     };
     let errors: Vec<_> = (sent.iter())
-        .filter(|(_, kind, _)| *kind != Kind::Parked)
-        .map(|&(_, kind, request)| (kind, request))
+        .filter(|(_, kind, ..)| *kind != Kind::Parked)
+        .map(|&(_, kind, epoch, request, key)| (kind, epoch, request, key))
         .collect();
     assert!(
-        sent.iter().filter(stale).count() == 0 && errors == [(Kind::Error, wires[1])],
-        "no PARKED frame names a request from the poll of its wake or of its end on, and the ended request's ERROR leaves once: {sent:?}"
+        sent.iter().filter(stale).count() == 0 && errors == [(Kind::Error, 4, wires[1], key)],
+        "no PARKED frame names a request from the poll of its wake or of its end on, and the ended request's ERROR leaves once, under its session and its key: {sent:?}"
+    );
+    let named = |&(_, _, epoch, request, held): &(u64, Kind, u64, u64, [u8; 32])| {
+        epoch == 4 && wires.contains(&request) && held == key
+    };
+    assert!(
+        sent.iter().all(named),
+        "each frame of the history names one of the two requests under the session's epoch, 4, and the key its answers were queued under: {sent:?}"
     );
 }
 
