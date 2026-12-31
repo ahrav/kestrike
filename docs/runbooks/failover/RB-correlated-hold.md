@@ -1022,8 +1022,9 @@ count.
   of ticks has passed behind the first read, 940 s at the default tick, with a document of that later tick.
 - **Expected invariant:** the step writes nothing. Each named receipt is recorded with its shard record as both
   reads gave them, or with the read that failed.
-- **Timeout:** the row's window of ticks between the two reads; two further documents for a document that prints
-  no `part`, and for one that counts none beside `complete.store` false.
+- **Timeout:** the row's window of ticks between the two reads, 94 ticks, 940 s at the default tick of 10 s
+  (`tick_us`); two further documents for a document that prints no `part`, and for one that counts none beside
+  `complete.store` false.
 - **Deviation:** the document prints no `part`, or `part` reads `null`: the counts are unread; take the next
   tick's document, as the shared read states, and where two further documents in a row print none, record the
   counts as unread and escalate to `{escalation_owner}` with each document's `format`. `part.receipts.created`
