@@ -365,6 +365,26 @@ fn the_report_reads_its_two_io_figures_from_the_share_and_the_record_reads_them_
 }
 
 #[test]
+fn a_log_that_ends_at_a_block_whose_content_does_not_decode_reads_content() {
+    use super::super::recovery::checkpoint::SlotLoad;
+    use super::super::recovery::delta::BlockHole;
+    use super::super::recovery::delta_replay::Hole;
+
+    let mut load = SlotLoad::handed(Vec::new());
+    load.suffix.tails = vec![Hole {
+        lsn: 31,
+        cause: BlockHole::Content,
+    }];
+    let mut recorder = Recorder::default();
+    recorder.warm_load(&load);
+    let warm = recorder.report().warm;
+    assert_eq!(
+        (warm.suffix_tails, warm.suffix_ends.to_string().as_str()),
+        (1, "content")
+    );
+}
+
+#[test]
 fn the_report_carries_each_recorded_value_in_its_own_field() {
     use super::super::device::DeviceStatus;
     use super::super::record::HeaderMismatch;
