@@ -6325,6 +6325,69 @@ fn activate_stops_an_attach_that_opened_with_no_write_under_no_source() {
     activate(&mut world, &mut serving, Source::Cold);
 }
 
+/// A key that a client's GET hits behind a warm load was acknowledged by no `Owner::invalidate` of the load's
+/// rounds. C's load installs 50 objects over several rounds, publishes them into the index behind the last install
+/// and commits. Each round from the first installed slot to the load's end asks the owner to invalidate every
+/// object. Each call answers `Contended` and changes no slot, also behind the publication, where the storage alone
+/// would answer `History`. Once the load has ended, C's suffix log is still closed: each call answers `History` and
+/// each GET hits. With the log open, the call removes each object and its GET misses.
+///
+/// The case holds the owner's answers to the client's outcomes. It asks no verdict of the oracle.
+#[test]
+fn an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit() {
+    use crate::storage::InvalidateError;
+    let objects = 50;
+    let ask = |serving: &mut Serving<'_>| -> Vec<Result<bool, InvalidateError>> {
+        let invalidate = |n| {
+            let mut budget = WorkBudget::new(1 << 20);
+            let answer = serving.owner.invalidate(&object_key(n), 4, &mut budget);
+            answer.map(|invalidation| invalidation.removed.is_some())
+        };
+        (1..=objects).map(invalidate).collect()
+    };
+    let mut world = World::new(objects, false);
+    let (taken, _) = world.takeover(c_host());
+    let (mut installed, mut answers) = (Vec::new(), Vec::new());
+    let round = |_: &mut World, serving: &mut Serving<'_>| {
+        let held = serving.resident();
+        if !held.is_empty() {
+            answers.push(ask(serving));
+            assert_eq!(serving.resident(), held, "a call of the load's rounds");
+            installed.push(held.len());
+        }
+        serving.step();
+    };
+    let live = |world: &mut World, serving: &mut Serving<'_>, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C's load opens");
+        let unopened = ask(serving);
+        let hits = serving.read_all(world);
+        let opened = serving.open_suffix(&world.records);
+        assert!(opened, "premise: C's suffix log opens");
+        (unopened, hits, ask(serving), serving.read_all(world))
+    };
+    let taken = taken.expect("premise: C's takeover");
+    let (unopened, hits, removed, behind) =
+        serve_rounds(&mut world, taken, Source::Named, round, live);
+    let acknowledged = |n: &&u8| answers.iter().any(|round| round[usize::from(**n) - 1].is_ok());
+    let undone: Vec<&u8> = hits.iter().filter(acknowledged).collect();
+    assert!(
+        undone.is_empty(),
+        "objects that hit behind an acknowledged invalidation: {undone:?}"
+    );
+    let whole = usize::from(objects);
+    assert_eq!(hits.len(), whole, "premise: each restored object hits");
+    let (first, last) = (installed.first(), installed.last());
+    assert!(
+        first < Some(&whole) && last == Some(&whole),
+        "premise: a round ahead of the last install and one behind it: {installed:?}"
+    );
+    let contended = vec![Err(InvalidateError::Contended); whole];
+    assert_eq!(answers, vec![contended; installed.len()]);
+    assert_eq!(unopened, vec![Err(InvalidateError::History); whole]);
+    assert_eq!(removed, vec![Ok(true); whole], "the calls of a live owner");
+    assert_eq!(behind, [0u8; 0], "a removed object hits");
+}
+
 /// The control "shrink coverage". A acknowledges an INVALIDATE of one object and then of another on the same
 /// coverage page, each page value computed by `page_coverage::merged` through `merge`, the rule every coverage
 /// write runs, `Fencing::cover_page` included. Both objects miss after the takeover and the history passes. With
