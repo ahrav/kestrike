@@ -4038,25 +4038,37 @@ fn turns_behind_a_due_publication_whose_start_is_held_read_no_log_for_one_ahead(
                     for due in [false, true] {
                         let capture = duties.capture.as_mut().unwrap();
                         (capture.publish_due, capture.start_at) = (due, now + 1_000);
-                        ahead_turns();
+                        super::capture::AHEAD_READS.take();
                         for at in 1..=100 {
                             let at = now + 100 * u64::from(due) + at;
                             assert_eq!(duties.turn(owner, at), None);
                         }
-                        let (kept, ran, _) = ahead_turns();
-                        counted.push(kept + ran);
+                        counted.push(super::capture::AHEAD_READS.take());
+                        let capture = duties.capture.as_ref().unwrap();
+                        let held = (capture.publish_due, capture.start_at);
+                        assert!(
+                            idle(&duties) && held == (due, now + 1_000),
+                            "premise: {held:?}"
+                        );
                     }
                     Some(Exit::Stopped)
                 },
             )
         });
         assert_eq!(served.exit, Exit::Stopped);
-        assert_eq!(counted, [5, 0], "readings of the log in a hundred turns");
+        assert!(
+            counted[0] > 0,
+            "premise: a turn with no publication due reads the log"
+        );
+        assert_eq!(
+            counted[1], 0,
+            "readings of the log while a due start is held"
+        );
     });
 }
 
 /// The measure of a pass counts the time from its end until the log has the room that the pass freed. Here that room
-/// comes a millisecond behind the end, and the next turn's reading of the log adds the time.
+/// comes a millisecond behind the end, and the next reading of the log adds the time until then.
 #[test]
 fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
     use super::step_tests::Churn;
@@ -4067,6 +4079,7 @@ fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
         let storage = stage.storage;
         let capacity = || storage.with_suffix(|log| log.capacity()).unwrap();
         let (mut churn, mut ended, mut counted) = (Churn::new(), None, None);
+        let mut rose = false;
         let (served, _) = crate::host::serve::tests::inline(|| {
             stage.serve_until(
                 |_, _, _| {},
@@ -4077,23 +4090,30 @@ fn the_measure_of_a_pass_counts_the_time_until_the_log_has_its_room() {
                     let measured = duties.capture.as_ref().unwrap().measured;
                     churn.step(owner, storage, now);
                     let (end, pass) = *ended.get_or_insert((now, measured?));
-                    if now <= end + RISES_US {
+                    if !rose {
                         assert_eq!(measured, Some(pass), "{} behind the end", now - end);
-                    }
-                    if now == end + RISES_US {
-                        let before = capacity();
-                        storage.with_suffix(|log| log.covered(u64::MAX)).unwrap();
-                        assert!(capacity() > before, "premise: the room rises");
+                        if now >= end + RISES_US {
+                            let before = capacity();
+                            storage.with_suffix(|log| log.covered(u64::MAX)).unwrap();
+                            assert!(capacity() > before, "premise: the room rises");
+                            rose = true;
+                        }
+                        return None;
                     }
                     counted = Some((now - end, measured));
-                    (now > end + RISES_US).then_some(Exit::Stopped)
+                    let late = now > end + 2 * RISES_US;
+                    (measured != Some(pass) || late).then_some(Exit::Stopped)
                 },
             )
         });
         assert_eq!(served.exit, Exit::Stopped);
         let (_, (run_us, beside_us)) = ended.expect("a measured pass");
         let (behind_us, measured) = counted.expect("a turn behind the rise");
-        assert_eq!(measured, Some((run_us, beside_us + behind_us)));
+        assert_eq!(
+            measured,
+            Some((run_us, beside_us + behind_us)),
+            "{behind_us} us behind the end"
+        );
     });
 }
 

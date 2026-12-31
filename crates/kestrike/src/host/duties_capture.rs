@@ -522,6 +522,8 @@ thread_local! {
     /// turns whose kept answer differed from a run on the turn's inputs.
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
+    /// `AHEAD_READS` counts the thread's turns that reach the read of the log for a publication ahead.
+    pub(super) static AHEAD_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TELLS_THE_BUILD_S: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -1178,6 +1180,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(false);
         }
         let storage = owner.storage();
+        #[cfg(test)]
+        AHEAD_READS.with(|reads| reads.set(reads.get() + 1));
         let read = storage.with_suffix_counted(|log| Ahead::read(log));
         let log = match read {
             Ok(read) => read,
