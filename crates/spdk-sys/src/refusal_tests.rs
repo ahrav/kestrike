@@ -68,13 +68,18 @@ pub(crate) fn routes(options: &str) -> String {
          crates/spdk-sys/native/install.sh build PREFIX{options} into a new, empty PREFIX, \
          with each further option the install's own build took, and set SPDK_PKG_CONFIG_PATH \
          to PREFIX/lib/pkgconfig; or, in a private checkout on a host that \
-         crates/spdk-sys/regenerate.sh serves, run that script against this install and then \
-         crates/spdk-sys/native/install.sh record with the install's prefix"
+         crates/spdk-sys/regenerate.sh serves, run that script against this install, which \
+         writes the record this build reads; where crates/spdk-sys/native/install.sh build of \
+         that checkout made the install, crates/spdk-sys/native/install.sh record with the \
+         install's prefix then writes its lineage into that record"
     )
 }
 
 /// An install whose headers digest otherwise than its record's is told the record, the header
-/// that holds what the build host's library discovery found, and both routes on. The portable
+/// that holds what the build host's library discovery found, and both routes on. The second
+/// route ends at the regeneration, and names `install.sh record` for an install of the
+/// checkout's own `install.sh build` alone: a text that sent every builder on to `record`
+/// sends the one of an install made by hand to a step that refuses it. The portable
 /// build is named for an x86-64 record of a `-march=native` install alone: the portable
 /// record's install and an AArch64 install have no such second cause. For the sanitized record
 /// of such an install the portable build is named with `--enable-asan`. The first route names

@@ -77,7 +77,10 @@ pub fn unrecorded(wanted: &str, target: &str, lines: &[&String]) -> String {
 /// so the text sends the builder to that header and to the build's detections and names both
 /// routes on: a build on a host with the development files of the record's host, named with the
 /// options the record's line shows, and a regeneration in a private checkout, which changes
-/// that checkout's records alone. A record whose flags name `-march=native` holds the headers
+/// that checkout's records alone and writes a record the build accepts. `install.sh record`
+/// then writes the lineage of an install that the checkout's own `install.sh build` made; it
+/// refuses an install made by hand and one of another patch set, so the text names it for that
+/// install alone. A record whose flags name `-march=native` holds the headers
 /// of one CPU's build, so for an x86-64 install that selected such a record the text names the
 /// portable build as well.
 pub fn other_headers(digest: &str, record: &Path, recorded: &str) -> String {
@@ -100,8 +103,10 @@ pub fn other_headers(digest: &str, record: &Path, recorded: &str) -> String {
          Two routes go on: build the install again on a host that holds the development files \
          of the record's host, with {}, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig; \
          or, in a private checkout on a host that crates/spdk-sys/regenerate.sh serves, run \
-         that script against this install and then crates/spdk-sys/native/install.sh record \
-         with the install's prefix{portable}",
+         that script against this install, which writes the record this build reads; where \
+         crates/spdk-sys/native/install.sh build of that checkout made the install, \
+         crates/spdk-sys/native/install.sh record with the install's prefix then writes its \
+         lineage into that record{portable}",
         record.display(),
         again(recorded)
     )
