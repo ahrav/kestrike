@@ -18,7 +18,10 @@
 //! receive time of the input it fired on and the severity the evaluator gives the row. A firing that one accepted
 //! record raises on a row whose condition is `in` over one report, where the record's series reads one of the row's
 //! values, also names what matched (`Matched`): the row's signal, that value and the record's writer host, writer
-//! boot and sequence. Every other firing names none. For run conditions, the evaluator also applies
+//! boot and sequence. No other firing names what matched. A firing of a row whose run condition counts a window of
+//! several reports names the records of its run instead (`Fired::window`): each record the run counted, oldest first
+//! and by writer host, writer boot and sequence, behind the baseline record that a `flat` run opened on. For run
+//! conditions, the evaluator also applies
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
@@ -919,7 +922,8 @@ pub(crate) enum Input {
 /// and the severity the evaluator gives the row (`severity`), `page` for a paging row none of whose numbers is
 /// assumed and `ticket` for every other row. `matched` is `Some` where one accepted record raised the firing on a
 /// row whose condition is `in` over one report and the record's series reads one of the row's values, and `None` on
-/// every other firing.
+/// every other firing. `window` names the records of the run that raised a firing of a row whose run condition
+/// counts a window of several reports, and is empty on every other firing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Fired {
     pub(crate) row: String,
@@ -927,6 +931,12 @@ pub(crate) struct Fired {
     pub(crate) at_us: u64,
     pub(crate) severity: &'static str,
     pub(crate) matched: Option<Matched>,
+    /// The accepted records the firing's run counted, oldest first, so the last one is the record the row fired
+    /// on: as many as the row's window of reports, each by the key it was accepted under. A `flat` run opens on a
+    /// baseline record, which stands ahead of them, so a `flat` firing names one record more than its window; a
+    /// `flat` run of records with no count, which `breach` counts, holds no baseline and names its window alone.
+    /// A record the run counted for an entry or zone part it omits is named as any other.
+    pub(crate) window: Vec<Reference>,
 }
 
 /// What a firing names of the one accepted record that raised it.
@@ -1028,6 +1038,10 @@ struct Series {
     /// Whether the `flat` run holds a baseline, a reading of its identity behind which its records count. A run of
     /// unavailable records under `breach` holds none.
     based: bool,
+    /// The records of the run so far, for a row whose run condition counts a window of several reports
+    /// ([`Rule::window`]): the baseline record of a `flat` run, then each record the run counted, until the row
+    /// fires.
+    window: Vec<Reference>,
     /// `known` preserves each tenure's last known `entries.retention` account across later null readings.
     known: BTreeMap<String, Value>,
     damaged: BTreeSet<String>,
@@ -1522,6 +1536,31 @@ impl<'r> Rule<'r> {
             reference: Reference::of(record),
         })
     }
+
+    /// Follows one step of a series in the records its run names, and returns them where the step starts a firing
+    /// (`starts`): the list is empty for every other step, and for a row that is no run over a window of several
+    /// reports. `ran` is the run's count ahead of the step, which `record` made. A step that left the run at
+    /// another count than one above `ran` ended that run, so its records go: a `flat` step that left a baseline
+    /// then keeps `record` as the next run's, and a step that began a run anew keeps `record` as its first. A step
+    /// that raised the count by one adds `record`. A run that goes on behind its firing adds nothing, since the
+    /// row fires once a run.
+    fn window(&self, state: &mut Series, ran: u64, record: &Value, starts: bool) -> Vec<Reference> {
+        if !self.is_run() || self.reports.is_none_or(|window| window < 2) {
+            return Vec::new();
+        }
+        if state.run != ran + 1 {
+            state.window.clear();
+        }
+        let baseline = state.run == 0 && state.based;
+        let counted = state.run > 0 && (starts || !state.fired);
+        if baseline || counted {
+            state.window.push(Reference::of(record));
+        }
+        match starts {
+            true => state.window.clone(),
+            false => Vec::new(),
+        }
+    }
 }
 
 /// The shard and activated tenure of an entry, as a report's contract view prints them.
@@ -1559,13 +1598,14 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
     let mut boots: BTreeMap<(String, String), Accepted> = BTreeMap::new();
     let mut last_seen: BTreeMap<String, u64> = BTreeMap::new();
     let id = row["id"].as_str().unwrap();
-    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>| {
+    let mut fire = |key: &str, at_us: u64, matched: Option<Matched>, window: Vec<Reference>| {
         fired.push(Fired {
             row: id.to_owned(),
             series: key.to_owned(),
             at_us,
             severity: severity(rule.row),
             matched,
+            window,
         })
     };
     for input in inputs {
@@ -1596,7 +1636,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             for (key, last) in &last_seen {
                 let absent = at_us.saturating_sub(*last) > window;
                 if series.entry(key.clone()).or_default().latch(absent) {
-                    fire(key, at_us, None);
+                    fire(key, at_us, None, Vec::new());
                 }
             }
             let carried = record.map(|record| series_of(rule.signal, record));
@@ -1627,6 +1667,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                 continue;
             }
             let state = series.entry(key.clone()).or_default();
+            let ran = state.run;
             let mut read = None;
             let starts = match rule.op {
                 "delta" if partial => continue,
@@ -1654,8 +1695,9 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     }
                 }
             };
+            let window = rule.window(state, ran, record, starts);
             if starts {
-                fire(&key, at_us, rule.matched(read, record));
+                fire(&key, at_us, rule.matched(read, record), window);
             }
         }
         let carries = (rule.is_run() && !rule.retention()) || rule.reports.is_some();
@@ -1667,6 +1709,7 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             let omitted = (series.iter_mut())
                 .filter(|(key, _)| key.starts_with(&host) && !keys.contains(*key));
             for (key, state) in omitted {
+                let ran = state.run;
                 let starts = match rule.op {
                     "delta" => rule.slot(state, at_us, 0),
                     _ if !wanted => {
@@ -1680,8 +1723,9 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     }
                     _ => rule.run(state, rule.breach),
                 };
+                let window = rule.window(state, ran, record, starts);
                 if starts {
-                    fire(key, at_us, None);
+                    fire(key, at_us, None, window);
                 }
             }
         }

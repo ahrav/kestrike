@@ -1,18 +1,20 @@
 //! What a firing names of the record that raised it: the cases that hold `Matched` to the rows whose condition is
 //! `in` over one report, to the row's signal, the value read there and the one accepted record, and that hold every
-//! other firing to none.
+//! other firing to none. The last cases hold what a firing over a run names: each record of the run by writer host,
+//! writer boot and sequence, for every row whose run condition counts a window of several reports, and none for
+//! every other row.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
 use super::{
-    Deltas, Fired, Input, Matched, Reference, at, catalog, controls, evaluate, field, fired, part,
-    report, retime, row, series_of, tagged, with_value,
+    Deltas, Fired, Input, Matched, RUNS, Reference, accepted, at, catalog, controls, evaluate,
+    field, fired, part, report, retime, row, series_of, tagged, with_value,
 };
 use crate::failover::records::VolumeId;
 use crate::failover::report::status::StoreAlarm;
-use crate::failover::report::{Health, Watermark};
+use crate::failover::report::{Health, Phase, VolumeEntry, Watermark};
 use crate::net::ownership::Shard;
 
 /// Whether `row` is a row whose firing names what matched: its condition is `in` and its window is one report.
@@ -93,6 +95,7 @@ fn a_firing_of_an_in_row_over_one_report_names_its_signal_each_listed_value_and_
             let each = with_value(&inputs, signal, value);
             let fired = evaluate(row, &each, Deltas::ResetAware);
             assert_eq!(fired.len(), 1, "{id} fires once on {value}");
+            assert_eq!(fired[0].window, [], "{id}: a window of one report");
             let matched = names_its_record(row, &each, &fired[0]);
             assert_eq!(
                 (matched.field.as_str(), &matched.value),
@@ -355,23 +358,48 @@ fn two_hosts_under_one_boot_nonce_give_two_references_that_differ_in_the_host() 
 
 /// Every shipped row that is no `in` row over one report fires once on its control history and names nothing that
 /// matched: a `delta` row, the `absent` row, a `positive` row and an `in` row over a run of several reports are
-/// among them.
+/// among them. What the firing names of its run follows the row's window, as the catalog states it: a row whose
+/// window is one report or a span of microseconds names no record, and a row whose window is several reports,
+/// each a row under a run condition, names that many accepted records of its source, and one more under `flat`,
+/// whose run opens on a baseline. The records are named oldest first, each once, and the last is the record the
+/// row fired on.
 #[test]
 fn a_firing_of_every_other_kind_names_nothing_that_matched() {
     let catalog = catalog();
     let rows = catalog["rows"].as_array().unwrap();
     let mut kinds = BTreeSet::new();
+    let mut over_runs = 0;
     for row in rows.iter().filter(|row| !one_report_in(row)) {
         let id = row["id"].as_str().unwrap();
-        let fired = fired(
-            row,
-            &controls::history(row, row["control"].as_str().unwrap()),
-        );
+        let history = controls::history(row, row["control"].as_str().unwrap());
+        let inputs = accepted(id, &history);
+        let fired = evaluate(row, &inputs, Deltas::ResetAware);
         assert_eq!(fired.len(), 1, "{id} fires once on its control");
         assert_eq!(fired[0].matched, None, "{id}");
-        let run = row["window"]["reports"].as_u64().is_some_and(|n| n > 1);
-        kinds.insert((row["condition"]["op"].as_str().unwrap(), run));
+        let op = row["condition"]["op"].as_str().unwrap();
+        let several = row["window"]["reports"].as_u64().filter(|n| *n > 1);
+        let run = several.is_some();
+        kinds.insert((op, run));
+        let Some(window) = several else {
+            assert_eq!(fired[0].window, [], "{id}: no run of several reports");
+            continue;
+        };
+        assert!(RUNS.contains(&op), "{id}: a window of several reports");
+        let records = window + u64::from(op == "flat");
+        let times: Vec<u64> = (fired[0].window.iter())
+            .map(
+                |reference| match named(&inputs, &row["source"], reference)[..] {
+                    [(at_us, _)] => at_us,
+                    _ => panic!("{id}: {reference:?} names one accepted record"),
+                },
+            )
+            .collect();
+        assert_eq!(times.len() as u64, records, "{id}: the run's records");
+        assert!(times.is_sorted_by(|a, b| a < b), "{id}: oldest first");
+        assert_eq!(times.last(), Some(&fired[0].at_us), "{id}: its last");
+        over_runs += 1;
     }
+    assert_eq!(over_runs, 26, "the rows over a run of several reports");
     for kind in [
         ("delta", false),
         ("absent", false),
@@ -639,4 +667,124 @@ fn a_planted_completeness_guard_evaluates_a_listed_value_and_its_firing_names_wh
         );
     }
     assert_eq!(reference(first).boot, reference(again).boot, "one boot");
+}
+
+/// The reference of the report that host 1 sealed at `sequence` under its writer boot `boot`, written as the
+/// fixture writer seals it: each boot of a host counts its reports from 1, and the boot `n` carries the nonce of
+/// sixteen bytes `n`, which the contract view prints as hexadecimal digits in quotes.
+fn sealed_by(boot: u8, sequence: u64) -> Reference {
+    Reference {
+        host: "1".to_owned(),
+        boot: format!("\"{}\"", format!("{boot:02x}").repeat(16)),
+        sequence,
+    }
+}
+
+/// `fresh-refused` fires on the third consecutive report of a refused first acquisition, and its firing names the
+/// three reports. The history is five reports of host 1: one whose entry reads the clean twin's next step, which
+/// stands outside the row's filter, then four that read the refusal, the first of them under the writer boot 1
+/// and the others under boot 2, which counts from 1 again. The row fires once, on the third refused report, and
+/// names the reports of its run oldest first: sequence 2 of boot 1, then sequences 1 and 2 of boot 2. The report
+/// outside the filter and the fourth refused report, behind the firing, are named nowhere. Two of the three
+/// reports carry one sequence and differ in the boot, so a firing that named sequences without the boot would name
+/// two reports for one. A firing that names the last report of the window alone names one reference here.
+#[test]
+fn a_firing_of_fresh_refused_names_the_three_reports_of_its_window_by_host_boot_and_sequence() {
+    let row = row(&catalog(), "fresh-refused");
+    assert_eq!(row["window"], json!({"reports": 3}), "the row's window");
+    let twin = controls::fresh_refused();
+    let reads = |recovery| {
+        report(VolumeEntry {
+            recovery,
+            tenure: None,
+            serving: None,
+            ..controls::owner()
+        })
+    };
+    let boot = |boot| controls::Step::Boot { host: 1, boot };
+    let steps = [
+        boot(1),
+        reads(twin.clean),
+        reads(twin.fault),
+        boot(2),
+        reads(twin.fault),
+        reads(twin.fault),
+        reads(twin.fault),
+    ];
+    let inputs = accepted("fresh-refused", &steps);
+    assert_eq!(inputs.len(), 5, "five reports");
+    let firings = evaluate(&row, &inputs, Deltas::ResetAware);
+    let [firing] = &firings[..] else {
+        panic!("one firing, on the third refused report: {firings:?}");
+    };
+    assert_eq!(firing.at_us, at(&inputs[3]), "the third refused report");
+    assert_eq!(
+        firing.window,
+        [sealed_by(1, 2), sealed_by(2, 1), sealed_by(2, 2)],
+        "a firing that names the last report of the window alone"
+    );
+    assert_eq!(firing.matched, None, "a run names no one value");
+}
+
+/// `owner-stalled` fires on the sixth consecutive report of one tenure that shows no rise behind a baseline
+/// report, and its firing names the baseline and the six. Two histories of host 1's serving owner entry at one
+/// tenure hold it. In the first, under one writer boot, the served count reads 3 and then 5 on eight reports: the
+/// second report rises, so it ends the first report's run and is the baseline of the next one, and the row fires
+/// on the eighth report and names the sequences 2 to 8, the baseline first. The tenure's first report, a baseline
+/// that a rise replaced, is not named. In the second history boot 2 seals a baseline that reads 7, boot 1 seals a
+/// late report that reads 5, which is a record with no rise, and boot 2 seals five more reports that read 7: the
+/// row fires on the last of them and names the baseline, boot 2's first report, then boot 1's first report, then
+/// boot 2's sequences 2 to 6. Two of the seven carry the sequence 1 and differ in the boot. A firing that names
+/// the last report of the window alone names one reference in each history, and one that left the baseline out
+/// names six.
+#[test]
+fn a_firing_of_owner_stalled_names_its_baseline_report_and_the_six_reports_of_its_window() {
+    let row = row(&catalog(), "owner-stalled");
+    assert_eq!(row["window"], json!({"reports": 6}), "the row's window");
+    assert_eq!(row["condition"], json!({"op": "flat"}));
+    let served = |count: u64| {
+        report(VolumeEntry {
+            phase: Some(Phase::Serving),
+            served: Some(count),
+            ..controls::owner()
+        })
+    };
+    let boot = |boot| controls::Step::Boot { host: 1, boot };
+    let mut rising = vec![boot(1), served(3)];
+    rising.extend((0..7).map(|_| served(5)));
+    let inputs = accepted("owner-stalled", &rising);
+    assert_eq!(inputs.len(), 8, "eight reports");
+    let firings = evaluate(&row, &inputs, Deltas::ResetAware);
+    let [firing] = &firings[..] else {
+        panic!("one firing, on the eighth report: {firings:?}");
+    };
+    assert_eq!(
+        firing.at_us,
+        at(&inputs[7]),
+        "the sixth report with no rise"
+    );
+    let expected: Vec<Reference> = (2..=8).map(|sequence| sealed_by(1, sequence)).collect();
+    assert_eq!(
+        firing.window, expected,
+        "a firing that names the last report of the window alone"
+    );
+    let mut late = vec![boot(2), served(7), boot(1), served(5), boot(2)];
+    late.extend((0..5).map(|_| served(7)));
+    let inputs = accepted("owner-stalled", &late);
+    assert_eq!(inputs.len(), 7, "seven reports");
+    let firings = evaluate(&row, &inputs, Deltas::ResetAware);
+    let [firing] = &firings[..] else {
+        panic!("one firing, on the seventh report: {firings:?}");
+    };
+    assert_eq!(
+        firing.at_us,
+        at(&inputs[6]),
+        "the sixth record with no rise"
+    );
+    let mut expected = vec![sealed_by(2, 1), sealed_by(1, 1)];
+    expected.extend((2..=6).map(|sequence| sealed_by(2, sequence)));
+    assert_eq!(
+        firing.window, expected,
+        "the baseline, the earlier boot's late report and the five behind it"
+    );
 }
