@@ -7828,7 +7828,9 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     // mask that ended at 0, a unit that reads `masked` and a child that the record still shows
     // serving. A unit that reads `loaded` behind a mask's status 0 is not held down, as one that is
     // inactive with no process reads: no signal. A sender that took the mask's status for a mask
-    // that holds, or that did not look at the child again, kills in those rows.
+    // that holds, or that did not look at the child again, kills in those rows. Each act is held to
+    // its whole words: a mask without `--runtime` outlives the boot, and a kill without
+    // `--signal=SIGKILL` sends another signal.
     let unit = "kestrike-owner@lab.service";
     let acts = |answers: [(Option<i32>, &str); 3], child: Result<(), String>| {
         let done = std::cell::RefCell::new(Vec::new());
@@ -7837,10 +7839,14 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
             let at = ["mask", "show", "kill"]
                 .iter()
                 .position(|word| *word == words[0]);
-            let (status, out) = answers[at.expect("a word of the signal's acts")];
-            if words[0] == "show" {
-                assert_eq!(words, ["show", "--property=LoadState", "--value", unit]);
-            }
+            let at = at.expect("a word of the signal's acts");
+            let whole: [&[&str]; 3] = [
+                &["mask", "--runtime", unit],
+                &["show", "--property=LoadState", "--value", unit],
+                &["kill", "--signal=SIGKILL", unit],
+            ];
+            assert_eq!(words, whole[at]);
+            let (status, out) = answers[at];
             (status, out.to_owned())
         };
         let mut look = || {
