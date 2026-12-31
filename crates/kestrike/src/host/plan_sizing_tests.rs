@@ -11,7 +11,7 @@ use super::{Sizing, configured, rest};
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::fresh::tests as fresh_tests;
 use crate::failover::identity::Split;
-use crate::failover::records::{Layout, SINGLE_REACH_LEN, UNIT_ENTRIES, VOLUME_MAX};
+use crate::failover::records::{ACCOUNT_LEN, Layout, UNIT_ENTRIES, VOLUME_MAX};
 use crate::failover::report;
 use crate::failover::zone_loop::config::{
     ATTACH_STARTS_PER_WINDOW, ATTACH_WINDOW_US, HOST_ROLES_MAX, REPLACEMENTS_INFLIGHT_MAX,
@@ -1143,7 +1143,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         format!("`larger than {report} bytes`"),
         format!("A report is at most {} bytes (`MAX_LEN`", grouped(report)),
         format!(
-            "a volume record encodes to at most {} bytes and a shard record to at most {SINGLE_REACH_LEN}.",
+            "a volume record encodes to at most {} bytes and a shard record to at most {ACCOUNT_LEN}.",
             grouped(VOLUME_MAX as u64)
         ),
         format!("at most {} bytes, the longest status", grouped(status)),

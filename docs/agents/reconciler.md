@@ -2366,7 +2366,7 @@ writes and, on a shard of single reach, one for each run of failed views
 1.2 at 2,500,000. Each of these reads is one strongly consistent `GetItem`
 of an item below 4 KB, which DynamoDB counts as one read capacity unit: a
 volume record encodes to at most 1,231 bytes and a shard record to at most
-313. At the
+315. At the
 default `tick_us` this service reads 0.3 times a second for each shard, so
 one owner at a `view_us` of 50,000 asks 133 times this service's rate for
 its shard.

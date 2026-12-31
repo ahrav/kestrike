@@ -2092,7 +2092,7 @@
    "document": "crates/kestrike/src/failover/zone_loop/observe.rs",
    "region": [],
    "in": ["read.map(Read::into_value).map_err(Source::Store)"],
-   "order": ["let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);",
+   "order": ["let records = self.read_all::<ShardRecord>(&keys, ACCOUNT_LEN, sources);",
              "let active = actives.next().unwrap_or(Err(unanswered))?;",
              "let receipts = self.read_all::<Receipt>(&keys, RECEIPT_CAUSE_LEN, sources);",
              "Err(error) => return Err(error),"]},
