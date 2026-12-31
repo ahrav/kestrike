@@ -80,7 +80,8 @@
 //!    name, so an item that reaches the binary through it is
 //!    one the clause reads. In the tree as it stands the door is the one path to an item of a crate-private
 //!    module: the store session's five functions, the nomination and its read of the host's
-//!    assignment under no lock, the stop guard, the lab clock,
+//!    assignment under no lock, the read of a state directory's supervisor record under that record's
+//!    rule, the stop guard, the lab clock,
 //!    the provision
 //!    and the withheld attach with its three
 //!    types. The clause reads spelled names and
@@ -389,7 +390,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 38] = [
+const LAB_SOURCES: [&str; 39] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     AUTHORITY,
@@ -397,6 +398,7 @@ const LAB_SOURCES: [&str; 38] = [
     "crates/kestrike/src/bind/boot_mark.rs",
     "crates/kestrike/src/bind/held_memory.rs",
     "crates/kestrike/src/bind/owners_root.rs",
+    READER,
     ASSIGNMENT,
     RECONCILE,
     RULE,
@@ -437,6 +439,9 @@ const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 /// The file of the owner lock's reads of the host key and the assignment, which declares the read of the two
 /// under no lock; [`BIND_MOD`] gives the door its path.
 const AUTHORITY: &str = "crates/kestrike/src/bind/authority.rs";
+/// The file of the supervisor record's reader, which declares the read that the lab words of an orderly
+/// change take of a state directory.
+const READER: &str = "crates/kestrike/src/bind/supervise/reader.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
 const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
 const NOMINATE: &str = "crates/kestrike/src/host/nominate.rs";
@@ -459,7 +464,8 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// file that declares it under the lab cfg: the five functions of the owner's store
 /// session, its open over the store the caller built, its seed, its read of a volume's layout, its
 /// mapping refusals and its sizing of a seed's pages, the
-/// nomination of a standby, the read of the host's verified assignment under no owner lock, the
+/// nomination of a standby, the read of the host's verified assignment under no owner lock, the read of a
+/// state directory's supervisor record and open file under the record's rule, the
 /// configured listing, the provision with the value it admits, whose methods are the provision's writes and
 /// the reset of a cycle's start, the guard of the process's SIGTERM, the lab
 /// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
@@ -469,7 +475,7 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 19] = [
+const LAB_ITEMS: [(&str, &str); 20] = [
     ("lab_store", OWNER_STORE),
     ("lab_seed", OWNER_STORE),
     ("lab_layout", OWNER_STORE),
@@ -477,6 +483,7 @@ const LAB_ITEMS: [(&str, &str); 19] = [
     ("lab_paged", OWNER_STORE),
     ("lab_nominate", NOMINATE),
     ("lab_unlocked_assignment", AUTHORITY),
+    ("lab_recorded", READER),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
     ("LabProvision", PROVISION),
@@ -508,7 +515,7 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 24] = [
+const LAB_DECLARED: [(&str, &str, &str); 25] = [
     (OWNER_STORE, "fn", "lab_store"),
     (OWNER_STORE, "fn", "lab_seed"),
     (OWNER_STORE, "fn", "lab_layout"),
@@ -516,6 +523,7 @@ const LAB_DECLARED: [(&str, &str, &str); 24] = [
     (OWNER_STORE, "fn", "lab_paged"),
     (NOMINATE, "fn", "lab_nominate"),
     (AUTHORITY, "fn", "lab_unlocked_assignment"),
+    (READER, "fn", "lab_recorded"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
     (CONFIG, "impl", "LabListing"),
@@ -3196,7 +3204,13 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 175] = [
+    let plants: [(&str, &str, &str, &str); 176] = [
+        (
+            READER,
+            "#[cfg(kestrike_lab)]\npub fn lab_recorded(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_recorded(",
+            "clause 7: crates/kestrike/src/bind/supervise/reader.rs: a build without kestrike_lab compiles lab_recorded",
+        ),
         (
             OWNER_STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",

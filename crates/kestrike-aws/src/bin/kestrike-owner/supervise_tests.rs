@@ -2283,7 +2283,10 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// the request, and for the kernel's events of the group read there, emptied or removed. It ends at 6,
 /// with what it read and the sentence on what such a stop is, over a unit that reads `failed`, over a
 /// result of `timeout`, over a newest child that a signal ended, where a word that read the unit alone
-/// would print the proof, over a child that started behind the request, over a unit that is not loaded
+/// would print the proof, over a child that started behind the request, over a record that changed
+/// during the stop, with a last start line that does not read behind the held child's end, or with a
+/// mode that fails the record's rule, where a word that read the record behind the stop by its path
+/// would print the proof, over a unit that is not loaded
 /// behind its stop, over one of another invocation, where a word that held the proof to the invocation
 /// of its second read would print it, over a group that holds a process, behind a look that failed, and
 /// behind a read of the proof's properties that failed, over a record and a group that prove, where a
@@ -2372,6 +2375,10 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     );
     let child = "the record's newest child is incarnation 3, started behind the stop's request";
     unproven(run(&shown, &later, &stopping, "", usize::MAX), child);
+    // The record changes during the stop: behind the held child's end a start line that does not read.
+    let torn = format!("{STOPPED_END}start volume=vol-0a incarnation=x at_us=6000 pid=45\n");
+    let child = "the record's last start line reads as no child";
+    unproven(run(&shown, &torn, &stopping, "", usize::MAX), child);
     let failed = ORDERLY.replace("=inactive", "=failed");
     let states = ["deactivating", "failed"];
     let stood = run(&[&ahead, &failed], STOPPED_END, &states, "", usize::MAX);
@@ -2487,6 +2494,23 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     let line =
         "kestrike-owner: stop-proven: standard output refused the report: no storage space\n";
     assert_eq!((unread.status, unread.err.as_str()), (Some(1), line));
+    // The record changes during the stop: the held child's end, and then a mode that fails the rule.
+    std::fs::write(&record, SERVED).expect("the record");
+    std::fs::write(&events, full).expect("the group's events");
+    let exposed = Stand {
+        states: &stopping,
+        shown: &shown,
+        groups,
+        appended: &[STOPPED_END, EXPOSED],
+        emptied: Some(""),
+        ..BOUND
+    };
+    let exposed = self::stood(&files, &record, &exposed, &words);
+    let said = (exposed.status, exposed.out.contains("stop-proven"));
+    assert_eq!(said, (Some(6), false), "{}", exposed.err);
+    let opens = "kestrike-owner: stop-proven: the supervisor's record or the open file: ";
+    let named = exposed.err.contains(opens) && exposed.err.ends_with(&format!(": {no_event}\n"));
+    assert!(named, "{}", exposed.err);
     removed([files, state]);
 }
 

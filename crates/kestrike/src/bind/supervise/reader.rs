@@ -592,14 +592,10 @@ fn ruled(state: &HeldDirectory, named: &Path) -> io::Result<(Vec<Run>, bool)> {
     Ok(children(&last(record, TAIL_BYTES)?))
 }
 
-/// The children and the open file's bytes that [`lab_recorded`] gives.
-#[cfg(kestrike_lab)]
-type LabRecorded = (Option<Vec<Run>>, Option<Vec<u8>>);
-
-/// What the lab words of an orderly change read of the state directory `state`, through one hold of it.
-/// The first member is the record's children under the rule of [`newest_run`], which those words act on:
-/// `None` where the record's last whole `start` line reads as no child, so that no child of the list
-/// is the newest. The second is the open file's bytes, read through the same hold with no link followed
+/// What the lab words of an orderly change read of the state directory `state`, through one hold of it:
+/// the record's children under the rule of [`newest_run`], which those words act on; whether the
+/// record's last whole `start` line reads as the last of them, without which no child of the list is the
+/// newest; and the open file's bytes, read through the same hold with no link followed
 /// at its name: `None` where no open file stands and for one longer than an open line of 4,096 bytes with
 /// its line feed.
 ///
@@ -607,7 +603,7 @@ type LabRecorded = (Option<Vec<Run>>, Option<Vec<u8>>);
 ///
 /// As [`newest_run`], and the error of the open file's open or read.
 #[cfg(kestrike_lab)]
-pub fn lab_recorded(state: &Path) -> io::Result<LabRecorded> {
+pub fn lab_recorded(state: &Path) -> io::Result<(Vec<Run>, bool, Option<Vec<u8>>)> {
     let held = HeldDirectory::open(state)?;
     let (runs, newest) = ruled(&held, state)?;
     let open = match held.regular(OsStr::new(super::record::OPEN_NAME), false) {
@@ -615,7 +611,7 @@ pub fn lab_recorded(state: &Path) -> io::Result<LabRecorded> {
         Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    Ok((newest.then_some(runs), open))
+    Ok((runs, newest, open))
 }
 
 /// The refusal of [`newest_run`] for a supervisor's record that fails the rule of a state directory's
