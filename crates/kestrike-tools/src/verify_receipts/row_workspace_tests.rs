@@ -473,15 +473,9 @@ fn no_child_inherits_the_path_of_a_lock_file_outside_its_copy() {
     let repository = repository("row-lock", &[("Cargo.lock", b"version = 4\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = Temporary(make_temp_dir("row-lock-tmp-", beside).expect("a directory"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-lock-tmp-") else {
         return;
-    }
+    };
     let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
     for caller in [None, Some("/elsewhere/Cargo.lock")] {
         let mut environ = tracked_tree::environ();
@@ -516,15 +510,9 @@ fn the_command_s_own_children_hold_a_home_of_their_copy_and_the_caller_s_install
     let repository = repository("row-home", &[("Cargo.lock", b"version = 4\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = Temporary(make_temp_dir("row-home-tmp-", beside).expect("a directory"));
-    if !foreign_toolchain_paths(&scratch.0)
-        .expect("the directory's owners read")
-        .is_empty()
-    {
+    let Some(scratch) = Temporary::private("row-home-tmp-") else {
         return;
-    }
+    };
     let workflow = "env:\n  STABLE: \"1.99.0\"\n\njobs:\n  workspace:\n";
     let here = std::env::current_dir().expect("the working directory reads");
     let caller = "/caller/home";
@@ -1245,16 +1233,11 @@ fn a_child_not_seen_to_stop_keeps_its_copy_and_one_that_never_ran_does_not() {
     let repository = repository("row-kept", &[("a.txt", b"a\n")]);
     let top = repository.0.as_path();
     let head = commit(top, "a commit");
-    let beside = std::env::current_exe().expect("the test executable's path");
-    let beside = beside.parent().expect("the executable's directory");
-    let scratch = make_temp_dir("row-kept-tmp-", beside).expect("a directory beside it");
-    let scratch = Temporary(scratch);
+    let Some(scratch) = Temporary::private("row-kept-tmp-") else {
+        return;
+    };
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
-    let shared = foreign_toolchain_paths(&scratch.0).expect("the directory's owners read");
-    if !shared.is_empty() {
-        return;
-    }
     let copies = || {
         fs::read_dir(&scratch.0)
             .expect("the directory lists")
@@ -2099,6 +2082,7 @@ fn each_stands(checkout: &Checkout<'_>, lane: &Judged, record: &str) {
             records: lane.records.clone(),
             refusals: left.map(|at| lane.refusals[at].clone()).collect(),
             receipt: lane.receipt.clone(),
+            imported_sha256: None,
             passed: lane.passed.clone(),
         };
         assert_eq!(ended(checkout, &alone, record), (2, line(kept)));
