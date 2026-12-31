@@ -6795,6 +6795,20 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
     })
 }
 
+/// How many entries the file store of the state directory `state` holds: 0 where the store's name
+/// links nothing, and the count of a real directory's entries. `None` for every other entry at that
+/// name, a link among them, whatever it leads to, and for a directory that does not list.
+fn stored_in(state: &std::path::Path) -> Option<usize> {
+    let store = state.join(crate::soak::store::STORE_DIR);
+    match store.symlink_metadata() {
+        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Ok(entry) if entry.file_type().is_dir() => {
+            std::fs::read_dir(&store).ok().map(Iterator::count)
+        }
+        _ => None,
+    }
+}
+
 /// Verifies and reserves exclusive use of this host right ahead of the kill of the owner whose unit reads
 /// the configuration `config` and whose readiness line is `serving`, for the kill form of `profile`, in
 /// this order ([`reserved_ahead`]): the reads of exclusive use ([`sole`], [`Exclusive::shown`]) and the
@@ -6865,11 +6879,7 @@ fn reserve_exclusive(
             |number: &str| std::fs::read_to_string(format!("/proc/{pid}/fdinfo/{number}")).ok();
         holds_lock(child, lock, &theirs)
     });
-    let stored = match std::fs::read_dir(state.join(crate::soak::store::STORE_DIR)) {
-        Ok(entries) => Some(entries.count()),
-        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Some(0),
-        Err(_) => None,
-    };
+    let stored = stored_in(state);
     let note = crate::bind::supervise::killed(state).ok();
     // The device that the bind behind the start bound, as the mappings record states it.
     let bound = crate::bind::Mappings::ruled_at(state).ok();
@@ -8496,6 +8506,22 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let refused = children(&elsewhere).expect_err("a record longer than the tail");
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
     assert!(children(&dir).is_err(), "a state directory with no record");
+    // The file store's entries ([`stored_in`]): none where its name links nothing, and the count of
+    // a real directory. A link at that name, to nothing or to an empty directory, is no store that
+    // was read: a read that followed it takes it for no store.
+    let store = dir.join(crate::soak::store::STORE_DIR);
+    assert_eq!(stored_in(&dir), Some(0));
+    let empty = dir.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    for target in [dir.join("absent"), empty] {
+        std::os::unix::fs::symlink(&target, &store).unwrap();
+        assert_eq!(stored_in(&dir), None, "{}", target.display());
+        std::fs::remove_file(&store).unwrap();
+    }
+    std::fs::create_dir(&store).unwrap();
+    assert_eq!(stored_in(&dir), Some(0));
+    std::fs::write(store.join("object"), b"").unwrap();
+    assert_eq!(stored_in(&dir), Some(1));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
