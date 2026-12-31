@@ -1380,10 +1380,13 @@ pub(crate) fn extent(
     )
 }
 
-/// The device byte where `locator`'s first payload unit begins, past `storage`'s metadata prefix.
+/// The device byte where `locator`'s first payload unit begins, past `storage`'s metadata prefix. Panics unless
+/// `storage` is live.
 #[cfg(test)]
 pub(crate) fn device_byte(storage: &Storage<TestPlatform>, locator: ExtentLocator) -> usize {
-    let metadata = storage.pool().descriptor().geometry.metadata_units();
+    let pool = (storage.live_pool())
+        .expect("a live storage whose control mapping holds the geometry of a device byte");
+    let metadata = pool.descriptor().geometry.metadata_units();
     (metadata + locator.start_unit()) as usize * IO_UNIT
 }
 

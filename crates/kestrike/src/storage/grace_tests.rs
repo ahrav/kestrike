@@ -112,8 +112,12 @@ pub(super) fn service(storage: &Storage<TestPlatform>) -> super::release::Servic
     storage.service(&mut WorkBudget::new(400)).unwrap()
 }
 
-/// The grace cursor as the last certification call left it.
+/// The grace cursor as the last certification call left it. Panics unless `storage` is live.
 pub(super) fn cursor(storage: &Storage<TestPlatform>) -> PassCursor {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the grace cursor"
+    );
     storage.grace_cursor().load()
 }
 
