@@ -684,6 +684,17 @@ fn control() -> String {
     runnable[0].clone()
 }
 
+/// Has the build of `targets` ignore the library's test `name`: both listings name it and the run
+/// reports it ignored, so a suite that runs `targets` passes and the judge refuses the run.
+fn skip(targets: &mut [Target], name: &str) {
+    let library = targets
+        .iter_mut()
+        .find(|(target, _, _)| target == LIBRARY)
+        .expect("the library is a target");
+    library.1.retain(|runnable| runnable != name);
+    library.2.push(name.to_owned());
+}
+
 fn closing(code: i32, statuses: [i32; 4]) -> String {
     format!(
         "suite-with-selection: exit {code}: the suite ended {}, the listing {}, the ignored listing {}, the \
@@ -3614,12 +3625,7 @@ fn one_skipped_required_test_ends_with_the_judge_s_status_and_line() {
     let case = Case::new();
     let skipped = control();
     let mut targets = workspace(committed());
-    let library = targets
-        .iter_mut()
-        .find(|(target, _, _)| target == LIBRARY)
-        .expect("the library is a target");
-    library.1.retain(|name| name != &skipped);
-    library.2.push(skipped.clone());
+    skip(&mut targets, &skipped);
     let planned = plan(&targets, &[], 0);
     let ended = case.judged(&planned, &[]);
     assert_eq!(ended.code, 1, "{}", ended.err);
@@ -3741,18 +3747,25 @@ fn a_listing_the_judge_cannot_read_ends_with_the_judge_s_status() {
 /// which stands ahead of the ignored listing's. In the fifth the suite ends 101 beside two failed
 /// listings, each line of it passing, so the judge refuses the run for that status: the tool ends
 /// with the suite's status, ahead of the listings' and of the judge's, and the closing line names the
-/// four, each another number.
+/// four, each another number. In the last two the suite ends 0 and reports a required test ignored, so
+/// the judge refuses the run with its status 1: beside a failed call of the listing in one, and of the
+/// ignored listing in the other, the tool ends with that listing's status, ahead of the judge's.
 #[test]
 fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
-    for (suite, exits, status, statuses) in [
-        (0, [7, 0, 0, 0], 7, [0, 7, 0, 0]),
-        (0, [8, 7, 0, 0], 8, [0, 8, 0, 0]),
-        (0, [0, 0, 0, 9], 9, [0, 0, 9, 0]),
-        (0, [0, 7, 9, 8], 7, [0, 7, 9, 0]),
-        (101, [0, 7, 0, 9], 101, [101, 7, 9, 4]),
+    let complete = workspace(committed());
+    let mut skipping = complete.clone();
+    skip(&mut skipping, &control());
+    for (targets, suite, exits, status, statuses) in [
+        (&complete, 0, [7, 0, 0, 0], 7, [0, 7, 0, 0]),
+        (&complete, 0, [8, 7, 0, 0], 8, [0, 8, 0, 0]),
+        (&complete, 0, [0, 0, 0, 9], 9, [0, 0, 9, 0]),
+        (&complete, 0, [0, 7, 9, 8], 7, [0, 7, 9, 0]),
+        (&complete, 101, [0, 7, 0, 9], 101, [101, 7, 9, 4]),
+        (&skipping, 0, [7, 0, 0, 0], 7, [0, 7, 0, 1]),
+        (&skipping, 0, [0, 0, 0, 9], 9, [0, 0, 9, 1]),
     ] {
         let case = Case::new();
-        let mut planned = plan(&workspace(committed()), &[], suite);
+        let mut planned = plan(targets, &[], suite);
         let mut printed = String::new();
         for (listing, exits) in [(LIST, &exits[..2]), (IGNORED, &exits[2..])] {
             for (step, exit) in listing.into_iter().zip(exits) {
@@ -3771,7 +3784,7 @@ fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
         assert_eq!(ended.code, status, "{exits:?}: {}", ended.err);
         assert_eq!(
             field(&report(&planned, &ended.out), &["credited"]),
-            &Value::Bool(suite == 0),
+            &Value::Bool(statuses[3] == 0),
             "{exits:?}"
         );
         assert!(ended.err.starts_with(&printed), "{exits:?}");
