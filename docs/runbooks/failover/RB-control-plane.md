@@ -1081,14 +1081,14 @@
     run has printed `opened, TableId` or its first status line over the checked file. An ordinary stop, with no
     sign of such a write, and no withdrawal and no such check still open, owes no proof of the file's history.
 
-    An earlier withdrawal, for every start of this step. A boot can hide exit 3 behind a later exit. Read
-    `journalctl -u kestrike-reconciler --no-pager` with this step's records. Account for each manager exit 3 and
-    each terminal `ClientWithdrawn: the store client's alarm reads <alarm>` by run. Apply each outstanding
-    alarm's branch alongside the current branch, counting from its run's `Started`. Keep those conditions until
-    the record shows the checks followed by that start's `opened, TableId` or first status line. An opening
-    alone proves no check. If a recorded withdrawal lacks its run or alarm, or a gap hides an ending leading to
-    a refusal, start nothing. Escalate that gap to `{escalation_owner}`. An identified ordinary stop without an
-    outstanding withdrawal takes its usual branch.
+    An earlier withdrawal, for every start of this step and ahead of each removal of a name of the watermark. A
+    boot can hide an exit 3 behind a later exit. In Bash read
+    `journalctl -u kestrike-reconciler --no-pager | grep -E 'Started|opened, TableId|ClientWithdrawn|status did not publish|the watermark did not record|status=3/'; echo "read=${PIPESTATUS[*]}"`.
+    Follow `{escalation_owner}`'s ruling in `{evidence_store}` for the act and evidence it covers. For the rest:
+    require `read=0 0` and an actual opening for a used directory. Match each withdrawal to its `Started`. For
+    the current exit 3 record its alarm and passing checks before the act its branch permits. For each earlier
+    withdrawal require that record and its checked start's opening or first status. If a check fails or a match
+    is doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
 
     A unit that goes to step W1. A stopped unit awaiting
     [W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) must not start at boot. Under its lock require
