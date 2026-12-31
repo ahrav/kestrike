@@ -38,8 +38,8 @@ The run asks the same question behind each of its children as well, the Cargo
 that reads the configuration among them, ahead of every later step and ahead
 of the lane's receipt, and there holds too that the three names lead
 somewhere. Where that Cargo was not seen to end, or a process still held its
-output open as the reading ended, the copy stays, as behind a child of the
-arm; the reader says which (`Unread` of
+output open when the time of the reading was over, the copy stays, as behind a
+child of the arm; the reader says which (`Unread` of
 `crates/kestrike-tools/src/tools/cargo_config/merged.rs`). Reason: a
 comparison with the judged commit passes through a link to any worktree that
 stands at it, and the mutant's text was then written into that worktree; and

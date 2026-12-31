@@ -30,11 +30,12 @@ pub(crate) const CEILING: u64 = 1 << 20;
 /// sentence whole.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Unread {
-    /// Cargo did not start or was reaped. Behind a kill at a signal, no process that Cargo started
-    /// is looked for.
+    /// Cargo did not start or was reaped. A process that Cargo started is not looked for behind a
+    /// kill at a signal, an output past [`CEILING`], a failed read of the output or a reader that
+    /// did not start.
     Ended(String),
-    /// Cargo was not seen to exit, or a process still held its standard output as the read ended:
-    /// one of the two can still run in Cargo's directory.
+    /// Cargo was not seen to exit, or a process still held its standard output when the time of the
+    /// read was over: one of the two can still run in Cargo's directory.
     Running(String),
 }
 
@@ -136,7 +137,8 @@ impl Control for Child {
 }
 
 /// The two bounds of [`supervised`]: `limit` for Cargo's exit and the end of its standard
-/// output, and `grace` for the reap that follows SIGKILL.
+/// output, and `grace` for the reap that follows SIGKILL and, behind a reap at the limit, once
+/// more for the end of the output.
 #[derive(Clone, Copy)]
 struct Bounds {
     limit: Duration,
