@@ -216,8 +216,12 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                         left.lines
                     );
                 };
-                let count = |record: &Value| record["ended"]["terminals"][0]["count"].as_u64();
-                assert_eq!(count(closing), count(ended).map(|count| count + 1));
+                // A stream whose four writes the case held ahead of any end has no terminal at its own end.
+                let count = |record: &Value| {
+                    let count = record["ended"]["terminals"][0]["count"].as_u64();
+                    count.unwrap_or(0)
+                };
+                assert_eq!(count(closing), count(ended) + 1);
                 let outstanding = |record: &Value| record["ended"]["outstanding"].clone();
                 assert_eq!(
                     (outstanding(ended), outstanding(closing)),
