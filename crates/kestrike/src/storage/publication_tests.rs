@@ -1681,7 +1681,8 @@ fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     install_seam(&mut storage, one_chain);
     let buffers = arena_with(4, 17);
     let mut dev = Device::new(&storage, &buffers);
-    let keys: [Key; 16] = std::array::from_fn(|n| key(0x11 + n as u8));
+    // Sixteen keys of one base bucket, `0x10 >> 4`.
+    let keys: [Key; 16] = std::array::from_fn(|n| key(0x10 + n as u8));
     let mut held = Vec::new();
     for (n, k) in keys[..14].iter().enumerate() {
         held.push(publish(&storage, &mut dev, k, &[n as u8; 20]).unwrap());
@@ -1705,6 +1706,11 @@ fn a_refunded_pair_in_a_popped_bucket_is_the_chains_next_place() {
     let fill = reserved(&storage, &keys[15], &[15; 20]).unwrap();
     assert_eq!(report(&storage, 0).free_overflow, full - 1, "no second pop");
     assert_eq!(pending_lanes(&storage), 1);
+    assert_ne!(
+        chain_words(&storage).1,
+        0,
+        "the pair is the linked bucket's"
+    );
     drop(fill);
     drop(held);
 }
