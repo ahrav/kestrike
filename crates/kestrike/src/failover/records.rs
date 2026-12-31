@@ -145,7 +145,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::BlockWrite;
 use crate::storage::page_coverage::blocks_all;
-use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
+use crate::storage::{AttachShape, FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -157,6 +157,7 @@ pub const MAX_EVENTS: usize = 16;
 pub const MAX_CHAIN: usize = 4;
 
 pub use crate::failover::bounds::MAX_REGISTRANTS;
+pub use crate::storage::device::Reach;
 
 /// The most hosts with a live attach that the owner's poll and restart admit on an active volume: the owner and two
 /// standbys.
@@ -469,25 +470,6 @@ pub struct ShardRecord {
     pub binding: Option<TenureBinding>,
 }
 
-/// `Reach` identifies which hosts can access the shard's device: several for `Shared`, and one for `Instance` and
-/// `Attached`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    Shared,
-    Instance,
-    Attached,
-}
-
-impl Reach {
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Shared => "shared",
-            Self::Instance => "instance",
-            Self::Attached => "attached",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelState {
     Pending,
@@ -703,7 +685,7 @@ pub(crate) const ENTRY_BYTES: usize = 96;
 /// The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`.
 pub const UNIT_ENTRIES: u64 = ((crate::storage::IO_UNIT - UNIT_OVERHEAD) / ENTRY_BYTES) as u64;
 
-const _: () = assert!(UNIT_ENTRIES == 41);
+const _: () = assert!(UNIT_ENTRIES == AttachShape::UNIT_ENTRIES);
 
 pub const MIN_SLOTS: u64 = 3;
 
