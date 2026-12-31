@@ -341,8 +341,9 @@ fn the_faults_name_each_path_and_stand_in_the_order_of_the_paths() {
 /// text. The next three are not: a comment and a Rust source's line in no form, of which the rule
 /// takes no line, and a program's name, which no row spares. That rejects a rule that takes no line
 /// and one that refuses a form's line its row. Each row of the checkout's list is sound as well, and
-/// its line is one that a row's text can hold. A row whose line starts an interpreter by another
-/// line of its file, as a line of a script that its `#!` line alone names, fails here.
+/// its line holds no line feed and no `"#`, which ends the text of a row's line. A row whose line
+/// starts an interpreter by another line of its file, as a line of a script that its `#!` line alone
+/// names, fails here.
 #[test]
 fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
     let sound = |path: &str, line: &str| {

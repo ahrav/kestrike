@@ -1961,8 +1961,8 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                         }
                         if runs(&spelled) {
                             // A later line of a script's text that `executes` takes stands on
-                            // the line on which the literal opens, where `launches` puts it,
-                            // with every start of that line of the text.
+                            // the line on which the literal opens, where `launches` puts such a
+                            // line where it takes one, with every start of that line of the text.
                             if scripted && lines.any(executes) {
                                 formed(&mut opened, open)?;
                             } else {

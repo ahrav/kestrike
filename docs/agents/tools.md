@@ -2763,8 +2763,9 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
 - a start of Python in a Rust source in a form the rule does not read: a name whose letters `python`
   the source spells in pieces alone or builds at run time, a name in the literal of a `Command::new`
   or in a constant's value with an escape or a backslash at a line's end inside it or directly ahead
-  of it, as in `Command::new("python\x33")`, a constant's absolute path whose first `/` the source
-  spells with an escape, as `"\x2fusr/bin/python3"`, a name in a script's text with another
+  of it, as in `Command::new("python\x33")`, the declaration of a constant whose absolute path has its
+  first `/` spelled with an escape, as `"\x2fusr/bin/python3"`, though a start by that constant is
+  refused, a name in a script's text with another
   escape than the seven the rule reads inside it or directly ahead of or behind it, a name that a
   `let`, a parameter or a field
   holds, as in
