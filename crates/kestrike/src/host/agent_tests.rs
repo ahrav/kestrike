@@ -9162,14 +9162,14 @@ fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit
 }
 
 /// The status cell keeps the final status of a hold on a collided or metadata-failed load in a slot of its own. A
-/// take gives an untaken status of the other slot first and the final status behind it, the flag clears on the
-/// take that leaves both slots empty, and a publication or a take that the held cell refuses changes neither
+/// take gives an untaken status of the other slot first and the final status behind it, the cell reads as waiting
+/// until the take that leaves both slots empty, and a publication or a take that the held cell refuses changes neither
 /// slot. Every other status replaces an untaken one of its slot, an unloadable hold's final status included, and
 /// so does a status that carries the final entry under another phase, exit label, target or tenure: the slot
 /// follows the agent's whole test of the final status. A later final status replaces a waiting one.
 ///
 /// A successor's `Starting` status published while the final status waits discards it, as it replaced it in a
-/// cell of one slot: one take gives the successor's status and clears the flag. A status of the final status's own
+/// cell of one slot: one take gives the successor's status and leaves the cell empty. A status of the final status's own
 /// incarnation is no successor's and discards nothing: both wait, and two takes give them in the slots' order.
 #[test]
 fn the_status_cell_gives_a_collided_load_s_final_status_behind_an_untaken_status() {

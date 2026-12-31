@@ -118,7 +118,8 @@
 //!   status in a slot of its own ([`StatusCell`](super::link::StatusCell)), so its publication replaces no
 //!   untaken status of its incarnation: the agent receives that status first, as the volume's row at the take's
 //!   time, and the final status behind it in the same turn, so the bit turns when it turns for a hold that hands
-//!   over no final status. A take that the final status's publication refuses returns nothing, as a take refused
+//!   over no final status. A take that the final status's publication keeps out of that slot gives the status that
+//!   waits in the first slot, and it returns nothing where none waits there or where that slot is held
 //!   by any publication, and the caller's next take gives what waits. While that latch stands, a fresh row of its
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
 //!   entry cap leaves it out: the report's codec refuses a second

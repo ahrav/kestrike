@@ -589,6 +589,55 @@ fn a_successor_s_status_published_beside_a_held_second_slot_is_accepted_and_take
     assert_eq!(cell.take(), None);
 }
 
+/// One thread publishes each incarnation's `Starting` status and then its final status, and retries each refusal,
+/// while another takes. No taken status stands behind the final status of its own incarnation, which a take that
+/// looked at the first slot ahead of its hold of the second could give. The last final status is taken last. The
+/// run samples the schedules the host produces; it explores no chosen interleaving.
+#[test]
+fn a_concurrent_take_gives_no_status_behind_its_incarnation_s_final_status() {
+    const RUNS: u32 = 20_000;
+    let cell = StatusCell::default();
+    let (starting, last) = starting_and_final(1);
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let mut taken: Vec<(Incarnation, Phase)> = Vec::new();
+    let read = |status: Status| (status.incarnation, status.phase);
+    std::thread::scope(|scope| {
+        let publisher = scope.spawn(|| {
+            for of in (1..=RUNS).map(run) {
+                for status in [starting, last] {
+                    let (pid, incarnation) = of;
+                    let status = Status {
+                        pid,
+                        incarnation,
+                        ..status
+                    };
+                    while !cell.publish(status) {
+                        if std::time::Instant::now() >= deadline {
+                            return;
+                        }
+                        std::thread::yield_now();
+                    }
+                }
+            }
+        });
+        while !publisher.is_finished() {
+            taken.extend(cell.take().map(read));
+        }
+    });
+    taken.extend([cell.take(), cell.take()].into_iter().flatten().map(read));
+    let mut ended = std::collections::BTreeSet::new();
+    for &(incarnation, phase) in &taken {
+        assert!(
+            !ended.contains(&incarnation),
+            "{phase:?} of {incarnation:?} behind its final status"
+        );
+        if phase == Phase::Held {
+            ended.insert(incarnation);
+        }
+    }
+    assert_eq!(taken.last(), Some(&(incarnation(RUNS), Phase::Held)));
+}
+
 #[test]
 fn each_message_kind_writes_its_kind_byte_after_the_version() {
     let kinds: Vec<_> = (every_message().iter())
