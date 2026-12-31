@@ -58,6 +58,13 @@ use crate::storage::owner_fixture::write_tokens;
 use crate::storage::{CommandToken, DeviceStatus, WorkBudget};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/put.qnt");
+/// The model's `step`, whose nine choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet i = FRAGS.oneOf()
+    nondet w = RANGES.oneOf()
+    nondet ok = Set(true, false).oneOf()
+    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}
+  }";
 const STATE: &str = "putCase::put::st";
 /// The key every trace uploads.
 const NAME: u8 = 5;
@@ -711,11 +718,9 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init`, every choice of the model's `step`, and `endRevoked` of `stepWaits`, which two recipes take.
-    assert!(
-        std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {begin, prepare, data(i), differ(i), cancel, invalidate, terminal(w, ok), sbegin, sterminal(ok)}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _)| act.as_str()).collect();
     assert_eq!(
@@ -751,6 +756,13 @@ fn committed_put_traces_replay_and_reach_every_step_choice() {
             "{outcome:?}"
         );
     }
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_put_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver drops one thing the model's step stands for, and the
