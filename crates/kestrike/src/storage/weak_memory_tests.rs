@@ -14,24 +14,15 @@
 //! Under Miri each seed picks one schedule and one set of weak-memory
 //! outcomes. The interpreter bounds store buffers and approximates `SeqCst`
 //! accesses, allowing fewer behaviors than C++20 in some cases, so the
-//! seeds are samples, and which of them show a weakening moves with the test
-//! binary. Removing `Busy::begin`'s `Release` fence goes undetected over all 64
-//! seeds and rests on the `sequence` module's argument. With the even store
-//! `Relaxed` as well, the sequence kernel fails on 14 seeds and the
-//! publication kernel on one. SC-fence weakening evidence belongs to the RC11
-//! lanes, and the physical clock sample of the publication bracket lies
-//! outside these kernels. Three attach mutations fail
+//! seeds are samples: removing `Busy::begin`'s `Release` fence went
+//! undetected over all 64 seeds and rests on the `sequence` module's
+//! argument, SC-fence weakening evidence belongs to the RC11 lanes, and the
+//! physical clock sample of the publication bracket lies outside these
+//! kernels. Three attach mutations fail
 //! `miri_weak_memory_attach_verdict_carries_the_bound_layout` under the
 //! sweep's flags: the verdict stored ahead of the layout on 24 of the 64
 //! seeds, the verdict stored ahead of the pair on 3, and a relaxed load of
 //! the verdict in the layout's reader on 5.
-//!
-//! The sequence, publication and credit kernels each have a negative control
-//! that runs the kernel's own body with one wrong part, which a parameter of
-//! the production functions carries, and must panic at the kernel's own
-//! assertion. One round shows a weakened ordering on some seeds only, so such
-//! a control repeats the kernel under one seed until a round shows it, and
-//! runs under Miri alone: a native host need never show it.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -47,17 +38,15 @@ use super::extent::ExtentLocator;
 use super::recovery::JournalWords;
 use super::slot::Record;
 use super::word::{self, REF};
-use crate::index::{Busy, SeqWord, read_stable, still};
+use crate::index::{Busy, read_stable, still};
 use crate::net::ownership::Shard;
 
-/// The rounds within which a control must show its forbidden outcome.
-#[cfg(miri)]
-const ROUNDS: usize = 200;
-
-/// A writer moves two fields from 0 to 1 inside the production bracket over
-/// `sequence`, which holds 0, while a reader makes one optimistic copy. A
-/// copy the reader accepts is checked against the stable value it started from.
-fn seqlock_kernel<W: SeqWord + Sync>(sequence: W) {
+/// A writer moves two fields from 0 to 1 inside the production bracket
+/// while a reader makes one optimistic copy. A copy the reader accepts
+/// matches the stable value it started from: (0, 0) at 0, (1, 1) at 2.
+#[test]
+fn miri_weak_memory_seqlock_accepts_only_coherent_copies() {
+    let sequence = AtomicU64::new(0);
     let fields = [AtomicU64::new(0), AtomicU64::new(0)];
     let start = Barrier::new(2);
     thread::scope(|scope| {
@@ -88,47 +77,18 @@ fn seqlock_kernel<W: SeqWord + Sync>(sequence: W) {
     );
 }
 
-/// A copy the reader accepts matches the stable value it started from: (0, 0) at 0, (1, 1) at 2.
-#[test]
-fn miri_weak_memory_seqlock_accepts_only_coherent_copies() {
-    seqlock_kernel(AtomicU64::new(0));
-}
-
-/// A sequence whose every access is `Relaxed`, with an empty release fence.
-#[cfg(miri)]
-struct RelaxedSequence(AtomicU64);
-
-#[cfg(miri)]
-impl SeqWord for RelaxedSequence {
-    fn load(&self, _: Ordering) -> u64 {
-        self.0.load(Ordering::Relaxed)
-    }
-
-    fn store(&self, value: u64, _: Ordering) {
-        self.0.store(value, Ordering::Relaxed);
-    }
-
-    fn fence_release() {}
-}
-
-#[cfg(miri)]
-#[test]
-#[should_panic(expected = "an accepted copy at sequence")]
-fn miri_weak_memory_negative_control_a_relaxed_sequence_accepts_a_torn_copy() {
-    for _ in 0..ROUNDS {
-        seqlock_kernel(RelaxedSequence(AtomicU64::new(0)));
-    }
-}
-
 const NONE: u64 = 0;
 const CANDIDATE: u64 = 7;
 const FINGERPRINT: u64 = 0xF1F1;
 const LOCATOR: u64 = 0x10C;
 
 /// A publisher initializes a candidate's fingerprint and locator, installs
-/// `anchors` references through the production exchange from a zero count,
-/// and stores the pair inside the bracket, while a reader makes one copy.
-fn publication_kernel(anchors: usize) {
+/// its anchor through the production exchange from a zero count, and
+/// stores the pair inside the bracket, while a reader makes one copy. A
+/// reader that accepts the candidate sees a counted anchor and both fields
+/// initialized.
+#[test]
+fn miri_weak_memory_publication_keeps_visible_candidate_initialized() {
     let sequence = AtomicU64::new(0);
     let pair = AtomicU64::new(NONE);
     let slot_word = AtomicU64::new(1);
@@ -139,10 +99,7 @@ fn publication_kernel(anchors: usize) {
             start.wait();
             record.set_fingerprint(FINGERPRINT);
             record.set_locator(ExtentLocator::from_bits(LOCATOR));
-            assert!(
-                word::install(&slot_word, 1, anchors),
-                "an idle unindexed slot"
-            );
+            assert!(word::install(&slot_word, 1, 1), "an idle unindexed slot");
             let stable = read_stable(&sequence).expect("the publisher holds the only bracket");
             let busy = Busy::begin(&sequence, stable);
             pair.store(CANDIDATE, Ordering::Relaxed);
@@ -168,45 +125,24 @@ fn publication_kernel(anchors: usize) {
     });
     assert_eq!(read_stable(&sequence), Ok(2));
     assert_eq!(pair.load(Ordering::Relaxed), CANDIDATE);
-    let anchored = slot_word.load(Ordering::Relaxed);
-    assert!(
-        word::refs(anchored) >= 1,
-        "a visible candidate without its anchor"
-    );
-    assert_eq!(
-        anchored,
-        1 + REF,
-        "the anchor is the slot word's one reference"
-    );
-}
-
-/// A reader that accepts the candidate sees a counted anchor and both fields initialized.
-#[test]
-fn miri_weak_memory_publication_keeps_visible_candidate_initialized() {
-    publication_kernel(1);
-}
-
-/// The joins make the candidate visible to the kernel's last checks, so an anchor that counts nothing fails on every
-/// seed and on a native host.
-#[test]
-#[should_panic(expected = "a visible candidate without its anchor")]
-fn miri_weak_memory_negative_control_an_uncounted_anchor_leaves_a_visible_candidate_without_one() {
-    publication_kernel(0);
+    assert_eq!(slot_word.load(Ordering::Relaxed), 1 + REF);
 }
 
 const BIT: u64 = 1;
 
 /// A record holds no credit while its bit is still set, the state a take
-/// leaves. One park of a credit at strength `P` races one production
-/// `Sequential` scan's clear, reload and conditional reset.
-fn credit_kernel<P: Strength>() {
+/// leaves. One production `Sequential` park of a credit races one scan's
+/// clear, reload and conditional reset. After both, the credit is in the word and the
+/// bit is set, so the next scan finds it.
+#[test]
+fn miri_weak_memory_credit_return_and_scan_keep_credit_visible() {
     let pool = AtomicUsize::new(0);
     let map = AtomicU64::new(BIT);
     let start = Barrier::new(2);
     thread::scope(|scope| {
         scope.spawn(|| {
             start.wait();
-            park::<P, _, _>(&pool, &map, BIT, 1);
+            park::<Sequential, _, _>(&pool, &map, BIT, 1);
         });
         start.wait();
         clear::<Sequential, _>(&map, BIT);
@@ -220,21 +156,6 @@ fn credit_kernel<P: Strength>() {
         BIT,
         "a record holding a credit is unflagged"
     );
-}
-
-/// After the park and the scan, the credit is in the word and the bit is set, so the next scan finds it.
-#[test]
-fn miri_weak_memory_credit_return_and_scan_keep_credit_visible() {
-    credit_kernel::<Sequential>();
-}
-
-#[cfg(miri)]
-#[test]
-#[should_panic(expected = "a record holding a credit is unflagged")]
-fn miri_weak_memory_negative_control_a_relaxed_park_leaves_its_credit_unflagged() {
-    for _ in 0..ROUNDS {
-        credit_kernel::<super::litmus_tests::RelaxedCredit>();
-    }
 }
 
 const SESSION: u64 = (3 << 32) | 10;

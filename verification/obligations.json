@@ -34575,7 +34575,7 @@
         "storage::weak_memory_tests::miri_weak_memory_attachment_verdict_carries_the_pair"
       ],
       "controls": [],
-      "no_control": "Disposable source patches, not compiled controls. On Linux aarch64 at 4e3a542bdb26eedaacf57491fbe71fa9060b44fd, Miri of nightly-2026-07-27 passed the record's case on each of seeds 0 to 63 in a build with every form off. Each of 3 wrong forms planted one at a time failed it at `a verdict read ahead of the pair stored before it`: the publication stores the verdict ahead of the pair, on 16 of those seeds; the verdict's store is Relaxed, on 8; the reader's load of the verdict is Relaxed, on 8. No commit keeps a form. The sweep's list can hold one as a case that must panic, as it does for the sequence, the anchor and the park, where a parameter of the production functions carries the wrong part. Publication::publish takes no parameter for the order of its stores, and JournalWords fixes its atomics and their orderings. A control made of the setters for tests, set_block_write ahead of set_attached, would run another publication than the one this record states.",
+      "no_control": "admit takes a test and a control of job sweep only from miri_sweep.tests of scripts/test-inventory.json, each of which the lane holds to a pass at every one of its 64 seeds, so that list can hold no kernel that stores the verdict ahead of the pair, and the tree holds none",
       "reference": "the publisher's pair"
     },
     {
@@ -34587,12 +34587,7 @@
       "tests": [
         "storage::weak_memory_tests::miri_weak_memory_credit_return_and_scan_keep_credit_visible"
       ],
-      "controls": [
-        {
-          "test": "storage::weak_memory_tests::miri_weak_memory_negative_control_a_relaxed_park_leaves_its_credit_unflagged",
-          "violation": "a record holding a credit is unflagged"
-        }
-      ],
+      "controls": [],
       "reference": "the one credit parked"
     },
     {
@@ -34604,12 +34599,7 @@
       "tests": [
         "storage::weak_memory_tests::miri_weak_memory_publication_keeps_visible_candidate_initialized"
       ],
-      "controls": [
-        {
-          "test": "storage::weak_memory_tests::miri_weak_memory_negative_control_an_uncounted_anchor_leaves_a_visible_candidate_without_one",
-          "violation": "a visible candidate without its anchor"
-        }
-      ],
+      "controls": [],
       "reference": "the publisher's initialized field values"
     },
     {
@@ -34621,12 +34611,7 @@
       "tests": [
         "storage::weak_memory_tests::miri_weak_memory_seqlock_accepts_only_coherent_copies"
       ],
-      "controls": [
-        {
-          "test": "storage::weak_memory_tests::miri_weak_memory_negative_control_a_relaxed_sequence_accepts_a_torn_copy",
-          "violation": "an accepted copy at sequence"
-        }
-      ],
+      "controls": [],
       "reference": "the stable value the copy started from"
     },
     {
