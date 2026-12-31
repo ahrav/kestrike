@@ -198,17 +198,20 @@ fn the_verus_kani_and_quint_lanes_bind_the_list_their_judge_prints() {
         array.evidence().display()
     );
     for (checkout, job, started, declaration) in [
-        (&array, "verus", "[judge-verus][committed]", None),
-        (&array, "kani", kani.as_str(), None),
+        (&array, "verus", "[judge-verus][committed]", &[][..]),
+        (&array, "kani", kani.as_str(), &[]),
         (
             &lines,
             "quint",
             "[judge-quint][model-files]",
-            Some("verification/quint/expected.json"),
+            &[
+                "verification/quint/expected.json",
+                "verification/tlc/expected.json",
+            ],
         ),
     ] {
         let listed = ["Cargo.toml", "quint/board.qnt"];
-        let expected: Vec<&str> = declaration.into_iter().chain(listed).collect();
+        let expected = [declaration, &listed[..]].concat();
         assert_eq!(checkout.inputs(job), owned(&expected), "{job}");
         assert_eq!(checkout.started(), started);
     }
@@ -268,6 +271,7 @@ fn a_quint_listing_s_paths_are_bound_as_printed() {
         checkout.inputs("quint"),
         owned(&[
             "verification/quint/expected.json",
+            "verification/tlc/expected.json",
             "a b",
             "a\r",
             "a/b",

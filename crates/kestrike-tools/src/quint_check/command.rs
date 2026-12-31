@@ -325,9 +325,11 @@ fn run(
     unsignalled(setting.interrupt)?;
     found(values.get("--quint").unwrap_or_default(), &quint)?;
     let mut record = heading(setting, err, &quint, top)?;
-    let temporal = selected.iter().any(|case| case.fields().temporal.is_some());
+    let temporal = selected
+        .iter()
+        .any(|case| case.fields().temporal().is_some());
     let jar = (temporal && callback.is_none())
-        .then(|| ToolsJar::pinned(top, setting.environ))
+        .then(|| ToolsJar::copied(top, setting.environ, &output))
         .transpose()
         .map_err(|refusal| Stop::Failed(Text::from(refusal)))?;
     let mut results = Vec::new();
