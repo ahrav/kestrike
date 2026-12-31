@@ -12,7 +12,8 @@
 //! - PERSISTED-REMOVAL-GONE: the cycle fails with `check:persisted-removal-served` where the check's first read hits
 //!   a key whose invalidation the record states as taken with `persisted` true, and the ledger holds no row of that
 //!   invalidation. No other hit is forbidden here: with `persisted` false the hit's exact bytes pass, and so does a
-//!   miss. The standing check judges the bytes of each hit and every invalidation that has a row.
+//!   miss. The standing check judges the bytes of each hit and every invalidation that has a row. A record that names a
+//!   key that the check read no hit and no miss of cannot be judged, and its cycle is no result.
 //! - STANDING-FIRST: a verdict that fails with `check:1` or `check:2`, and one that is already no result, stay.
 
 use std::path::Path;
@@ -82,7 +83,8 @@ pub(super) type Loads<'o> = (&'o Opening, Option<Named>);
 
 /// `ruled` applies CHECKPOINT-NAMED and then PERSISTED-REMOVAL-GONE to `verdict`, and states in the report's member
 /// `pass` what it read. `removal` is what [`unanswered`] reads for `interrupted`, with the word of the check's first
-/// read of its key.
+/// read of its key. Ahead of the two it withholds the result where that word is `None`: the scan asks for each key of
+/// the cycle, so the record names a key that no act of the cycle has.
 pub(super) fn ruled(
     (interrupted, stage): (&Interrupted, Stage),
     (opening, loaded): Loads<'_>,
@@ -108,6 +110,14 @@ pub(super) fn ruled(
         Ok(result) if stood(&result).is_none() => result,
         verdict => return (report, verdict),
     };
+    if let Some((Removal { key, .. }, None)) = removal {
+        let why = format!(
+            "the record of start {} states the removal of key {key}, and the check read no hit and no miss of it",
+            interrupted.ordinal
+        );
+        (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
+        return (report, Err(why));
+    }
     let served = |(removal, answer): (Removal, _)| removal.persisted && answer == Some("hit");
     let rule = if opening.open != Opened::Warm || loaded != named {
         Some("check:checkpoint")

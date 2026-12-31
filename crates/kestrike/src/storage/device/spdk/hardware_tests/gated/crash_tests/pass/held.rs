@@ -195,18 +195,20 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
         state::publish(dir, &record_name(kind, ordinal), text.as_bytes()).unwrap();
     };
     let removal = passing(stands).removal.unwrap();
-    let placed = |persisted: bool, stage: Stage| {
+    let stating = |removal: Removal, stage: Stage| {
         let mut record = stands.clone();
         record.pass = Some(Passing {
             stage: Some(stage),
-            removal: Some(Removal {
-                persisted,
-                ..removal
-            }),
+            removal: Some(removal),
             ..passing(stands)
         });
         publish("instant", 1, &line(&record));
     };
+    let with = |persisted: bool| Removal {
+        persisted,
+        ..removal
+    };
+    let placed = |persisted: bool, stage: Stage| stating(with(persisted), stage);
     let stated = |persisted: bool| {
         let (key, version) = (removal.key, removal.version);
         json!({"key": key, "version": version, "persisted": persisted, "answer": answer})
@@ -222,6 +224,18 @@ fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
         let expected = if persisted { served.clone() } else { passes() };
         assert_eq!(verdict, expected, "{answer} beside persisted {persisted}");
         assert_eq!(pass["removal"], stated(persisted));
+    }
+    // A key that the scan of the check asks for in no request.
+    for persisted in [true, false] {
+        let beyond = Removal {
+            key: KEYS,
+            ..with(persisted)
+        };
+        stating(beyond, held);
+        let unread = format!(
+            "the record of start 1 states the removal of key {KEYS}, and the check read no hit and no miss of it"
+        );
+        assert_eq!(judged(exercise).0, Err(unread), "persisted {persisted}");
     }
     placed(true, Stage::Idle);
     let unshown = "the record of start 1 does not show the pass at publish-submitted";
