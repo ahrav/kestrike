@@ -2033,6 +2033,17 @@ fn inject(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], pieces: std:
     }
 }
 
+/// The owner receives `copies` byte-identical repetitions of the sealed datagram pair in one turn.
+fn inject_copies(scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8], copies: usize) {
+    let frames = [0, 1].map(|index| {
+        let (header, body) = piece(scene, upload, object, index);
+        scene.sealed(upload.peer, &header, &body, |_| {})
+    });
+    for frame in frames.iter().cycle().take(copies * frames.len()) {
+        scene.nets[upload.peer].borrow_mut().inject(1, frame);
+    }
+}
+
 const WIDER: OwnerConfig = OwnerConfig { batch: 16, ..THREE };
 
 const SIXTEEN: OwnerConfig = OwnerConfig {
@@ -3508,20 +3519,36 @@ fn a_stream_of_bodies_of_8_192_bytes_leaves_nothing_for_a_later_turn() {
             upload
         });
         let mut now = scene.turn * 100;
-        let turns = uploads.map(|upload| {
-            [0, 1].map(|index| {
+        let (uploads, doubled) = uploads.split_at(2);
+        for upload in uploads {
+            let turns = [0, 1].map(|index| {
                 now += DUE_US;
                 record();
-                let (_, _, calls) = poll_with(&mut scene, Some((upload, &short[..], index)), now);
+                let (_, _, calls) = poll_with(&mut scene, Some((*upload, &short[..], index)), now);
                 (recorded().contains(&Step::Verdicts), calls)
-            })
-        });
-        assert_eq!(
-            turns,
-            [[(true, 1); 2]; 4],
-            "each turn takes the verdicts and makes the due call. The wrong form takes a body of two \
-             fragments for a longer one and leaves both to a later turn"
-        );
+            });
+            assert_eq!(
+                turns,
+                [(true, 1); 2],
+                "each turn takes the verdicts and makes the due call. The wrong form takes a body of two \
+                 fragments for a longer one and leaves both to a later turn"
+            );
+        }
+        for upload in doubled {
+            now += DUE_US;
+            let by_run = scene.owner.report().run_fragments;
+            inject_copies(&mut scene, *upload, &short, 2);
+            record();
+            let (_, _, calls) = poll_with(&mut scene, None, now);
+            let steps = recorded();
+            assert_eq!(
+                (steps.contains(&Step::Verdicts), calls),
+                (true, 1),
+                "so does the turn that takes both fragments and a copy of each"
+            );
+            let by_run = scene.owner.report().run_fragments - by_run;
+            assert_eq!(by_run, 2, "premise: as a run");
+        }
     });
 }
 
@@ -4721,21 +4748,71 @@ fn a_fifth_upload_ends_the_hold_of_a_longer_body_s_fragments() {
 /// eighth turn.
 #[test]
 fn a_short_body_s_fragments_go_to_the_checking_thread_in_the_turn_that_takes_them() {
-    scene_of_whole_grants(1, |mut scene| {
-        let (object, short) = (payload(253_888, 4613), payload(12_000, 4614));
-        let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
-        assert_eq!(count, 2, "premise: the short body is two fragments");
-        let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
-        let (handed, _) = hand_overs(&mut scene, 9, |scene, turn| {
-            if turn == 2 {
-                inject(scene, small, &short, 0..2);
-            }
-            if turn <= 8 {
-                inject(scene, stream, &object, 4 * turn - 4..4 * turn);
-            }
+    for (copies, by_run) in [(1, 0), (2, 2)] {
+        scene_of_whole_grants(1, |mut scene| {
+            let (object, short) = (payload(253_888, 4613), payload(12_000, 4614));
+            let (small, count) = ready(&mut scene, PEER, request(1, 1), 6, &short);
+            assert_eq!(count, 2, "premise: the short body is two fragments");
+            let (stream, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            let mut runs = Vec::new();
+            let (handed, _) = hand_overs(&mut scene, 9, |scene, turn| {
+                runs.push(scene.owner.report().run_fragments);
+                if turn == 2 {
+                    inject_copies(scene, small, &short, copies);
+                }
+                if turn <= 8 {
+                    inject(scene, stream, &object, 4 * turn - 4..4 * turn);
+                }
+            });
+            assert_eq!(runs[2] - runs[1], by_run, "premise: {copies} copies");
+            assert_eq!(handed, [(2, false), (8, true)], "{copies} copies");
         });
-        assert_eq!(handed, [(2, false), (8, true)]);
-    });
+    }
+}
+
+#[test]
+fn a_short_or_copied_body_s_early_fragments_go_to_the_checking_thread_in_the_turn_of_the_grant() {
+    let config = OwnerConfig {
+        put: PutConfig {
+            ahead: 1,
+            ahead_large: 2,
+            ..THIRTY_TWO.put
+        },
+        ..THIRTY_TWO
+    };
+    for (len, premise, at_once) in [
+        (12_000, (2, false), true),
+        (20_000, (3, false), false),
+        (262_144, (32, true), true),
+    ] {
+        scene_granting(config, (32, 1), |mut scene| {
+            let (object, early) = (payload(253_888, 4619), payload(len, 4620));
+            let (stream, _) = ready(&mut scene, OTHER, request(0, 1), 6, &object);
+            let to_ready = |scene: &Scene<'_, '_>| scene.owner.put_report().begin_to_ready_us;
+            let (before, mut granted) = (to_ready(&scene), None);
+            let (handed, _) = hand_overs(&mut scene, 7, |scene, turn| {
+                if to_ready(scene) > before {
+                    granted.get_or_insert((turn - 1, true));
+                }
+                let open = if turn == 2 { 0 } else { u32::MAX };
+                scene.owner.bound_open_writes(open);
+                if turn == 2 {
+                    let (upload, count) = asked_ahead(scene, &early, 2);
+                    let copied = upload.first == FRAGMENT_LEN as usize;
+                    assert_eq!((count, copied), premise, "premise: {len} bytes");
+                    inject(scene, upload, &early, 0..2);
+                }
+                if turn <= 6 {
+                    inject(scene, stream, &object, 4 * turn - 4..4 * turn);
+                }
+            });
+            let granted = granted.expect("premise: a grant");
+            assert!((3..7).contains(&granted.0), "premise: {granted:?}");
+            let expected =
+                Vec::from_iter(at_once.then_some(granted).into_iter().chain([(7, true)]));
+            assert_eq!(handed, expected, "{len} bytes");
+        });
+    }
 }
 
 /// An owner that closes or drains while it holds fragments from the checking thread gives their packets back.
