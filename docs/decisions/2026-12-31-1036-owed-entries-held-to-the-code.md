@@ -1,0 +1,43 @@
+# 2026-12-31. Hold an owed entry's clause to the code by a narrowed word or a dated sentence
+
+The entries that a landed change owed the record carry the words their
+changes held ready, and a reading against the code found clauses in them
+that say more than the code does. Such a clause is narrowed in its place
+where a word does it and the entry's decision is untouched. Where the
+code moved behind the entry's day, the entry keeps its words and gains a
+sentence at its end that opens "Amended" with its date. A count that was
+true on the entry's day stays, and so does a clause that the code falls
+short of: there the code gets a change of its own. No entry's decision
+changes by either cure.
+
+Reason: an entry is dated and the reviews of its change read it, so it
+is not written anew; a clause that says more than the code misleads the
+reader who acts on it; and a word narrowed in place leaves no mark on
+the page, so this file names each entry narrowed so, by its date and its
+opening words in [Decisions](../DECISIONS.md):
+
+- 2026-12-24, "The reader of a `use` and of a start takes four readings back"
+- 2026-12-25, "The research-artifact scan's `git grep` searches with one thread"
+- 2026-12-26, "The reader of `activation-records` takes RB-activation in one strict form"
+- 2026-12-26, "`crates/spdk-sys/native/install.sh build` tells ahead of its clone"
+- 2026-12-26, "The no-Python rule's reader of a Rust source reads six forms otherwise than before"
+- 2026-12-28, "A scene of the hosted runtime's cases that reads a request as pending"
+- 2026-12-28, "A case of the hosted runtime's test module, `runtime_tests.rs` and its files"
+- 2026-12-29, "A case of the hosted runtime bounds its wait for a stop"
+- 2026-12-25, "The steps' case of `crates/kestrike-tools/tests/rust_lane_deadline.rs`"
+- 2026-12-19, "The raw wire's rate parts of a hit run held exchanges"
+- 2026-12-28, "Step 1 of `docs/runbooks/failover/RB-bind-volume.md` states the form of the volume's ID"
+- 2026-12-27, "The kernel's overflow user ID is read only from a file that stands on procfs."
+- 2026-12-27, "A capture reads the host's IPv6 links, routes and rules from the tool's JSON"
+- 2026-12-28, "A settled listing run compares an output that is one array of the tool's JSON"
+- 2026-12-28, "The IPv6 half of the three classes that `kestrike-bind` prints"
+- 2026-12-28, "Both native starts of `kestrike-soak` hold their DMA policy to the host's posture"
+- 2026-12-26, "The limit line of `lane-supervise`"
+- 2026-12-26, "`crates/spdk-sys` reads `pkg-config`'s answers through one reader"
+- 2026-12-26, "A build with debug assertions holds a call of the completion table"
+- 2026-12-27, "A proven stop of the hosted runtime discharges what its polling side owed"
+- 2026-12-27, "A `kestrike-client` start asked to contain writes the environment's kept native log"
+- 2026-12-27, "The kept native log of a contained `kestrike-client` start goes out"
+- 2026-12-26, "A hosted stop closes its request driver once"
+- 2026-12-26, "The driver's close runs behind a containment"
+- 2026-12-27, "The program reads the host's free hugepages through held descriptors"
