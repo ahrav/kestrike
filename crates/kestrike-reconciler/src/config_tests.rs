@@ -634,11 +634,14 @@ fn a_file_that_is_no_object_is_refused_at_the_format_probe_by_its_kind_and_the_e
     }
 }
 
-/// NO-FILE-VALUE for the refusals that carried a number of the file: a `format` other than 1, and the two zone
-/// refusals whose variants hold the owners' window. Each line is the name of its check and the requirement of
-/// that check, and holds neither the number planted in the refused fields nor a sum of it. A window and a
-/// report deadline of the planted number need a window above twice that number and the fixture's clock error
-/// of 5, and a window and a settle time of the planted number compare as 1,226,000 to 774,000.
+/// NO-FILE-VALUE for three refusals whose refused fields hold the planted number: a `format` of that number, a
+/// window too short, where the owners' window and report deadline hold it, and a window that reaches its
+/// settle time, where the owners' window and `detach_settle_us` hold it. The format's line is the fixed
+/// sentence `configuration file: a format other than 2`, from `load` and from `target`, and holds no number of
+/// the file. Each window's line is the name of its check and the requirement of that check by the fields'
+/// names. The line of the short window holds neither the planted number nor the bound summed from it, twice
+/// that number plus the fixture's clock error of 5. The line of the settle time holds the build's two factors,
+/// 1226000 and 774000, and not the planted number.
 #[test]
 fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
     let scratch = Scratch::new("no-value-numbers");

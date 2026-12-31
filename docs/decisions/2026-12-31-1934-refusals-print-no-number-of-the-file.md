@@ -64,7 +64,16 @@ nothing else of a line. A line still takes from the file an unknown
 field's printable name, the `state` path in the line of an input that
 stands in the state directory, the paths of the directory file and of
 the status key file, and both zone numbers in the line on a directory
-file of another zone. So the opening words of a line do not show that
+file of another zone. The line on a directory file of another format
+prints that file's own format number, as `format N, expected 2 or 3`
+(`DirectoryError::Format` in
+`crates/kestrike-reconciler/src/directory.rs`), and the line on a status
+document of another format prints that document's, as `is of format N`
+(the `Format` arm of `Unbased::cause` in
+`crates/kestrike-reconciler/src/base.rs`, which that error's `Display`
+writes); both are lines on another file than the configuration file, and
+this change leaves them as they are.
+So the opening words of a line do not show that
 the rest of it holds nothing of the file. A line that an earlier build
 wrote into a journal holds the numbers as before, and the runbooks' rule
 for such a line is no part of this change.
