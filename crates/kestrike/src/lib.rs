@@ -148,8 +148,8 @@ macro_rules! command_unit_test {
 #[cfg(test)]
 pub(crate) use command_unit_test;
 
-// `cargo fmt` formats only modules declared outside macros, so this
-// declaration, which no build compiles, gives it the module tree the
+// `cargo fmt` follows no module through an `include!` or a `test_module!`, so
+// this declaration, which no build compiles, gives it the module tree the
 // `include!` above brings in, less each module that `test_module!` declares:
 // a run of `rustfmt` on that module's own file formats it.
 #[cfg(any())]

@@ -9,17 +9,19 @@ command the check reads. Every other path is read and judged by its command,
 as the entry of 2026-12-21 says.
 
 - The lane's step: `step`, a name, `deadline` and a limit; `cargo`,
-  `cargo "+$NAME"` or `"${NAME[@]}"`, where NAME is of ASCII letters, digits
-  and `_`; `test`; options; `--doc`; and words to the line's end, the path in
-  one of them. Every other word is plain: letters, digits and `_:-.=/+,@`. No
-  word ahead of `--doc` is `--` or `--doc`. The form does not ask which option
-  takes the path: where `--doc` is Cargo's own option, Cargo hands no word of
-  the command to a test executable.
+  `cargo "+$NAME"` or `"${NAME[@]}"`, where NAME is one or more ASCII letters,
+  digits and `_`; `test`; any plain words; `--doc`; and words to the line's
+  end, the path in one of them. Every other word is plain: letters, digits and
+  `_:-.=/+,@`. No word ahead of `--doc` is `--` or `--doc`. The form does not
+  ask which option takes the path: where `--doc` is Cargo's own option, Cargo
+  hands no word of the command to the package's unit and integration test
+  targets.
 - A literal entry of a list: one quoted text of a Rust file's path with a
   character of a Rust identifier ahead of its `.rs`, ` - `, the path, a colon
   and a count in digits, on its line alone, or with the list's name and `=(`
   glued ahead of it, `)` glued behind it, or both. It holds no character that
-  the reader marks as an expansion, a bare `$` in double quotes among them.
+  the reader marks as an expansion, a bare `$` in double quotes among them. An
+  entry whose file name holds the quotation mark that encloses it is refused.
 
 `documented` of `crates/kestrike-tools/src/selector/check.rs` holds both forms
 and matches them against the words that the reader of a lane line already
@@ -45,10 +47,22 @@ run's filters.
 
 A decision panel ruled in the owner's place that the selector knows the shape
 of the lane's step. The cost: a documentation step of the kernel package that
-takes such a path as its filter in another form, for example with no deadline,
-is refused until its writer extends the form in `documented` in the same
-change. That is the safe side: the author of a refused line sees it, and
+writes out such a path as its filter in another form, for example with no
+deadline, is refused until its writer extends the form in `documented` in the
+same change. That is the safe side: the author of a refused line sees it, and
 nobody sees a line that passes wrongly.
+
+The check reads the script as it is written. It sees no path that Bash builds
+by an expansion or out of quoted parts, as the two filters of
+`{host,storage}::`, on a documentation step or on any other line.
+
+On a line that has shown the reader the text `=~`, a `$(` or a backquote inside
+double quotes, or a quote that opens as `$'`, no `#` starts a comment for the
+reader to the line's end, and a path of a real comment there is read as well
+(`shell_code` of the same file). Bash takes such a `#` as text in a pattern, in
+a command's own quotes and behind an escaped quote, and the reader follows none
+of the three, so it cut such a line ahead of a path that Bash hands to a test
+executable.
 
 Three limits stand:
 
