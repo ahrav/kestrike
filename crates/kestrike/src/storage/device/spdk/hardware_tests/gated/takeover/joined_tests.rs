@@ -19,7 +19,7 @@ use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::ops::{Op, Request};
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::pattern::Pattern;
-use super::super::super::cell::rules::{Arm, CLOCK_MARK, Clock, Event, OPENED_COLD, Opening};
+use super::super::super::cell::rules::{Arm, CLOCK_MARK, Clock, Event, Opening};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
 
@@ -41,6 +41,7 @@ use super::fence::Fence;
 use super::fence_tests::{Checked, Run, checked, ran, standing, without};
 use super::form::Form;
 use super::form_tests::{accepted, enters};
+use super::hosts_tests::opened_cold;
 use super::marked::mark;
 use super::records::ASK;
 use super::verdict::Taking;
@@ -333,20 +334,6 @@ fn a_restart_of_the_former_s_own_host_is_no_successor_of_the_form_joined() {
     }
 }
 
-/// `opened_cold` runs `act` while the open and the takeover's record of start 2 agree that it opened cold.
-fn opened_cold<T>(dir: &Path, act: impl FnOnce() -> T) -> T {
-    let cold = |text: &str| {
-        let mut record: Value = serde_json::from_str(text).unwrap();
-        (record["open"], record["reason_code"]) = ("cold".into(), OPENED_COLD.into());
-        if let Some(peak) = record.get_mut("warm_reads_peak") {
-            *peak = Value::Null;
-        }
-        Some(format!("{record}\n"))
-    };
-    let beside = || without(dir, ("successor", 2), &cold, act);
-    without(dir, ("open", 2), &cold, beside)
-}
-
 /// `lacking` runs `act` while the entry `name` of `dir` is gone, and puts it back behind it.
 fn lacking<T>(dir: &Path, name: &str, act: impl FnOnce() -> T) -> T {
     let stood = std::fs::read(dir.join(name)).unwrap();
@@ -474,7 +461,7 @@ fn one_verdict_holds_the_killed_former_and_the_second_host() {
             unread(),
             without(dir, ("instant", 1), &unranged, unread),
             checked(exercise, Arm::Control, Some(FORM), 2),
-            opened_cold(dir, judges),
+            opened_cold((dir, 2), judges),
         ];
         let misses = [Arm::Event, Arm::Control].map(|arm| missing(exercise, arm, &key));
         (halves, judged(exercise), misses)
@@ -668,7 +655,7 @@ fn successor_refuses_a_carry_that_shows_no_hold_of_the_former() {
             }),
             without(dir, ("successor", 2), &made, ask),
             without(dir, ("successor", 2), &unheld, ask),
-            opened_cold(dir, ask),
+            opened_cold((dir, 2), ask),
         ];
         let whole = asked(exercise);
         assert_eq!(reused(exercise), 0);

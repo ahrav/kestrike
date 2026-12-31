@@ -176,19 +176,21 @@ impl Drop for Aside<'_> {
     }
 }
 
-/// `opened_cold` runs `act` while the open record and the takeover's record of the second host in `dir` say that its start 1
-/// opened cold.
-pub(super) fn opened_cold<T>(dir: &Path, act: impl FnOnce() -> T) -> T {
+/// `opened_cold` runs `act` while the open record and the takeover's record of the second host in `dir` say that its start
+/// `ordinal` opened cold.
+pub(super) fn opened_cold<T>((dir, ordinal): (&Path, u64), act: impl FnOnce() -> T) -> T {
     let cold = |text: &str| {
         let mut record: Value = serde_json::from_str(text).unwrap();
         (record["open"], record["reason_code"]) = ("cold".into(), "opened cold".into());
-        if record.get("load").is_some() {
-            record["load"] = Value::Null;
+        for member in ["load", "warm_reads_peak"] {
+            if let Some(of_a_warm_one) = record.get_mut(member) {
+                *of_a_warm_one = Value::Null;
+            }
         }
         Some(format!("{record}\n"))
     };
-    without(dir, ("open", 1), &cold, || {
-        without(dir, ("successor", 1), &cold, act)
+    without(dir, ("open", ordinal), &cold, || {
+        without(dir, ("successor", ordinal), &cold, act)
     })
 }
 
@@ -283,7 +285,7 @@ pub(super) fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
             let fence = if plant == Plant::OpensCold {
                 let dir = exercise.base.state.as_path();
                 assert_eq!(standing(dir, "fence", 1), None, "no fence ahead of the ask");
-                opened_cold(dir, asks)
+                opened_cold((dir, 1), asks)
             } else {
                 asks()
             };

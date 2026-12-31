@@ -216,12 +216,16 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                         left.lines
                     );
                 };
-                // A stream whose four writes the case held ahead of any end has no terminal at its own end.
-                let count =
-                    |record: &Value| match &record["ended"]["terminals"].as_array().unwrap()[..] {
-                        [] => 0,
-                        [first, ..] => first["count"].as_u64().unwrap(),
-                    };
+                // A stream whose four writes the case held ahead of any end has no terminal at its own end. Each write that
+                // ends here lands whole, which this device answers with its count of bytes.
+                let count = |record: &Value| {
+                    let terminals = &record["ended"]["terminals"];
+                    let count = terminals[0]["count"].as_u64().unwrap_or(0);
+                    let landed = json!([{"status": {"kernel": 4096}, "count": count}]);
+                    let expected = if count == 0 { json!([]) } else { landed };
+                    assert_eq!(*terminals, expected);
+                    count
+                };
                 assert_eq!(count(closing), count(ended) + 1);
                 let outstanding = |record: &Value| record["ended"]["outstanding"].clone();
                 assert_eq!(

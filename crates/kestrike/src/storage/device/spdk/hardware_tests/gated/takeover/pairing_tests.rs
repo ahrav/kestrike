@@ -1346,17 +1346,25 @@ fn another_launch_of_the_former_is_another_start_by_its_end_and_by_its_open() {
 
 /// The bytes behind the ledger's last line feed are a row whose act the former may have acknowledged. `mark` and `probe`
 /// give no result over them and leave them as they stood, so a second try meets them too; one that cut them would find a
-/// clean ledger there, and the cycle would pass. The appender's own open keeps its cut.
+/// clean ledger there, and the cycle would pass. The bytes here are the next row whole, which reads as one more act once its
+/// line feed stands. The appender's own open keeps its cut.
 #[test]
 fn a_row_of_the_former_with_no_line_feed_gives_no_boundary_and_no_probe_and_stays() {
     let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
     let dir = crossing.former().dir();
     let ledger = dir.join(LEDGER);
     let whole = std::fs::read(&ledger).unwrap();
-    let row = whole[..whole.len() - 1]
-        .rsplit(|byte| *byte == b'\n')
-        .next();
-    let torn = [&whole, row.unwrap()].concat();
+    let rows = crossing.rows().lines;
+    let next = rows.last().map(|last| Line {
+        seq: last.seq + 1,
+        ..*last
+    });
+    let next = line(&next.unwrap());
+    let torn = [&whole, next.trim_end().as_bytes()].concat();
+    let header = crossing.former().exercise.header();
+    std::fs::write(&ledger, [&whole, next.as_bytes()].concat()).unwrap();
+    let (read, _) = Book::whole(dir, &header).unwrap().unwrap();
+    assert_eq!(read.lines.len(), rows.len() + 1, "the next row");
     let twice = |command: &dyn Fn() -> Run, what: &str| {
         let stood = crossing.boundary();
         std::fs::write(&ledger, &torn).unwrap();
@@ -1371,7 +1379,6 @@ fn a_row_of_the_former_with_no_line_feed_gives_no_boundary_and_no_probe_and_stay
     twice(&|| crossing.marks(), "mark");
     twice(&|| crossing.probes(), "probe");
     std::fs::write(&ledger, &torn).unwrap();
-    let header = crossing.former().exercise.header();
     assert!(Book::open(dir, &header).unwrap().is_some());
     assert!(
         std::fs::read(&ledger).unwrap() == whole,
@@ -1408,7 +1415,8 @@ fn the_report_states_the_boundary_that_the_standing_verdict_was_read_from() {
 /// A second host that took the volume over and opened cold fails by the standing rule on the carried store, in the check that
 /// its command runs. No fence record stands as its `successor` first asks. That line refuses the cold open and prints
 /// nothing, behind the fence that the disk then publishes: one that refused ahead of its ask would leave the check no
-/// fence and so no result. With the fence the rule's finding is told, with no fill named as lost.
+/// fence and so no result. With the fence the rule's finding is told where no fill was lost, and a fill that missed is told
+/// ahead of it.
 #[test]
 fn a_second_host_that_opened_cold_behind_its_takeover_fails_by_the_carried_store() {
     let crossing = Crossing::new(Form::Foreign, Plant::OpensCold);
@@ -1418,8 +1426,13 @@ fn a_second_host_that_opened_cold_behind_its_takeover_fails_by_the_carried_store
         (1, String::new()),
         "the line of successor"
     );
-    opened_cold(dir, || {
+    opened_cold((dir, 1), || {
         assert_eq!(told(&crossing.checks(|_| {})), "check:3");
+        let (pattern, _) = crossing.acts();
+        let kept = (0..).find(|key| pattern.fate(*key) != Fate::Invalidated);
+        let kept = kept.unwrap() as usize;
+        let missed = crossing.checks(|all| all.answers[kept].replied = Replied::Miss);
+        assert_eq!(told(&missed), "check:missed-fill");
         let fenceless = crossing.changed("fence", &|_| None);
         withheld(&fenceless, "cell-fence.1 does not stand");
     });

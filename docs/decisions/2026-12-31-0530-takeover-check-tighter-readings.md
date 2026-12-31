@@ -34,7 +34,8 @@ directory. An end or a boundary that states no launch is still taken, so the
 records of an earlier build judge as they did.
 
 Between the two Reports of the fence each other command that can change the
-reservation needs a recorded refusal of the device. Reason: one with no
+reservation, but for the Register that laid the successor's own key, needs a
+recorded refusal of the device. Reason: one with no
 terminal, or with a status that is no answer to such a command, may have been
 granted, and then the loss that the second Report shows is not known to be the
 preempt's.
@@ -45,7 +46,8 @@ changed between two readings gave a pass beside a report that contradicts it.
 
 The takeover's fence is asked for and read whichever way the second host opened,
 so a second host that opened cold is told as `check:3` and no longer as no
-result. That holds for the forms `foreign` and `refused` alone: a form that is
+result, or as `check:missed-fill` where a filled key was missed as well. That
+holds for the forms `foreign` and `refused` alone: a form that is
 added later is held to a warm open until its own change says otherwise.
 
 One limit stays: no record orders the end of the former's stream against the
