@@ -45,266 +45,401 @@ build under the lab cfg `kestrike_lab`, which no shipped binary is.
 
 ## Clause 1. Who may send which order
 
+A rule of this clause cites the branches of a runbook's step as they stand
+and adds only what the controller itself does. It names no person and
+changes no approval, check or hold of a step.
+
 **1.1 One program holds the zone's loop. For the judges.**
 *Rule.* The controller is the one program that holds a zone's `ZoneLoop` in
 its own process, built under `Controller::Serves`, and it alone calls
 `open_deploy`, `rebuild_deploy`, `command` and `actuate` on it. While a
-controller serves a zone no other loop of the zone actuates, and an end of
-the controller's process is an end of that loop and of its gate.
+controller serves a zone no other program actuates a loop of that zone, and
+an end of the controller's process is an end of that loop and of its gate.
 *Rests on.* `ZoneLoop::command` is a call on the loop's value, one command a
 call, and `open_deploy` and `actuate` take the `StandbyGate`; the gate's
 caps hold for one gate a zone, so "one controller per zone serializes
 admissions" (SERIAL in `gate.rs`); RB-wave assumes a controller that is
 "serial per zone".
-*Which program runs the zone's loop.* Today the reconciler service runs a
-loop for its zone that surveys and publishes the status. It builds that
-loop under `Controller::Absent`, opens no deploy phase and calls no
-actuation (7.4). The status that the runbooks read while a wave runs,
-`gate` in `status.json` with its `observed_us`, is the status of the loop
-that holds the gate, so under this rule the controller's process publishes
-it. The entry of 2026-12-11 in Decisions that opens "The zone loop's
-configuration states whether a deploy controller serves the loop" expects
-that shape of a shipped service: "the change that gives the service a
-controller adds the field".
+*Which program runs the zone's loop.* Today the reconciler service builds a
+loop for its zone under `Controller::Absent`, ticks it and publishes its
+status. It opens no deploy phase and calls no actuation (7.4), and its
+report source answers `Unreachable` for every host (`NoReports` in
+`crates/kestrike-reconciler/src/sources.rs`), so its status holds no gate
+reading and no host's report. The runbooks read the status of the active
+reconciler unit's run (`run.invocation`, RB-emergency-stop step 2). Beside
+a controller's loop a zone would have two published statuses, of which the
+controller's alone holds the gate. In the lab the controller publishes into
+a state directory of its own; which run a fleet's procedures read is the
+shipped service's to settle with its unit. The entry of 2026-12-11 in
+Decisions that opens "The zone loop's configuration states whether a deploy
+controller serves the loop" says that "the change that gives the service a
+controller adds the field", and fixes no shape.
 *A second loop of the zone that holds no gate.* The caps stay safe: such a
-loop admits no planned action, so it adds nothing to the flight that the
-one gate counts (SERIAL). Its survey reads the same store and the same
-reports, but its plan reads the known empty set of moves and none of the
-gate's holds: SERVED and TRANSFER-HOLDS-RECORDS in `zone_loop/deploy.rs`
-bind the loop that holds the gate, and the entry of 2026-12-11 says that
-they fence "no other reconciler". A takeover is carried out by whichever
-loop calls `actuate`. The shipped service calls none, so a loop of its
-kind changes nothing beside the controller's. A second loop that actuates
-could give a role to a host under the controller's move, or a standby to
-a shard whose transfer the gate holds.
-*Without it.* Two callers of one loop share one queue and one sequence of
-orders, and neither can account for the admissions that
-`ZoneLoop::deployed` returns (LOGGED-FIRST).
+loop admits no planned action (SERIAL). Under `Controller::Absent` it reads
+the known empty set of moves until an `open_deploy` reaches it, and none of
+the gate's holds: SERVED and TRANSFER-HOLDS-RECORDS in
+`zone_loop/deploy.rs` bind the loop that holds the gate, and the entry of
+2026-12-11 says that they fence "no other reconciler". A loop that calls
+no `actuate` changes nothing. One that actuates could give a new role to a
+host under the controller's move, or a designation to a shard whose
+transfer the gate holds, and neither value of the configuration keeps such
+a program out.
+*Without it.* Two callers of one loop have no one order in which the
+admissions that `ZoneLoop::deployed` returns are stored ahead of their
+sends (LOGGED-FIRST), and no one mint of the orders of 3.6.
 *Options.* (a) One process, as the rule states. (b) A controller apart from
-the loop's service, with a wire between them. A wire is a message between
-two builds, with an authentication and a rule for a lost answer of its
-own, and the tree gives ground for none of the three. Taken: (a). The
-sentences of the runbooks on a controller that restarts beside a loop
-whose phase is still open state a case that (a) rules out (7.5).
-*What (a) costs.* The controller's process carries the zone's whole
-actuation, its takeovers and replacements included, and its status. Each
-end of that process stops them until a successor has opened and rebuilt
-its phase, with a wave or with none, since a served loop reads every host
-as under a move until that rebuild (SERVED).
-*Open ground.* The tree settles a second loop that only surveys. It does
-not settle one that actuates beside the controller's: no rule of the loop
-holds it to the controller's moves, and the fleet harness refuses a wave
-under two reconcilers ahead of any draw. The case that would show it is
-that shape admitted in the harness, one loop the controller's and one that
-actuates with no gate, judged by two readings: no host under a standing
-move gains a role, and no owner and its standby are in flight together.
-This contract rules the shape out and owes no such case.
-*Case.* Part 1: a loop built under `Controller::Absent` refuses the
-controller's open `Unserved`, and the controller ends there with its record
-of the refusal and sends nothing.
+the loop's service, with a wire between them: the loop and its status
+outlive a restart of the controller, and the wire owes an authentication
+and a rule for a lost answer of its own, on which the tree fixes nothing.
+(c) A controller task inside the one service that owns the loop, which
+restarts while the loop runs: no wire, but a task that finds its phase open
+meets every rule of RB-wave step 3 on such a controller and on an outcome
+that a survey displaced, and each needs its case. Taken: (a), which rules
+those cases out (7.5).
+*What (a) costs.* Each end of the controller's process ends the zone's
+actuation until a successor has opened and rebuilt its phase, with a wave
+or with none (SERVED): no new reservation, designation or attach start, no
+step of a replacement and no flip is carried out for that time. A standby
+that is already named still takes over by its own write on the shard
+record (`crates/kestrike/src/failover/arbiter.rs`), which no loop makes.
+*Open ground.* The tree settles a second loop that calls no `actuate`. It
+does not settle one that actuates beside the controller's, and the fleet
+harness refuses a wave under two reconcilers ahead of any draw. The case
+that would show it is that shape admitted in the harness, judged by two
+readings: no host under a standing move gains a role, and no owner and its
+standby are in flight together. This contract rules the shape out and owes
+no such case.
+*Case.* Part 1: a loop built under `Controller::Absent` refuses the open
+`Unserved`, and the controller ends there with the refusal entered and no
+send; under `Controller::Serves` the same open succeeds. No case shows that
+no other program actuates: that is the matter of 1.12.
 
-**1.2 Who originates each command.**
-*Rule.* The controller originates `HostMove` and `HostMoved` alone; every
-other command goes out on an order of the persons whom its step names. Of
-its own the controller sends a command again only as the same command under
-the same order or identity (3.2).
+**1.2 Which step orders each command.**
+*Rule.* Each command but `HostMove` and `HostMoved` goes out only on an
+order of a step and a branch that the table names, under that branch's own
+persons, checks and holds as its runbook states them. The controller
+originates `HostMove` and `HostMoved` alone, and of its own it sends
+another command again only as the same command under the same order or
+identity (3.2).
 
-| Command | Who originates it | The step that licenses it |
+| Command | The steps whose branches order it | What the controller adds |
 | --- | --- | --- |
-| `Start` | `{oncall}` | RB-wave step 2 |
-| `Rollback` | `{oncall}` requests, `{approver}` approves | RB-rollback step 2 |
-| `Handoff` | `{oncall}` | RB-handoff |
-| `Resume` | `{oncall}` requests, `{approver}` approves | RB-wave step 6 |
-| `Abandon` | `{oncall}` requests, `{approver}` approves; under an emergency stop as RB-emergency-stop's Decision authority states | RB-wave step 7; RB-emergency-stop step 2 |
-| `HostMove`, `HostMoved` | the controller, for a host of the installed wave's color that owns no shard | RB-wave step 3; RB-rollback step 3 |
-| `Removed` | `{oncall}` requests, `{approver}` approves | RB-wave step 8 |
+| `Start` | RB-wave step 2: a first color, a later color, a renewal, and the first color again on a gate that holds no wave. RB-wave step 6: the `Start` of its replacement batch. RB-rollback step 2: each `Start` that renews a held rollback. | 1.6, 1.7 |
+| `Rollback` | RB-rollback step 2, and step 3 for a later color | 1.6 |
+| `Resume` | RB-wave step 6; RB-rollback step 3 | 1.7 |
+| `Abandon` | RB-wave step 7; RB-emergency-stop step 2, under a stop | 1.8 |
+| `Handoff` | RB-handoff step 2, and each runbook that sends through it | 1.10 |
+| `HostMove`, `HostMoved` | The controller, under RB-wave step 3 and RB-rollback step 3 | 1.9 |
+| `Removed` | RB-wave step 8; under a stop, the one that RB-wave step 4's order asks for | 1.10 |
 
 *Rests on.* The row Decision authority of each runbook; the rule of the
 runbooks' README that every mutating act is a step of a procedure, under
-that step's approvals; RB-wave's rule on a lost reply: "No command goes out
-again under a new order from `gate.state` and `gate.reason` alone".
+that step's approvals; the Precondition of RB-wave step 2, by which a
+`Start` that renews a held rollback "is a send of" RB-rollback step 2
+"under that step's approval", and by which step 6 governs the `Start` of
+its replacement batch; RB-wave's rule on a lost reply: "No command goes
+out again under a new order from `gate.state` and `gate.reason` alone".
 *Without it.* A `Resume` that a program decides clears whatever halt is
-latched when it runs, and an `Abandon` that a program decides adds an
-action that RB-emergency-stop step 4 must account for.
-*Case.* Part 4: over generated histories the controller queues no `Start`,
-`Rollback`, `Handoff`, `Resume`, `Abandon` or `Removed` for which its
-record holds no order entry (1.3).
+latched when it runs, and a `Start` sent under the wrong step passes that
+step's approval by.
+*Case.* Part 4: over generated histories no command but a `HostMove` or a
+`HostMoved` reaches the queue without an order entry (1.3) whose step and
+branch the table gives for it, and an entry that names them is queued. The
+case holds names: that two persons stand behind two names is shown by no
+case.
 
 **1.3 An order reaches the controller as an entry of its record.**
 *Rule.* A person's order is one entry of the record (2.1) that names the
-command, the step that licenses it, the requester, the approver where the
-step asks for one, and the readings that the step's target proof asks for;
-the controller queues a command only from such an entry. The contract
-fixes the entry and not the surface that writes it: in the lab that
-surface is a word of the lab program (part 12), run on the lab host by the
-user that owns the controller's state, and in a shipped service it belongs,
-with how the service knows a person, to that service's change under
-RB-activation.
+command, the step and the branch that license it, the release, the
+direction and the color where the command has them, the persons that the
+branch asks for, and the readings that the branch's checks and target
+proof ask for; the controller queues a command only from such an entry.
+The contract fixes the entry and not the surface that writes it: in the
+lab that surface is a word of the lab program (part 12), run on the lab
+host by the user that owns the controller's state, and in a shipped
+service it belongs, with how the service knows a person, to that
+service's change under RB-activation.
 *Rests on.* RB-wave's row Required access, which marks the controller's
 command path and its authentication; the README's two-person rule, by
 which requester and approver are "each named in the evidence".
-*Without it.* The record cannot show who gave a `Resume` or an `Abandon`,
-and the Evidence of steps 6 and 7 of RB-wave has no source.
-*Case.* Part 4: an order entry for a two-person step that names no
-approver, or names the requester as approver, queues nothing.
+*Without it.* The record cannot show under which step, for which release
+and color, and on whose word a command went out.
+*Case.* Part 4: an entry whose branch asks for an approver and names none,
+or names the requester, queues nothing, and one that names both is queued.
+The case holds names and no persons.
 
 **1.4 What stands ahead of every send.**
-*Rule.* The controller passes a command to `ZoneLoop::command`, or moves a
-host outside the gate, only where four things hold: no stop of dispatch
-stands (4.4); the zone's deploy record names its own open phase (1.5); its
-record holds a successful rebuild of the open phase and behind it no
-rebuild that the gate refused or whose result the record lacks (3.8); and
-the command's entry is written (2.3).
+*Rule.* The controller passes a command to `ZoneLoop::command`, or starts a
+host's restart outside the gate, only where four things hold: no stop of
+dispatch stands, but for what 4.4 lets out under one; the zone's deploy
+record names its own start (1.5); its record holds a successful rebuild of
+the open phase and behind it no rebuild that the gate refused or whose
+result the record lacks (3.8); and the command's entry is written (2.3).
 *Rests on.* The rebuild rule of RB-wave step 3, as step 7's Precondition
 restates it: the controller "sends no command and moves no host outside the
 gate until its record holds a successful rebuild"; SERVED in
 `zone_loop/deploy.rs`; ORDERED in `gate.rs`, by which a gate that has
-completed no rebuild answers an order `rebuilding`.
-*Without it.* A host is moved while the loop still reads every host as
-under a move, or an order is spent on a gate that decides none.
-*Case.* Part 4: with the record's last rebuild refused, or with its result
+completed no rebuild answers an order above the one it holds `rebuilding`
+and records no decision.
+*Without it.* A host's restart starts while the loop still reads every host
+as under a move, or a command takes a place of the queue on a gate that
+decides nothing.
+*Case.* Part 4: with the record's last rebuild refused, or its result
 missing, each order is refused at the controller and no call reaches the
-loop.
+loop; behind a successful rebuild the same order is queued. Part 9: the
+same pair for the start of a host's restart.
 
-**1.5 A send is the holder's.**
-*Rule.* The zone's deploy record (2.2) names the start time, `started_s`,
-of the zone's one open deploy phase, and each request of that phase
-carries it in its sequence, sealed under the owner host's request key. The
-controller writes its phase's start there ahead of
-`ZoneLoop::open_deploy`, reads the record ahead of each
-`ZoneLoop::command` and each `ZoneLoop::actuate`, and where it reads
-another start than its own it sends nothing, queues nothing and ends.
+**1.5 The holder's record gives a stop on observed displacement.**
+*Rule.* The zone's deploy record (2.2) names one reserved start, which the
+controller writes ahead of `ZoneLoop::open_deploy` and never uses twice;
+it enters the open's result apart, as succeeded, refused or unknown, and
+sends nothing on a reservation whose open it has not entered as succeeded.
+It reads the record ahead of each `ZoneLoop::command` and each
+`ZoneLoop::actuate`, and where it reads another start than its own it
+makes no further call and ends.
+*What the read gives.* A stop on observed displacement, and no more. A
+holder that read its own start can still send the requests of the one
+actuation it has entered, behind a successor's write. What keeps a second
+sender out is the matter of 1.12.
 *Rests on.* Condition 1; the second part of the entry of 2026-12-28 under
 "Failover rollout" in [Decisions](../DECISIONS.md) that opens "The first
 shipped service that opens a deploy phase brings three parts in the same
-change"; SEQUENCE and ONE-REQUEST in `zone_loop/deploy.rs`.
-*Without it.* Two gates over one view each admit under their own caps
-(`two_gates_exceed_the_cap_only_by_actions_no_report_shows_yet` in
-`crates/kestrike/src/failover/rollout_tests/gate.rs`), and the host of a
-shard's owner and the host of its standby are in flight together.
-*Case.* Part 1, in the fleet harness
-(`crates/kestrike/src/net/takeover_history_tests/fleet/`): two controllers
-of one zone on two releases, of which the earlier reads the later's start
-and sends nothing. The case fails with the read taken out, and the
-harness's refusal of that shape
-(`a_wave_or_planned_handoff_shape_of_two_reconcilers_is_refused_before_any_draw`)
-goes for it.
-*Limit.* The read stands ahead of an actuation. The requests of that one
-actuation can still leave behind a later start; a tenure that took a
-request of the later phase refuses a lower sequence.
+change"; SEQUENCE in `zone_loop/deploy.rs`; `OpenRefusal`, by which a
+first open can be refused with the reservation already written.
+*Without it.* A displaced holder goes on admitting and sending for as long
+as its process runs.
+*Case.* Part 1: a holder that reads another start makes no further call,
+and one that reads its own goes on. A reservation whose open was refused
+sends nothing, and the next reservation lies above it.
 
 **1.6 `Start` and `Rollback`.**
-*Rule.* Ahead of each, the controller makes the checks of condition 6
-against what it can read, and where one fails it refuses the order and
-enters why. It mints the authorization's `until_us` on the clock of the run
-of the loop that will decide the command, `observed_us` of a status of that
-run, no further above it than the longest life the phase was opened under,
-and from an entered decision to return it sends no `Start` of the release
-that the return leaves.
-*Rests on.* Conditions 6, 8 and 11; the pre-send checks of RB-wave step 2
-and RB-rollback step 2; `Gate::start_head` and `Bounds::new`.
+*Rule.* The controller queues a `Start` or a `Rollback` only behind the
+pre-send sequence of the step that orders it, as that step states it, each
+check entered with its reading; where a check fails it takes that step's
+failure branch as it stands, the stop of dispatch and the block of an
+installed or possibly queued wave included. Of its own it adds three
+things: the checks of condition 6 that the gate does not make; an
+`until_us` minted on the clock of the run that will decide the command,
+ahead of that run's newest `observed_us` by every tick the command can
+wait and one tick more, and no further above it than the longest life the
+phase was opened under; and, from an entered decision to return, no
+`Start` of the release that the return leaves.
+*Rests on.* The Precondition, the Target proof and the Action of RB-wave
+step 2 and of RB-rollback step 2; the entry of 2026-12-25 in Decisions
+that opens "The rollout runbooks stop a wave at a failed pre-send check
+wherever a `Start` or a `Rollback` of the release is installed or can
+still be queued"; conditions 6, 8 and 11; RB-rollback step 2, by which an
+end that only passes the newest `observed_us` "proves nothing";
+`Gate::start_head` and `Bounds::new`.
 *Without it.* The gate accepts eight of the faults a person can make: a
 color is left on its build behind `Done`, or the wave halts at the first
-fresh report. An end minted on another run's clock admits for a time that
-nobody chose. A `Start` of the left release installs over an accepted
-`Rollback`.
-*Case.* Part 6: one case for each of the eight accepted faults, in which
-the gate takes the command and the controller refuses the order. Part 4:
-the controller mints an end from no status of another run, and refuses a
-`Start` of the left release behind a decision to return, which no case of
-this tree holds today.
+fresh report. A failed check that is only entered leaves an installed wave
+admitting. An end minted on another run's clock admits for a time that
+nobody chose.
+*Case.* Part 6: one case for each of the eight accepted faults, for a
+first `Start` whose configuration digest or policy number differs from its
+descriptor, and for a swap of two rows that the gate's own comparison
+passes: the gate takes the command and the controller refuses the order.
+Two controls fail a check that refuses everything: a well-formed release
+is queued, and so is the planned empty wave of RB-wave step 2's Target
+proof. Part 4: the controller mints an end from no status of another run
+and none short of the margin, and refuses a `Start` of the left release
+behind a decision to return, which no case of this tree holds today.
 
 **1.7 `Resume`.**
 *Rule.* The controller queues a `Resume` only from an order by RB-wave
-step 6, and for a gate whose open named `Predecessor::Unread` only where
-its record holds the two reads of RB-wave step 5. With the `Start` of a
-repair release it queues both, the `Start` under the higher of two new
-orders and with no actuation between the two calls, or it queues neither:
-ahead of the first call it shows from its record that the queue has two
-places and that neither command can be refused `Oversized` or `Ahead`.
-*Rests on.* Conditions 5 and 14; `ZoneLoop::command`, which takes one
-command a call, refuses `Full` at `COMMANDS_MAX` and withdraws nothing.
-*Without it.* A halt whose cause nobody read is cleared. Or the `Resume` is
-queued and its `Start` refused at the queue, and the gate stands under the
-installed release with no halt.
-*Case.* Part 4: with the queue one place short the controller queues
-neither command, the case that condition 14 says no case holds. Part 5: an
-order to resume a presumed halt whose entry lacks one of the two reads
-queues nothing.
+step 6 or RB-rollback step 3, under that step's branches as they stand. Of
+its own it keeps, for each open that named `Predecessor::Unread`, a debt
+that stands until the gate newly accepts a `Resume` or installs a
+`Rollback`, and while a debt stands it queues neither a `Resume` nor a
+`Rollback` that would install unless the order's entry holds, for each
+debt, the two reads of RB-wave step 5 as that step judges them.
+*The replacement batch.* The controller queues the `Resume` and the `Start`
+of step 6's batch only under that step's conditions as they stand, both
+entries in one write and with no actuation between the two calls, and
+ahead of the first call it shows from its record that the second can meet
+none of the queue's refusals. Where the second call is refused all the
+same, it calls no `ZoneLoop::actuate`, enters the refusal and ends its
+process, so that the `Resume` alone in the queue reaches no deploy phase.
+*Rests on.* Conditions 5 and 14; the Precondition of RB-wave step 6, by
+which step 5's Evidence holds both reads "for each `Unread` open that owes
+them", with no change of owner left unexplained and no alarm left without
+its record of a repair; the Precondition of RB-rollback step 2, by which
+the two reads go ahead of each `Rollback` that would install; ORDERED, by
+which a copy reads the first answer and clears nothing;
+`ZoneLoop::command`, which takes one command a call, can refuse the second
+`Closed`, `Full`, `Oversized` or `Ahead`, and withdraws nothing.
+*Without it.* A halt whose cause nobody read is cleared, for one lost gate
+or for an earlier one. Or the `Resume` is decided with no `Start` behind
+it, and the gate stands under the installed release with no halt.
+*Case.* Part 5: behind two opens that named `Unread`, of which the first
+gate was lost ahead of its rebuild, an order whose entry holds the reads
+of one debt queues nothing, one that holds both is queued, and a copy's
+replayed `Accepted` ends no debt. Part 4: with the queue one place short
+the controller queues neither command of the batch, and with the second
+call refused no actuation follows the first.
 
 **1.8 `Abandon`, and what one on a live host needs.**
-*Rule.* The controller queues an `Abandon` only for an id that the gate's
-own list of unreleased actions holds at a reading behind the gate's latest
-tick (4.1), from an order whose entry holds the proof of its step: for an
-action on a live host, where proof 1 of RB-wave step 7 does not hold, one
-of proofs 2 to 5, read from the former owner's entry at the action's
-tenure, and for a transfer also the read that shows its write committed,
-refused or fenced. It sends no `Abandon` under proof 2 while the gate can
-admit the action's retry between the proof's read and the decision, and
-none for a handoff whose owner reports `restarting-transfer-refused` and
-stays live.
-*Rests on.* RB-wave step 7, its Precondition, Target proof and Action;
-RB-emergency-stop step 2; `Command::Abandon` in `gate.rs`: "A request
-already delivered for it may still reach its owner."
-*Without it.* An `Abandon` ends its action and cancels no request, so a
-live owner can still take the request while the gate counts its host free.
-*Case.* Part 7: an order to abandon an id that the list lacks, or an
-action on a live host with none of proofs 2 to 5 in the entry, queues
-nothing. The two forms that the rule withholds stay withheld: each waits
-for a change of the gate, which this contract does not make (4.5).
+*Rule.* The controller queues an `Abandon` on one of two paths, each under
+its step's branches as they stand: RB-wave step 7, each of whose five
+proofs names its own reads, and RB-emergency-stop step 2 under a stop,
+which asks for its own conditions and for no proof of step 7. Of its own
+it adds that the id stands in the gate's own list of unreleased actions at
+a reading behind the gate's latest tick (4.1), with the target that the
+step verified, and on the stop's path that its record holds a decision or
+an entered refusal for every command it sent ahead of the stop.
+*On a live host.* By RB-wave step 7 the order holds one of proofs 2 to 5
+by that proof's own reads and, for a transfer, the account of the
+transfer's write under every proof, proof 1 included. An `Abandon` under
+proof 2, and one for a handoff whose owner reports
+`restarting-transfer-refused` and stays live, stay blocked as that step
+marks them. By RB-emergency-stop step 2 the order holds the stop, the
+decisions of the earlier sends, the verified id and target, and the proof
+that the authorization has ended or that the gate holds no wave; the
+accounts of the requests that can still run follow in its step 4.
+*Rests on.* The Precondition, the Target proof and the Action of RB-wave
+step 7; steps 2 and 4 of RB-emergency-stop; `Command::Abandon` in
+`gate.rs`: "A request already delivered for it may still reach its owner."
+*Without it.* An `Abandon` ends its action and recalls no request, so an
+abandon on no proof leaves a request that can still run on a live owner
+with no account of it.
+*Case.* Part 7: on each path an order that meets the path's entry is
+queued, and one is refused for each thing the entry can lack: an id that
+the list does not hold; on step 7's path the reads that the entered proof
+names, a read at another tenure than the action's among them; on the
+stop's path a command sent ahead of the stop with neither decision nor
+refusal.
 
 **1.9 A host's move outside the gate.**
-*Rule.* The controller mints a move's identity above every identity it
-minted for that host, sends the first `HostMove` behind the tick that reads
-`Done` for the host's own color and ahead of the `Start` or `Rollback` of
-the release's next color, and sends `HostMoved` under the same identity
-once the move has ended, with no copy of a `HostMove` behind its
-`HostMoved`. It starts the host's restart only behind an `Accepted`
-decision and a listing of the move, taken behind the gate's latest tick,
-that shows it current with no refusal, and only where its record holds the
-seven preconditions that condition 7 leaves to the controller.
+*Rule.* The controller moves a host under the branches of RB-wave step 3
+and RB-rollback step 3 as they stand, the stop and the partial rollout of
+a failed check and of a withheld move included. Of its own it mints a
+move's identity above every identity it minted for that host, and after a
+refusal `unknown` a new one above the host's last ended one; it reads the
+decision of the first `HostMove` of each host that is left, and not its
+queueing alone, ahead of the `Start` or `Rollback` of the release's next
+color; and it sends `HostMoved` by itself, under the move's identity,
+once the move has ended or the host's restart is proved never to have
+begun, under a stop and under a held or halted gate as well; a move
+whose restart it cannot place stays standing.
+*What stays unproved.* The listing that shows a move current with no
+refusal is the last read ahead of the host's restart and a reading at one
+tick: an owner can begin a roll behind it. The preconditions that the gate
+holds in part, and the seven that condition 7 leaves to the controller,
+are each made whole ahead of the restart; a second reading at the move's
+end is no evidence that a fact held throughout (4.3).
 *Rests on.* Condition 7; the controller's rules of RB-wave step 3 in the
-guide; OUTSIDE in `gate.rs`; RB-wave's rule on a lost reply, by which a
-gate in a new process holds no ended identity.
-*Without it.* A host is moved on a stale report, or while an owner it
-stands by for begins a roll; a late copy of a `HostMove` starts an ended
-move again on a gate that holds no ended identity.
-*Case.* Part 9. Through the loop each first `HostMove` reads `inventory`
-today
+guide and that step's Retry or reconcile; OUTSIDE in `gate.rs`; RB-wave's
+rule on a lost reply, by which a gate in a new process holds no ended
+identity, so that no copy of a `HostMove` follows its `HostMoved`.
+*Without it.* A host is moved on a stale report or under a refused move,
+or a move that has ended stays standing and holds the gate at `Held` with
+`store`.
+*Case.* Part 9: a host's restart starts behind an `Accepted` decision and
+a current listing with no refusal, and starts behind neither a queued
+`HostMove` with no decision nor a listed refusal; a `HostMoved` goes out
+under a halted gate. Part 8 comes first: on the loop's view no first
+`HostMove` can be accepted today, and one that passes the gate's other
+checks reads `inventory`
 (`a_host_move_is_refused_on_the_loop_s_view_which_reads_the_directory_s_shards_alone`
-in `crates/kestrike/src/failover/zone_loop_tests/deploy.rs`), so part 8
-first gives the loop's view the verified inventory of the zone's shard
-records.
+in `crates/kestrike/src/failover/zone_loop_tests/deploy.rs`).
 
 **1.10 `Handoff` and `Removed`.**
-*Rule.* The controller queues each as ordered, under 1.4, the host's hold
-of 4.6 and no further check of its own. Its entry keeps the `Handoff`'s
-id, so that a copy is the same command, and the directory revision of a
-`Removed` as its author read it.
-*Rests on.* RECEIPTS and REMOVED in `gate.rs`; RB-handoff; RB-wave step 8.
-*Without it.* A copy of a `Handoff` under a new id asks for a second
-transfer, and a `Removed` under another revision than its author read is
-decided on another directory.
-*Case.* Part 4: a copy of a `Handoff` that the controller sends reads the
-first admission from the gate's receipt.
+*Rule.* The controller queues a `Handoff` only from an order by RB-handoff
+step 2 and a `Removed` only from an order by RB-wave step 8, each under
+its step's branches as they stand; a hold of 4.6 withholds a `Handoff` and
+no `Removed`. Of its own it keeps the `Handoff`'s id in the entry, queues
+no second `Handoff` of a shard while an earlier entry of that shard stands
+with no account, enters the admitted action's target as the gate chose it,
+and sends a `Removed` under the directory revision that its author read,
+with the gate's kept owners and members read ahead of a second send.
+*Limits.* The gate takes a handoff's target from the record at the tick
+that admits it, and a handoff that has to reach one named standby stays
+blocked as RB-handoff step 2 marks it. A copy reads the first admission
+only on a gate that holds the receipt: a retained row can answer with its
+retry's action, and a successor's gate can hold no receipt.
+*Rests on.* RECEIPTS and REMOVED in `gate.rs`; RB-handoff's steps on the
+target, the directory lock and a submission with no account; the
+Precondition, the Target proof and the Retry or reconcile of RB-wave
+step 8.
+*Without it.* A second submission asks for a second transfer of one shard,
+and a `Removed` that goes out twice on no reading can end a baseline that
+a later tick needed.
+*Case.* Part 4: a first `Handoff` order is queued and its admitted target
+entered; a second for the same shard, with the first unaccounted, queues
+nothing. A `Removed` ordered at one revision is queued under that revision
+where the loop's directory already reads a later one.
 
 **1.11 The assumption that RB-wave states of the controller.**
-*Rule.* The controller is serial per zone (1.1, 1.5) and honors held and
+*Rule.* The controller is serial per zone (1.1, 1.12) and honors held and
 halted states: while its last reading shows the gate `Held` or `Halted` it
-originates no `HostMove` and queues only what a person's step orders for
-that state. It pins the color map: it takes each host's color from the
-directory version that the checks of a `Start` or a `Rollback` read,
-enters that version with the command, and treats a later directory in
-which a listed host's color differs as a checked fact that changed (4.3).
+originates no `HostMove` and queues only what a step orders for that
+state, and the `HostMoved` of 1.9 still goes out. It pins the color map by
+the tree's rule on a read that a step binds to a `directory_version`: the
+colors and the shard list that a send's checks read are the ones the wave
+runs under, across an edit of `version` and `zone_hold` alone that the
+record holds by its two install lines, and across no other edit (4.3).
 *Rests on.* RB-wave's code section: "The controller (O-12, assumed):
-serial per zone, pins the color map, and honors held and halted states",
-on each of which the runbook relies. The tree says no more of the color
-map than these words; the rule is this contract's reading of them.
-*Without it.* The runbook's own answer: where the controller issues in
-parallel within a zone, the rehearsal of the wave stops.
-*Case.* Part 6: a `Start` enters the directory version of its colors.
-Part 9: under a reading of `Held` or `Halted` the controller originates no
-`HostMove`. Part 10: a changed color between two readings ends the step.
+serial per zone, pins the color map, and honors held and halted states";
+the entry of 2026-12-26 in Decisions that opens "A read that a rollout
+step binds to a `directory_version` stays in force across an edit of the
+directory in which the `version` and `zone_hold` alone differ", whose
+invariant is that "the shard list and the hosts' colors that the read
+judged are the ones the wave runs under".
+*Without it.* A wave runs under colors that no check read, since a
+directory's succession allows a host another color; and by the runbook's
+own word a controller that issues in parallel within a zone stops the
+wave's rehearsal.
+*Case.* Part 6: the entry of a `Start` holds the `directory_version` of
+its checks. Part 10: an edit that gives a host another color ends the
+read, and the controller queues no further `Start` or `Rollback` of the
+release on it; an edit of `version` and `zone_hold` alone, held by its two
+install lines, keeps the read. Part 9: under `Held` or `Halted` no
+`HostMove` originates, and a `HostMoved` goes out.
+
+**1.12 What keeps a second sender out. For the judges.**
+*Rule.* A zone has one host for its controller at a time. The controller
+holds that host's exclusive lock on its state directory for its life, so a
+successor on the host starts only behind the end of the earlier process,
+and a controller on another host starts only on a person's order whose
+entry holds the proof that the earlier host's process has ended.
+*Why the read of 1.5 does not do it.* A holder reads its own start and
+enters an actuation. A second controller writes a later start at the next
+version, opens, rebuilds and sends. The first, paused ahead of one
+request's send, then sends it. The store's exact-version write covers the
+record and no send, and a tenure refuses a lower sequence only once it has
+seen a higher one, and behind its answers `Repeat` and `Consumed`
+(ONE-OPERATION in `crates/kestrike/src/failover/planned/request.rs`).
+*Rests on.* Condition 1, by which the controller "shows what keeps a
+second one out"; ONE-WRITER in `crates/kestrike-reconciler/src/state.rs`,
+by which a `State` holds "its exclusive `flock` for its life, so one
+process at a time uses a state directory"; the runbooks' parameters, which
+name one `{reconciler_host}` for a zone.
+*Options.* (a) Exclusion ahead of succession, as the rule states: the
+lock on one host, and across hosts a person's proof that the earlier
+process has ended. Its cost: no succession across hosts without a person,
+so a lost host leaves the zone under the cost of 1.1 until that proof.
+(b) A fence at each recipient: a host refuses a request whose start lies
+below the zone's reserved start. The tree holds the sequence's high-water
+mark of one tenure and no more; a whole fence has every host learn the
+reserved start ahead of acting on a request, which changes the request's
+rule on every host and in every build, outside the controller. (c) The
+limit of 1.5 kept, with its harm bounded. A displaced holder sends at most
+the requests of the one actuation it has entered. Each is of an action
+whose row stood in the record that the successor read, since an admission
+that the displaced holder makes behind the successor's write never commits
+(2.4) and so is never sent; the successor's gate counts each such action
+in its flight, so its caps hold. The bound does not prevent a request that
+reaches its owner while the successor's gate stands halted, nor the plan's
+steps of that one actuation. Taken: (a). (b) is no part of a controller,
+and (c) leaves a send that no standing gate of the zone found deliverable.
+*Without it.* Two gates of one zone each admit under their own caps, and
+the host of a shard's owner and the host of its standby are in flight
+together.
+*Case.* Under (a), part 1: a second controller of the zone on the lab
+host makes no call while the first holds the lock. The proof across hosts
+is a person's, and no case shows it. Until the judges have ruled this
+clause, clause 5 credits condition 1 to no part.
 
 ## Clause 2. What the controller writes, and where
 
