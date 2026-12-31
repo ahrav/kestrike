@@ -7351,6 +7351,22 @@
       "reference": "the schedules are committed files: each records the digest of quint/endbind.qnt, which the replay compares with the file's bytes, the tool endbind_fixtures writes each schedule from the declaration of crates/kestrike-tools/src/quint_check/endbind.rs, no lane of this tree runs that tool, and the quint job checks the model under the record binding-end-model; the model holds no listing, and the replay hands each end that binds the one directory row of the step's host, under the instance of the step's lookup, and an empty listing, under which the listing's check of the end (BIND-LISTED) refuses nothing, so no schedule reaches RowUnlisted; agreement of the code with the committed schedules alone"
     },
     {
+      "id": "block-member-map-pages",
+      "property": "promise B2, in the mapping alone",
+      "transition": "Tree::replace copies the touched leaves and directories to immutable page IDs in child-first order. Tree::read follows the selected path.",
+      "invariant": "An unchanged sibling remains readable through both roots. Each followed page has the requested kind and first block and a valid seal. A marked mapping retains its byte address, both marks, birth, view and check word; it is not a hole.",
+      "job": "workspace",
+      "tests": [
+        "block_volume::map::pages_tests::complete_leaf_images_keep_the_place_marks_and_all_view_bits",
+        "block_volume::map::pages_tests::a_replaced_path_inherits_its_sibling_and_checks_each_middle_page",
+        "block_volume::map::pages_tests::a_nonzero_entry_with_no_birth_is_damage_not_a_hole",
+        "block_volume::map::pages_tests::an_unrepresentable_entry_writes_neither_leaf_of_the_span"
+      ],
+      "controls": [],
+      "no_control": "The cases read fixed images and changed paths using the shipping codec. Wrong builds that accept another first block or drop a place mark are tested outside the library; neither fault is a committed control.",
+      "reference": "Four fixed 4096-byte images, including a marked entry and the high bits of a view. Thirty-two blocks cross the boundary of two directories: the two leaves and directories precede their common parent. A store that cannot resolve the complete immutable page for an ID must refuse the read; a self-consistent page alone does not establish freshness."
+    },
+    {
       "id": "block-member-words",
       "property": "metadata and payload check words over their declared inputs",
       "transition": "CellKey::word over a lineage, an address, a writing index and a block, by the processor's carry-less multiply and by the plain sums; close and sealed over steps of 4 and 8 KiB",
