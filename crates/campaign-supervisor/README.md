@@ -109,9 +109,9 @@ names no option.
   `confirm`, `fuzz`, `admit`, `calibrate`, `dispatch`, `triage` and
   `corpus add`. The `sim` commands take no cgroup, so such a host builds
   an archive, lists its worker, and runs and replays a run from a
-  manifest. It writes no manifest, since each command that freezes one is
-  among those eight: its `sim run` takes a manifest that a sweep of the
-  same archive wrote under `manifests/` of its root.
+  manifest. It derives no manifest, since each command that derives one
+  is among those eight: its `sim run` takes a manifest that a sweep of
+  the same archive wrote under `manifests/` of its root.
 
 One way to get a delegated cgroup from systemd:
 
