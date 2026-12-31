@@ -3681,7 +3681,7 @@ variables of the cell's `start` and one of their own:
 
 | Variable | Value |
 | --- | --- |
-| `KESTRIKE_CELL_DAMAGE` | one of the four words below, the same one for both cases of a cycle. A variable that is unset, an empty word and any other word exit 2 with the reader's reason, which names the variable. |
+| `KESTRIKE_CELL_DAMAGE` | one of the four words below, the same one for both cases of a cycle. A variable that is unset, an empty word and any other word exit 2 with the reader's reason, which names the variable. Both cases refuse a word of `KESTRIKE_CELL_INSTANT`, `KESTRIKE_CELL_POINT` and `KESTRIKE_CELL_TAKEOVER` beside it in the same way. |
 
 | Word | Required result | What the step damages | Starts behind the step |
 | --- | --- | --- | --- |
@@ -3746,7 +3746,7 @@ step that was cut leaves none.
 
 It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`,
 the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
-held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a cycle with an event or a peer, a cycle of a takeover, a cycle
+held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a cycle with an event, a peer or an instant, a cycle of a takeover, a cycle
 whose last start left no accepted open of the gated owner, one in which a step ran ahead of the next start
 already, and one that holds an attempt; and for a store or a state directory that it cannot take. It exits 1 with
 no record where the units do not list, where the attempt does not stand and where a step on the device failed. It
@@ -3835,7 +3835,8 @@ starts it judges:
   sums of 64 lower-case digits, and lists of the pattern's fills in the form that the table above gives. It cannot
   hold the range to the device's layout, or the lists to the device;
 - an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage;
-- the cycle has an event or a peer, or is a takeover's;
+- the cycle has an event or a peer, is a takeover's, or holds the armed record of a start or a writes record, which a
+  start with an instant leaves;
 - the cycle holds another record of the step, too few starts for the word, or a start ahead of the step that opened
   nothing as the cache's owner;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's

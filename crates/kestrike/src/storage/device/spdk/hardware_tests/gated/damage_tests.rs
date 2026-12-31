@@ -21,7 +21,7 @@ use super::super::cell::commands::{self, Seen, own_euid};
 use super::super::cell::exercise::{
     Ended, Exercise, OWNER_LOCK, end_record, last_start, opening, record_name,
 };
-use super::super::cell::inputs::Base;
+use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::LEDGER;
 use super::super::cell::measure::{Steps, clock_us};
 use super::super::cell::medium::Medium;
@@ -1476,6 +1476,13 @@ fn a_cycle_whose_damage_no_record_shows_gets_no_verdict() {
     let served = |_: &Exercise, _: &Acts, _: &Opening| Ok(behind.served.clone());
     let (exit, out) = checked(&replacing, behind.word, served);
     assert_eq!((exit, out.as_str()), (2, ""), "a cycle with an event");
+    for name in ["cell-armed.1", "cell-writes"] {
+        let place = behind.cycle.dir().join(name);
+        std::fs::write(&place, "").unwrap();
+        let judged = behind.judged(behind.word, &behind.served);
+        assert_eq!(judged, (2, None), "a cycle that holds {name}");
+        std::fs::remove_file(&place).unwrap();
+    }
     holds(&behind, "opened warm", Value::Null);
 }
 
@@ -1734,6 +1741,10 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     cell.cycle.exercise.event = Event::Replace;
     ended(stepped(&mut cell, idle()), 2, "a cycle with an event");
     cell.cycle.exercise.event = Event::Plain;
+    let armed = record.with_file_name("cell-armed.1");
+    std::fs::write(&armed, "").unwrap();
+    ended(stepped(&mut cell, idle()), 2, "a cycle with an instant");
+    std::fs::remove_file(&armed).unwrap();
 
     let pristine = cell.device();
     let attempt = record.with_file_name("cell-struck.2");
@@ -1856,7 +1867,8 @@ fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
 }
 
 /// The step and the check each read one word of the variable, through the cell's reader, ahead of every other input:
-/// an unset variable, an empty word and another word end with 2 and a reason that names the variable.
+/// an unset variable, an empty word and another word end with 2 and a reason that names the variable. So does a word of
+/// an instant's or of a takeover's variable beside it.
 #[test]
 fn a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2() {
     let id = "storage::device::spdk::hardware_tests::gated::damage_tests::a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2";
@@ -1881,6 +1893,20 @@ fn a_word_that_the_variable_does_not_take_ends_the_step_and_the_check_with_2() {
                 let rule = "one of checkpoint-unit, journal-certified, journal-uncertified, none";
                 let reason = format!("KESTRIKE_CELL_DAMAGE: {word}: {rule}");
                 assert_eq!(read(Some(word)), (Some(2), Some(reason)), "{word:?}");
+            }
+            for name in ["INSTANT", "POINT", "TAKEOVER"].map(Reader::name) {
+                let var = |read: &str| match read {
+                    "KESTRIKE_CELL_DAMAGE" => Some(OsString::from("none")),
+                    _ => (read == name).then(|| OsString::from("streaming")),
+                };
+                let (exit, told) = heard(|| command(&var));
+                let refused = format!("cell: refused with 2: {name}: ");
+                let last = told.lines().last().unwrap_or_default();
+                assert_eq!(
+                    (exit, last.starts_with(&refused)),
+                    (Some(2), true),
+                    "{told}"
+                );
             }
         }
     });

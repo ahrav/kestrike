@@ -62,7 +62,8 @@ use super::authority::{demanded, unlocked};
 use super::check::{failed_as, stated};
 use super::commands::Cased;
 use super::crash::{Handed, failed, reported, window};
-use super::instants::{Given, line, recorded};
+use super::hold::WRITES;
+use super::instants::{self, Given, line, recorded};
 use super::status;
 use crate::failover::records::{
     FIRST_SLOT_UNIT, Layout, NamedCheckpoint, ShardRecord, UNIT_ENTRIES, UNIT_OVERHEAD, VolumeId,
@@ -974,11 +975,27 @@ pub(super) struct Stepping<'c> {
     pub(super) attempt: &'c Attempting<'c>,
 }
 
-/// The damage exercise's cycles are plain ones: no event, no peer and no takeover.
+/// The damage exercise's cycles are plain ones: no event, no peer, no takeover and no start that was given an instant.
+/// A crash's instant leaves the start's armed record and a state of the write path the cycle's writes record, and other
+/// checks than this one judge what stands behind either.
 fn plain(exercise: &Exercise) -> Result<(), String> {
-    match exercise.event == Event::Plain && exercise.peer.is_none() {
-        true => commands::formless(&exercise.base.state),
-        false => Err("a cycle with an event or a peer is none of the damage exercise".to_owned()),
+    let dir = exercise.base.state.as_path();
+    if exercise.event != Event::Plain || exercise.peer.is_some() {
+        return Err("a cycle with an event or a peer is none of the damage exercise".to_owned());
+    }
+    commands::formless(dir)?;
+    let armed = ordinals(dir, "armed").map_err(|error| format!("the armed records: {error}"))?;
+    let armed = armed.first().map(|start| record_name("armed", *start));
+    let held = match std::fs::symlink_metadata(dir.join(WRITES)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("{WRITES}: {:?}", error.kind())),
+        Ok(_) => Some(WRITES.to_owned()),
+    };
+    match armed.or(held) {
+        None => Ok(()),
+        Some(name) => Err(format!(
+            "{name} stands: a cycle with an instant is none of the damage exercise"
+        )),
     }
 }
 
@@ -1191,9 +1208,17 @@ pub(super) fn damage_command(var: Var<'_>) -> i32 {
     exit
 }
 
-/// The word and the exercise of a command of root in the host's PID namespace.
+/// The word and the exercise of a command of root in the host's PID namespace. A word of an instant or of a takeover
+/// beside them is refused: the exercise's cycles hold neither ([`plain`]).
 fn given(var: Var<'_>, host: &Host) -> Result<(Word, Exercise), String> {
     let word = Word::read(var)?;
+    for short in [instants::INSTANT, instants::POINT] {
+        if let Some(other) = Reader(var).set(short)?.filter(|other| !other.is_empty()) {
+            let rule = "no word in a cycle of the damage exercise";
+            return Err(Reader::refused(short, &other, rule));
+        }
+    }
+    super::takeover::unarmed(var)?;
     Ok((word, commands::stated_as(var, (0, (own_euid(), host)))?))
 }
 
