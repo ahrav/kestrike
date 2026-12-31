@@ -3046,14 +3046,14 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         .collect();
     pools.sort_by_key(|(_, count, _)| *count);
     let stated = [
-        (PoolKind::ReadResponse, 8, 16_384),
+        (PoolKind::ReadResponse, 32, 16_384),
         (PoolKind::PacketHeader, 508, 4096),
         (PoolKind::PacketReceive, 1024, 16_384),
     ];
     assert_eq!(pools, stated, "the pools the page's prose gives");
     assert!(!start.dma.allow_no_iommu, "the unit's example refuses");
     let arena = start.config().arena.validate().expect("a valid arena");
-    assert_eq!(1_024 * 16_384 + 508 * 4_096 + 8 * 16_384, 18_989_056);
+    assert_eq!(1_024 * 16_384 + 508 * 4_096 + 32 * 16_384, 19_382_272);
     assert_eq!(arena.backing_len(), 20_971_520);
     assert_eq!(arena.hugepage().bytes(), 2_097_152);
     assert_eq!(start.backing(), Some(10));
@@ -3087,7 +3087,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         "the driver's rule on a client's boxes"
     );
     for stated in [
-        "bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and",
+        "bytes and 32 response buffers of 16,384 bytes are 19,382,272 bytes, and",
         "receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes",
         "leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a",
         "to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds",
@@ -3096,14 +3096,14 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
-    // The unit with a standby: a second `--peer` and `--endpoint`, and sixteen response buffers, eight for each owner's client. Each owner's client holds 32 receive buffers for each slot, so the 424 take the 384 boxes of 6 slots at both, and not the 448 of 7.
-    let pair = unit.replace("read-response:8x16384", "read-response:16x16384");
+    // The unit with a standby: a second `--peer` and `--endpoint`, and 64 response buffers, 32 for each owner's client. Each owner's client holds 32 receive buffers for each slot, so the 424 take the 384 boxes of 6 slots at both, and not the 448 of 7.
+    let pair = unit.replace("read-response:32x16384", "read-response:64x16384");
     let pair = format!("{pair} --peer 10.0.2.8:7000 --endpoint 14745602");
     let Ok(Step::Start(Kind::Serve, pair)) = parse(pair.split(' ').skip(1).map(OsString::from))
     else {
         panic!("the unit's words with a second owner name a served start: {pair}");
     };
-    assert_eq!(pair.backing(), Some(10), "sixteen response buffers");
+    assert_eq!(pair.backing(), Some(10), "64 response buffers");
     let of_two = |slots: u32| {
         let words = Start {
             slots,
@@ -3121,7 +3121,7 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         "the unit's budget holds both clients, and their boxes fit to 6 slots"
     );
     for stated in [
-        "`--pool read-response:16x16384` in the place of the unit's eight, which the ten",
+        "`--pool read-response:64x16384` in the place of the unit's 32, which the ten",
         "`--slots` at each owner, so these pools take 6 slots at the most for a unit of",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");

@@ -14,7 +14,7 @@ User=root
 LimitMEMLOCK=infinity
 LimitCORE=1
 TimeoutStopSec=180
-ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:8x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
+ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:32x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
 
 `serve` sends `READY=1` once the dataplane is up, so the unit is
@@ -150,25 +150,26 @@ the word changes nothing. A host with no guest IOMMU cannot start under
 
 The `--pool` and `--page` words above back the arena with ten pages of
 2 MiB: 1,024 receive buffers of 16,384 bytes, 508 header buffers of 4,096
-bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and
+bytes and 32 response buffers of 16,384 bytes are 19,382,272 bytes, and
 ten times 2,097,152 are 20,971,520. A case of the crate reads the
 `ExecStart` line of this page and holds its pools and their ten pages.
 
 The response buffers are the client's source slots: a put copies each
-fragment into one and holds it until the owner receipts it. The unit lends
-eight for its one owner, 131,072 bytes. A unit of an owner and its standby
-divides the pool equally between its two clients, one for each owner, so it
-lends eight for each with
-`--pool read-response:16x16384` in the place of the unit's eight, which the ten
+fragment into one and holds it until the owner receipts it. The unit lends 32
+for its one owner, 524,288 bytes: one more than the 31 fragments of the largest
+object, so a put that is alone never waits for a slot. All puts of a client
+share its slots, so a service that keeps several large puts in flight lends 32
+for each. A unit of an owner and its standby divides the pool equally between
+its two clients, one for each owner, so it lends 32 for each with
+`--pool read-response:64x16384` in the place of the unit's 32, which the ten
 pages and the unit's `--engine-bytes` still hold. A pool of one buffer for
 two owners is refused ahead of every stage, as the other words the
 configuration's checks refuse are. Under four slots an endpoint
 the client sends no fragment ahead of READY; from four on, `k` puts of one
 fragment go ahead at once with `k + 1` slots. A put of two fragments or more
 toward an owner on `nvme` sends up to 16 ahead until it reads READY, and its
-count is at most what the client's other puts leave of half of its slots: 4 of
-the unit's eight. Lend 32 for an endpoint whose largest puts are to send up to
-16. With one slot the puts in flight leave one behind another:
+count is at most what the client's other puts leave of half of its slots: 16 of
+the unit's 32. With one slot the puts in flight leave one behind another:
 
 | Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |
 | --- | --- | --- | --- | --- | --- | --- |
