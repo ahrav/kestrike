@@ -252,7 +252,13 @@ fn a_read_that_would_block_keeps_the_held_prefix() {
     assert!(requests.next(&mut &WRITE[12..]).unwrap().is_none());
     assert!(requests.next(&mut &STAMP[..2813]).unwrap().is_none());
     assert!(waits(&mut requests), "within a body");
-    let call = requests.next(&mut &STAMP[2813..]).unwrap().unwrap();
+    let mut tail = STAMP[2813..].to_vec();
+    let mut next = WRITE;
+    next[12] = 2; // the next call's serial
+    tail.extend_from_slice(&next);
+    let mut left = tail.as_slice();
+    let call = requests.next(&mut left).unwrap().unwrap();
+    assert_eq!(left, next, "a body turn leaves the next frame alone");
     assert_eq!((call.request.id(), call.request.lba()), (HELD, 1));
     assert_eq!(call.body, STAMP);
 }
