@@ -649,9 +649,11 @@ exit 2.
 --rules prints the rule catalog: its format, then one `rule: SCOPE TEXT`
 line for each violation rule a check can raise, where SCOPE names the
 check: boundary for the stopped-boundary observer, world for the
-single-owner world, cluster for the cluster checker, history for a
-scripted history and oracle for the oracle over recorded rows. It exits
-0; followed by any other argument it is refused with exit 2.
+single-owner world, cluster for the cluster checker, fleet for a fleet
+profile's judgment of the fleet's report, history for a scripted history
+and oracle for the oracle over recorded rows and the two rules of the
+takeover harness's report match. It exits 0; followed by any other
+argument it is refused with exit 2.
 
 The replay forms read BUNDLE once, refuse a bundle whose recorded manifest
 pins another executable or platform, and write into the new directory DIR.

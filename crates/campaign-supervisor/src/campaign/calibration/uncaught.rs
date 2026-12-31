@@ -63,7 +63,10 @@ pub(in crate::campaign) const ALLOWED: &[Row] = &[
         None,
         "the oracle judges recorded rows, which only the `recovery-` profiles, \
          a few scripted histories and the tests that record rows hold; a \
-         sweep's other runs record no rows",
+         sweep's other runs record no rows; the two checks of the takeover \
+         harness's report match run where that harness's `World::judged` \
+         judges a history of its own, with the harness's unit cases as \
+         their controls",
     ),
 ];
 
