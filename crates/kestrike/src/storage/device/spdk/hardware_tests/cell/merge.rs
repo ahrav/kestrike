@@ -1873,6 +1873,7 @@ impl Shaped {
             packets: None,
             kept_tails: false,
             shared_tails: false,
+            short_removals: false,
             kept_bytes: crate::storage::KeptBytes::NONE,
         }
     }

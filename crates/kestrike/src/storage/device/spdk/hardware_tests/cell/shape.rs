@@ -83,6 +83,8 @@ pub(crate) struct Values {
     #[serde(skip)]
     pub(crate) shared_tails: bool,
     #[serde(skip)]
+    pub(crate) short_removals: bool,
+    #[serde(skip)]
     pub(crate) kept_bytes: KeptBytes,
 }
 
@@ -114,6 +116,7 @@ impl Values {
             packets: None,
             kept_tails: false,
             shared_tails: false,
+            short_removals: false,
             kept_bytes: KeptBytes::NONE,
         }
     }
@@ -282,6 +285,7 @@ impl Record {
                 packets: None,
                 kept_tails: false,
                 shared_tails: false,
+                short_removals: false,
                 kept_bytes: KeptBytes::NONE,
             })
         };
@@ -356,6 +360,7 @@ impl Record {
                 read_buffer_bytes,
                 kept_tails,
                 shared_tails,
+                short_removals: super::binding::shortens(kind),
                 kept_bytes: super::binding::kept_bytes(kind, KeptBytes::NONE),
                 best_fit,
                 hold_full,

@@ -1027,6 +1027,12 @@ impl AttachShape {
         Self::SHARES_TAILS && matches!(kind, DeviceKind::Nvme)
     }
 
+    pub(crate) const SHORTENS_REMOVALS: bool = false;
+
+    pub(crate) const fn shortens_removals(kind: DeviceKind) -> bool {
+        Self::SHORTENS_REMOVALS && matches!(kind, DeviceKind::Nvme)
+    }
+
     pub(crate) const fn pages_out_of(kind: DeviceKind, owners: u8) -> u32 {
         const AT_THE_DRIVE: u32 = 4;
         let Some(most) = Self::facts(kind).pages_out else {

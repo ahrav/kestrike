@@ -13069,7 +13069,7 @@ fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuse
     set_clock(&storage, &[Some(1)]);
     let body = config.object_bytes as usize;
     let work = || WorkBudget::new(1 << 16);
-    let removals = 2 * super::removes_a_block() + 1_638 / LARGEST_UNITS;
+    let removals = 2 * super::removals_written_a_block(false) + 1_638 / LARGEST_UNITS;
     assert_eq!(removals, 110 + 26);
     for n in 0..=removals {
         let reserved = storage.reserve(Some(4), Some(body), &mut work());
@@ -13144,7 +13144,7 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
     };
     let lab = planned(&configured()).expect("the lab configuration plans");
     let by_puts = 2 * u64::from(lab.owner.put.puts) * LARGEST_UNITS + 1;
-    let by_blocks = 2 * super::removes_a_block() * LARGEST_UNITS + 1;
+    let by_blocks = 2 * super::removals_written_a_block(false) * LARGEST_UNITS + 1;
     assert_eq!((by_puts, by_blocks), (505, 6_931));
     let (retired, low, payload) = allowance(1 << 25);
     assert_eq!(
