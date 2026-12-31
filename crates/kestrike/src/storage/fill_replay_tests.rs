@@ -384,7 +384,7 @@ fn only_a_replayed_refusal_at_the_serial_maximum_skips_the_unplanted_replay() {
 /// A text of the model whose `step` holds one more choice is refused, also
 /// beside the committed declaration in a comment.
 #[test]
-fn negative_control_a_fill_model_whose_step_holds_one_more_choice_is_refused() {
+fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 

@@ -411,7 +411,7 @@ fn negative_control_a_relabelled_lookup_state_fails_the_replay_at_its_state() {
 
 /// A text of the model whose `step` holds one more choice is refused, also beside the committed line in a comment.
 #[test]
-fn negative_control_a_lookup_model_whose_step_holds_one_more_choice_is_refused() {
+fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
