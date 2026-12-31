@@ -347,6 +347,7 @@ fn held_from(played: &Played, pause: u64, from: u64) -> u64 {
 /// H0's shards s0 to s3, and the hosts that the loop names for them on the two layouts.
 const OWNED: [u32; 4] = [1, 2, 3, 4];
 const ON_LARGE: [(u32, u64); 4] = [(1, H2), (2, H4), (3, H2), (4, H4)];
+const ON_WIDE: [(u32, u64); 4] = [(1, H2), (2, H4), (3, H6), (4, H7)];
 /// H0 stands by for no shard, so the loop gives it the standby roles of s5 and s7 first.
 const ON_H0: [(u32, u64); 2] = [(6, H0), (8, H0)];
 
@@ -488,4 +489,67 @@ fn an_owner_silent_behind_its_starts_designations_holds_two_recorded_attaches_to
     let kept = [(42, vec![ShardState::Protected; 4])];
     assert_eq!(states(&played, &OWNED, span), kept);
     blocked(&played, &OWNED, &[(Blocker::SelfSuspect, 42, resumed)]);
+}
+
+/// The largest of the four partitions holds three hosts, so the zone's host hold bars no start here.
+#[test]
+fn control_on_eight_hosts_the_two_lost_standby_hosts_are_replaced_with_no_hold() {
+    replaced_with_no_hold(true, &ON_WIDE);
+}
+
+/// The same silence where no hold stands. Behind the slots' clock the loop ends H0's two recorded attaches in round 164
+/// and starts s5 and s7 on H4 and H2. Their designations in round 180 take the names of H3 and H5 out of the records,
+/// so the survivors count H0 alone, and the four new standbys nominate it. The loop fences H0 in round 190. Behind two
+/// settled listings of its detached instance they take its shards over, in round 241 and ahead of its resume.
+#[test]
+fn on_eight_hosts_the_silent_owner_s_shards_are_taken_over_once_its_two_starts_moved() {
+    let played = silent_owner(true, Some(behind_the_loss::<25>));
+    let report = &played.report;
+    assert_eq!(report.hosts.fired, [Some(1), Some(26)]);
+    assert_eq!(played.held_ticks(), 0);
+    let moved = [(6, H4), (8, H2)];
+    let behind = [(1, H7), (2, H6), (3, H4), (4, H2)];
+    let reserved = [
+        at(32, &ON_WIDE),
+        at(38, &ON_H0),
+        at(166, &moved),
+        at(242, &behind),
+    ];
+    assert_eq!(steps(&played, Kind::Reserve), reserved.concat());
+    let designated = [at(40, &ON_WIDE), at(180, &moved), at(250, &behind)];
+    assert_eq!(steps(&played, Kind::Designate), designated.concat());
+    assert_eq!(of_h0(&played, Kind::RecordAttach), at(40, &ON_H0));
+    assert_eq!(of_h0(&played, Kind::Attach), []);
+    let fenced: Vec<_> = OWNED.iter().map(|&shard| (shard, H0)).collect();
+    let ended = [at(164, &ON_H0), at(190, &fenced)].concat();
+    assert_eq!(of_h0(&played, Kind::End), ended);
+
+    let course = [
+        (42, vec![ShardState::NoCandidate; 2]),
+        (164, vec![ShardState::Closed; 2]),
+        (166, vec![unreserved(H4), unreserved(H2)]),
+    ];
+    assert_eq!(states(&played, &[6, 8], 42..168), course);
+    assert_eq!(units(&played, 42..168), [(42, 2), (164, 0)]);
+    let named = [
+        (Blocker::LossUnconfirmed, 42, 164),
+        (Blocker::AttachClosed, 164, 166),
+    ];
+    blocked(&played, &[6, 8], &named);
+    let kept = [(42, vec![ShardState::Protected; 4])];
+    assert_eq!(states(&played, &OWNED, 42..242), kept);
+    let named = [
+        (Blocker::SelfSuspect, 42, 190),
+        (Blocker::NoEligibleHost, 248, 250),
+    ];
+    blocked(&played, &OWNED, &named);
+
+    let won = report.hosts.takeovers.iter();
+    let won = won.filter(|row| row.refused.is_none());
+    let mut won: Vec<_> = won.map(|row| (row.round, row.shard, row.host)).collect();
+    won.sort_unstable();
+    assert_eq!(won, at(241, &ON_WIDE));
+    for host in played.survivors() {
+        assert_eq!(played.last(host).census.suspected, 0, "{host}");
+    }
 }
