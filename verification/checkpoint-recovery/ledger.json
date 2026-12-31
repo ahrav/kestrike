@@ -1458,6 +1458,182 @@
       },
       "oracle": "Record planned-handoff-to-a-target-of-one-pool-slot-fewer-resumes-ahead-of-the-withdrawal of verification/obligations.json, whose invariant reads: \"the machine of a transfer to the standby started and resumed with the cause target, and the tracked exit reads resumed-target\". The test states the limits of each storage, writes the target's pair from the storage that the standby restarts over, and expects the resume for the target's limits, since the stated count of 63 slots is one below the owner's.",
       "status": "open"
+    },
+    {
+      "id": "a-prefix-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/prefix_replay_tests.rs",
+        "text": "fn committed_prefix_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-prefix-trace-correspondence --job workspace --record prefix-trace-correspondence",
+      "bounds": "class simulation result; the 7 tests of the record prefix-trace-correspondence, over eleven committed traces of quint/prefix.qnt, 86 steps, replayed against the set of slots the store may name, the checkpoint's publish and confirm over the store double and the slot reader over a byte image of the prefix, with no device; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these eleven traces and for no other schedule; limits, by the record: the set's slots are compared at 61 of the 97 states, those outside a publish or confirm call; no trace holds a write submitted at a version the record has passed or a success that leaves the set unshrunk; no unit write is lost, torn or late, since the image takes each as a copy; under the mutant, which leaves the first own pending write out of the set's slots, five of the 7 tests fail, each at state 1 of its trace, the statement's test in slotsExhausted, where a capture has published into slot 1 with its write in flight and the model holds slots 0 and 1 possible; the quarantine, the stored record, the bytes of the slots and the load are left unshown",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record prefix-trace-correspondence, job workspace: the record's 7 tests and the 13 controls the record names in 3 tests ran and passed in the lane's run",
+        "expect": "storage::prefix_replay_tests::committed_prefix_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/checkpoint.rs",
+        "old": "for slot in self.pending.iter().filter_map(|p| p.slot) {",
+        "new": "for slot in self.pending.iter().skip(1).filter_map(|p| p.slot) {",
+        "expect": "slotsExhausted: state 1: possible"
+      },
+      "oracle": "Record prefix-trace-correspondence of verification/obligations.json, whose invariant reads: \"at each of the 61 states outside a publish or confirm call the set's slots are the model's possible and its quarantine is the model's quar\". The trace's possible at each state is the model's, recorded by the model's own run, and the replay compares it with the slots the set gives, in no other reading of the code.",
+      "status": "open"
+    },
+    {
+      "id": "a-coverage-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/coverage_replay_tests.rs",
+        "text": "fn committed_coverage_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-coverage-trace-correspondence --job workspace --record coverage-trace-correspondence",
+      "bounds": "class simulation result; the 11 tests of the record coverage-trace-correspondence, over seventeen committed traces of the coverage model, 249 steps, replayed against the fencing of two tenures and its page requests over the store double; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these seventeen traces and for no other schedule; limits, by the record: the admissible fills are asked for the model's three keys at version 1 alone; the model holds them in no variable, and the replay computes them from the trace's coverage, fenced pages and withdrawals by its own copy of the model's rule; the model's repeat and answer stand in no trace, and two differences are excepted at the states the record names; the record says nothing of a production store or of a deployed composition; under the mutant, which turns the admission's answer round, nine of the 11 tests fail, the statement's test at state 6 of successorRefusesAckedFill, where tenure 1 has fenced both pages with nothing covered, so that the model leaves each of the three keys open and the fencing admits none; that the fencing refuses a covered key, or any key ahead of a full fence or behind a withdrawal, is left unshown",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record coverage-trace-correspondence, job workspace: the record's 11 tests and the 13 controls the record names in 7 tests ran and passed in the lane's run",
+        "expect": "storage::coverage_replay_tests::committed_coverage_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/cache/coverage.rs",
+        "old": ".is_some_and(|coverage| !coverage.excludes(key, version))",
+        "new": ".is_some_and(|coverage| coverage.excludes(key, version))",
+        "expect": "successorRefusesAckedFill: state 6: admissible fills of tenure 1"
+      },
+      "oracle": "Record coverage-trace-correspondence of verification/obligations.json, whose invariant reads: \"admits through Fencing::admits exactly the keys that the model's covered set leaves uncovered, once every page is fenced, and none before that or behind a withdrawal\". The covered set, the fenced pages and the withdrawals at each state are the trace's, and the expected keys follow from them by the model's rule of a fill, whose text the statement's test holds to the model's file; none is read from the fencing.",
+      "status": "open"
+    },
+    {
+      "id": "a-recovery-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/recovery_replay_tests.rs",
+        "text": "fn committed_recovery_behaviors_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-recovery-trace-correspondence --job workspace --record recovery-trace-correspondence",
+      "bounds": "class simulation result; the 4 tests of the record recovery-trace-correspondence, over three committed behaviors of tla/Recovery.tla, 25 steps, replayed against the storage and its volume over the simulated device; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these three behaviors and for no other schedule; limits, by the record: a TLC made the behaviors once, from a directed module that no lane runs; the driver itself calls the attach, the start of the replay, the advance of the coverage and the end of the replay, so nothing shows when an owner makes those calls, and the source's coverage excludes no key; a death is a drop inside one process; the behaviors take nine of the model's twenty actions; under the mutant, which lowers the word of the applied position where an advance raises it, three of the 4 tests fail, the statement's test at state 5 of recoverReuse, behind the one advance of its second tenure, where the model's replay position has risen and the storage's word has not; the bindings, the media, the checkpoint's entries and what an advance refuses are left unshown",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record recovery-trace-correspondence, job workspace: the record's 4 tests and the 19 controls the record names in 3 tests ran and passed in the lane's run",
+        "expect": "storage::recovery_replay_tests::committed_recovery_behaviors_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/coverage/advance.rs",
+        "old": "let applied = words.applied.fetch_max(position, Ordering::Release);",
+        "new": "let applied = words.applied.fetch_min(position, Ordering::Release);",
+        "expect": "recoverReuse: state 5: feed position"
+      },
+      "oracle": "Record recovery-trace-correspondence of verification/obligations.json, whose invariant reads: \"the applied feed position is the model's replay position\". The replay position at each state is the behavior's, as TLC printed it, and the replay compares it with the word that the storage's service reads.",
+      "status": "open"
+    },
+    {
+      "id": "a-suffix-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/suffix_replay_tests.rs",
+        "text": "fn committed_suffix_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-suffix-trace-correspondence --job workspace --record suffix-trace-correspondence",
+      "bounds": "class simulation result; the 5 tests of the record suffix-trace-correspondence, over 36 committed traces of quint/suffix.qnt, of whose 429 steps the replay drives 242 against the suffix log over an image of its region in memory and the store double, with no volume and no device command; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these traces and for no other schedule; limits, by the record: every trace but two stops ahead of a step that this replay does not drive, a loss, a damage or a planned exit in all but one, so no successor and no recovery is replayed here; the replay reads the count of pending blocks from the log by a reading that is compiled for tests, and from an append that splits a record to its seal, and behind a landed write, it adds the blocks that the model counts elsewhere; no complete stands behind a land; under the mutant, which keeps the last sealed block in the queue once its write is durable, four of the 5 tests fail, the statement's test at state 3 of tombLost, behind the write of its first block, where the model has no block pending and the log holds one; the bytes of a block, the durable prefix, the certified and reserved ends and the store's record agree up to there and are left unshown behind it",
+      "assumptions": [
+        "the store double stands for the store below its seam",
+        "an image in memory stands for the units of the delta region"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record suffix-trace-correspondence, job workspace: the record's 5 tests and the 29 controls the record names in 3 tests ran and passed in the lane's run",
+        "expect": "storage::suffix_replay_tests::committed_suffix_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+        "old": "if let Some(written) = self.sealed.pop_front() {",
+        "new": "if let Some(written) = (self.sealed.len() > 1).then(|| self.sealed.pop_front()).flatten() {",
+        "expect": "tombLost: state 3: pending blocks"
+      },
+      "oracle": "Record suffix-trace-correspondence of verification/obligations.json, whose invariant reads: \"the count of blocks pending is the model's\". The pending blocks at each state are the trace's, recorded by the model's own run, and the replay compares their number with the length of the log's queue.",
+      "status": "open"
+    },
+    {
+      "id": "a-preserve-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/preserve_replay.rs",
+        "text": "fn committed_preserve_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row a-preserve-trace-correspondence --job workspace --record preserve-trace-correspondence",
+      "bounds": "class simulation result; the 10 tests of the record preserve-trace-correspondence, over nine committed traces of quint/preserve.qnt, 89 steps, replayed against an owner's storage, its possibly named set, the store double and the takeover's steps over simulated media; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these nine traces and for no other schedule; limits, by the record: the clause on free units is held at the states in which a tenure serves, ahead of the first loss and behind the recover; 22 of the family's 31 recipes have no trace, the cold fallback's among them; the expected side of this clause is the code's own list of the extents that slots hold, and the replay holds that list apart to the unit that each fill took; under the mutant, which leaves the last unit of each free run taken as the allocator's map is built, all 10 tests fail, the statement's test at state 0 of slotsExhausted, ahead of any step of the trace, where no slot holds that unit and the map gives it as taken, while the ledger's count of free bytes agrees; no unit that a slot holds reads free under it, no unit returns to the map in a trace, since an earlier mutant of that return passed all 10 tests, and what an allocation or a later load does with the map is left unshown",
+      "assumptions": [
+        "the simulated media and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record preserve-trace-correspondence, job workspace: the record's 10 tests and the 21 controls the record names in 9 tests ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::preserve_replay::committed_preserve_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/extent/bitmap.rs",
+        "old": "self.mark(start, len, true);",
+        "new": "self.mark(start, len - 1, true);",
+        "expect": "slotsExhausted: state 0: allocator's free units"
+      },
+      "oracle": "Record preserve-trace-correspondence of verification/obligations.json, whose invariant reads: \"the units of the volume that no slot holds are the allocator's free set, and its ledger counts their bytes free\". The replay lists the extents that the storage's slots hold, holds each to the one unit its fill took, and asks the allocator's map for each payload unit of the volume: a unit is free there exactly where no listed extent begins at it.",
+      "status": "open"
     }
   ],
   "excluded": [
