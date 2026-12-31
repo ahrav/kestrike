@@ -10,7 +10,7 @@
 //! target. An announcement that holds a NUL names no artifact.
 //!
 //! No read of the three files waits for a writer of a FIFO, each takes a regular file alone, and
-//! each stops one byte past a bound: [`LOG_BOUND`] for the artifact and [`OUTPUT_BYTES`] for an
+//! each stops one byte past a bound: [`ARTIFACT_BYTES`] for the artifact and [`OUTPUT_BYTES`] for an
 //! attempt output. No part of a longer file is returned.
 
 use std::ffi::OsStr;
@@ -20,12 +20,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::runner;
+use super::runner::{self, ARTIFACT_BYTES, OUTPUT_BYTES};
 use crate::classes;
 use crate::ownership::{Opened, PathError, ignored, open_regular};
 use crate::paths;
-use crate::plants::LOG_BOUND;
-use crate::test_run::OUTPUT_BYTES;
 use crate::text::{Text, text};
 
 /// The attempt output streams. [`Readings::outputs`] holds one slot for each, at its index here, and
@@ -114,18 +112,19 @@ fn within(file: File, most: u64) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// The bytes of the artifact at `path`, opened through the crate's opener, [`open_regular`]: the
-/// open waits for no writer where a FIFO stands at the name, and the read takes a regular file
-/// alone, within [`LOG_BOUND`].
+/// The bytes of the runner's record at `path`, opened through the crate's opener, [`open_regular`]:
+/// the open waits for no writer where a FIFO stands at the name, and the read takes a regular file
+/// alone, within [`ARTIFACT_BYTES`]. It is the crate's one read of a record on every system: a
+/// leg's artifact here, and the record that a row's run names in the quarantine lane.
 ///
 /// # Errors
 ///
 /// The sentence of a missing file where the opener finds no entry at `path`, a link to itself
 /// among them; `the entry is no regular file`; the opener's own error, `EWOULDBLOCK` under
 /// another process's lease among them; and the errors of [`within`].
-fn record(path: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn record(path: &Path) -> io::Result<Vec<u8>> {
     match open_regular(path) {
-        Ok(Opened::File(file)) => within(file, LOG_BOUND),
+        Ok(Opened::File(file)) => within(file, ARTIFACT_BYTES),
         Ok(Opened::Absent) => Err(io::Error::from_raw_os_error(libc::ENOENT)),
         Ok(Opened::Other) => Err(io::Error::other("the entry is no regular file")),
         Err(error) => Err(error.into_error()),
@@ -169,8 +168,8 @@ fn output(path: &Path) -> io::Result<Option<Vec<u8>>> {
 /// a FIFO is unreadable and the call waits for no writer of it.
 ///
 /// Each of the three files is read within a bound, and a file past its bound is unreadable: it was
-/// not written by the run it claims to record. The artifact is read within [`LOG_BOUND`], the number
-/// the plant runner holds for the same record, which holds under 64 KiB for a run of one attempt.
+/// not written by the run it claims to record. The artifact is read within [`ARTIFACT_BYTES`], the
+/// number the plant runner holds for the same record, which holds under 64 KiB for a run of one attempt.
 /// Each attempt output is read within [`OUTPUT_BYTES`]: the runner reads an attempt's standard
 /// output within that number and ends as a rejected input past it, so a leg that reports a verdict
 /// wrote no longer one, and the standard error, the other transcript of the same child, takes the

@@ -32,6 +32,23 @@ pub const ABSENT: &str = "matched 0 listed";
 
 pub const ANNOUNCEMENT: &str = "artifact: ";
 
+/// The most bytes a reader takes of the runner's record, `artifact.json`. A guard of the reader's
+/// memory and no model of a record: the record of one attempt holds under 64 KiB. The number stands
+/// here, in a module that every system builds, beside the runner's exit codes and verdicts: the
+/// runner and the plant runner build on Linux alone, and the record's readers build on every system.
+/// A leg's evidence is read within it, by `record` of `evidence.rs`, through which the quarantine lane
+/// reads the record a row's run names, and the plant runner reads a rerun's record within it, as
+/// the `LOG_BOUND` of `plants/proof_log.rs`.
+pub const ARTIFACT_BYTES: u64 = 16 << 20;
+
+/// The most bytes read of one output of a step of the runner: a probe's standard output or standard
+/// error, `metadata.stdout`, `build.stdout`, and an attempt's standard output or standard error.
+/// Each is the transcript of one supervised child, and the number is the one the hardware lane reads
+/// of a case's transcript. It is a guard of the reader's memory, which holds an output and its decoded
+/// text together, and no model of a run. The runner reads its steps' outputs within it, as the
+/// `OUTPUT_BYTES` of `test_run/run.rs`, and a leg's evidence reads each attempt output within it.
+pub const OUTPUT_BYTES: usize = 64 << 20;
+
 /// Whether `code` is an exit of a run that ended in a result, 0, 1 or 6, and `verdict` opens with that
 /// code's result. A reported leg may still lack its evidence.
 pub fn reported(code: i32, verdict: &Text) -> bool {

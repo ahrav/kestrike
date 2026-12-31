@@ -42,7 +42,6 @@ pub use self::build::build;
 pub use self::command::{Process, TOOL, reproduce, run};
 pub use self::finish::{STREAM_FAILED, finish};
 pub use self::metadata::{Package, metadata};
-pub(crate) use self::run::OUTPUT_BYTES;
 pub use self::run::{
     Host, LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, Reproduction, Request, Run, probe, release_settings,
 };

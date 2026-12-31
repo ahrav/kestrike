@@ -1,16 +1,22 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use super::host::{Host, Start, started};
 use super::{USAGE, answer};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+#[cfg(target_os = "linux")]
 use crate::hardware_host::within::{BESIDE, fifo, partner, released, returned_during};
+#[cfg(target_os = "linux")]
 use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::{Row, replay, with_row};
+#[cfg(target_os = "linux")]
+use crate::tools::json_field::replay_support::with_row;
+use crate::tools::json_field::replay_support::{Row, replay};
 
 /// The tool's ending on a row's words, with the row's directory as the lane's working
 /// directory, the row's `env` as its environment, the stand-ins of the row's `bin/` as the
@@ -197,17 +203,22 @@ fn a_node_named_unknown_gives_the_heading_an_empty_word() {
 }
 
 /// The recorded row whose run names an artifact record that its stand-in does not write, so a
-/// case puts a record of its own at that name.
+/// case puts a record of its own at that name. The cases of the record's read build on Linux
+/// alone, as the helpers they take from the host module's cases do.
+#[cfg(target_os = "linux")]
 const UNWRITTEN: &str = "an artifact line that names an absent file";
 
 /// The summary's line for [`RECORD`], in the place the row's run names.
+#[cfg(target_os = "linux")]
 const LINE: &str = "- `storage::churn_tests::churn_replay`: executable `kestrike-0a1b` sha256 \
                     `0123456789abcdef`, 0 of 20 attempts, last `no attempt`\n";
 
 /// A record that names an executable and no attempt.
+#[cfg(target_os = "linux")]
 const RECORD: &str = r#"{"executable": {"path": "/t/debug/deps/kestrike-0a1b", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "attempts_requested": 20, "attempts": []}"#;
 
 /// The summary that the row's program left, which names no executable.
+#[cfg(target_os = "linux")]
 fn recorded_summary(row: &Row<'_>) -> String {
     match row.row.get("written") {
         Some(Value::Object(written)) => match written.get("summary.md") {
@@ -219,6 +230,7 @@ fn recorded_summary(row: &Row<'_>) -> String {
 }
 
 /// The path of the artifact record that the run of [`UNWRITTEN`] names, with its directory made.
+#[cfg(target_os = "linux")]
 fn named_record(row: &Row<'_>) -> PathBuf {
     let record = row.dir.join("evidence/reproduce/gone/artifact.json");
     std::fs::create_dir_all(record.parent().expect("a record stands in a directory"))
@@ -230,6 +242,7 @@ fn named_record(row: &Row<'_>) -> PathBuf {
 /// writer of it: the lane ends as the row's program did over an absent record, with the same
 /// summary. A read whose open waits for a writer is released by a writer the case opens, and
 /// fails the case.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_writer() {
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -261,6 +274,7 @@ fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_wri
 /// the lane's reads return the bound and one byte of the record to the thread, with [`BESIDE`]
 /// for what the lane reads of the commands it starts. A read to the file's end that turns the
 /// record down by its length afterwards leaves the same summary and fails there.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_artifact_record_is_read_within_its_bound_and_one_byte_past_it_gives_no_line() {
     let bound: u64 = 16 << 20;

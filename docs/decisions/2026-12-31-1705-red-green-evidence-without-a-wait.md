@@ -4,11 +4,10 @@
 leg's `artifact.json` through `open_regular` of
 `crates/kestrike-tools/src/ownership.rs`, the crate's opener, and reads
 each of the leg's three files one byte past a bound at the most: the
-artifact within 16 MiB (`LOG_BOUND` of
-`crates/kestrike-tools/src/plants/proof_log.rs`) and each attempt
-output within 64 MiB (`OUTPUT_BYTES` of
-`crates/kestrike-tools/src/test_run/run.rs`). Each number stands once,
-at the constant that held it already, and `evidence` names it there.
+artifact within 16 MiB (`ARTIFACT_BYTES`) and each attempt output
+within 64 MiB (`OUTPUT_BYTES`). Both numbers stand once, in
+`crates/kestrike-tools/src/red_green/runner.rs`, beside the runner's
+exit codes and verdicts.
 
 Reason: the artifact was opened by a plain open and read to its end. A
 FIFO at its name held the command until a writer came, under no
@@ -45,8 +44,14 @@ What a user of `red-green` reads differently:
   was judged.
 - A file of exactly its bound reads as before.
 
-Two constants are named from another module than their own and keep
-their values: `LOG_BOUND` is `pub(crate)` and stands in the list of
-`crates/kestrike-tools/src/plants/mod.rs`, and `OUTPUT_BYTES` is
-`pub(crate)` and stands in the list of
-`crates/kestrike-tools/src/test_run/mod.rs`.
+The two numbers stood in modules that build on Linux alone: the record's
+bound as `LOG_BOUND` of `crates/kestrike-tools/src/plants/proof_log.rs`,
+the output's as `OUTPUT_BYTES` of
+`crates/kestrike-tools/src/test_run/run.rs`. `red-green` and the
+quarantine lane build on every system, and a module that builds
+everywhere names none that builds on Linux alone. So the numbers moved
+to the runner's contract in `red_green/runner.rs`, which every system
+builds and which the runner's own module already takes its exit codes
+from, and the two older constants are those numbers under their
+modules' names. The cases of the bounds build on Linux alone, as the
+helpers they take from the host module's cases do.

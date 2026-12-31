@@ -1,14 +1,14 @@
 # 2026-12-31. The quarantine lane reads an artifact record with no wait for a writer and within a bound
 
 `executable` of `crates/kestrike-tools/src/tools/lane_quarantine/lane.rs`
-reads the artifact record that a quarantine row's run names through the
-host module's bounded reader, `bytes_within` of
-`crates/kestrike-tools/src/hardware_host/facts.rs`, which opens by the
-crate's opener, `open_regular` of
-`crates/kestrike-tools/src/ownership.rs`, and reads one byte past its
-bound: 16 MiB, `LOG_BOUND` of
-`crates/kestrike-tools/src/plants/proof_log.rs`, the number the plant
-runner and `red-green` hold for the same record.
+reads the artifact record that a quarantine row's run names through
+`record` of `crates/kestrike-tools/src/red_green/evidence.rs`, the read
+that `red-green` makes of the same record: it opens by the crate's
+opener, `open_regular` of `crates/kestrike-tools/src/ownership.rs`, and
+reads one byte past its bound, 16 MiB (`ARTIFACT_BYTES` of
+`crates/kestrike-tools/src/red_green/runner.rs`), the number the plant
+runner holds for the same record. The lane builds on every system, so
+it reads through no module that builds on Linux alone.
 
 Reason: the record was read by a plain read. A read that fails gives no
 line of the summary, so the lane needs no error of the open; but a FIFO

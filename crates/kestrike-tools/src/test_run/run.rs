@@ -581,9 +581,9 @@ pub(super) fn decoded(bytes: &[u8]) -> Text {
 /// case's transcript. It is a guard of the run's memory, which holds an output and its decoded
 /// text together, and no model of a run: a probe prints some lines, `cargo metadata` one JSON
 /// document of the workspace's packages, and the build one JSON line for each unit and each
-/// diagnostic. The tool `red-green` reads each attempt output of a leg within the same number,
-/// in `red_green/evidence.rs`.
-pub(crate) const OUTPUT_BYTES: usize = 64 << 20;
+/// diagnostic. The number stands with the runner's contract in `red_green/runner.rs`, where the
+/// tool `red-green` names it for a leg's attempt outputs.
+pub(super) const OUTPUT_BYTES: usize = crate::red_green::runner::OUTPUT_BYTES;
 
 /// The bytes of the output file at `path`, which a step of the run named `step` wrote, where the
 /// file holds at most `most` bytes. The open goes through the crate's opener,
