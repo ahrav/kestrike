@@ -80,9 +80,9 @@
 //!   take lines that no stream took for written.
 //!
 //! The statuses are the three of the words `supervise` and `status`: 0 for a nomination that ran to a
-//! serving child and for a `shard` that printed its line, 1 for a word that ended short behind a configuration it accepted, the nomination's
-//! refusal among its causes, and 2 for a command line or a configuration that is refused, with no table
-//! opened and nothing written.
+//! serving child and for a `shard` that printed its line, 1 for a word that ended short behind a
+//! configuration it accepted, the nomination's refusal among its causes, and 2 for a command line or
+//! a configuration that is refused, with no table opened and nothing written.
 
 use std::cell::Cell;
 use std::ffi::OsString;

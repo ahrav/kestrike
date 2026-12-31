@@ -3076,7 +3076,7 @@ const OTHERS: &str = "vol-0c";
 /// its first commit, and names host 7, the configuration's own, at `E = 0`, as the seed's own line states
 /// of it ([`SEEDED`]). Behind one write that names host 9 at `E = 3` over another active volume, version
 /// 2 names host 9 and that volume, which this host's mappings do not bind: a word that printed its own
-/// host's volume fails the row. Each of
+/// host's volume fails the row. Each run opens the table once, and each of
 /// the two runs sends the table one read and no write beside a held owner lock, and changes no entry of
 /// the two directories: a word that took the lock ends on the held one, and one that read through a
 /// store client records a watermark log. The word ends at status 1 by name and prints no line over a
