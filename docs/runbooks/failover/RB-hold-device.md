@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 131 |
+| Revision | 132 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1265,7 +1265,7 @@ memory run one owner behind another, and the drive's controller stops behind the
 The longest road through the bounds is a drive that proves its stop late: 366 s plus 60 s for each owner, which is
 486 s for 2 owners, 606 s for 4 and 846 s for 8. The two rows with no bound come on top.
 
-The owner's unit is set for one owner. It ends the process by a kill 40 s behind the stop (`TimeoutStopSec`), which is
+The owner's unit is set for one owner. It ends the process by a kill 150 s behind the stop (`TimeoutStopSec`), which is
 shorter than each sum, so a stop with a drive that answers late ends by that kill. On a host with an IOMMU the next
 start serves. On a host with no IOMMU the kill leaves the mark of the boot: the next start lifts it and ends, and the
 start behind that one serves. Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
