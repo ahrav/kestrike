@@ -371,6 +371,7 @@ fn a_passing_run_of_each_creditable_lane_is_refused_without_its_commit_or_beside
                 quint: Runner::new(Starts::own(top)),
                 declaration: QuintDeclaration::new(top),
                 catalog: parsed(&catalog(&jobs)),
+                committed: raw.clone(),
                 inventory: raw.clone(),
                 fuzz: texts(&FUZZED),
                 qualified: texts(&TESTS),

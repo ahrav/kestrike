@@ -31,7 +31,7 @@ fn sealed_bytes(fixture: &Value) -> Vec<u8> {
 
 /// One entry below a scratch directory: its path from there, its mode, its modification time and, for a
 /// regular file, its bytes.
-type Entry = (PathBuf, u32, SystemTime, Option<Vec<u8>>);
+pub(super) type Entry = (PathBuf, u32, SystemTime, Option<Vec<u8>>);
 
 fn held_below(root: &Path, dir: &Path, found: &mut Vec<Entry>) {
     for entry in fs::read_dir(dir).unwrap() {
@@ -47,7 +47,7 @@ fn held_below(root: &Path, dir: &Path, found: &mut Vec<Entry>) {
 }
 
 /// What the scratch directory holds at every depth, sorted by path, and the directory's own modification time.
-fn held(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
+pub(super) fn held(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
     let mut found = Vec::new();
     held_below(scratch.path(), scratch.path(), &mut found);
     found.sort();
@@ -55,9 +55,25 @@ fn held(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
     (found, touched)
 }
 
+/// Sets the modification time of each entry below the scratch directory, and then the directory's own, to a
+/// fixed past value, so a write behind the call moves a time whatever the clock's step, and returns what the
+/// directory then holds ([`held`]).
+pub(super) fn held_in_the_past(scratch: &Scratch) -> (Vec<Entry>, SystemTime) {
+    let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    for (name, ..) in held(scratch).0 {
+        let entry = fs::File::open(scratch.path().join(name)).unwrap();
+        entry.set_modified(past).unwrap();
+    }
+    let root = fs::File::open(scratch.path()).unwrap();
+    root.set_modified(past).unwrap();
+    let before = held(scratch);
+    assert_eq!(before.1, past);
+    before
+}
+
 /// One run of the built program with `args`, its standard output sent to `stdout`. Ahead of the run the helper
 /// sets the modification time of each entry below the scratch directory, and then the directory's own, to a
-/// fixed past value, so a write inside the run moves a time whatever the clock's step.
+/// fixed past value ([`held_in_the_past`]), so a write inside the run moves a time whatever the clock's step.
 fn run_into(scratch: &Scratch, args: &[&OsStr], stdout: Stdio) -> Output {
     run_with(scratch, args, stdout, |_| {})
 }
@@ -69,15 +85,7 @@ fn run_with(
     stdout: Stdio,
     prepare: impl FnOnce(&mut Command),
 ) -> Output {
-    let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    for (name, ..) in held(scratch).0 {
-        let entry = fs::File::open(scratch.path().join(name)).unwrap();
-        entry.set_modified(past).unwrap();
-    }
-    let root = fs::File::open(scratch.path()).unwrap();
-    root.set_modified(past).unwrap();
-    let before = held(scratch);
-    assert_eq!(before.1, past);
+    let before = held_in_the_past(scratch);
     let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
     command.args(args).stdout(stdout);
     prepare(&mut command);

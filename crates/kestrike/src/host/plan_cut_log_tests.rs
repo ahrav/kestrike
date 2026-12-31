@@ -129,7 +129,7 @@ fn started(kind: DeviceKind, rates: Option<(u64, u64)>, region: u64) -> Start {
         &mut store.borrow_mut(),
         &layout,
         write,
-        checkpoint,
+        (checkpoint, 0),
         &entries,
     );
     // Record `n` replaces the entry of slot `n % MEMBERS`. An earlier tenure wrote the blocks from the cut on.
