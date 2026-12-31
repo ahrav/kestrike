@@ -498,6 +498,14 @@ impl<P: Platform> Put<'_, '_, P> {
         self.lent
     }
 
+    fn writes_behind_checks(&self, ahead: bool) -> bool {
+        let decided = match &self.stage {
+            Some(Stage::Filling(_, fill)) => fill.decided_ahead(),
+            _ => None,
+        };
+        !(self.lent && decided.unwrap_or(ahead))
+    }
+
     fn checked(&self) -> bool {
         !self.lends() || self.counted == self.consumed
     }
@@ -665,7 +673,6 @@ struct Lane<'m> {
 pub(super) struct Place {
     table: RequestId,
     index: u32,
-    /// Whether the upload copies its fragments, so the fragment's write waits for its check. A lent fragment is written ahead of it.
     copied: bool,
 }
 
@@ -3039,7 +3046,7 @@ impl<'m> PutCore<'m> {
                                 self.ahead_ready.push(Place {
                                     table,
                                     index: 0,
-                                    copied: !put.lends(),
+                                    copied: put.writes_behind_checks(volume.may_send_ahead()),
                                 });
                             }
                         } else {
@@ -3113,7 +3120,7 @@ impl<'m> PutCore<'m> {
     pub(super) fn claim_place<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        receive: &PacketPool<'a>,
+        receive: (&PacketPool<'a>, bool),
         opened: (Opened, &Header),
         received: &mut Option<(PacketLease<'m>, Received)>,
         keep: &mut Option<(Place, NicHold<'a>, PeerId)>,
@@ -3131,7 +3138,7 @@ impl<'m> PutCore<'m> {
     fn claim_frame<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        receive: &PacketPool<'a>,
+        (receive, ahead): (&PacketPool<'a>, bool),
         (opened, header): (Opened, &Header),
         received: &mut Option<(PacketLease<'m>, Received)>,
         keep: &mut Option<(Place, NicHold<'a>, PeerId)>,
@@ -3202,7 +3209,7 @@ impl<'m> PutCore<'m> {
         let place = Place {
             table,
             index: header.index,
-            copied: !put.lends(),
+            copied: put.writes_behind_checks(ahead),
         };
         let body = put_body_at(lease.bytes())..lease.len();
         let hold = (put.count() > 1).then(|| receive.hold_inner(lease, body).ok());
@@ -3283,7 +3290,7 @@ impl<'m> PutCore<'m> {
     pub(super) fn claim_run<'a, C, P: Platform>(
         &mut self,
         requests: &mut Requests<C, Put<'_, '_, P>>,
-        receive: &PacketPool<'a>,
+        (receive, ahead): (&PacketPool<'a>, bool),
         (table, peer): (RequestId, PeerId),
         run: &mut [Option<PacketLease<'m>>],
         keep: &mut [Option<(Place, NicHold<'a>, PeerId)>],
@@ -3303,7 +3310,7 @@ impl<'m> PutCore<'m> {
             _ => put.granted,
         };
         let (window, open) = (self.config.window, put.consumed..granted);
-        let copied = !put.lends();
+        let copied = put.writes_behind_checks(ahead);
         let Lane { ring, owed, .. } = &mut self.lanes[usize::from(put.lane)];
         let mut claimed = 0;
         for (received, keep) in run.iter_mut().zip(keep) {

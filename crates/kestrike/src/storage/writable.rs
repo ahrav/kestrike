@@ -985,6 +985,10 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
             })
     }
 
+    pub(crate) fn decided_ahead(&self) -> Option<bool> {
+        self.ahead
+    }
+
     pub(crate) fn holds_staged<D: Disk>(&self, volume: &Volume<'s, 'a, P, D>) -> bool {
         (self.staging.as_ref())
             .filter(|_| volume.serves(self.storage))

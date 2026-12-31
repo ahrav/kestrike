@@ -3754,6 +3754,37 @@ fn a_batch_of_two_fragments_sent_twice_leaves_a_turn_s_work_only_where_the_body_
 }
 
 #[test]
+fn a_lent_segment_whose_write_waits_for_its_checks_leaves_in_the_turn_behind_them_beside_fragments()
+{
+    for behind in [false, true] {
+        scene_of_sixteen_with_room(1, |mut scene| {
+            scene.owner.lend_ahead(false);
+            let object = payload(45_000, 4526);
+            let (upload, count) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
+            assert_eq!(count, 6, "premise: three segments of two fragments");
+            let turns = [(0..4, true), (4..5, false), (5..6, true), (6..6, false)];
+            let sent = turns.map(|(pieces, checks_out)| {
+                let before = written(&scene);
+                inject(&mut scene, upload, &object, pieces);
+                let held = checks_out.then(Held::hold);
+                scene.turns(1);
+                drop(held);
+                scene.owner.lend_ahead(behind);
+                checked(&scene);
+                written(&scene) - before
+            });
+            assert_eq!(
+                sent,
+                [0, 1, 0, 2],
+                "the volume sends ahead behind the first turn: {behind}. The second segment leaves in the turn behind \
+                 its two checks, and the last one with the header's in the turn behind the last check. A form that \
+                 asks the volume alone forgets that the fill decided at its first fragment"
+            );
+        });
+    }
+}
+
+#[test]
 fn a_write_that_ends_in_a_turn_that_leaves_its_verdict_is_published_in_the_next_turn_with_nothing_arriving()
  {
     scene_of_sixteen_with_room(1, |mut scene| {
