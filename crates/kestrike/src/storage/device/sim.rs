@@ -2695,6 +2695,11 @@ impl SimDisk {
         Outer(Rc::clone(&self.0))
     }
 
+    /// The control half of this disk's device, for a driver double that scripts a status on a command it passed on.
+    pub(crate) fn control(&self) -> SimControl {
+        SimControl(Rc::clone(&self.0))
+    }
+
     pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
         let mut core = self.0.borrow_mut();
         let at = core

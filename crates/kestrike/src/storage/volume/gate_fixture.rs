@@ -1,4 +1,4 @@
-//! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table. While running, a double with reservation limits refuses reads and writes with `NotVerified` until `admit_medium` receives a gate whose `own()` matches the double's pair; from then on its medium commands reach the simulated device in every reservation state. Every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone.
+//! A reservation-capable test driver for the attach gate and the host fencer: [`Reserving`] passes data commands to a simulated device and answers Register, Acquire, Report, both Preempt-and-Abort forms and the ended-key Preempt itself from a modeled registrant table, so the simulated device's capture holds only medium commands. Several host doubles share one table per volume ([`reserving_as`]), each issuing its commands under its own pair. A preempt updates the table. While running, a double with reservation limits refuses reads and writes with `NotVerified` until `admit_medium` receives a gate whose `own()` matches the double's pair; from then on its medium commands reach the simulated device in every reservation state. While the table's switch [`Registry::exclusion`] is set, a medium command that a host double submits from a pair the reservation excludes completes with Reservation Conflict and moves no byte: the premise NEW-EXCLUSION of `docs/storage-assumptions.md`, an external assumption that this double models for a reservation of type 2 and gives no evidence of. The switch is off unless a case sets it. Every preempt form leaves every command already queued at a host double or the simulated device to complete in its own order, so a test over this double checks the table transition alone.
 
 #[cfg(test)]
 use std::cell::{Cell, RefCell};
@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::super::device::ReservationLimits;
 #[cfg(test)]
-use super::super::device::sim::SimDisk;
+use super::super::device::sim::{Fault, SimDisk};
 #[cfg(test)]
 use super::super::device::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
@@ -438,6 +438,13 @@ pub(crate) struct Registry {
     pub(crate) reach_at_report: Option<(super::super::device::sim::SimControl, Pair)>,
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
+    /// While set, each medium command that a host double submits while the table excludes its pair
+    /// ([`Registry::excludes`]) completes with Reservation Conflict and moves no byte (NEW-EXCLUSION). The submit is
+    /// accepted as before. A command submitted ahead of the table's change completes in its own order, and one that
+    /// already carries a scripted fault keeps it.
+    pub(crate) exclusion: bool,
+    /// The medium commands that `exclusion` ended.
+    pub(crate) excluded: usize,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
     pub(crate) report_check: Option<super::super::device::ReportError>,
@@ -635,6 +642,8 @@ impl Default for Registry {
             admission_panics: false,
             reach_at_report: None,
             medium: 0,
+            exclusion: false,
+            excluded: 0,
             report_check: None,
             gone_at_submit: None,
             gone_at_pick: None,
@@ -723,6 +732,13 @@ impl Reserving {
 
 #[cfg(test)]
 impl Registry {
+    /// Whether the table's reservation excludes a medium command of `pair`: a reservation of type 2, Exclusive
+    /// Access, stands and another pair holds it. A table that nobody holds excludes nobody.
+    fn excludes(&self, pair: Pair) -> bool {
+        let holder = self.entries.iter().find(|entry| entry.holder);
+        self.rtype == 2 && holder.is_some_and(|holder| holder.pair != pair)
+    }
+
     /// The Report commands submitted to the driver, answered or still pending.
     pub(crate) fn reports(&self) -> usize {
         let logged = self.log.iter().filter(|command| command.is_report());
@@ -873,9 +889,20 @@ impl Reserving {
         Ok(())
     }
 
-    fn mark_unrung(&mut self, token: CommandToken) {
-        if self.registry.borrow().unrung {
+    /// Behind a medium submit that the device accepted: the command stays unrung where the registry says so, and the
+    /// exclusion ends it where the table excludes this double's pair.
+    fn medium_accepted(&mut self, token: CommandToken) {
+        let mut registry = self.registry.borrow_mut();
+        if registry.unrung {
             self.inner.leave_unrung(token);
+        }
+        if registry.exclusion && registry.excludes(self.own) {
+            let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+            let scripted = self
+                .inner
+                .control()
+                .try_fault(token, Fault::Status(conflict));
+            registry.excluded += usize::from(scripted.is_ok());
         }
     }
 
@@ -981,7 +1008,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, the double moves each completion that device's pick pushed into the caller's sink, behind the pick's return and behind its unwind alike, before the unwind resumes, so each pushed completion reaches the caller once. I13 `pick_arrived` is that same pick with no ring behind it, of the simulated device's doorbell or of the double's own queue, so it reports under the rules above and releases no data command a submit left unrung; a reservation command accepted with the registry's `reservations_unrung` set stays pending through each `pick_arrived` until the ring that ends a `pick_completions`, or a `ring`, announces it, and every other pending reservation command stands released from its submit and is eligible for the ordinary hand-over in either pick, its scripted failures and suppressed pushes among them.
+// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract; while the table's `exclusion` is set, the status it then scripts on such a command is a fault of that device, which moves no byte of the command and completes it once. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, the double moves each completion that device's pick pushed into the caller's sink, behind the pick's return and behind its unwind alike, before the unwind resumes, so each pushed completion reaches the caller once. I13 `pick_arrived` is that same pick with no ring behind it, of the simulated device's doorbell or of the double's own queue, so it reports under the rules above and releases no data command a submit left unrung; a reservation command accepted with the registry's `reservations_unrung` set stays pending through each `pick_arrived` until the ring that ends a `pick_completions`, or a `ring`, announces it, and every other pending reservation command stands released from its submit and is eligible for the ordinary hand-over in either pick, its scripted failures and suppressed pushes among them.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -1001,7 +1028,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_read(token, device, memory) };
         if accepted.is_ok() {
-            self.mark_unrung(token);
+            self.medium_accepted(token);
         }
         accepted
     }
@@ -1016,7 +1043,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: the caller's contract passes through.
         let accepted = unsafe { self.inner.submit_write(token, device, memory) };
         if accepted.is_ok() {
-            self.mark_unrung(token);
+            self.medium_accepted(token);
         }
         accepted
     }
@@ -1031,7 +1058,7 @@ unsafe impl Disk for Reserving {
         // SAFETY: The caller satisfies `inner.submit_write_list`'s preconditions because the wrapper forwards `token`, `device`, and `pieces` unchanged.
         let accepted = unsafe { self.inner.submit_write_list(token, device, pieces) };
         if accepted.is_ok() {
-            self.mark_unrung(token);
+            self.medium_accepted(token);
         }
         accepted
     }

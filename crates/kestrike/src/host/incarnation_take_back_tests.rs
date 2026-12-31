@@ -981,12 +981,20 @@ fn a_predecessor_designated_over_a_stopped_successor_takes_the_shard_back_in_two
 
 /// What a case runs inside a successor's load ([`acts_inside`]).
 struct Inside {
-    /// The reading of the turn clock it acts at, counted among those with a medium command of C's not yet executed.
+    /// The reading of the turn clock it acts at, counted among those with a medium command of C's not yet executed;
+    /// none for zero.
     nth: u32,
-    /// Runs A's takeover, whose connect returns the attach error given, in the driver's place.
-    takes: Option<Option<SpdkAttachError>>,
+    act: Act,
     /// From that reading on, gives each medium command of C's not yet executed the status Reservation Conflict.
     fences: bool,
+}
+
+enum Act {
+    Nothing,
+    /// A's takeover, whose connect returns the attach error given, in the driver's place.
+    Takes(Option<SpdkAttachError>),
+    /// The reservation table holds A's pair alone, as the holder, and the shard record stays as it is.
+    TableOfA,
 }
 
 /// What [`acts_inside`] did.
@@ -994,6 +1002,8 @@ struct Inside {
 struct Acted {
     /// The reading of the turn clock at which it acted, counted from the incarnation's first.
     at: Cell<Option<u32>>,
+    /// The readings with a medium command of C's not yet executed.
+    waiting: Cell<u32>,
     /// The road that A's designation answered.
     answered: RefCell<Option<Result<Road, StoreError>>>,
     taken: RefCell<Option<Taken>>,
@@ -1010,8 +1020,8 @@ impl Acted {
 
 /// A hook for the turn clock of C's incarnation over `world` that acts once inside its load, as `inside` states. The
 /// predecessor's takeover is its designation over the tenure C's restart left, C's fence, and the production wait.
-/// The reservation double completes a medium command in every state of its table, so the hook draws the exclusion of
-/// the preempted C on C's own commands.
+/// The reservation double completes a medium command in every state of its table while its switches are off, so
+/// `inside.fences` draws the exclusion of the preempted C on C's own commands.
 fn acts_inside(world: &World, mut inside: Inside) -> (Reading<'static>, Rc<Acted>) {
     let acted = Rc::new(Acted::default());
     let (store, registry, noting) = (
@@ -1019,21 +1029,25 @@ fn acts_inside(world: &World, mut inside: Inside) -> (Reading<'static>, Rc<Acted
         Rc::clone(&world.registry),
         Rc::clone(&acted),
     );
-    let mut seen = 0;
     let hook: Reading<'static> = Box::new(move |count, device, _| {
         let mut waiting = device.held();
         waiting.retain(|held| !held.moved && !held.posted);
         if waiting.is_empty() {
             return;
         }
-        seen += 1;
+        let seen = noting.waiting.get() + 1;
+        noting.waiting.set(seen);
         if seen == inside.nth {
             noting.at.set(Some(count));
-            if let Some(refused) = inside.takes.take() {
-                *noting.answered.borrow_mut() = Some(designates(&store, a_host()));
-                fence_owner(&store);
-                let taken = takes_beside((&store, &registry), Identity::owner(), refused, None);
-                *noting.taken.borrow_mut() = Some(taken);
+            match std::mem::replace(&mut inside.act, Act::Nothing) {
+                Act::Nothing => {}
+                Act::Takes(refused) => {
+                    *noting.answered.borrow_mut() = Some(designates(&store, a_host()));
+                    fence_owner(&store);
+                    let taken = takes_beside((&store, &registry), Identity::owner(), refused, None);
+                    *noting.taken.borrow_mut() = Some(taken);
+                }
+                Act::TableOfA => registry.borrow_mut().entries = vec![registrant(own(), 1, true)],
             }
         }
         if inside.fences && seen >= inside.nth {
@@ -1069,6 +1083,53 @@ fn load_cut(to: Road, inside: &[&'static str]) -> Ends {
     }
 }
 
+/// C's restart behind A's transfer, whose load goes on to its end beside a takeover of A that moved the record. The
+/// open is warm at C's own tenure of attempt 7, no fallback runs, and the tenure ends deposed. Behind C's own
+/// commands the table logged `inside`.
+fn load_deposed(inside: &[&'static str]) -> Ends {
+    let successor: Road = (c_host(), None, 6);
+    let serves = Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
+    let withdrawn = (
+        Some((shard_record().generation, epoch(7))),
+        Some(RecordedRole::Standby),
+        Some(State::Withdrawn),
+        Some(RecoveryKind::Lineage),
+        Some(RecoveryOutcome::Completed),
+    );
+    Ends {
+        to: (a_host(), None, 8),
+        exit: Exit::Deposed,
+        issued: [&serves.issued[..], inside].concat(),
+        said: vec![
+            (Phase::Starting, Some(Label::Rerun), None),
+            (Phase::Serving, Some(Label::Rerun), None),
+            (Phase::Withdrawn, Some(Label::Rerun), Some(withdrawn)),
+        ],
+        ..serves
+    }
+}
+
+/// C's next incarnation behind a held load, over the record `to`, which names C in no role. C is fenced, so its
+/// wait's entry reads unrecorded. It issues no command and stops with the wait.
+fn waits_unnamed(to: Road) -> Ends {
+    let unrecorded = (None, Some(RecordedRole::Unrecorded), None, None, None);
+    Ends {
+        from: to,
+        to,
+        exit: Exit::Stopped,
+        open: Opening::Refused(Cause::Exit(Exit::Stopped)),
+        issued: Vec::new(),
+        recovery: (None, None, None, None, None),
+        said: vec![
+            (Phase::Starting, Some(Label::Held), None),
+            (Phase::Standby, None, Some(unrecorded)),
+        ],
+        fallback: None,
+        checkpoint: true,
+        unnamed: true,
+    }
+}
+
 /// A's takeover inside the load of the successor that preempted it completes in its attempt, and the exclusion of the
 /// preempted C cuts that load: C ends held at its own tenure, and not deposed, with its cold fallback held and the
 /// checkpoint kept. C's next incarnation finds the record naming it in no role and waits. The takeover falls at the
@@ -1089,7 +1150,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_held() {
         let over = handed().1;
         let inside = Inside {
             nth,
-            takes: Some(None),
+            act: Act::Takes(None),
             fences: true,
         };
         let (reading, acted) = acts_inside(&over.world, inside);
@@ -1099,39 +1160,26 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_held() {
         };
         let (ends, _) = comes_up(&over.world, begins);
         let designated: Road = (c_host(), Some(a_host()), 7);
-        let preempts = ["report", "register", "lineage", "report"];
-        let completed = Taken::completed((designated, a_host()), &preempts);
+        let completed = Taken::completed((designated, a_host()), &TAKES_FROM_C);
         let taken = acted.taken.take();
         assert_eq!(taken, Some(completed), "the takeover at reading {at}");
         let back: Road = (a_host(), None, 8);
-        assert_eq!(ends, load_cut(back, &preempts), "the load cut at {at}");
+        assert_eq!(ends, load_cut(back, &TAKES_FROM_C), "the load cut at {at}");
         let did = (Some(at), Some(Ok(designated)), 1);
         assert_eq!(acted.readings(), did, "the hook at reading {at}");
 
         let (ends, _) = comes_up(&over.world, Begins::under(Label::Held));
-        let unrecorded = (None, Some(RecordedRole::Unrecorded), None, None, None);
-        let waits = Ends {
-            from: back,
-            to: back,
-            exit: Exit::Stopped,
-            open: Opening::Refused(Cause::Exit(Exit::Stopped)),
-            issued: Vec::new(),
-            recovery: (None, None, None, None, None),
-            said: vec![
-                (Phase::Starting, Some(Label::Held), None),
-                (Phase::Standby, None, Some(unrecorded)),
-            ],
-            fallback: None,
-            checkpoint: true,
-            unnamed: true,
-        };
-        assert_eq!(ends, waits, "C's next incarnation behind {at}");
+        assert_eq!(
+            ends,
+            waits_unnamed(back),
+            "C's next incarnation behind {at}"
+        );
     }
 
     let over = handed().1;
     let inside = Inside {
         nth: 1,
-        takes: None,
+        act: Act::Nothing,
         fences: true,
     };
     let (reading, acted) = acts_inside(&over.world, inside);
@@ -1158,16 +1206,15 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_held() {
 #[test]
 fn a_predecessor_s_takeover_that_stops_behind_its_write_leaves_the_successor_s_load_to_end_deposed()
 {
-    let successor: Road = (c_host(), None, 6);
-    let serves = || Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
     let over = handed().1;
     let (ends, _) = comes_up(&over.world, Begins::under(over.ended));
-    assert_eq!(ends, serves(), "control: nothing inside the load");
+    let serves = Ends::serves((c_host(), None, 6), RecoveryKind::Lineage, Label::Rerun);
+    assert_eq!(ends, serves, "control: nothing inside the load");
 
     let world = handed().1.world;
     let inside = Inside {
         nth: 1,
-        takes: Some(Some(SpdkAttachError::Connect)),
+        act: Act::Takes(Some(SpdkAttachError::Connect)),
         fences: false,
     };
     let (reading, acted) = acts_inside(&world, inside);
@@ -1181,24 +1228,11 @@ fn a_predecessor_s_takeover_that_stops_behind_its_write_leaves_the_successor_s_l
     let ready = RecoveryCheck::Ready;
     let stopped = Taken::refused((designated, back), ready, "refused", &[]);
     assert_eq!(acted.taken.take(), Some(stopped), "the stopped takeover");
-    let withdrawn = (
-        Some((shard_record().generation, epoch(7))),
-        Some(RecordedRole::Standby),
-        Some(State::Withdrawn),
-        Some(RecoveryKind::Lineage),
-        Some(RecoveryOutcome::Completed),
+    assert_eq!(
+        ends,
+        load_deposed(&[]),
+        "the load beside the stopped takeover"
     );
-    let deposed = Ends {
-        to: back,
-        exit: Exit::Deposed,
-        said: vec![
-            (Phase::Starting, Some(Label::Rerun), None),
-            (Phase::Serving, Some(Label::Rerun), None),
-            (Phase::Withdrawn, Some(Label::Rerun), Some(withdrawn)),
-        ],
-        ..serves()
-    };
-    assert_eq!(ends, deposed, "the load beside the stopped takeover");
     let did = (Some(5), Some(Ok(designated)), 0);
     assert_eq!(acted.readings(), did, "the hook");
 
@@ -1230,4 +1264,163 @@ fn a_predecessor_s_takeover_that_stops_behind_its_write_leaves_the_successor_s_l
         ..Ends::serves(back, RecoveryKind::Restart, Label::Takeover)
     };
     assert_eq!(ends, held, "the predecessor's next incarnation");
+}
+
+/// The reservation commands of A's takeover over C, whose restart preempted A's registration.
+const TAKES_FROM_C: [&str; 4] = ["report", "register", "lineage", "report"];
+
+/// What stood behind C's load over a reservation double with a rule of its own.
+#[derive(Debug, PartialEq)]
+struct Ruled {
+    /// The reading of the turn clock at which the hook acted.
+    at: Option<u32>,
+    /// The readings with a medium command of C's not yet executed.
+    waiting: u32,
+    taken: Option<Taken>,
+    /// The medium commands that the exclusion ended.
+    excluded: usize,
+    /// The table's registrants, each with whether it holds.
+    table: Vec<(Pair, bool)>,
+}
+
+impl Ruled {
+    /// Behind A's takeover at the reading `at`, which completed: A's pair stands alone in the table and holds.
+    fn taken_at(at: u32, waiting: u32, excluded: usize) -> Self {
+        let designated: Road = (c_host(), Some(a_host()), 7);
+        Self {
+            at: Some(at),
+            waiting,
+            taken: Some(Taken::completed((designated, a_host()), &TAKES_FROM_C)),
+            excluded,
+            table: vec![(own(), true)],
+        }
+    }
+}
+
+/// C's restart behind A's transfer over a double whose exclusion is switched as given, with `act` at the `nth`
+/// reading at which a medium command of C's waits, and no status given by hand.
+fn loads(exclusion: bool, nth: u32, act: Act) -> (World, Ends, Ruled) {
+    let Named { world, ended, .. } = handed().1;
+    world.registry.borrow_mut().exclusion = exclusion;
+    let inside = Inside {
+        nth,
+        act,
+        fences: false,
+    };
+    let (reading, acted) = acts_inside(&world, inside);
+    let begins = Begins {
+        reading,
+        ..Begins::under(ended)
+    };
+    let (ends, _) = comes_up(&world, begins);
+    let table = world.registry.borrow();
+    let registrants = table.entries.iter();
+    let ruled = Ruled {
+        at: acted.at.get(),
+        waiting: acted.waiting.get(),
+        taken: acted.taken.take(),
+        excluded: table.excluded,
+        table: registrants
+            .map(|entry| (entry.pair, entry.holder))
+            .collect(),
+    };
+    drop(table);
+    (world, ends, ruled)
+}
+
+/// A's takeover at each reading at which a medium command of C's load waits, in turn, over a world each: the
+/// reading, the commands that the exclusion ended and C's ends. The last entry is the load with no such reading
+/// left for the takeover.
+fn sweep(exclusion: bool) -> Vec<(Option<u32>, usize, Ends)> {
+    let mut swept = Vec::new();
+    for nth in 1.. {
+        let (_, ends, ruled) = loads(exclusion, nth, Act::Takes(None));
+        swept.push((ruled.at, ruled.excluded, ends));
+        if ruled.at.is_none() {
+            break;
+        }
+    }
+    swept
+}
+
+/// Under the double's exclusion rule (NEW-EXCLUSION, `Registry::exclusion`) A's takeover inside the load of the
+/// successor that preempted it ends that load, with no status given by hand: the next medium command that C submits
+/// behind the takeover's preempt completes with Reservation Conflict. C ends held at its own tenure with the
+/// checkpoint kept, and its next incarnation waits unnamed. With the rule off the load goes on to its end and the
+/// tenure ends deposed. The rule reads the table alone: A's pair set as its holder by hand ends the load over a
+/// record that still names C, and the rerun behind it preempts A through its lineage arm.
+///
+/// The rule ends no command submitted ahead of the preempt, so a takeover while the load's last command waits
+/// leaves the load to its end. The checkpoint sets the count of the load's readings with a command waiting. The case
+/// takes that count from the load with nothing inside it and holds each other load to it: under the rule the first
+/// command submitted behind the takeover is the last one that waits.
+///
+/// The rule models an external assumption for a reservation of type 2 and shows nothing of a device. The takeover
+/// fences C first, and on a volume that fence's detach already stops C's commands (FENCE-EXCLUSION); the rule draws
+/// the reservation alone.
+///
+/// The readings are an incarnation's [`Ends`], what stood behind the load as a [`Ruled`], and for a sweep one tuple a
+/// takeover: the reading it fell at, the commands the rule ended, and C's ends.
+#[test]
+fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_double_s_exclusion_rule()
+ {
+    let successor: Road = (c_host(), None, 6);
+    let loaded: Road = (c_host(), None, 7);
+    let back: Road = (a_host(), None, 8);
+    let serves = || Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
+
+    let (_, ends, ruled) = loads(true, 0, Act::Nothing);
+    let length = ruled.waiting;
+    assert!(length > 3, "the load outlasts its third reading");
+    assert_eq!(ends, serves(), "control: the rule with nothing inside");
+    let quiet = Ruled {
+        at: None,
+        waiting: length,
+        taken: None,
+        excluded: 0,
+        table: vec![(c_pair(), true)],
+    };
+    assert_eq!(ruled, quiet, "control: the rule ends nothing of its holder");
+
+    let (_, ends, ruled) = loads(false, 1, Act::Takes(None));
+    let deposed = load_deposed(&TAKES_FROM_C);
+    assert_eq!(ends, deposed, "control: the takeover with the rule off");
+    let taken = Ruled::taken_at(5, length, 0);
+    assert_eq!(ruled, taken, "control: the rule that is off ends nothing");
+
+    for (nth, at, waiting) in [(1, 5, 2), (3, 7, 4)] {
+        let (world, ends, ruled) = loads(true, nth, Act::Takes(None));
+        let cut = load_cut(back, &TAKES_FROM_C);
+        assert_eq!(ends, cut, "the load with the takeover at {at}");
+        let taken = Ruled::taken_at(at, waiting, 1);
+        assert_eq!(ruled, taken, "the takeover at {at}");
+        let (ends, _) = comes_up(&world, Begins::under(Label::Held));
+        let waits = waits_unnamed(back);
+        assert_eq!(ends, waits, "C's next incarnation behind {at}");
+    }
+
+    let (world, ends, ruled) = loads(true, 1, Act::TableOfA);
+    assert_eq!(ends, load_cut(loaded, &[]), "the load over A's table");
+    let table = Ruled {
+        at: Some(5),
+        waiting: 2,
+        taken: None,
+        excluded: 1,
+        table: vec![(own(), true)],
+    };
+    assert_eq!(ruled, table, "A's table by hand");
+    let (ends, _) = comes_up(&world, Begins::under(Label::Held));
+    let rerun = Ends::serves(loaded, RecoveryKind::Lineage, Label::Held);
+    assert_eq!(ends, rerun, "the rerun behind A's table");
+
+    let cut = |nth| (Some(4 + nth), 1, load_cut(back, &TAKES_FROM_C));
+    let deposed = |nth| (Some(4 + nth), 0, load_deposed(&TAKES_FROM_C));
+    let past = || (None, 0, serves());
+    let ruled: Vec<_> = (1..length)
+        .map(cut)
+        .chain([deposed(length), past()])
+        .collect();
+    assert_eq!(sweep(true), ruled, "the sweep with the rule on");
+    let unruled: Vec<_> = (1..=length).map(deposed).chain([past()]).collect();
+    assert_eq!(sweep(false), unruled, "the sweep with the rule off");
 }
