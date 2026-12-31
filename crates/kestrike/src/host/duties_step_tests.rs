@@ -4110,12 +4110,12 @@ thread_local! {
     pub(super) static CYCLE_RESTING: Cell<u32> = const { Cell::new(0) };
 }
 
-/// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one try
-/// of the capture mutex failed, over duties whose last step sampled a due handoff and a due publication: once with
-/// `roll_due` and the capture's `publish_due` clear and once with both set. Returns the first mismatch with: the
-/// read adopted, the set back on the owner thread, both flags as they were, no signal stored, and a report entry
-/// over [`Duties::observed`] whose `publication_due` reads unavailable while the capture holds no publication due
-/// and true while it holds one.
+/// Drives [`Duties::stepped`] with a committed read and no signal, the completion of a step whose sample's one
+/// bounded wait for the capture mutex ended with the mutex held, over duties whose last step sampled a due handoff
+/// and a due publication: once with `roll_due` and the capture's `publish_due` clear and once with both set. Returns
+/// the first mismatch with: the read adopted, the set back on the owner thread, both flags as they were, no signal
+/// stored, and a report entry over [`Duties::observed`] whose `publication_due` reads unavailable while the capture
+/// holds no publication due and true while it holds one.
 fn step_without_a_signal() -> Result<(), String> {
     let mut result = None;
     staged_over(warm_volume_certified(0), |mut stage| {
@@ -4373,10 +4373,11 @@ fn a_step_over_a_read_the_set_does_not_hold_returns_no_signal_and_sets_no_latch(
     }
 }
 
-/// A step that sampled no signal, as `suffix_step` returns when its sample's one try of the capture mutex fails,
-/// still returns its read and the set, and reports its signal as unavailable: `roll_due` and the capture's `publish_due`
-/// keep their values and [`Duties::suffix_due`] reads `None`. The report entry's `publication_due` then reads the
-/// capture's flag alone: unavailable while the capture holds no publication due, true while it holds one.
+/// A step that sampled no signal, as `suffix_step` returns when its sample's one bounded wait for the capture mutex
+/// ends with the mutex held, still returns its read and the set, and reports its signal as unavailable: `roll_due`
+/// and the capture's `publish_due` keep their values and [`Duties::suffix_due`] reads `None`. The report entry's
+/// `publication_due` then reads the capture's flag alone: unavailable while the capture holds no publication due,
+/// true while it holds one.
 #[test]
 fn a_step_that_sampled_no_signal_adopts_its_read_and_reads_its_signal_unavailable() {
     step_without_a_signal().unwrap_or_else(|failure| panic!("{failure}"));

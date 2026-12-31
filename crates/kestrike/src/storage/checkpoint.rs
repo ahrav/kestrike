@@ -1488,7 +1488,7 @@ struct Sampled {
 /// The step returns the last committed read or the first [`WriteRefused`]. On refusal, earlier writes remain committed, and the log refuses appends at its reserved and certified ends.
 /// The step returns the signals the log raised before the writes alongside either result.
 /// The step returns the signals only when `possible` holds `read` under `own`, and `None` for them otherwise.
-/// If sampling finds the storage in finalization or the single capture mutex attempt fails because the mutex is held or poisoned, the step returns `read` unchanged with `None` for the signals.
+/// If sampling finds the storage in finalization, or the sample's one bounded wait for the capture mutex ends with the mutex held or finds it poisoned, the step returns `read` unchanged with `None` for the signals.
 /// If the storage is attached under the set's tenure and the log has never opened, the step samples the log and returns `read` unchanged with the log's signals.
 /// If the storage is attached under a different tenure from the set's or the log opened under a different tenure from the set's, the step returns `read` unchanged with `None` for the signals. It preserves every log field, including the packer's verdict.
 /// The step sets an unused log's packer to the storage's verdict only if the storage is attached under the set's tenure and the log is unopened or opened under that tenure.
