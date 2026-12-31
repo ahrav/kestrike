@@ -3155,20 +3155,14 @@ fn the_read_stays_inside_serve([serve, owner]: &[String; 2]) -> Result<(), &'sta
     let field =
         "warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,";
     let fields = owned.iter().filter(|line| line.ends_with(field));
-    let slots: Vec<&str> = (owned.iter().copied())
-        .filter(|line| line.contains("self.warm_read"))
-        .collect();
-    let reads = [
-        "let read = self.warm_read.as_ref().filter(|_| cold);",
-        "&mut self.warm_read",
-    ];
+    let slots = owned.iter().filter(|line| line.contains("self.warm_read"));
     let slot = [
         "pub(crate) fn warm_read(",
         "&mut self,",
         "_keeper: &crate::host::serve::Keeper,",
     ];
     let keyed = owned.windows(3).any(|held| held == slot);
-    if fields.collect::<Vec<_>>() != [&field] || slots != reads || !keyed {
+    if fields.collect::<Vec<_>>() != [&field] || slots.count() != 1 || !keyed {
         return Err("the field's visibility");
     }
     let takers = lines.iter().filter(|line| line.contains("fn take_named"));

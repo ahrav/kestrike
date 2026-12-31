@@ -3960,7 +3960,7 @@ fn a_call_of_sixteen_shard_records_logs_its_raised_marks_beside_a_refused_key_an
     ) -> Vec<Result<Version, StoreError>> {
         let mut clock = || None;
         let mut resends = Resends::timed(16, (0, 10_000_000), &mut clock);
-        let bytes = crate::failover::records::ACCOUNT_LEN;
+        let bytes = crate::failover::records::SINGLE_REACH_LEN;
         let read = survey.read_all_resent::<ShardRecord>(keys, bytes, &mut resends);
         read.into_iter()
             .map(|read| read.map(|read| read.version()))
