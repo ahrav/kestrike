@@ -114,8 +114,9 @@ pub enum StoreError {
     /// generation. A planned transfer also refuses at `E = ATTEMPTS_MAX - 1`, where a bump still fits: it needs room
     /// for its own attempt and the target's restart bump.
     AttemptsExhausted,
-    /// A result failed the watermark check. The client is withdrawn, and [`Client::alarm`] keeps the first withdrawal
-    /// cause.
+    /// A store result contradicts what its reader knows of the key. The client answers it for a result that failed the
+    /// watermark check: the client is withdrawn, and [`Client::alarm`] keeps the first withdrawal cause. The coverage's
+    /// fencing builds it for a page that the client returned, and then withdraws the tenure and no client.
     Regression(Regression),
     /// An earlier cause withdrew the client, and the client refuses each call before contacting the store.
     /// [`Client::alarm`] names the first withdrawal cause.
