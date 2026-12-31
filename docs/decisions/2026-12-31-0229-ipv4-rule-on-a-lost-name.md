@@ -55,8 +55,10 @@ to each judgment, a rule that came ahead of its listing or behind it.
 The cost: a host that holds such a rule for any device binds no ENI
 until the rule is removed or a device carries the name again; the
 capture cannot tell whose device the name was. The operator reads
-`rules`, finds the rule in the class of rules, and removes it by its
-words or gives a device the name. Of two IPv4 rules at one priority
+`rules` and finds the rule in the class of rules. The owner of the
+host's network configuration removes the rule by its words or gives a
+device the name; under the runbook of a bind the operator on call
+removes no rule and escalates. Of two IPv4 rules at one priority
 that print the same source, destination, `iif` and `oif`, the class
 can show one alone, and the next bind then shows the other. A capture
 starts one `ip` process more a run, two a capture at the least, beside

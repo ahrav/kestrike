@@ -496,10 +496,13 @@ the ENI: the kernel keeps matching it by the device's index, the
 listing no longer says whose it is, and a bind refuses with `rules`
 until the rule is removed or a device carries the name again. Such a
 rule prints in `ip rule show` with its name and no `[detached]`, and
-`ip link show <name>` finds no device. Remove the rule and, where the
-host needs it, add it again by a name its device holds, or give the
-name back to the device the rule was made for
-(`ip link property add dev <device> altname <name>`). A rule
+`ip link show <name>` finds no device. To bind an ENI on such a host,
+the owner of its network configuration removes the rule and, where
+the host needs it, adds it again by a name its device holds, or gives
+the name back to the device the rule was made for
+(`ip link property add dev <device> altname <name>`); under
+RB-bind-volume the line goes to step 3's item on
+`Eni(Unverifiable("rules"))`, which removes no rule and escalates. A rule
 whose name another device carries by now is admitted, also where the
 kernel still matches it by the ENI's index: no listing shows the
 device a rule is attached to, so keep a name that a rule selects by
