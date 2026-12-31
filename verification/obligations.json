@@ -7354,7 +7354,7 @@
     {
       "id": "block-member-map-pages",
       "property": "promise B2, in the mapping alone",
-      "transition": "Tree::replace copies the touched leaves and directories to immutable page IDs in child-first order. Tree::read follows the selected path.",
+      "transition": "Tree::replace copies the changed leaves and the directories above them to immutable page IDs in child-first order, and writes no page that it empties. Tree::read follows the selected path.",
       "invariant": "An unchanged sibling remains readable through both roots. Each followed page has the requested kind and first block and a valid seal. A marked mapping retains its byte address, both marks, birth, view and check word; it is not a hole.",
       "job": "workspace",
       "tests": [
@@ -7399,7 +7399,7 @@
       ],
       "controls": [],
       "no_control": "None of the faults named here is compiled into the library: each is a source patch that no commit keeps, run with the cases of block_volume on Linux aarch64. A read given one place more fails a_read_lets_no_more_frames_come_whole_than_have_a_place at the count of bytes in the bank, `0 places`, with 93 for 46; a read past the bank's limit fails that case at the lengths behind the limited read, with (55, 55) for (50, 55). A read handed out behind the cutoff fails a_read_observed_at_the_cutoff_waits_for_a_later_one_and_closes_the_stream_to_reads at the due and held lengths, with (48, 48) for (0, 48), and two_banks_trade_their_bytes_and_the_held_part_goes_with_them at the bytes held and due behind the first exchange. A half-written answer that a later one replaces fails a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered_twice at its last assertion, the bytes on the stream; an ask that starts inside one fails that case at `the answer ends ahead of the ask`, with [true, false] for [false, true]. A push that allocates fails a_queue_keeps_its_order_and_its_bytes_around_its_end at the count of allocations around the push.",
-      "reference": "byte counts worked by hand from the 47 bytes of a header, and the hand frames of the case above"
+      "reference": "byte counts worked by hand from the 47 bytes of a header, and the frames that block_volume::link::frame_tests lays out by hand"
     },
     {
       "id": "block-member-words",
