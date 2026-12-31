@@ -399,8 +399,10 @@ pub(super) fn target_named(fleet: &Fleet<'_>) -> bool {
     fleet.record_now(at).owner == target
 }
 
-/// Whether a report the zone's loop read shows the outgoing owner's exit withdrawn. The deploy gate then holds that
-/// the owner took the request, which a transfer's release waits for.
+/// Whether a report the zone's loop read shows the outgoing owner's exit with the label withdrawn, whatever the cause
+/// of the withdrawal. In the `unread-takeover` cell, which uses it, the transfer arm withdrew for the plan, so the
+/// entry holds the planned cause as well, and the deploy gate then holds that the owner took the request, which a
+/// transfer's release waits for.
 pub(super) fn withdrawal_read(fleet: &Fleet<'_>) -> bool {
     fleet
         .waves

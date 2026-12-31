@@ -114,8 +114,9 @@
 //!   the canary's reason for a canary short of full evidence. A successor gate takes the wave and its members
 //!   with its predecessor's record (HANDED).
 //! - HANDED: A successor takes its predecessor's record at its first successful rebuild ([`Gate::succeed`]).
-//!   During that rebuild, each log row must repeat a row of the record. The gate returns
-//!   [`RebuildError::Conflict`] for the first log row that fails this check.
+//!   During that rebuild, each log row must repeat a row of the record. The gate compares the rows in the log's
+//!   order, each one inside the log's length bound that passed the checks that end [`RebuildError::Malformed`],
+//!   and returns [`RebuildError::Conflict`] for the first compared row that repeats none.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -262,7 +263,7 @@ pub enum ActionKind {
 /// `seen` holds the `(boot, sequence)` of the serving host's report at admission: the host itself for a restart, the
 /// target for a transfer.
 /// `saved` holds whether the record at admission named a checkpoint; a retry keeps its parent's `true`.
-/// `Gate::handoff` sets `saved` true for every transfer.
+/// `Gate::handoff` sets `saved` true for every transfer, and [`Gate::rebuild`] refuses a logged transfer without it.
 /// `Gate::grade_all` sets a restart's `saved` true once `named_ahead` holds for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
@@ -286,11 +287,12 @@ impl Action {
         }
     }
 
-    /// Whether a transfer names a target other than its own host; every restart is well formed.
+    /// Whether a transfer names a target other than its own host and holds `saved`, which every admission of a
+    /// transfer sets and its retry keeps; every restart is well formed.
     fn well_formed(&self) -> bool {
         match self.kind {
             ActionKind::Restart { .. } => true,
-            ActionKind::Transfer { target } => target != self.host,
+            ActionKind::Transfer { target } => target != self.host && self.saved,
         }
     }
 
@@ -1621,9 +1623,10 @@ impl Started {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RebuildError {
     Malformed(ExitOperation),
-    /// Two rows carry one identity and differ, or the rebuild adds the first retry of a verified or abandoned
-    /// parent ([`replaces`]). A rebuild that takes a record also returns `Conflict` for the first log row that
-    /// repeats no row of the record.
+    /// Two rows carry one identity and differ, a restart's first retry holds `saved` false under a parent that holds
+    /// it true, or the rebuild adds the first retry of a verified or abandoned parent ([`replaces`]). A rebuild that
+    /// takes a record also returns `Conflict` for the first log row that repeats no row of the record. Each of these
+    /// judges a log row inside the log's length bound that passed the checks that end `Malformed`.
     Conflict(ExitOperation),
     /// Two rows of one release name different target digests.
     Release(u64),
@@ -1683,7 +1686,8 @@ fn retargeted_by(action: &Action, release: u64, digest: [u8; 32]) -> bool {
 }
 
 /// Whether a logged row repeats the accounted `known` row: it is logged with the admission time `known` was logged
-/// with, and every other field is equal.
+/// with, and every other field is equal, but that a `known` row that holds `saved` repeats a row logged without it: a
+/// tick can set a restart's `saved` behind its admission.
 fn repeats(known: &Admitted, logged: &Action, logged_us: u64) -> bool {
     known.logged_us == logged_us
         && known.action

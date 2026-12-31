@@ -1611,7 +1611,7 @@ fn a_survey_publishes_one_deploy_phase_s_reading_whole_across_a_rebuild_and_a_ti
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     let moved = (host(BYSTANDER), MoveId::new([1; 16]));
     let rebuilt = (zone.fixture.zone).rebuild_deploy(vec![row], vec![moved], None, zone.now_us);
@@ -2484,7 +2484,7 @@ fn a_designation_that_pairs_an_unreleased_host_with_an_owner_in_flight_by_report
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     zone.rebuild(vec![row]);
     let designate = Step::Designate {
@@ -2817,7 +2817,7 @@ fn a_rebuilt_gate_reads_its_latched_halt_ahead_of_the_warm_up_of_a_host_with_no_
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     zone.rebuild(vec![row]);
     let rebuilding = (State::Held, Some(Reason::Rebuilding));
@@ -3543,7 +3543,7 @@ fn a_survey_plans_no_designation_that_pairs_a_host_in_flight_with_an_owner_in_fl
         seen: Some(([1; 16], 1)),
         admitted_us: cell.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     assert_eq!(
         cell.zone
@@ -8713,7 +8713,7 @@ fn a_row_restored_over_a_latched_halt_or_a_reopen_s_carried_halt_is_sent_only_be
             seen: Some(([1; 16], 1)),
             admitted_us: zone.now_us,
             retry: 0,
-            saved: record.checkpoint.is_some(),
+            saved: true,
         };
         let sent = zone.requests().len();
         zone.rebuild(vec![row]);
@@ -9723,7 +9723,7 @@ fn a_survey_plans_no_designation_beside_an_abandoned_action_whose_end_the_gate_h
             seen: Some(([1; 16], 1)),
             admitted_us: cell.now_us,
             retry: 0,
-            saved: record.checkpoint.is_some(),
+            saved: true,
         };
         let restored = (cell.zone).rebuild_deploy(vec![row], Vec::new(), None, cell.now_us);
         assert_eq!(restored, Some(Ok(())));
@@ -9772,7 +9772,7 @@ fn the_phase_sends_one_cancel_request_a_tenure_until_the_gate_reads_its_end() {
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     let (first, second) = (row(7), row(8));
     zone.rebuild(vec![first, second]);
@@ -9818,7 +9818,7 @@ fn a_whole_survey_ahead_of_the_first_deploy_phase_publishes_the_gate_as_it_stand
         seen: Some(([1; 16], 1)),
         admitted_us: zone.now_us,
         retry: 0,
-        saved: record.checkpoint.is_some(),
+        saved: true,
     };
     let moved = (host(BYSTANDER), MoveId::new([1; 16]));
     let rebuilt = (zone.fixture.zone).rebuild_deploy(vec![row], vec![moved], None, zone.now_us);
