@@ -53,6 +53,7 @@ use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::{NamedVersion, PassEnd, Unpublished};
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
+use kestrike::host::owner_lines::{Counted, Last, Under};
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
@@ -75,8 +76,7 @@ use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
-    Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
-    tell_passes,
+    Lines, kept_panic, kept_places, offered, panicked, quiet_panics, tell, tell_passes,
 };
 use super::relayed::relayed;
 use super::start::{

@@ -33,7 +33,7 @@ use kestrike::storage::{BootClock, EngineBudget, LinuxPlatform};
 use super::clock::clocks;
 use super::exits::End;
 use super::hold::{Parked, Unproven};
-use super::lines::{Lines, said};
+use super::lines::{Lines, asided, said};
 use super::relayed::relayed;
 use super::start::{Words, bound, qualified};
 
@@ -137,6 +137,8 @@ impl Composed<'_> {
             .collect();
         let records = ready.cards().records();
         let told = |line: String| said(err, line);
+        let shown = |line: String| asided(&lines.out, line);
+        let noted = |line: String| asided(err, line);
         let gates = |assignment: &AuthenticatedAssignment| {
             let (_, gate, standby) = qualified(assignment, self.here);
             (gate, standby)
@@ -179,6 +181,8 @@ impl Composed<'_> {
                 out: &lines.out,
                 err,
                 said: &told,
+                shown: &shown,
+                noted: &noted,
                 pause: &std::thread::sleep,
             });
             let units = first.plan.layout().units;

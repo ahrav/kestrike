@@ -142,6 +142,7 @@ use kestrike::host::incarnation::{
 use kestrike::host::lab::{LabHanded, LabPending};
 use kestrike::host::lane::Plane;
 use kestrike::host::link::{Link, Run, Status};
+use kestrike::host::owner_lines::{Counted, Under};
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
@@ -153,7 +154,6 @@ use kestrike::net::{Keys, Owner, OwnerConfig};
 use kestrike::storage::device::connect::{ConnectError, Connected};
 use kestrike::storage::device::page_reading::{Ask, Step};
 use kestrike::storage::device::{Exclusion, exclusion};
-use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
     BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk,
@@ -162,7 +162,7 @@ use kestrike::storage::{
 
 use super::clock::Clocks;
 use super::hold::Unproven;
-use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
+use super::lines::{offered, said, tell, tell_passes};
 use super::stage::Stage;
 
 /// The tries of the `Starting` publication and of each hand-over of a final status. The one taker of this
@@ -953,13 +953,7 @@ where
                     }
                 }
                 if !shaped {
-                    let under = Under {
-                        bounds: owner.run_bounds(),
-                        checks: owner.body_check_threads(),
-                        operations: grant.operations,
-                        bytes: grant.bytes,
-                    };
-                    shaped = offered(out, under);
+                    shaped = offered(out, Under::of(owner, &grant));
                 }
                 tell(out, &mut told, duties.named_version(owner));
                 tell_passes(err, &mut passed, duties.pass_ends());
@@ -1049,18 +1043,8 @@ where
     } = ending;
     last_frames(unpublished.as_deref());
     tell_passes(err, &mut passed, passes);
-    if let Some(mut counted) = counted {
-        counted.last = last.map(|(volume, puts)| {
-            let absent = volume.clock.absent;
-            Last {
-                following_reads: volume.following_sent,
-                kept_reads: volume.reads_kept,
-                undated_fills: absent.total() - absent.of(Absent::LiveDeadlinePassed),
-                journal_waits: puts.journal_waits + puts.record_waits,
-                page_waits: volume.rows_waited,
-            }
-        });
-        said(err, counted);
+    if let Some(counted) = counted {
+        said(err, counted.ended(last));
     }
     // The tally of the client's whole life names an end that the serving turns' gain did not
     // show: a request of the role read, of the sequence or of the park.

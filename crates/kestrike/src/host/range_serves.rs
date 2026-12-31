@@ -14,6 +14,7 @@ use super::incarnation::{Announce, Composition, Device, Ending, Opening, Serving
 use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Status, StatusCell};
 use super::owner_body::{Report, Tenure};
+use super::owner_lines::{Looks, Under};
 use super::panic_note::{self, Mark};
 use super::plan::{Hosted, Plan};
 use super::range_tenure::{self, Stuck};
@@ -49,7 +50,6 @@ use crate::storage::{
 
 const TRIES: NonZeroU32 = NonZeroU32::new(3).unwrap();
 const PATIENCE_US: u64 = 30_000_000;
-const CHECK_US: u64 = 10_000;
 
 pub type Opened<S, L> = (Client<S, L>, Shard, records::Host);
 
@@ -71,6 +71,11 @@ pub struct Given<'p, P, C> {
     pub out: &'p Handoff,
     pub err: &'p Handoff,
     pub said: &'p (dyn Fn(String) + Sync),
+    /// Offers a line to the standard output of the process and returns whether it was taken. Its loss changes no
+    /// status of the process.
+    pub shown: &'p (dyn Fn(String) -> bool + Sync),
+    /// As `shown`, on the standard error.
+    pub noted: &'p (dyn Fn(String) -> bool + Sync),
     pub pause: &'p (dyn Fn(Duration) + Sync),
 }
 
@@ -180,7 +185,8 @@ impl Statuses<'_> {
 
 #[derive(Default)]
 struct Told {
-    checked: u64,
+    looks: Looks,
+    shaped: bool,
     noted: DeviceNotes,
     rolling: Option<StrayedRoll>,
     stopped: Option<StoppedFills>,
@@ -506,15 +512,18 @@ where
                 now_us,
                 (vet, lane, opened),
                 |owner: &mut Owner<'_, '_, '_, _, _, _>, duties: &Duties<'_, _, _, _>, now| {
-                    if now.saturating_sub(told.checked) < CHECK_US {
+                    if !told.looks.at(now, owner, duties) {
                         return None;
                     }
-                    told.checked = now;
                     lease.report.rooted(owner.volume_format_id(), |format| {
                         if !lease.head.formatted(format) {
                             say(&"the drive's holder took no format of the first range's roots");
                         }
                     });
+                    if !told.shaped {
+                        let under = Under::of(owner, &lease.plan.grant());
+                        told.shaped = (given.shown)(format!("owner {}: {under}", lease.owner));
+                    }
                     told.turned(owner, duties, say);
                     let end = duties.observed().store.as_ref().and_then(CycleEnd::of)?;
                     cycle.set(Some(end));
@@ -539,12 +548,16 @@ where
                     left,
                     client,
                     unpublished,
+                    counted,
                     ..
                 },
             port,
             proof,
             stuck,
         } = ended;
+        if let Some(counts) = told.looks.ended(counted) {
+            (given.noted)(format!("owner {owner}: {counts}"));
+        }
         let (exit, left) = turns.ended(exit, left);
         let lived = Lived {
             exit,

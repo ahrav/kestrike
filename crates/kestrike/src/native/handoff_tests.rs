@@ -207,6 +207,54 @@ fn no_line_is_written_behind_a_line_the_sink_took_a_part_of() {
     assert_eq!(kept.text(), "torn");
 }
 
+/// An aside takes no counted line's place, whichever comes first, and no tally shows it. A handoff that gave both one
+/// queue of the counted lines' length refuses `third` here, and one that counted asides reads other tallies.
+#[test]
+fn an_aside_takes_a_slot_of_its_own_and_stands_in_no_tally() {
+    let (sink, begun, say, kept) = gated();
+    let mut handoff = Handoff::with_asides(sink, "handoff-case-aside", (2, 1), 64).unwrap();
+    handoff.write_all(b"first\n").unwrap();
+    begun.recv_timeout(DEADLINE).expect("the first write began");
+    assert!(handoff.aside(b"aside\n"));
+    assert!(!handoff.aside(b"dropped\n"), "one aside waits at the most");
+    handoff.write_all(b"second\n").unwrap();
+    handoff.write_all(b"third\n").unwrap();
+    assert_eq!(handoff.tally(), tally(3, 0, 0, 0));
+    drop(say);
+    let ended = handoff.finish(DEADLINE);
+    assert_eq!(ended, tally(3, 0, 3, 0));
+    assert_eq!(kept.text(), "first\naside\nsecond\nthird\n");
+    let plain = Handoff::over(Kept::default(), "handoff-case-no-aside", 4, 64).unwrap();
+    assert!(!plain.aside(b"aside\n"), "a handoff of counted lines alone");
+}
+
+/// The loss of an aside leaves the tally whole and the next line readable: a refused one in no byte, and one that the
+/// sink took a part of behind a line feed. A handoff that stopped behind the part, as behind a counted line's, loses
+/// the counted line, and one that wrote on joins the two.
+#[test]
+fn an_aside_that_the_sink_refuses_or_tears_costs_no_counted_line() {
+    let (sink, begun, say, refused) = gated();
+    let mut handoff = Handoff::with_asides(sink, "handoff-case-refused", (4, 1), 64).unwrap();
+    assert!(handoff.aside(b"refused aside\n"));
+    begun.recv_timeout(DEADLINE).expect("the first write began");
+    handoff.write_all(b"next\n").unwrap();
+    say.send(false).unwrap();
+    drop(say);
+    assert_eq!(handoff.finish(DEADLINE), tally(1, 0, 1, 0));
+    assert_eq!(refused.text(), "next\n");
+    let torn = Kept::default();
+    let sink = Parted {
+        part: 4,
+        writes: 0,
+        kept: torn.clone(),
+    };
+    let mut handoff = Handoff::with_asides(sink, "handoff-case-torn", (4, 1), 64).unwrap();
+    assert!(handoff.aside(b"torn aside\n"));
+    handoff.write_all(b"next\n").unwrap();
+    assert_eq!(handoff.finish(DEADLINE), tally(1, 0, 1, 0));
+    assert_eq!(torn.text(), "torn\nnext\n");
+}
+
 /// A handoff that ends while its sink holds a write returns behind its bound with the taken lines unwritten
 /// and keeps the drain thread's handle; once the sink lets the write go, the thread ends and its handle is
 /// joined.

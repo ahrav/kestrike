@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use kestrike::host::duties::{NamedVersion, PassEnd};
 use kestrike::native::{Handoff, Tally};
-use kestrike::storage::RunBounds;
 
 use super::exits::End;
 
@@ -61,10 +60,11 @@ impl Lines {
         err: impl Write + Send + 'static,
         writers: usize,
     ) -> io::Result<Self> {
-        let lines = LINES.saturating_mul(writers);
+        // A run of several owners has a writer for each and one of its own. Each owner has an aside on either stream.
+        let lines = (LINES.saturating_mul(writers), writers.saturating_sub(1));
         Ok(Self {
-            out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
-            err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
+            out: Handoff::with_asides(out, "owner-open-lines", lines, LINE_BYTES)?,
+            err: Handoff::with_asides(err, "owner-lines", lines, LINE_BYTES)?,
             drain: DRAIN,
         })
     }
@@ -158,56 +158,9 @@ pub(crate) fn offered(mut out: &Handoff, line: impl std::fmt::Display) -> bool {
     out.write(line.as_bytes()).is_ok()
 }
 
-/// The line of what an owner runs its volume under: the bounds read from that volume, the threads that check
-/// bodies beside the owner's own, and the two rates its configuration states of the volume, `unstated` for one it
-/// leaves out. An owner of a volume with no stated rate runs a small table, and this line shows it.
-pub(crate) struct Under {
-    pub(crate) bounds: RunBounds,
-    pub(crate) checks: usize,
-    pub(crate) operations: Option<u64>,
-    pub(crate) bytes: Option<u64>,
-}
-
-impl std::fmt::Display for Under {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let stated =
-            |rate: Option<u64>| rate.map_or("unstated".to_owned(), |rate| rate.to_string());
-        write!(
-            f,
-            "shape={} body_check_threads={} volume_iops={} volume_bytes_per_sec={}",
-            self.bounds,
-            self.checks,
-            stated(self.operations),
-            stated(self.bytes)
-        )
-    }
-}
-
-/// What a tenure counted over its serving, for the one line behind its end. A record of a measured run takes
-/// from it how often the owner read its records, how old its latest read grew, and which device reads and
-/// fills no client can count.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Counted {
-    /// The views of the shard and volume records that the duties submitted.
-    pub(crate) views: u64,
-    /// The greatest age, on the serving clock, of the latest view that named the tenure, from its submission.
-    pub(crate) view_age_us: Option<u64>,
-    /// The counts that the owner's shutdown read, `None` where it did not shut down.
-    pub(crate) last: Option<Last>,
-}
-
-/// What the volume counted over the whole tenure, behind its last publication.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Last {
-    /// The reads the owner sends on its own behind a short GET.
-    pub(crate) following_reads: u64,
-    /// The read commands that took a record's last bytes from the engine's memory.
-    pub(crate) kept_reads: u64,
-    /// The published fills that the physical clock gave no durable deadline.
-    pub(crate) undated_fills: u64,
-    /// The times a PUT waited for the journal's room, ahead of its payload or ahead of its publication.
-    pub(crate) journal_waits: u64,
-    pub(crate) page_waits: u64,
+/// Offers `line` to `to` as an aside, whose loss changes no status of the run, and returns whether `to` took it.
+pub(crate) fn asided(to: &Handoff, line: impl std::fmt::Display) -> bool {
+    to.aside(format!("kestrike-owner: run: {line}\n").as_bytes())
 }
 
 pub(crate) fn kept_places((places, slots): (usize, usize), every: u64) -> String {
@@ -218,32 +171,6 @@ pub(crate) fn kept_places((places, slots): (usize, usize), every: u64) -> String
     format!(
         "the engine budget holds the last bytes of a record for {places} of the storage's {slots} slots{least}"
     )
-}
-
-impl Counted {
-    /// Takes the count of views that stands and keeps the greatest age.
-    pub(crate) fn take(&mut self, views: u64, view_age_us: Option<u64>) {
-        self.views = views;
-        self.view_age_us = self.view_age_us.max(view_age_us);
-    }
-}
-
-impl std::fmt::Display for Counted {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let said = |count: Option<u64>| count.map_or("none".to_owned(), |count| count.to_string());
-        let last = |count: fn(Last) -> u64| said(self.last.map(count));
-        write!(
-            f,
-            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={} page_waits={}",
-            self.views,
-            said(self.view_age_us),
-            last(|last| last.following_reads),
-            last(|last| last.kept_reads),
-            last(|last| last.undated_fills),
-            last(|last| last.journal_waits),
-            last(|last| last.page_waits)
-        )
-    }
 }
 
 /// If `out.write` fails, `told` stays unchanged, so a later call with the same `named` and `told` retries the line.
