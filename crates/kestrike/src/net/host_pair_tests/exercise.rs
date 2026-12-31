@@ -2307,9 +2307,12 @@ fn asked<'m, D: Datagrams<'m>>(
 }
 
 /// The one request that a check of the form with no stop sends the former owner alone, over `burst`, a
-/// burst of the case's port toward that owner: a session opened inside [`FORMER_OPEN_US`], and where
-/// one opened [`asked`]. Gives the request's end, the status and the session's state, and the transport
-/// back behind the session's close.
+/// burst of the case's port toward that owner: the opening of a session, whose answers are read for
+/// [`FORMER_OPEN_US`], and where one opened [`asked`]. The client sends its HELLOs at the start of that
+/// time and no further one behind them, and a CHALLENGE that comes behind the last still opens the
+/// session: the limit is of the answers read, and the host is not asked for all of it. Gives the
+/// request's end, the status and the session's state, and the transport back behind the session's
+/// close.
 fn asked_alone<'m, D: Datagrams<'m>>(
     (principal, key): (u32, [u8; crate::net::KEY_LEN]),
     (view, releases): (&'m PacketPool<'m>, &'m Releases),
@@ -2335,7 +2338,7 @@ fn asked_alone<'m, D: Datagrams<'m>>(
     let mut client = client.expect("the client that opened the check's session initializes again");
     let opening = pump.now_us();
     client.session(opening);
-    while client.state() == SessionState::Opening && pump.now_us() - opening <= FORMER_OPEN_US {
+    while client.state() != SessionState::Active && pump.now_us() - opening <= FORMER_OPEN_US {
         pump.turn(&mut client);
     }
     let ended = match client.state() {
@@ -4064,6 +4067,31 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
             "{value:?}"
         );
     }
+}
+
+/// The opening of the one request, over the simulated owner's link with no session open. A CHALLENGE
+/// that comes behind the client's last HELLO still opens the session inside the limit, and the GET
+/// behind it is a hit: a probe that left its opening at the first `Failed`, which the client reads once
+/// its HELLOs are spent, takes that owner for a silent one.
+#[test]
+fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_opening() {
+    use super::super::frame::Kind;
+    use super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+    let load = load_of(0, 1);
+    let bytes = object(0, load.generation, load.bytes);
+    let key_of = |entry: KeyEntry<'_>| entry.key.try_into().expect("a key of the ring's length");
+    let who = (entries()[1].principal, key_of(entries()[1]));
+    let ended = |rules: Vec<Rule>| {
+        let mut ended = None;
+        simulated_link(1, &[(key(0), 0, &bytes[..])], |end, memory, _, pump| {
+            let rules = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
+            pump.net.borrow_mut().set_rules(rules);
+            ended = Some(asked_alone(who, memory, end, pump, &load).0);
+        });
+        ended.expect("the body ran")
+    };
+    let late = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(300));
+    assert_eq!(ended(vec![late]), ("hit", None, "opened"));
 }
 
 /// The former owner's files reach a takeover's `check` through one lookup of an input's name. With no
