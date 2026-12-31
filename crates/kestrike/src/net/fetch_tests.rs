@@ -5345,6 +5345,58 @@ fn a_tick_at_the_last_timestamp_leaves_decided_and_free_slots() {
     client.check_timers();
 }
 
+/// A GET that completes within one gap wait of the clock's last value schedules its final ACK at a time that saturates to `u64::MAX`, the word the receipt table keeps for a slot where no final ACK waits. The table keeps that ACK one microsecond ahead, at `u64::MAX - 1`: `deadline` names that time, the tick at it makes the ACK due and no earlier tick does, and the ACK goes once.
+#[test]
+fn a_get_completed_at_the_clock_s_last_values_sends_its_final_ack_once() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, u64::MAX, 3);
+    let now = u64::MAX - 100;
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, now, u64::MAX)
+        .unwrap();
+    let get = last_sent(&mut client, now);
+    deliver_at(
+        &mut client,
+        &pool,
+        crc,
+        SESSION,
+        &hit_for(&get, 8192),
+        0,
+        now,
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    drop(client.take(id).unwrap());
+    assert!(client.close(id));
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.kind, ask.header.index));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, now), [], "the final ACK waits");
+    assert_eq!(
+        client.deadline(),
+        Some(u64::MAX - 1),
+        "the final ACK waits one microsecond ahead of the time that reads as none"
+    );
+    client.tick(u64::MAX - 2);
+    assert_eq!(acks(&mut client, u64::MAX - 2), [], "not ahead of its time");
+    client.tick(u64::MAX - 1);
+    assert_eq!(
+        acks(&mut client, u64::MAX - 1),
+        [(Kind::Ack, 1)],
+        "the tick at its time makes the final ACK due"
+    );
+    assert_eq!(client.deadline(), None, "the wait was counted once");
+    client.tick(u64::MAX);
+    assert_eq!(acks(&mut client, u64::MAX), [], "the final ACK goes once");
+    client.check_timers();
+}
+
 /// The retry count starts at 0 with the first GET sent and grows by one per retry-timer resend, and a retry timer that finds the count at the limit ends the request `OwnerUnavailable` before counting. At limit 0 the first retry timer behind the sent first GET ends the request with no resend; at `u32::MAX`, a count seeded one below the limit resends once and the next retry timer ends it.
 #[test]
 fn get_retries_hold_at_zero_and_at_the_largest_limit() {

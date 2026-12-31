@@ -204,6 +204,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.succeed(peer, wire);
     }
 
+    /// Ends `left`'s GET as received and keeps `receipt`, whose final ACK waits until `due_us`. The receipt table takes every time but the last: a `due_us` of `u64::MAX`, the word of a slot where no final ACK waits, waits at [`LAST_ACK_US`]. Its ACK is counted once and becomes due once, one microsecond ahead of `due_us`, which is at once for a clock that has passed that time.
     pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
         self.wires.leave(left);
         self.wires.wait(left, receipt, due_us);
@@ -407,14 +408,16 @@ struct Wires {
     uploads: Box<[u64]>,
     dues: u32,
     receipts: Box<[Option<Receipt>]>,
+    /// Each slot's final ACK time while one waits, at most [`LAST_ACK_US`], and `u64::MAX` while none does.
     ack_at: Box<[u64]>,
-    /// `kept` uses the same bit layout as `busy`. A bit is set exactly while `ack_at` holds a final ACK time below [`SUCCEEDED`] for its slot.
+    /// `kept` uses the same bit layout as `busy`. A bit is set exactly while a final ACK waits in its slot and no later request holds the slot.
     kept: Box<[u64]>,
     waits: u32,
     ack_floor: u64,
 }
 
-const SUCCEEDED: u64 = 1 << 63;
+/// The last time `ack_at` keeps for a final ACK: `u64::MAX` is its word for a slot where none waits.
+const LAST_ACK_US: u64 = u64::MAX - 1;
 
 fn of(operation: Operation) -> usize {
     match operation {
@@ -546,8 +549,8 @@ impl Wires {
         }
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         self.routes[place] = table;
+        // A final ACK that waits in the slot keeps its time and leaves `kept` while the request that takes the slot holds it.
         if self.ack_at[place] != u64::MAX {
-            self.ack_at[place] |= SUCCEEDED;
             self.kept[at] &= !(1 << (slot % 64));
         }
     }
@@ -581,7 +584,6 @@ impl Wires {
         self.busy[at] &= !(1 << (slot % 64));
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         if self.ack_at[place] != u64::MAX {
-            self.ack_at[place] &= !SUCCEEDED;
             self.kept[at] |= 1 << (slot % 64);
         }
     }
@@ -676,6 +678,8 @@ impl Wires {
     }
 
     fn wait(&mut self, left: Left, receipt: Receipt, due_us: u64) {
+        // The one time that equals the empty word waits a microsecond ahead of it, so the slot reads as waiting.
+        let due_us = due_us.min(LAST_ACK_US);
         let slot = RequestId::from_wire(left.wire).slot();
         if let Some((at, word, bit)) = self.place(left.peer, slot) {
             self.unwait(at);
@@ -714,11 +718,10 @@ impl Wires {
     fn ripen(&mut self, now_us: u64) -> bool {
         let (width, mut raised, mut floor) = (self.width as usize, false, u64::MAX);
         for at in 0..self.ack_at.len() {
-            let kept = self.ack_at[at];
-            if kept == u64::MAX {
+            let due_us = self.ack_at[at];
+            if due_us == u64::MAX {
                 continue;
             }
-            let due_us = kept & !SUCCEEDED;
             if due_us > now_us {
                 floor = floor.min(due_us);
                 continue;

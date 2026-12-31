@@ -537,6 +537,121 @@ fn the_next_request_takes_a_waiting_receipt_s_slot_past_one_word_of_wire_slots()
     }
 }
 
+/// The last time the receipt table keeps for a final ACK, `u64::MAX - 1`, worked by hand: the table's word for a slot is its final ACK's time, and `u64::MAX` where none waits.
+const LAST_ACK_US: u64 = 18_446_744_073_709_551_614;
+
+const RECEIPT: Receipt = Receipt {
+    manifest: Manifest {
+        allocation: 1,
+        metadata_len: 0,
+        body_len: 1,
+    },
+    grant: 1,
+};
+
+/// Every waiting final ACK is counted once and becomes due once: at its own time and at no earlier one, the times from 2^63 on among them, and a microsecond ahead of its time where that time is `u64::MAX`. Each row gives the times the ACKs are left with, in wire-slot order, each with the time it becomes due at.
+#[test]
+fn a_final_ack_becomes_due_once_at_its_time_or_at_the_receipt_table_s_last_time() {
+    let peer = PeerId(0);
+    let rows: [&[(u64, u64)]; 4] = [
+        &[(u64::MAX, LAST_ACK_US)],
+        &[
+            ((1 << 63) + 1_000, (1 << 63) + 1_000),
+            ((1 << 63) + 2_000, (1 << 63) + 2_000),
+        ],
+        &[(LAST_ACK_US, LAST_ACK_US), ((1 << 63) - 1, (1 << 63) - 1)],
+        &[(u64::MAX, LAST_ACK_US), (700, 700)],
+    ];
+    for row in rows {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(4, 1, 4));
+        let all: Vec<_> = row
+            .iter()
+            .map(|_| admit(&mut requests, Operation::Get, peer, 4).unwrap())
+            .collect();
+        for ((_, wire), (left_us, _)) in all.iter().zip(row) {
+            requests.leave_received(left(0, *wire, Operation::Get), RECEIPT, *left_us);
+        }
+        for (id, _) in &all {
+            assert!(requests.release(*id));
+        }
+        let mut times: Vec<u64> = row.iter().map(|(_, due_us)| *due_us).collect();
+        times.sort_unstable();
+        times.dedup();
+        assert_eq!(requests.ack_deadline(), Some(times[0]), "{row:?}");
+        for due_us in times {
+            requests.ripen(due_us - 1);
+            assert_eq!(requests.take_left(), None, "{row:?}: ahead of {due_us}");
+            requests.ripen(due_us);
+            for ((_, wire), _) in all.iter().zip(row).filter(|(_, (_, at))| *at == due_us) {
+                assert_eq!(
+                    requests.take_left(),
+                    Some(left(0, *wire, Operation::Get)),
+                    "{row:?}: at {due_us}"
+                );
+            }
+            assert_eq!(requests.take_left(), None, "{row:?}: at {due_us}");
+        }
+        assert_eq!(
+            requests.ack_deadline(),
+            None,
+            "{row:?}: each wait was counted once"
+        );
+        requests.ripen(u64::MAX);
+        assert_eq!(requests.take_left(), None, "{row:?}: none is due twice");
+    }
+}
+
+/// A later request that takes a waiting receipt's wire slot keeps that receipt's final ACK out of `kept` while it holds the slot, and where it ends unanswered it leaves the final ACK waiting at its time, whatever the time: the held slot leaves the time's word as it stood.
+#[test]
+fn a_final_ack_outlives_an_unanswered_later_request_on_its_wire_slot_at_each_time_the_table_keeps()
+{
+    let peer = PeerId(0);
+    for (left_us, due_us) in [
+        (700, 700),
+        ((1 << 63) - 1, (1 << 63) - 1),
+        ((1 << 63) + 1_000, (1 << 63) + 1_000),
+        (LAST_ACK_US, LAST_ACK_US),
+        (u64::MAX, LAST_ACK_US),
+    ] {
+        let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+        let mut requests = namespace(&releases, RequestTable::new(4, 1, 4));
+        let (first, wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+        let kept = left(0, wire, Operation::Get);
+        requests.leave_received(kept, RECEIPT, left_us);
+        assert!(requests.release(first));
+        let (later, later_wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+        assert_eq!(
+            RequestId::from_wire(later_wire).slot(),
+            RequestId::from_wire(wire).slot(),
+            "the later request takes the waiting receipt's wire slot"
+        );
+        // While the later request holds the slot, the waiting final ACK is out of `kept`: the admission of a further request of the peer does not make it due.
+        let (other, _) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+        assert!(
+            !requests.left_due(),
+            "left at {left_us}: the held slot's final ACK still waits"
+        );
+        requests.leave(left(0, later_wire, Operation::Get));
+        assert!(requests.release(later));
+        assert!(requests.release(other));
+        assert_eq!(requests.ack_deadline(), Some(due_us), "left at {left_us}");
+        requests.ripen(due_us - 1);
+        assert_eq!(requests.take_left(), None, "left at {left_us}");
+        requests.ripen(due_us);
+        assert_eq!(
+            (requests.take_left(), requests.take_left()),
+            (Some(kept), None),
+            "left at {left_us}"
+        );
+        assert_eq!(
+            requests.ack_deadline(),
+            None,
+            "left at {left_us}: the wait was counted once"
+        );
+    }
+}
+
 fn fragment(wire: u64) -> Header {
     header(Kind::Data, wire, [7; 32])
 }
