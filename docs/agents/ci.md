@@ -2828,7 +2828,11 @@ when the step's test selection or the nightly pin changes.
   absent or differs, its install takes `GH_TOKEN`. The step's output is the
   evidence's `tlctools.txt`, and the identity record does not name the jar.
   `bash scripts/tool.sh quint-check` runs all families through the
-  Rust runner. The launcher builds the runner within the lane's deadline.
+  Rust runner. Ahead of it a single run and the first shard start
+  `quint-check compiled`, which makes the TLA+ texts that Quint wrote under
+  `tla/` again and ends that run or shard ahead of its models where one differs, as
+  [the Quint guide](../../quint/README.md#tla-texts-of-the-two-modules) states;
+  no receipt holds that step. The launcher builds the runner within the lane's deadline.
   The tool `judge-quint` judges recorded runs and joined shards against the
   Rust case declarations. The workspace suite runs the listing and replay
   tests. Schedule and dispatch split every declared case
@@ -3121,8 +3125,10 @@ when the step's test selection or the nightly pin changes.
   runs under its quota the 32 cases before `safety` took 0.7 to 0.8 times
   their workstation seconds, and `quint/README.md` records the rate `safety`
   reached there. The lane step holds five ten-minute tool-install deadlines, the
-  thirty-minute build of the tools binary, the run deadline, and ten minutes of
-  margin; the job adds the toolchain step and
+  thirty-minute build of the tools binary, in a single run and the first shard the
+  ten-minute comparison of the TLA+ texts, and the run deadline. Each is a stop for a
+  command that hangs, and their sum passes the step's limit, which then ends the lane;
+  the job adds the toolchain step and
   fifteen minutes. Re-measure on the runner at the lane's first complete run
   and whenever the suite grows, and resize the three limits together. The 407
   cases of the board, mempool, custody, episode, claims, window, watermark,
