@@ -20,8 +20,8 @@ use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
-    Client, ITEM_LIMIT, Key, Outcome, Read, Refusal, Store, StoreError, Version, WatermarkLog,
-    Write,
+    Client, ITEM_LIMIT, Key, Outcome, Read, Refusal, Store, StoreError, Tracked, Version,
+    WatermarkLog, Write,
 };
 
 /// The volume and the instance of the sample mappings.
@@ -634,6 +634,23 @@ fn a_seed_s_coverage_is_the_fewest_pages_of_one_cap_that_hold_its_intervals_insi
     assert_eq!(pages(688_127, ITEM_LIMIT), Some((678, 259_843)));
     assert_eq!(pages(688_128, ITEM_LIMIT), None);
     assert_eq!(pages(1_000_000, ITEM_LIMIT), None);
+    // The create's own check takes the sizing's pages: a seed's shard record with the pages and the cap
+    // of each count, the smallest and the three at the bounds above, passes `ShardRecord::creation` over
+    // a store of that limit. A sizing that stood outside one of the create's bounds would be refused.
+    let (state, nvme) = host("owner-store-paged");
+    let store = Shared::new();
+    seeded(&mut reset(&state), &nvme, store.clone(), &seed(7)).expect("a seed's record");
+    let (_, made) = held::<ShardRecord>(&store, Key::Shard(shard()));
+    for keys in [0, 1024, 688_125, 688_127] {
+        let (pages, page_cap) = paged(keys, 4, |_| ITEM_LIMIT).expect("the seed's pages");
+        let sized = ShardRecord {
+            pages,
+            page_cap,
+            ..made
+        };
+        let created = sized.creation(&Key::Shard(shard()), &store).map(drop);
+        assert!(created.is_ok(), "{keys} keys: {created:?}");
+    }
     let (count, cap) = paged(2134, 4, |_| ITEM_LIMIT).expect("pages for 2,134 keys");
     let each = (cap.get() as usize - page_len(0)) / ENTRY_LEN;
     let mut placed = vec![0; usize::from(count.get())];
