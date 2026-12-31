@@ -269,7 +269,8 @@ inode: an entry of another writer that it finds at either name stays there, what
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
 An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
 rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
-AlreadyExists.
+AlreadyExists. Where an earlier write of the record handed it a file and a later one none, an entry that is
+none of its files is named as another writer's, and it can be the merge's own record of exit 1.
 Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
 earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
 writes over a regular file at the name. Where a write
@@ -2818,9 +2819,9 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 /// file of another writer, and `retired` returns an error of kind `AlreadyExists` for it.
 ///
 /// Returns the errors it met. Where another writer's entry stands at the name, which stays there, the first is
-/// the error that [`state::replaced`] reads true for, and the error of the further sync follows it, or that of the
-/// sync behind the return of an entry that a removal took aside. A removal that fails otherwise ends the
-/// retirement, with its error alone.
+/// the error that [`state::replaced`] reads true for. The error of the further sync follows it, or that of the sync
+/// behind the return of an entry that a removal took aside, in the further sync's place. A removal that fails
+/// otherwise ends the retirement, with its error alone.
 pub(crate) fn retired(dir: &Path, name: &str, held: &[File]) -> Vec<io::Error> {
     if held.is_empty() {
         return match std::fs::symlink_metadata(dir.join(name)) {
@@ -2829,23 +2830,22 @@ pub(crate) fn retired(dir: &Path, name: &str, held: &[File]) -> Vec<io::Error> {
             Ok(_) => vec![io::Error::from(io::ErrorKind::AlreadyExists)],
         };
     }
-    let (mut another, mut removed) = (None, false);
+    let (mut another, mut unsynced, mut removed) = (None, None, false);
     for file in held.iter().rev() {
         match state::unlinked(dir, name, file) {
-            Ok(true) => (another, removed) = (None, true),
+            Ok(true) => (another, unsynced, removed) = (None, None, true),
             Ok(false) => {}
             Err(error) if state::replaced(&error) => another = Some(error),
             Err(error) if state::restored_unsynced(&error) => {
-                return vec![state::another(dir, name), error];
+                (another, unsynced) = (Some(state::another(dir, name)), Some(error));
             }
             Err(error) => return vec![error],
         }
     }
-    let synced = match removed {
-        true => Ok(()),
-        false => state::sync_directory(dir),
-    };
-    another.into_iter().chain(synced.err()).collect()
+    if !removed && unsynced.is_none() {
+        unsynced = state::sync_directory(dir).err();
+    }
+    another.into_iter().chain(unsynced).collect()
 }
 
 pub(crate) struct Effects<'e> {

@@ -6478,11 +6478,12 @@ fn errors_of(retired: Vec<std::io::Error>) -> Vec<(bool, std::io::ErrorKind)> {
 
 /// A retirement that holds two files goes on to the older one behind the newer: an older file that stands at the
 /// name, or returns to it while the newer one is removed, is removed as well, and another writer's file that
-/// takes the name then stays and is reported.
+/// takes the name then stays and is reported. An older file that takes the name between the newer one's look and its
+/// rename aside is removed as well where the sync behind its return fails.
 #[test]
 fn a_retirement_of_the_merge_goes_on_to_the_older_file_it_holds_behind_the_newer_one() {
-    use super::binding::RecordStep;
-    for row in ["stands", "returns", "another"] {
+    use super::binding::{RecordStep, eio_on};
+    for row in ["stands", "returns", "another", "taken unsynced"] {
         let scratch = Scratch::new();
         let (dir, named) = (scratch.path(), scratch.path().join(RECORD));
         let side = dir.join("side");
@@ -6494,13 +6495,20 @@ fn a_retirement_of_the_merge_goes_on_to_the_older_file_it_holds_behind_the_newer
         }
         let held = [older, publish(b"newer\n")];
         let mut renamed = Some((side, named.clone()));
-        let mut rename = move || {
+        let mut rename: Box<dyn FnMut()> = Box::new(move || {
             if let Some((from, to)) = renamed.take() {
                 std::fs::rename(from, to).unwrap();
             }
-        };
-        if row == "stands" {
-            rename();
+        });
+        let mut outcomes = Vec::new();
+        match row {
+            "stands" => rename(),
+            "taken unsynced" => {
+                let mut take = std::mem::replace(&mut rename, Box::new(|| {}));
+                state::TAKING.set(Some(Box::new(move || take())));
+                outcomes.push((RecordStep::DirectorySync, eio_on(dir)));
+            }
+            _ => {}
         }
         let observe = Box::new(move |at: RecordStep| {
             if at == RecordStep::Unlink {
@@ -6508,7 +6516,7 @@ fn a_retirement_of_the_merge_goes_on_to_the_older_file_it_holds_behind_the_newer
             }
         });
         let retire = || super::merge::retired(dir, RECORD, &held);
-        let (retired, _) = super::owner_tests::scripted(Vec::new(), observe, retire);
+        let (retired, _) = super::owner_tests::scripted(outcomes, observe, retire);
         let expected = match row {
             "another" => vec![(true, std::io::ErrorKind::Other)],
             _ => Vec::new(),
