@@ -1321,11 +1321,14 @@ publication.
 
 A Rust file under `crates/*/src/` has one rule of its own. The
 [whole-tree scans](#whole-tree-scans) run before publication, since a
-change in any module can fail one and its author has no reason to run
-it. A deferred test of the file's own crate may read or include it. That
-test names the file or its directory, so it stands with the tests that
-compile the code: the author runs it on the reviewed head, and the full
-gate runs it after publication. Use the full gate first for
+change in any module can fail one. For any other reader in the same
+crate, check the author's results on the reviewed head. The reader may
+wait until the full gate after publication only if the author ran it
+and it passed. Check the case name and target. The usual selection by
+top directory can miss a reader in another module. A guide such as
+[Cases that read the host sources](#cases-that-read-the-host-sources)
+can require that extra case. If any reader lacks a result, use the full
+gate first. Always use the full gate first for
 [a file that a deferred test of another crate reads](#sources-read-from-another-crate),
 since no guide sends its author to that test. The files that always take
 the full gate, listed first above, keep it.
@@ -1393,8 +1396,8 @@ walks. Check the callers of helpers that walk the tree.
 
 ##### Whole-tree scans
 
-These cases of `kestrike` read the sources of the whole workspace or of
-the whole crate. Run them with the filters above, in the same invocation
+These cases of `kestrike` scan the workspace or crate, or read files
+in other modules. Run them with the filters above, in the same invocation
 for each target. They need no further build. `clients_closed_tests::`,
 `gates_closed_tests::` and `sequences_closed_tests::` scan the workspace
 too and stand in the first table.
@@ -1403,6 +1406,7 @@ too and stand in the first table.
 | --- | --- |
 | `--lib` | `bind::authority_tests::an_attach_authority_is_built_by_the_preparation_and_the_restart_alone` |
 | `--lib` | `bind::kind_guard_tests::` |
+| `--lib` | `bind::listing_tests::the_help_and_the_tool_s_explanation_state_the_floor_s_numbers` |
 | `--lib` | `bind::supervise::tests::a_planned_rerun_is_written_behind_a_serving_tenure_s_planned_withdrawal_alone` |
 | `--lib` | `bind::supervise::tests::the_gate_of_the_supervisor_s_agent_is_made_once_in_the_function_that_calls_the_agent_s_constructor` |
 | `--lib` | `bind::tool_tests::the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone` |
@@ -1410,14 +1414,19 @@ too and stand in the first table.
 | `--lib` | `oracle::guard_tests::` |
 | `--lib` | `oracle::reach_guard_tests::` |
 | `--lib` | `sim::chaos_guard_tests::` |
+| `--lib` | `sim::choice_tests::choices_read_no_environment_clock_or_hash_order` |
 | `--lib` | `sim::chaos::tests::the_test_executable_links_the_mark` |
+| `--lib` | `soak::inputs::tests::the_help_text_names_the_inputs_of_the_list_alone_and_the_binary_s_source_the_build_s_variable_beside_them` |
 | `--lib` | `soak::release_tests::the_unregister_word_stands_in_one_driver_method_whose_token_the_soak_s_release_alone_makes` |
 | `--lib` | `storage::device::spdk::hardware_tests::warm_cycle::bootstrap_deadline::tests::` |
+| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::binding_tests::each_block_of_the_recipe_lists_its_release_executable_and_its_measure_copy_for_the_cases_that_arm_the_refusal` |
+| `--test cell_unit` | `storage::device::spdk::hardware_tests::gated::clock_tests::the_shipped_provider_s_arguments_and_contract_are_the_soak_s` |
 | `--test failover_unit` | `failover::reach_readers_tests::` |
 | `--test failover_unit` | `failover::report::tests::no_production_source_outside_the_status_module_reads_a_status` |
 | `--test failover_unit` | `failover::report::tests::report_types_appear_only_in_the_allowed_readers` |
 | `--test failover_unit` | `failover::report::tests::the_count_of_frames_of_another_version_is_a_ticket_s_and_no_other_source_names_it` |
 | `--test failover_unit` | `failover::zone_loop::tests::detach_guard::` |
+| `--test failover_unit` | `host::fallback::tests::the_owners_read_is_private_to_serve_and_only_start_up_fills_it` |
 | `--test failover_unit` | `host::serve::record_tests::label_tests::only_an_acknowledged_write_mints_the_witness_and_an_enrollment_is_made_from_a_witness_alone` |
 | `--test storage_unit` | `storage::device::acceptance_tests::only_the_acceptance_mode_s_inspection_forms_an_open_report` |
 | `--test storage_unit` | `storage::device::acceptance_tests::the_reach_register_lists_judged_as_the_one_site_that_constructs_no_mechanism` |
