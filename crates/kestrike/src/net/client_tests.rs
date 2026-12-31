@@ -1807,6 +1807,78 @@ fn a_hello_refused_as_recovery_due_stays_pending_and_spends_no_bootstrap_send() 
     );
 }
 
+/// A lone GET that the transport refuses as recovery due stays due, as one it refused with no error does: its poll reports a refused send and no failure, and the next poll, ahead of the GET's retry time, offers it again. The GET then completes with no retry counted and reaches the owner once.
+///
+/// The case rejects a client that changes what the poll reports and still counts the refused datagram as sent and lost: that GET waits for its retry time, so the second poll sends nothing.
+#[test]
+fn a_lone_get_refused_as_recovery_due_stays_due_for_the_next_poll() {
+    let source = object(20_000, 62);
+    let pool = receive_pool();
+    let releases = releases();
+    let (client_end, mut owner_end, net) = network(64, 8400, 62, [Faults::default(); 2]);
+    let mut owner = Owner::new(vec![([1; 32], source.clone())]);
+    let (transport, limits) = Throttled::new(client_end);
+    let mut client = client(&pool, &releases, transport);
+    client.session(0);
+    let turn = drive(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        0,
+        1_000,
+        active,
+    );
+    assert_eq!(client.state(), SessionState::Active);
+    let now = turn * 100;
+    let id = client.get([1; 32], 0, 1 << 20, now, 1_000_000).unwrap();
+    let calls = limits.offered.borrow().len();
+    limits.due_after.set(Some(0));
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, true, None),
+        "the transport took nothing of the GET and failed nothing"
+    );
+    assert!(
+        client
+            .next_deadline_us()
+            .is_some_and(|deadline| now < deadline && deadline <= now + CONFIG.fetch.retry_us),
+        "the refused GET waits at most one fetch retry for the next poll"
+    );
+    // The refused poll's reclaim ran the recovery.
+    let report = client.poll(now + 100);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (1, false, None),
+        "the poll ahead of the retry time sends the GET"
+    );
+    assert_eq!(
+        limits.offered.borrow()[calls..],
+        [[HEADER_LEN], [HEADER_LEN]],
+        "each of the two polls offered the one GET"
+    );
+    finish_all(
+        &mut client,
+        &mut owner,
+        &mut owner_end,
+        &net,
+        turn + 2,
+        &[id],
+        &source,
+    );
+    assert_eq!(
+        client.fetch_report().get_retries,
+        0,
+        "the send of a GET the transport had not taken is no retry"
+    );
+    assert_eq!(
+        owner.serve.report().requests,
+        1,
+        "the GET reached the owner once"
+    );
+}
+
 /// Steady-state get, poll, take, cancel, finish and lease release allocate nothing on the client; the simulated link keeps its own allocations out of the count, so only the client's paths are measured.
 #[test]
 fn steady_state_client_paths_allocate_nothing() {

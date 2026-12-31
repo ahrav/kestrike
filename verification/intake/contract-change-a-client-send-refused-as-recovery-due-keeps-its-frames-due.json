@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-client-send-refused-as-recovery-due-keeps-its-frames-due",
+  "kind": "contract-change",
+  "changed": "Two items that the row CSend of tla/Lifecycle.tla in verification/models/links.json cites changed, both of crates/kestrike/src/net/client.rs. send_staged ends its calls at a call that the transport answers DatagramError::RecoveryDue, as at one that returns Ok(0): the datagrams of that call and those behind it are neither taken nor lost, nothing is counted failed, and the caller keeps their frames due, where the function counted the refused call's leading datagram as sent and lost, recorded a failure with the input-output error number and called again for the datagrams behind it. send_batch reads the same answer as Ok(0) in the one call it makes itself, for a turn whose frames are one datagram of fetch frames: the datagram stays due and the turn reports a refused send, where it counted the datagram as sent and lost with that number. The row keeps its pairing; its note states the refusal beside Ok(0), and the two digests are recorded again. net::client_tests::packed::a_call_refused_as_recovery_due_puts_back_exactly_its_frames holds the first item's arm and net::client_tests::a_lone_get_refused_as_recovery_due_stays_due_for_the_next_poll the second's.",
+  "property_action": {
+    "action": "none",
+    "reason": "The action CSend hands a held fragment to the NIC and sends its DATA, and reads no call of which the transport takes nothing: such a call takes no step of the model, whether it returns Ok(0) or is refused as recovery due. A PUT DATA frame of a call refused so is marked due again by unsent, as behind Ok(0), and behind the refusal the NIC holds nothing of its fragment, which is the state in which the model sends one."
+  }
+}
