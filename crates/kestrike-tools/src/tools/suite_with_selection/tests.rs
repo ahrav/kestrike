@@ -42,7 +42,7 @@ use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
 use crate::process_support::{
     Pinned, answering, argument_answered, call_answered, no_room_reports, polls_refused, raw,
-    room_reported, value,
+    room_reported, value, waiting_polls_refused,
 };
 use crate::restart::not_run;
 use crate::selector;
@@ -756,20 +756,59 @@ fn a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused() {
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
     let held = filled(&writer);
     let (ended, _) = one_line(&writer, || {
-        let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        argument_answered(libc::SYS_openat, 2, flags.cast_unsigned(), libc::EMFILE)
-            .expect("premise: the kernel refuses each second open");
-        let second = second_open(io::stderr().as_fd());
-        assert!(
-            second.is_none(),
-            "premise: standard error has no second open"
-        );
+        second_opens_refused();
         polls_refused().expect("premise: the kernel refuses each poll");
     });
     assert_eq!(ended, Ok(1));
     let mut left = vec![0; held + 1];
     let read = reader.read(&mut left).expect("the pipe is read");
     assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+}
+
+/// The same run asks for room ahead of each piece of its line, and with no wait. The pipe has one page, which
+/// the first piece takes, and the second piece finds none: the run drops it. The kernel refuses each second
+/// open, and each `poll` that states a wait. A run that waits for room ahead of its second piece writes behind
+/// that refusal and sleeps in the write.
+#[test]
+fn a_run_with_no_second_open_drops_the_rest_of_a_line_whose_first_piece_filled_the_pipe() {
+    if no_room_reports()
+        || !alone(
+            "a_run_with_no_second_open_drops_the_rest_of_a_line_whose_first_piece_filled_the_pipe",
+        )
+    {
+        return;
+    }
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the open descriptor of `writer` and an integer.
+    let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+    assert!(size > 0, "{}", io::Error::last_os_error());
+    let long = PathBuf::from(format!("/{}", "x".repeat(libc::PIPE_BUF)));
+    let (count, counted) = mpsc::channel();
+    let why = "File name too long (os error 36)";
+    let (ended, line) = one_line_on(&writer, long, why, move || {
+        second_opens_refused();
+        let _ = count.send(waiting_polls_refused());
+    });
+    assert_eq!(ended, Ok(1));
+    let waited = counted.recv().expect("the run's thread counts its polls");
+    assert_eq!(waited.load(Ordering::Relaxed), 0, "a look states a wait");
+    let mut left = vec![0; 2 * libc::PIPE_BUF];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(line.len() > read, "premise: the line has a second piece");
+    let first = &line.as_bytes()[..libc::PIPE_BUF];
+    assert!(&left[..read] == first, "{read} bytes");
+}
+
+/// Has the kernel refuse the calling thread each second open of a pipe, and holds that standard error has none.
+fn second_opens_refused() {
+    let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+    argument_answered(libc::SYS_openat, 2, flags.cast_unsigned(), libc::EMFILE)
+        .expect("premise: the kernel refuses each second open");
+    let second = second_open(io::stderr().as_fd());
+    assert!(
+        second.is_none(),
+        "premise: standard error has a second open"
+    );
 }
 
 /// Fills the pipe of `writer` through an open of its own and returns the count of its bytes.
@@ -798,11 +837,24 @@ fn polls_counted() -> (Arc<AtomicUsize>, impl FnOnce() + Send) {
     (polled, step)
 }
 
-/// Runs the tool with a `TMPDIR` that resolves to nothing, a stop signal recorded and the pipe of `writer` as
-/// the process's two streams, on a thread of its own behind `ahead`. It returns the status, or an error for a
-/// run that has not ended in 20 seconds, and the one line that such a run has to write.
+/// [`one_line_on`] a parent that is absent.
 fn one_line(
     writer: &io::PipeWriter,
+    ahead: impl FnOnce() + Send + 'static,
+) -> (Result<u8, RecvTimeoutError>, String) {
+    let absent = Scratch::new("suite-no-reader").0.join("absent");
+    let why = "No such file or directory (os error 2)";
+    one_line_on(writer, absent, why, ahead)
+}
+
+/// Runs the tool with the `TMPDIR` `parent`, which does not resolve for the reason `why`, a stop signal recorded
+/// and the pipe of `writer` as
+/// the process's two streams, on a thread of its own behind `ahead`. It returns the status, or an error for a
+/// run that has not ended in 20 seconds, and the one line that such a run has to write.
+fn one_line_on(
+    writer: &io::PipeWriter,
+    parent: PathBuf,
+    why: &str,
     ahead: impl FnOnce() + Send + 'static,
 ) -> (Result<u8, RecvTimeoutError>, String) {
     turned(writer.as_fd(), 2);
@@ -812,16 +864,14 @@ fn one_line(
         .expect("standard output is duplicated");
     turned(writer.as_fd(), 1);
     crate::process::INTERRUPT.record(libc::SIGTERM);
-    let absent = Scratch::new("suite-no-reader").0.join("absent");
     let line = format!(
-        "suite-with-selection: the work directory's parent {} cannot be resolved: No such file or \
-         directory (os error 2)\n",
-        absent.display()
+        "suite-with-selection: the work directory's parent {} cannot be resolved: {why}\n",
+        parent.display()
     );
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
         ahead();
-        let _ = done.send(run_tool(Path::new("."), &[], Some(absent.as_os_str())));
+        let _ = done.send(run_tool(Path::new("."), &[], Some(parent.as_os_str())));
     });
     let ended = ended.recv_timeout(Duration::from_secs(20));
     turned(own.as_fd(), 1);

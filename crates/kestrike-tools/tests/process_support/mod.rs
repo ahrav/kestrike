@@ -1745,6 +1745,42 @@ pub(crate) fn room_reported(
     })
 }
 
+/// Has the kernel refuse each `poll` of the calling thread that states a wait, and run each that states none.
+/// The returned count is that of the refused ones.
+///
+/// # Panics
+///
+/// As [`room_reported`], whose wait of the thread for its answer this needs as well.
+pub(crate) fn waiting_polls_refused() -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let refused = std::sync::Arc::new(AtomicUsize::new(0));
+    let count = std::sync::Arc::clone(&refused);
+    let waits = libc::SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
+    answering_notice(POLL, waits, move |_, notice| {
+        #[cfg(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm"))]
+        let stated = notice.data.args[2] != 0;
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "arm")))]
+        let stated = {
+            let place = usize::try_from(notice.data.args[2]).expect("an address");
+            // SAFETY: the C library's `poll` hands `ppoll` a null pointer or its own `timespec`, and the
+            // thread waits for this answer until a signal ends the whole process, so that value stands.
+            let wait =
+                unsafe { std::ptr::with_exposed_provenance::<libc::timespec>(place).as_ref() };
+            wait.is_none_or(|wait| (wait.tv_sec, wait.tv_nsec) != (0, 0))
+        };
+        if stated {
+            count.fetch_add(1, Ordering::Relaxed);
+            libc::seccomp_notif_resp {
+                error: -libc::EINVAL,
+                ..value(0)
+            }
+        } else {
+            continued()
+        }
+    });
+    refused
+}
+
 /// [`answering`] with an `answer` that gets the kernel's notice of the call as well, and with the filter
 /// flags `further` beside the listener's own.
 fn answering_notice(
@@ -1884,6 +1920,27 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
         // SAFETY: `getpgid` takes a process id by value.
         assert!(unsafe { libc::getpgid(0) } > 0, "{errno}");
     }
+}
+
+/// Under [`waiting_polls_refused`] a `poll` that states no wait gets the kernel's own answer, and one that states
+/// a wait, with or without an end, is refused and counted.
+#[test]
+fn a_poll_that_states_a_wait_is_refused_and_counted_and_another_runs() {
+    if no_room_reports() {
+        return;
+    }
+    let asked = std::thread::spawn(|| {
+        let refused = waiting_polls_refused();
+        let answers = [0, 20, -1].map(|wait| {
+            // SAFETY: with a count of 0 `poll` reads no entry.
+            let answer = unsafe { libc::poll(std::ptr::null_mut(), 0, wait) };
+            (answer == -1).then(|| io::Error::last_os_error().raw_os_error())
+        });
+        (answers, refused.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    let refusal = Some(Some(libc::EINVAL));
+    let expected = ([None, refusal, refusal], 2);
+    assert_eq!(asked.join().expect("the asking thread ends"), expected);
 }
 
 /// A kernel that refuses the flags of [`room_reported`]'s filter is told ahead of the filter. The case has the

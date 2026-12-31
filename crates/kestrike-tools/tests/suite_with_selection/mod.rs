@@ -4406,14 +4406,22 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             .expect("the pipe's write end is duplicated");
         let mut started = case.start_on(&planned, write, second);
         assert_eq!(pipe_size(&output), size, "{form}");
-        let held = refused_at(&output, duplicate);
+        let held = if flood {
+            refused_at(&output, duplicate)
+        } else {
+            // The tool can stand between two writes with no slot of the pipe free and room in its last page.
+            drop(duplicate);
+            until(
+                || (unread(&output) == first.len()).then_some(first.len()),
+                "the pipe did not take the first stream's text",
+            )
+        };
         let (streams, file) = case.stream_calls();
         until(
             || position(started.id(), &file).filter(|read| *read > 0),
             "the tool read nothing of the first stream",
         );
         if !flood {
-            assert_eq!(held, first.len(), "{form}");
             File::create(&released).expect("the release is made");
             let behind = u64::try_from(held + more.len()).expect("a file position");
             until(
