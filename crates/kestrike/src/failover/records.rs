@@ -60,7 +60,9 @@
 //!   record's current session `g·2^32 + 2E` extends its end, and an appended suffix is of the current session and
 //!   lies after every prior suffix, or continues a dropped suffix of that session from its end, and starts at or
 //!   after the prior cut when the prior record holds no suffix. A deposed tenure
-//!   therefore adds no journal range to the replay its successor runs. A volume record keeps its volume, creation
+//!   therefore adds no journal range to the replay its successor runs. A successor that names no checkpoint keeps the
+//!   account of the prior record, one that names a checkpoint holds none, and none adds or changes one. A volume
+//!   record keeps its volume, creation
 //!   source, lineage and layout `(M, K, S, N_max)` and keeps or raises its next sequence number. A record that names
 //!   no shard may name one, and a record that names a shard keeps it, so a volume stays with the shard its record
 //!   first names. Its events stay in
@@ -254,7 +256,8 @@ pub enum SuccessorRule {
     /// the current one. At most one suffix is appended: it is of the current session, ends above the new cut and
     /// starts at or after the end of every prior suffix, or at or after the prior cut when the prior record holds no
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
-    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix.
+    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix. It keeps the
+    /// account it found as it is and adds none, and a successor that names a checkpoint holds none.
     Ancestry,
     /// With the fence unchanged, `Pairs` rejects a write that drops or changes a recorded pair whose entry the prior
     /// record marks live. It permits a change when the write sets or replaces only `limits` on one pair that pins its
@@ -413,6 +416,14 @@ impl Ancestry {
             .copy_from_slice(suffixes);
         chain.len = suffixes.len() as u8;
         Some(chain)
+    }
+
+    /// `suffixes` in the place of this ancestry's, with its account kept; `None` for more than [`MAX_CHAIN`].
+    pub(crate) fn with_suffixes(&self, suffixes: &[Suffix]) -> Option<Self> {
+        Some(Self {
+            account: self.account,
+            ..Self::new(suffixes)?
+        })
     }
 
     pub fn as_slice(&self) -> &[Suffix] {
@@ -1720,6 +1731,9 @@ impl Record for ShardRecord {
         let unnamed = self.checkpoint.is_none()
             && self.ancestry != prior.ancestry
             && !self.ancestry.as_slice().is_empty();
+        // The account stays while the shard names no checkpoint, and the write that names one ends it.
+        let kept = (prior.ancestry.account).filter(|_| self.checkpoint.is_none());
+        let accounted = self.ancestry.account != kept;
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1732,6 +1746,7 @@ impl Record for ShardRecord {
             ),
             (
                 unnamed
+                    || accounted
                     || !self
                         .ancestry
                         .extends(&prior.ancestry, self.cut, prior.cut, current),

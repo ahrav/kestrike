@@ -10,7 +10,9 @@
 //! [`bumped`] and [`taken_over`] keep `g` and raise `E` by one, the bump keeping the owner and the standby and the
 //! takeover naming the standby owner and clearing the standby; [`bound`] is a single-reach bump that also records
 //! the binding; [`designated`] names a standby and keeps every other field; [`label_pending`] and
-//! [`label_committed`] keep `(g, owner, E)` and change only the label. So every tenure writer either keeps `(g, E)`
+//! [`label_committed`] keep `(g, owner, E)` and change only the label. Each of them keeps the account of a dropped load
+//! that the read record holds ([`Ancestry::account`]), and the flip and the supersession, which leave the volume, end
+//! it with the rest of the ancestry. So every tenure writer either keeps `(g, E)`
 //! and the owner, or raises `(g, E)` in lexicographic order. Every write that changes `(g, owner, E)` therefore
 //! advances `(g, E)`: the step
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
@@ -482,6 +484,9 @@ pub(crate) mod plant {
     }
 }
 
+#[cfg(test)]
+#[path = "flip_account_tests.rs"]
+mod account_tests;
 #[cfg(test)]
 #[path = "flip_drop_tests.rs"]
 mod drop_tests;
