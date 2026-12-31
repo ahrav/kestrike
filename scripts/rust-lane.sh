@@ -220,8 +220,11 @@ CONTRACT_CASE=contract::the_supervisor_parses_every_worker_form
 readonly CONTRACT_CASE
 # The owner binary's lab cases, which the workspace lane runs in its lab step, under the lab cfg: the cases of
 # its lab module and, behind them, the cases of its word `run` and then those of its words `supervise`,
-# `status` and `launch` and of the exercise's four words.
-LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
+# `status` and `launch` and of the exercise's four words. The workspace receipt binds the step's lab-test.txt,
+# and `listed_gap` of the tool `verify-receipts` reads this declaration from this file's text for the credit,
+# so each case stands unquoted on a line of its own behind two spaces.
+LAB_CASES=(
+  lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment
   lab_tests::the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification
   lab_tests::the_stored_assignment_under_another_key_verifies_to_no_assignment
@@ -333,7 +336,9 @@ LAB_CASES=(lab_tests::a_qualification_names_the_instance_and_the_volume_of_its_v
   supervise_tests::stop_asks_with_no_wait_and_ends_at_0_once_its_unit_reads_inactive_and_at_4_at_its_bound
   supervise_tests::supervised_restart_prints_the_restart_s_times_behind_a_kill_and_the_serving_child_without_one
   supervise_tests::kill_ends_the_child_the_record_names_through_its_descriptor_and_prints_its_note
-  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report)
+  supervise_tests::the_process_s_own_word_ends_at_1_where_its_standard_output_refuses_its_report
+)
+readonly LAB_CASES
 # The kernel crate's documentation cases under the lab cfg, which the workspace lane runs in its lab step: the
 # `compile_fail` blocks of the lab client, of the stop guard and of the lab door. Each entry is the head of a
 # block's passing line, up to its line number, and behind the colon the count of blocks under that head.
@@ -391,7 +396,7 @@ KANI_MEASURED_SECONDS=12600
 # The kernel refuses every mount(2) to a process of a Landlock domain that handles file-system rights, in
 # a user namespace of its own too, so a held test binary's run of each case takes its `not run` path and passes
 # without its body. The workspace lane runs the cases outside the hold in a step of its own, `unheld_case`, and
-# `unheld_gap` of the tool `verify-receipts` reads this declaration for the credit. The tool `lane-read unheld` reads
+# `listed_gap` of the tool `verify-receipts` reads this declaration for the credit. The tool `lane-read unheld` reads
 # it from this file's text for that step, so each case stands unquoted on a line of its own behind two spaces.
 MOUNT_CASE=(
   bind::walk_thread_capability_tests::a_walk_from_a_thread_that_cannot_trace_every_process_has_no_answer
@@ -749,7 +754,7 @@ case ${1:-} in
   workspace | loom)
     [[ $1 = loom && -z ${2:-} ]] \
       || EARLIER=("$RECORD" receipt.json selection.json
-        {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss}.txt)
+        {commit,exit,failure,run,pins,list,ignored,loom-env,contract,unheld,peak-rss,lab-test}.txt)
     ;;
   barriers | tag-compare-x86-64 | tag-compare-aarch64)
     EARLIER=(report.json receipt.json failure.txt end.txt)
@@ -1714,6 +1719,15 @@ workspace() {
   # other's build lock inside their deadlines. A lane that is killed with no handler run leaves its directory
   # under `target`, which a clean of the checkout takes. Each run so builds the lab tree from an empty directory,
   # the state in which the figures above were read.
+  # Behind `lab-refused-empty`, the lane case's last probe and the last of the lane's lab commands, the lane
+  # appends one line to lab-test.txt: that each lab command returned 0. Each command of the step and of the
+  # lane case fails the lane where it returns another status than 0, and so does each check of a log's lines
+  # between them, so the line stands only in the log of a run whose every lab command returned 0. A lane that is
+  # lost among those commands leaves a log without the line, though the log may hold each case's passing line:
+  # the test command prints those ahead of its return, and the log stands at its name from the command's start.
+  # The workspace receipt binds the log, and `listed_gap` of the tool `verify-receipts` requires the line there
+  # once and as the log's last line, in these words. The lane appends where the log's name holds a regular file
+  # and no link, and fails where it cannot.
   lab_flags="--cfg kestrike_lab -D warnings"
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
@@ -1758,6 +1772,9 @@ workspace() {
   rm -f -- "$EVIDENCE/lab-refused-empty.txt" 2> /dev/null || true
   step lab-refused-empty deadline 1m bash scripts/tool.sh lane-probe 101 error "error[E0080]: evaluation panicked: $lab_guard" env -u CARGO_ENCODED_RUSTFLAGS "${lab_marker%%=*}=" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}" build --locked -p kestrike-aws
   set +o noclobber
+  [ -f "$EVIDENCE/lab-test.txt" ] && [ ! -L "$EVIDENCE/lab-test.txt" ] \
+    && printf '%s\n' 'lab commands ended: every command returned 0' >> "$EVIDENCE/lab-test.txt" \
+    || fail "the lane could not write the end of its lab commands into lab-test.txt in the evidence"
   unheld_kept
 }
 

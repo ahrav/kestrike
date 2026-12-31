@@ -31,6 +31,7 @@ mod pointer;
 mod row;
 mod row_selection;
 mod runner;
+mod stale_pins;
 pub(crate) use runner::manifests;
 use runner::{
     Seam, control, document, escaping, manifesting, planting, refusing, replayed, scanning,
