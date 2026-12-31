@@ -406,11 +406,14 @@
   seconds below the new run's start, which the comparison of
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   asks of a change that it counts as ahead of the start. After the wait, with or without a rename, keep the unit's
-  lock held from the clear read of its holds. Read the state and `InvocationID` together first. Directly ahead of the
-  restart read `part.owners_ended` once in the standing `status.json` with `part.flags.store` reading `true`. For
-  `active` under the proved `InvocationID` with a count above 0, follow the Precondition for that count. If the state
-  or invocation bars the restart, act on that reply regardless of the count; wait for no new document and do not
-  return to the Precondition. Record the count if read; an unread count is not zero and permits no restart. For
+  lock held from the clear read of its holds. Read the state, `Job` and `InvocationID` first. Restart
+  only on `active`, an empty `Job` and the selected `InvocationID`, all in one reply. In this Action use this pass's
+  proved invocation. For an undo under the original directory lock use the invocation that loaded the
+  raise. If the unit reply bars restart, follow its branch without reading a count; wait for no new document and do not
+  return to the Precondition. Otherwise read and record the count once, directly ahead of the restart:
+  `part.owners_ended` in the standing `status.json` with `part.flags.store` reading `true`. Above zero follow the
+  Precondition. If unread, record that and take the branch below for a state reply that cannot be read, with its
+  put-back, its releases and its escalation. For
   `active` under another `InvocationID`, give no restart and escalate to `{escalation_owner}`. A start after a rename
   may have loaded the edit; in the no-proposal form a start may already have taken the directory's current shard count
   from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. On a
@@ -429,10 +432,13 @@
   the copy holds no `population_cap`, record that absence, and that a start of the copy takes the directory's shard
   count. If the restore cannot be shown, or a start of the copy would itself change the cap in force, record that this
   exit clears no start. Only behind the shown restore, the releases and the record, refer the stopped unit to
-  [RB-control-plane](RB-control-plane.md) step 3, which decides by its exit status. Each start behind the previous
+  [RB-control-plane](RB-control-plane.md) step 3, which decides by its exit status within the limit that the Deviation
+  states for each unit referred. Each start behind
+  the previous
   file put back takes the same wait, ahead of its read of the unit's holds. Where the clock does not read so behind
   `sleep 10`, put the previous file back, start nothing and escalate to `{escalation_owner}`. If the state reply
-  cannot be read, or shows a state other than `active`, `inactive` and `failed`, as for a unit between two runs, give
+  cannot be read, shows the proved run `active` with a `Job` that is not empty, or shows a state other than `active`,
+  `inactive` and `failed`, as for a unit between two runs, give
   no restart and no start. Before the rename, remove the proposed file if one was made. After the rename, first
   identify this pass's install under the unit's lock. If it differs or cannot be read, overwrite nothing. Otherwise
   put the kept copy back and show `{config}` equal to it. If the restore cannot be shown, record that and escalate to
@@ -558,7 +564,9 @@
   in the copy: a start of it takes the directory's shard count. An unshown restore or a start that would change the
   cap clears no start: record that. Refer a pass that renamed a proposed file only after the shown restore, the
   releases and the record. Unless a hold stops it, refer every other stopped unit too, after the releases and the
-  record. For each unit referred, [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it
+  record. For each unit referred, pass the cap record with the referral. If the next start would change the cap or its
+  effective cap is unknown, refer for diagnosis only, keep the unit stopped and escalate to `{escalation_owner}`.
+  Otherwise [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it
   may start. For a transition, another non-active state outside `inactive` and `failed`, or an unreadable reply, do
   not restart or start. If this pass installed a proposal, first identify that install under the lock, restore the
   previous `{config}` from the kept copy and show equality. If the install differs or is unreadable, overwrite
@@ -618,7 +626,7 @@
   a hold stands by step R1's rule, identify this pass's install, put the kept copy back under the lock, show equality
   and start nothing. The second stop is after the put-back and the wait, at the locked hold read immediately ahead of
   the start. If a hold stands or the lock is not taken, this step leaves the returned file untouched and gives no
-  start. After either stop, once every hold has ended and if the unit is still stopped, go to
+  start. After either stop, once every hold has ended and no restore is owed, if the unit is still stopped, go to
   [RB-control-plane](RB-control-plane.md) step 3 by exit status. Before a start it calls for, that step must obtain
   `Table.TableId` matching the recorded `TableId` for each outstanding `left` run where due. An unidentified run, a
   missing ID or a failed read does not clear the start. The final locked read immediately ahead of the start must show
@@ -672,7 +680,8 @@
   leave the copy in place and give no start. Record release and resumption times where due; do not call that stop a
   withheld restore. Where the read of the unit's holds shows none standing, read the unit's state ahead of the restart
   that returns the previous value while this step still holds `{directory_lock}`, under the unit's lock that the
-  Action takes ahead of each later start: take `InvocationID` from the same reply. If the state is unreadable or falls
+  Action takes ahead of each later start: take `Job` and `InvocationID` from the same reply. If the state is
+  unreadable, reads `active` and fails the Action's condition for a restart, or falls
   outside `active`, `inactive` and `failed`, including between runs, leave the returned file in place, start and
   restart nothing and escalate with the reply as read. Where it reads inactive or failed, do not restart the unit
   here, show that `{config}` already equals the Target proof's kept copy without restoring it again, and leave it to

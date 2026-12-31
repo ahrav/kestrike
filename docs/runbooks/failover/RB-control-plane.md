@@ -979,7 +979,10 @@
   checked for this start, or a different or missing recorded `TableId`, do not start. At that read consult R1's
   evidence and step 3's checked-start records again and compare both with the locked file; if they do not account for
   every required run and reply, record the reason and escalate to `{escalation_owner}`. Do the same for a new line or
-  a changed or missing recorded ID. Do not add a check and start on the earlier reading: a later attempt checks the
+  a changed or missing recorded ID. For each required table check, reread `table` and `region` from `{config}` under
+  the final lock. If either is unreadable or differs from the value used in that request, withhold enable and start,
+  record the difference or failed read, and escalate to `{escalation_owner}`.
+  Do not add a check and start on the earlier reading: a later attempt checks the
   newly identified run from the beginning of the Action and repeats the locked read. Take the lock and read the file
   again immediately ahead of each repair, among
   which this rule counts each removal of a second name of the watermark file, and of each start
@@ -1093,7 +1096,9 @@
     reply, make the read once more: a reply that still reads `auto-restart` under the same `InvocationID`
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
 
-    The start rule, for every start of this step. If R1 recorded a boot setting withheld on refusal, include that run
+    The start rule, for every start of this step. While a return of R1 that an exit refused is outstanding, a later
+    exit does not clear that exit: start only where the branches of both permit it. If R1 recorded a boot setting
+    withheld on refusal, include that run
     in the table check while its return for this unit on this host is outstanding. For that return, keep the setting
     deferred through the hold, table, other-reconciler and branch checks. If the saved setting is unknown, do not
     enable or start; record this and escalate to `{escalation_owner}`. A saved `disabled` stays disabled. Restore a
@@ -1653,7 +1658,8 @@
     step 1 permits reading, record a disagreement, its label, invocation, `tick` and `observed_at_us` with the line's
     time. The times do not identify the invocation. Take a later-timed disagreement to `{escalation_store}`; without
     the stopped run's withdrawal line, record the exit's alarm as unread, with the file label and its invocation if
-    the document was read. Do not select a repair or start from the file. `Regression`,
+    the document was read. Do not select a repair or start from the file: start, stop and repair nothing, escalate the
+    unread alarm and any label kept from a firing to `{escalation_store}`, and end this branch. `Regression`,
     `Checkpoint` or `Namespace`: do not start. First read the line
     `store table "<table>" at <endpoint>: opened, TableId <id>, state <path>` of the stopped run and of each run that the
     journal holds ahead of it, with each run's line of the times in force

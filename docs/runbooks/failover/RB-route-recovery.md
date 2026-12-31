@@ -74,7 +74,9 @@ recorded as unread.
   record the report's writer host, writer boot and sequence beside them. A `capture-side-list` alarm takes the same
   read of its firing report, whose reference firing names the field `entries.captures.side_list` and the value true
   beside the writer host, writer boot and sequence: take the fields that its row reads from that report's entry of
-  the series where the entry reads the flag true. No `capture-side-list` alarm goes to step C1.
+  the series where the entry reads the flag true. No `capture-side-list` alarm goes to step C1. For
+  `retention-damage` with no readable firing entry, the row's unread-count record satisfies step G1; go to step G2
+  without waiting for another report.
 - **Expected invariant:** the field reads the value the row's condition names.
 - **Timeout:** none.
 - **Deviation:** the field no longer reads it: record it. A `load-refused` or `load-refused-clock` alarm is

@@ -68,8 +68,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   report seals in that gap, which a report period
   longer than the gap allows, and none leaves the entry out, every report carries it and the page fires once, so a missing repeat page
   does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, and so does, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)), so a
-  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
-  from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
+  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: the Expected
+  invariant states what does.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
   the owner host and active volume its shard record names, and each host that holds. The planner raises the blocker
@@ -221,13 +221,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
-- **Expected invariant:** the shard record names the same `(g, owner)`; where the agent's last accepted sync names this
-  host owner of the shard with this volume active and a standby on another host, and the role has no takeover mark,
-  `health` reads `unhealthy` if the agent counts the status it kept for that role as held (as with the next
-  incarnation's `Starting` status labelled held) or silent past the restart grace, and can read healthy ahead of both,
-  except where the owner's entry matches the
-  final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
-  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
+- **Expected invariant:** the shard record names the same `(g, owner)`. `health` reads `unhealthy` exactly while a role
+  of the host, this one or another, meets three conditions: the agent's last accepted sync names the host owner of
+  the shard with that volume active and a standby on another host; the role has no takeover mark; and the agent reads
+  it [held, silent or unreported](RB-blocker.md#the-health-bit-of-a-host), by the status it kept for the role, as the
+  next incarnation's `Starting` status labelled held, or, with none kept, by a wait past the restart grace. The final
+  held-load form in the Target proof replaces no kept status.
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.

@@ -1055,7 +1055,7 @@ them.
   cannot establish, or a unit not shown stopped, `{oncall}` escalates now to `{escalation_store}` with the file, the
   run and its exit or what could not be read, and the unit's state as read. After the written `end` and release of the
   lock, if a locked read shows the file free of holds and the unit whose return was refused is shown stopped with an
-  identified exit, refer it by that exit to
+  identified exit, refer it by that exit, with any earlier exit that refused the return, to
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). That step decides whether to start.
   A unit returned to its intended inactive state does not take this referral. Behind the last act on the unit, read
   the file once more: each line is
