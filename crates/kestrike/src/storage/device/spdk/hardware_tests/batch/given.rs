@@ -141,6 +141,11 @@ Exit 0: the batch ran whole, both lines were printed, every teardown step ended,
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
 and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
+In two cases that record can stand all the same, and the checker then reads it: where its removal fails, which is
+said, and where the unlock of the written file fails behind its rename, which leaves the command no file to remove
+it by. A removal that fails at its unlink leaves the file at the record's name with .PID.aside behind it, PID being
+the command's process number: the checker does not read it there, and only a later run of the same run, cycle and
+process number clears it.
 Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. Behind the state
 directory's creation the command takes the directory's lifecycle lock, cell-lifecycle.lock, without waiting, as
 the cell's measure command does, and keeps it until its tenure holds the owner lock, or until it has handed the
