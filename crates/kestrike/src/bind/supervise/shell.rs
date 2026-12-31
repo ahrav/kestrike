@@ -878,7 +878,10 @@ impl Shell<'_> {
                 let written = (self.record).status(running, at_us, told, shard);
                 self.noted(written, "status");
             }
-            let output = self.core.step(Event::status(&status));
+            let output = self.core.step(Event::Status {
+                incarnation: running,
+                served: status.served(),
+            });
             // A status the cell took is in the cell, and one it refused replaces what an earlier frame left.
             child.unpublished = (!taken).then_some(status);
             if output.is_some() {
@@ -923,7 +926,6 @@ impl Shell<'_> {
             Some(code) => {
                 let exited = (self.program.exited)(code, child.carried);
                 let served = matches!(self.core.state(), State::Running { served: true, .. });
-                let served = served || self.volumes.served();
                 let keeps = (self.program.exited)(code, Some(Ended::Fault)).label;
                 let keeps = keeps == Some(Ended::Fault);
                 self.faulted = (self.faulted).behind((exited.label, exited.planned), served, keeps);

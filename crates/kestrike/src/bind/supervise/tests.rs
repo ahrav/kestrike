@@ -7339,3 +7339,62 @@ fn a_report_counts_each_range_of_a_drive_from_the_third_start_in_a_row_that_send
         },
     );
 }
+
+#[test]
+fn the_process_s_backoff_starts_over_behind_each_child_of_which_a_range_served() {
+    exact_child::run(
+        "bind::supervise::tests::the_process_s_backoff_starts_over_behind_each_child_of_which_a_range_served",
+        CHILD_DEADLINE,
+        || {
+            let ranges = the_ranges();
+            let named = (
+                ShardGeneration::new(1).unwrap(),
+                ActivatedEpoch::new(2).unwrap(),
+            );
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                let of = |phase| of_range(&ranges, 1, incarnation.get() + 9, phase);
+                let serving = Status {
+                    tenure: Some(named),
+                    entry: None,
+                    ..of(Phase::Serving)
+                };
+                vec![("serving", serving), ("starting", of(Phase::Starting))]
+            };
+            let terms = Terms {
+                backoff_us: BACKOFF_US,
+                cap_us: 40_000_000,
+                run_behind_us: 1_000_000,
+                start_us: 1_000_000,
+                tries: 3,
+            };
+            let staging = Staging {
+                ahead: &|_| (),
+                cell: &StatusCell::default(),
+                exited: &exited,
+                laid: &laid,
+                policy: Policy::new(terms, None).unwrap(),
+                ranges: &ranges,
+                said: &|_| (),
+            };
+            let stage = Stage::new("supervise-served-ranges");
+            let (unserved, served) = ("f=starting,b,x=0", "f=serving,b,x=0");
+            let mut acts = vec![unserved; 4];
+            acts.extend([served; 12]);
+            acts.push("serve");
+            let (ended, _) = ran(&stage, &acts, &staging, |stage| {
+                until("the start behind the last end", || {
+                    stage.starts().get(acts.len() - 1).cloned()
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let record = stage.record();
+            let ends = record.iter().filter(|line| line.starts_with("end "));
+            let ends = ends.map(|line| field(line, "at_us=").parse::<u64>().unwrap());
+            let starts = stage.starts();
+            for ((end, next), nth) in ends.zip(&starts[1..]).zip(0..4) {
+                let backoff = BACKOFF_US << nth;
+                assert!(next.incarnation >= end + backoff, "{nth}: {record:#?}");
+            }
+        },
+    );
+}
