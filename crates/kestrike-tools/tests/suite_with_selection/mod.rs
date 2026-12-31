@@ -39,7 +39,8 @@ use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
 use crate::chaos_receipt_replay::streams::{Asleep, asleep, reopened, status_flags};
-use crate::pre_push_checks::push::filled;
+use crate::pre_push_checks::push::{filled, subreaper};
+use crate::process_support::Stat;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -902,7 +903,10 @@ impl Case {
     }
 
     /// The tool's command over the top `top` and the stand-in Cargo's plan `planned`, which this writes.
+    /// This process becomes the subreaper of what it starts, so a call that the tool leaves behind at
+    /// its end is this process's child then, as [`ends_behind_calls`] asks.
     fn command(&self, top: &Path, planned: &Plan, arguments: &[&str]) -> Command {
+        subreaper();
         let place = self.dir.join("plan");
         let _ = fs::remove_dir_all(&place);
         planned.write(&place);
@@ -1235,7 +1239,7 @@ fn pending(pid: u32, number: i32) -> bool {
 }
 
 /// Whether the process `pid` has ended: no process has the number, or the one that has it waits to be
-/// reaped, state `Z` in `/proc/PID/stat`.
+/// reaped, state `Z` in `/proc/PID/stat`. It is no sign that the tool read the process's end.
 fn gone(pid: u32) -> bool {
     if !signal(pid, 0) {
         return true;
@@ -1301,6 +1305,26 @@ fn ends(started: &mut Child, what: &str) -> i32 {
     finished(started, &format!("the tool did not end behind {what}"))
         .code()
         .expect("the tool ends with a status")
+}
+
+/// [`ends`] for a tool that is to have waited for each of `calls`, which it started. A process whose end
+/// the tool has read is gone from the process table. One that it left behind, whether that process runs
+/// or has ended, is a child of this process once the tool has ended, since this process is its subreaper
+/// by [`Case::command`]. The case fails with the id and the state of each call that was left so.
+fn ends_behind_calls(started: &mut Child, what: &str, calls: [u32; 3]) -> i32 {
+    let code = ends(started, what);
+    let id = |pid: u32| libc::pid_t::try_from(pid).expect("a process id");
+    let left: Vec<(libc::pid_t, char)> = calls
+        .into_iter()
+        .filter_map(|call| Stat::read(id(call)).expect("the call's record is read"))
+        .filter(|stat| stat.parent == id(std::process::id()))
+        .map(|stat| (stat.pid, char::from(stat.state)))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "the tool ended behind {what} and did not wait for the calls {left:?}"
+    );
+    code
 }
 
 /// The tool's exit status and what it printed on standard output and on standard error, both pipes, each
@@ -3893,8 +3917,8 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
 /// On SIGTERM, SIGINT or SIGHUP the tool sends the signal once to each Cargo it runs, waits for each,
 /// starts no further call of a stream and no listing, removes its files and ends 128 plus the signal.
 /// The three streams run when the signal comes. The first call of each records each signal it gets and
-/// ends 0 half a second after one, where it would run ten minutes: each got one, and the processes that
-/// were the three are gone when the tool ends, so the tool waited for each.
+/// ends 0 half a second after one, where it would run ten minutes: each got one, and the tool leaves none
+/// of the three behind when it ends, so it waited for each.
 ///
 /// A stop that comes behind the streams, while the first call of the first listing runs, reaches that
 /// call once and ends the tool: the record holds the calls of the streams, that one call of the listing
@@ -3916,8 +3940,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
         let reader = led(reader, &planned.lead());
         let (streams, _) = case.stream_calls();
         assert!(signal(started.id(), number), "{name}");
-        let code = ends(&mut started, name);
-        assert!(streams.into_iter().all(gone), "{name}");
+        let code = ends_behind_calls(&mut started, name, streams);
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
         assert_eq!((code, rest(reader).as_str()), (128 + number, ""), "{err}");
         assert_eq!(err, stopped(number));
@@ -3979,8 +4002,7 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
     );
     std::thread::sleep(Duration::from_millis(300));
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(&mut started, "TERM behind an ignored INT");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(&mut started, "TERM behind an ignored INT", streams);
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!(
         (code, rest(reader).as_str()),
@@ -4082,8 +4104,7 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             );
         }
         assert!(signal(started.id(), number), "{form}");
-        let code = ends(&mut started, &format!("{name} under a full pipe"));
-        assert!(streams.into_iter().all(gone), "{form}");
+        let code = ends_behind_calls(&mut started, &format!("{name}, {form}"), streams);
         let err = errors.map(rest);
         assert_eq!(code, 128 + number, "{form}: {err:?}");
         let text = rest(output);
@@ -4169,8 +4190,8 @@ fn contended(mut output: &File, mut filler: &File, pid: u32) -> Asleep {
 /// [`contended`] does, while the first stream's text is longer than the pages it frees. It is reached
 /// where the tool sleeps in such a write, or where it polls a second open of the pipe that does not
 /// block behind every page. Then nobody reads, and SIGTERM goes to the tool: the tool ends 143 with its
-/// line on standard error, each of the three calls that ran has got the signal once and is gone, and no
-/// file is left. The descriptor that the case gave the tool keeps its file status flags: another
+/// line on standard error, each of the three calls that ran has got the signal once and been waited for,
+/// and no file is left. The descriptor that the case gave the tool keeps its file status flags: another
 /// process can hold the same open pipe, and its writes would fail under a flag of the tool's.
 #[test]
 fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
@@ -4198,11 +4219,11 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
         "not reached: no page of {PAGES} was taken between the tool's poll and its write"
     );
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(
+    let code = ends_behind_calls(
         &mut started,
         "TERM beside another writer of its output pipe",
+        streams,
     );
-    assert!(streams.into_iter().all(gone));
     let err = rest(errors);
     assert_eq!((code, err), (128 + libc::SIGTERM, stopped(libc::SIGTERM)));
     assert_eq!(status_flags(&kept), flags, "the caller's descriptor");
@@ -4229,11 +4250,11 @@ fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
         "the tool did not open its output pipe again",
     );
     assert!(signal(started.id(), libc::SIGTERM));
-    let code = ends(
+    let code = ends_behind_calls(
         &mut started,
         "TERM behind a poll that another writer outran",
+        streams,
     );
-    assert!(streams.into_iter().all(gone));
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
     // The line of a stop is written where a `poll` reports room, and here none does.
     assert_eq!((code, err.as_str()), (128 + libc::SIGTERM, ""));
@@ -4245,7 +4266,7 @@ fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
 /// it ends itself: it sends each SIGTERM once, waits for each, removes its files and ends 1 behind the
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
 /// standard output and lets that stream print its next chunk, which the tool cannot write. The three
-/// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
+/// streams' calls would run ten minutes more, and the tool leaves none of them behind when it ends.
 ///
 /// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
 /// succeed while a forked child holds a copy of the read end.
@@ -4271,8 +4292,7 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
         "the pipe did not lose its last reader",
     );
     File::create(&released).expect("the release is made");
-    let code = ends(&mut started, "a closed standard output");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(&mut started, "a closed standard output", streams);
     let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
@@ -4358,8 +4378,7 @@ fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
         std::thread::sleep(Duration::from_millis(300));
         File::create(&leave).expect("the calls' leave is made");
     }
-    let code = ends(&mut started, "a stop behind a fault");
-    assert!(streams.into_iter().all(gone));
+    let code = ends_behind_calls(&mut started, "a stop behind a fault", streams);
     let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
