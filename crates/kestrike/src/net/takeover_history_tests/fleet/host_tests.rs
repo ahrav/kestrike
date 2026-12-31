@@ -6874,22 +6874,27 @@ fn an_activation_s_retry_whose_marker_carries_the_saturated_round_never_comes_du
     }
 }
 
-/// A seeded fleet of `config` in which the fresh activation of s3's owner holds over its replacement: a flip of s3's
-/// record to a volume the owner's host is attached to, s0's, is committed as the zone loop's flip writes it, the cell
-/// runs that volume as a first activation places it, and the activation's hold stands
-/// ([`Held::of_activation`](super::volumes::Held::of_activation)). Returns the fleet with the activation's process, by
-/// cell and member.
-fn activation_held_over_a_replacement(config: &Config) -> (Fleet<'_>, (usize, usize)) {
-    let (mut fleet, _draws) = hosted(config);
-    let at = hosts::FAULTED;
+/// Moves cell `at` of a seeded fleet onto a replacement: a flip of its shard's record to a volume the owner's host is
+/// attached to, cell `from`'s, is committed as the zone loop's flip writes it, and the cell runs that volume as a first
+/// activation places it. Returns the owner's process for the shard, by cell and member.
+fn flipped_onto_a_replacement(fleet: &mut Fleet<'_>, at: usize, from: usize) -> (usize, usize) {
     let member = fleet.cells[at].holder;
     fleet.hosts[member].up = hosts::Up::Running;
     let record = fleet.record_now(at);
-    let replacement = fleet.cells[0].placement.volume;
+    let replacement = fleet.cells[from].placement.volume;
     let spare = Some((replacement, record.owner));
     let flipped = crate::failover::flip::flipped(&ShardRecord { spare, ..record });
-    commit_shard(&fleet, &flipped.expect("a flip to the spare"));
+    commit_shard(fleet, &flipped.expect("a flip to the spare"));
     fleet.cells[at].placement.volume = replacement;
+    (at, member)
+}
+
+/// A seeded fleet of `config` in which the fresh activation of s3's owner holds over its replacement
+/// ([`flipped_onto_a_replacement`], [`Held::of_activation`](super::volumes::Held::of_activation)). Returns the fleet
+/// with the activation's process, by cell and member.
+fn activation_held_over_a_replacement(config: &Config) -> (Fleet<'_>, (usize, usize)) {
+    let (mut fleet, _draws) = hosted(config);
+    let (at, member) = flipped_onto_a_replacement(&mut fleet, hosts::FAULTED, 0);
     let held = super::volumes::Held::of_activation(crate::host::Role::Fresh, None);
     fleet.held(at, member, held);
     (fleet, (at, member))
@@ -6900,21 +6905,29 @@ fn activation_held_over_a_replacement(config: &Config) -> (Fleet<'_>, (usize, us
 /// field states ([`Fleet::held_rerun_rounds`]). On a seeded fleet with no episode left, the retry of s3's activation
 /// is the one due activation, marked, and its owner's one tenure slot is taken. The horizon stands one round past
 /// the rounds played, so the loop takes three passes: the first two end in a turn, and the third, two rounds on, is
-/// past the horizon and stalls. With one due activation that is a count of three. Behind the stall the retry is
+/// past the horizon and stalls. With one due activation that is a count of three, and with a second one beside it, s4's,
+/// whose owner has no slot either, a pass counts both and the count is six. Behind the stall the retry is
 /// still due and marked, and its hold stands, which ends where the next incarnation starts
 /// ([`Fleet::activate_fresh`]). The same state with the retry's marker cleared holds nothing due, and the loop ends
 /// in its first pass under the same horizon, so the stall is the retry's own.
 ///
 /// The stall fails a loop whose end reads the mark and closes over a marked retry, and one that leaves a marked
-/// retry out of the due activations. The exact count fails a pass that counts nothing and one that counts unmarked
-/// activations alone.
+/// retry out of the due activations. The exact count fails a pass that counts nothing, one that counts unmarked
+/// activations alone and one that counts a single activation whatever stands due.
 #[test]
 fn a_marked_retry_of_an_activation_with_no_free_slot_is_counted_once_a_pass_and_holds_the_loop_open()
  {
     let config = Config::stall(1);
-    for due in [true, false] {
+    for due in [&[hosts::FAULTED][..], &[hosts::FAULTED, 4], &[]] {
         let (mut fleet, process) = activation_held_over_a_replacement(&config);
         let (at, member) = process;
+        let mut processes = vec![process];
+        if due.len() == 2 {
+            let (beside, owner) = flipped_onto_a_replacement(&mut fleet, 4, 1);
+            let held = super::volumes::Held::of_activation(crate::host::Role::Fresh, None);
+            fleet.held(beside, owner, held);
+            processes.push((beside, owner));
+        }
         fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
         fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
         fleet.alarms.scripted = true;
@@ -6922,20 +6935,21 @@ fn a_marked_retry_of_an_activation_with_no_free_slot_is_counted_once_a_pass_and_
         let played = hosts::TAIL_ROUNDS;
         fleet.round = fleet.host_start + played;
         fleet.horizon = played + 1;
-        fleet.queue_held(at, member, fleet.round - 1);
-        fleet.recurred.insert(process);
-        if !due {
+        for &(at, member) in &processes {
+            fleet.queue_held(at, member, fleet.round - 1);
+            fleet.recurred.insert((at, member));
+        }
+        if due.is_empty() {
             fleet.cells[at].fresh_unread = None;
         }
         on_one_slot(&mut fleet, member, |fleet, live, slots| {
             let _taken = slots.take(member);
             let dues = |fleet: &Fleet<'_>| fleet.fresh_dues().collect::<Vec<usize>>();
-            let standing = dues(fleet);
-            assert_eq!(standing, Vec::from_iter(due.then_some(at)), "due: {due}");
-            assert_eq!(fleet.log.unslotted, 0, "due: {due}");
+            assert_eq!(dues(fleet), due);
+            assert_eq!(fleet.log.unslotted, 0, "due: {due:?}");
             let ran = fleet.run_hosts(live, slots);
             let rounds = fleet.round - fleet.host_start - played;
-            if !due {
+            if due.is_empty() {
                 assert_eq!((ran, rounds), (Ok(()), 0), "nothing due");
                 assert_eq!(fleet.log.unslotted, 0, "nothing due");
                 return;
@@ -6945,8 +6959,13 @@ fn a_marked_retry_of_an_activation_with_no_free_slot_is_counted_once_a_pass_and_
             };
             let waited = (stall.shard, stall.waited);
             assert_eq!(waited, (None, "the host scenario's settle"));
-            assert_eq!((fleet.log.unslotted, rounds), (3, 2), "one count a pass");
-            assert_eq!(dues(fleet), standing, "the retry stays due");
+            let passes = 3 * due.len() as u32;
+            assert_eq!(
+                (fleet.log.unslotted, rounds),
+                (passes, 2),
+                "one count a pass for each due activation"
+            );
+            assert_eq!(dues(fleet), due, "the retry stays due");
             assert!(fleet.recurred.contains(&process), "the retry stays marked");
             let holds = fleet.cells[at].held.iter().any(|(of, _)| *of == member);
             assert!(holds, "the hold stands, so no incarnation started");
