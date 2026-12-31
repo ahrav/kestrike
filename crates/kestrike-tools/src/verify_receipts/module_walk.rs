@@ -23,6 +23,7 @@ use super::source::{Source, crate_source};
 use crate::classes::{SPACE, compiled, is_word};
 use crate::control_text::{cfg_truth, name_of, word_of};
 use crate::production_text::closing;
+use crate::text::text;
 
 /// The most names of a module path that [`ModuleWalk::module_walks`] follows.
 pub const WALK_NAMES: usize = 128;
@@ -142,6 +143,9 @@ enum Step {
     /// A `mod` item that ends in `;`: each place rustc looks for its file, with whether the file
     /// owns its directory and whether a `path` value names the place.
     File(Vec<(PathBuf, bool, bool)>),
+    /// A `mod` item with a `path` value that this walk cannot read as the compiler does: the
+    /// fault that ends the walk at this item and not ahead of it.
+    Unread(Fault),
 }
 
 /// `ModuleWalk` caches each successful read for its lifetime and retries failed reads on later
@@ -294,14 +298,21 @@ impl ModuleWalk {
     /// directory, and inside one to the directory the blocks name. The default place of an item
     /// is `<word>.rs` or `<word>/mod.rs` in the scope's directory and of a block the directory
     /// `<word>` there, the word a raw identifier without its `r#`. An item or a block has its
-    /// default place unless one of its values is plain.
+    /// default place unless one of its values is plain. An item with a value that [`path_values`]
+    /// refuses has a step of its own, so the refusal waits for the walk to reach it.
     fn module_steps(&self, state: &State, name: &str) -> Result<Vec<(Step, Vec<String>)>, Fault> {
         let named = name_of(name);
         let word = word_of(&named);
         let mut steps = Vec::new();
         for (held, item) in self.declarations(state, name, false)? {
-            let (values, plain) = path_values(&held.read, &item);
             let conditions = item_conditions(&held.read, &item);
+            let (values, plain) = match path_values(&held.read, &item) {
+                Ok(read) => read,
+                Err(fault) => {
+                    steps.push((Step::Unread(fault), conditions));
+                    continue;
+                }
+            };
             let masked = held.read.masked();
             let step = if &masked[item.ending()] == "{" {
                 let opened = item.ending().start;
@@ -369,6 +380,7 @@ impl ModuleWalk {
         for (step, conditions) in self.module_steps(state, name)? {
             let below = || way.iter().chain(&conditions).cloned().collect::<Vec<_>>();
             match step {
+                Step::Unread(fault) => return Err(fault),
                 Step::Block(places) => {
                     let entered: Vec<String> =
                         inline.iter().cloned().chain([name.to_owned()]).collect();
@@ -421,7 +433,8 @@ impl ModuleWalk {
     ///
     /// # Errors
     ///
-    /// The `Unreadable` fault of a file on a way, and a `RecursionError` fault for a way that
+    /// The `Unreadable` fault of a file on a way and of a `path` value with an escape on an item
+    /// the walk reaches, and a `RecursionError` fault for a way that
     /// descends through more than [`WALK_NAMES`] declared modules.
     pub fn module_walks(
         &self,
@@ -519,10 +532,16 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// `path_values` returns the `path` values above `item` and a flag indicating whether any
 /// `path` attribute is plain: `#[path = "file"]` itself, where a value inside `cfg_attr` holds
 /// only in the builds that meet its condition. A value is the text between the quotes of a
-/// string. A cooked string with an escape, which the compiler decodes and this walk does not, gives
-/// no value, and a plain one leaves its item without a place. An attribute whose `#` stands apart
+/// string. An attribute whose `#` stands apart
 /// from its `[` is not read: its item keeps the default place.
-fn path_values(read: &Read, item: &Item) -> (Vec<String>, bool) {
+///
+/// # Errors
+///
+/// `path_values` returns the `Unreadable` fault of the first value that is a cooked string with a
+/// backslash, inside `cfg_attr` too. The compiler decodes the escape that the backslash opens and
+/// this walk decodes none, so the value names another file than the one the compiler builds. The
+/// fault names the item's file, the item and the value as written.
+fn path_values(read: &Read, item: &Item) -> Result<(Vec<String>, bool), Fault> {
     let masked = read.masked();
     let lines = item.attributes();
     let (mut values, mut plain) = (Vec::new(), false);
@@ -536,16 +555,27 @@ fn path_values(read: &Read, item: &Item) -> (Vec<String>, bool) {
             let Some(value) = read.source.views.string(at).filter(|_| edge && quoted) else {
                 continue;
             };
-            let escaped = text.as_bytes().get(found.end()) == Some(&b'"') && value.contains('\\');
-            if !escaped {
-                values.push(value.to_owned());
+            let cooked = text.as_bytes().get(found.end()) == Some(&b'"');
+            if cooked && value.contains('\\') {
+                return Err(Fault::new(
+                    "Unreadable",
+                    text!(
+                        read.source.file,
+                        ": the `path` value \"",
+                        value,
+                        "\" of `mod ",
+                        masked[item.name()],
+                        "` holds a backslash, and the walk decodes no escape"
+                    ),
+                ));
             }
+            values.push(value.to_owned());
             plain |= PLAIN_VALUE
                 .find(text)
                 .is_some_and(|opened| start + opened.end() == at);
         }
     }
-    (values, plain)
+    Ok((values, plain))
 }
 
 /// Returns whether some build that holds each option and key-value pair of `given` meets every

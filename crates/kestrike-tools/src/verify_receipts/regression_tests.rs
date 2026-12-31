@@ -60,8 +60,8 @@ mod lost;
 
 /// The search for a regression test reads each file as the compiler does or takes no test from it.
 /// The interpreter line of a file hides no inner `cfg` below it, and a mark that the lexer reads as a
-/// blank hides none. A cooked `path` with an escape leads to no file: the compiler builds
-/// `named.rs`, and the search takes neither the file of the written spelling nor the module's
+/// blank hides none. A cooked `path` with an escape ends the search with its fault: the compiler
+/// builds `named.rs`, and the search takes neither the file of the written spelling nor the module's
 /// default one. The root's own macro takes the bare `include!` and drops its input, so `bare.rs`
 /// declares nothing. A live test below a plain interpreter line is found.
 #[test]

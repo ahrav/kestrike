@@ -9223,6 +9223,10 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   predicate elsewhere in a file is left to the build. It
   refuses a predicate that nests deeper than 64 parentheses and a way with
   more than 16 names to choose among where no build meets another way. It
+  refuses an ID where a `mod` item that its search reaches has a cooked
+  `path` value with a backslash, inside `cfg_attr` too: the compiler decodes
+  the escape and `admit` decodes none, so the value names another file. A raw
+  value is read as written. It
   weighs no `cfg` inside a `cfg_attr`, no `cfg` other than `cfg(any())` and
   `cfg(false)` on an `include!` call, no feature against a manifest, no
   option against a target and no macro that drops a test, so review checks

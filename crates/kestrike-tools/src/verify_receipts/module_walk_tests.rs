@@ -1,13 +1,14 @@
-//! The walk reports faults for module paths with more than `WALK_NAMES` names and for files
-//! outside the walk's directory, and `cfg_met` reports one for more than `CFG_ATOMS` atoms.
+//! The walk reports faults for module paths with more than `WALK_NAMES` names, for files
+//! outside the walk's directory and for a `path` value with an escape, and `cfg_met` reports one
+//! for more than `CFG_ATOMS` atoms.
 //! `module_walk` returns the first matching module path before attempting to read a later
 //! declaration's missing file.
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use super::module_walk::{CFG_ATOMS, ModuleWalk, WALK_NAMES, cfg_met};
+use super::module_walk::{CFG_ATOMS, ModuleWalk, WALK_NAMES, Walked, cfg_met};
 use crate::paths::tests::Scratch;
 
 fn written(top: &Path, files: &[(&str, &str)]) {
@@ -159,6 +160,135 @@ fn the_first_way_ends_the_walk_ahead_of_a_file_that_cannot_be_read() {
     let reason = fault.reason().to_str().unwrap();
     assert!(reason.contains("missing.rs cannot be read: "), "{reason}");
     assert_eq!(walk.module_walk(&root, &["absent"], true).unwrap(), None);
+}
+
+/// A name path, and the files of its ways or the item of its fault.
+type Walk<'a> = (&'a [&'a str], Result<&'a [&'a str], &'a str>);
+
+/// `ends` holds what the walk of `root` says of each name path of `rows`: the files of its ways,
+/// or its fault.
+fn ends(name: &str, root: &str, files: &[&str], rows: &[Walk<'_>]) {
+    let scratch = Scratch::new(name);
+    let files: Vec<_> = files.iter().map(|&file| (file, "")).collect();
+    written(&scratch.0, &[&[("lib.rs", root)], &files[..]].concat());
+    let top = scratch.0.canonicalize().unwrap();
+    let lib = top.join("lib.rs");
+    let walk = ModuleWalk::new(&top);
+    for (names, wanted) in rows {
+        let said = walk.module_walks(&lib, names, true).map(|ways| {
+            let named = |way: &Walked| way.file().strip_prefix(&top).unwrap().to_owned();
+            ways.iter().map(named).collect::<Vec<_>>()
+        });
+        let wanted = wanted
+            .map(|files| files.iter().map(PathBuf::from).collect())
+            .map_err(|item| format!("Unreadable: {}: {item}", lib.display()));
+        assert_eq!(said.map_err(|fault| fault.to_string()), wanted, "{names:?}");
+    }
+}
+
+/// The compiler decodes a cooked `path` value, and the walk refuses one with an escape by the
+/// file, the item and the value. The file of the written spelling and the file that the compiler
+/// builds both stand, so a walk that took either would give a way, and one that dropped the value
+/// gives no way and no fault. The refusal stands at its own item: the first way ends a walk ahead
+/// of a later item's value.
+#[test]
+fn a_cooked_path_value_with_an_escape_is_a_fault_that_names_the_file_the_item_and_the_value() {
+    let root = r#"
+#[path = "a\\b.rs"]
+mod slash;
+#[path = "n\x61med.rs"]
+mod hex;
+#[path = "n\u{61}med.rs"]
+mod unicode;
+#[path = "na\
+    med.rs"]
+mod parted;
+#[path = "bl\x6fck"]
+mod block {
+    mod inner;
+}
+mod twice {}
+#[path = "a\\b.rs"]
+mod twice;
+"#;
+    let files = [
+        r"a\\b.rs",
+        r"a\b.rs",
+        r"n\x61med.rs",
+        r"n\u{61}med.rs",
+        "na\\\n    med.rs",
+        "named.rs",
+        r"bl\x6fck/inner.rs",
+        "block/inner.rs",
+    ];
+    let slash = r#"the `path` value "a\\b.rs" of `mod slash` holds a backslash, and the walk decodes no escape"#;
+    let refused = |item: &str, value: &str| {
+        slash
+            .replace("slash`", &format!("{item}`"))
+            .replace(r"a\\b.rs", value)
+    };
+    ends(
+        "walk-escapes",
+        root,
+        &files,
+        &[
+            (&["slash"], Err(slash)),
+            (&["hex"], Err(&refused("hex", r"n\x61med.rs"))),
+            (&["unicode"], Err(&refused("unicode", r"n\u{61}med.rs"))),
+            (&["parted"], Err(&refused("parted", "na\\\n    med.rs"))),
+            (&["block", "inner"], Err(&refused("block", r"bl\x6fck"))),
+            (&["twice"], Err(&refused("twice", r"a\\b.rs"))),
+        ],
+    );
+    let scratch = Scratch::new("walk-escape-behind");
+    written(&scratch.0, &[("lib.rs", root)]);
+    let walk = ModuleWalk::new(&scratch.0);
+    let first = walk.module_walk(&scratch.0.join("lib.rs"), &["twice"], true);
+    assert_eq!(first.unwrap().unwrap().inline(), ["twice"]);
+}
+
+/// A build that meets the `cfg_attr` takes the file of its value, so the default file alone is no
+/// answer: a walk that dropped the value would give that file and say nothing of the other.
+#[test]
+fn an_escaped_path_value_inside_cfg_attr_is_the_same_fault_beside_the_default_file() {
+    let root = r#"
+#[cfg_attr(unix, path = "a\\b.rs")]
+mod either;
+"#;
+    let refused = r#"the `path` value "a\\b.rs" of `mod either` holds a backslash, and the walk decodes no escape"#;
+    let files = [r"a\b.rs", "either.rs"];
+    ends(
+        "walk-escape-gated",
+        root,
+        &files,
+        &[(&["either"], Err(refused))],
+    );
+}
+
+/// The values that the compiler reads as they are written stay read: a cooked one with no
+/// backslash, and a raw one, in which a backslash is a character of the name. A refusal of every
+/// value with a backslash, or of every cooked value, fails here.
+#[test]
+fn a_path_value_that_holds_no_escape_gives_its_one_way_cooked_or_raw() {
+    let root = r##"
+#[path = "named.rs"]
+mod cooked;
+#[path = r"a\b.rs"]
+mod raw;
+#[path = r#"c\d.rs"#]
+mod hashed;
+"##;
+    let files = ["named.rs", r"a\b.rs", r"c\d.rs"];
+    ends(
+        "walk-unescaped",
+        root,
+        &files,
+        &[
+            (&["cooked"], Ok(&["named.rs"])),
+            (&["raw"], Ok(&[r"a\b.rs"])),
+            (&["hashed"], Ok(&[r"c\d.rs"])),
+        ],
+    );
 }
 
 #[test]
