@@ -8480,34 +8480,44 @@ fn a_slow_record_put_delays_the_next_one_until_it_ends() {
 fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
     let case = Case::new("record-stopped");
     let build = case.build("one");
-    case.assign(&build, &["a"], 30);
+    case.assign(&build, &["a"], 600);
     case.script("sweep.suspects", "3");
     let runner = case.start();
-    // The runner puts the record at its start and again once the
-    // assignment's stint is in force, and then not before half that stint
-    // has passed. Behind the put that stores the stint no put is under
-    // way, so each put from this instant on follows the signal.
+    // The runner starts a put of the record at its start, ahead of any
+    // assignment, and a second one once that put has ended and the
+    // assignment's stint is in force. Behind the second it starts none
+    // until half the stint less one poll has passed since that put's
+    // start, five minutes here and far above this wait's bound, unless a
+    // put fails. The sweep runs for the stint as well, so it runs when the
+    // wait ends. The fake logs a put's call ahead of its store, so the
+    // count below holds both puts, and each put the fake logs behind it
+    // is one the runner starts behind the signal.
+    let ended = |case: &Case| {
+        case.events("aws", "done")
+            .iter()
+            .filter(|done| done["op"] == "put-object" && done["key"] == RECORD)
+            .count()
+    };
     case.wait_for(
-        "a running sweep and the stored record of its stint",
+        "a running sweep and the second put of the record, which stores its stint",
         |case| {
             !case.events("sweep", "start").is_empty()
-                && stored_record(case, RECORD).is_some_and(|record| record["stint_seconds"] == 30)
+                && ended(case) >= 2
+                && stored_record(case, RECORD).is_some_and(|record| record["stint_seconds"] == 600)
         },
     );
-    let asked = fake::now_ms();
+    let before = puts(&case, RECORD);
     stop(runner);
     let root = root_of(&case, &build).expect("a root");
-    let after: Vec<u64> = put_times(&case, RECORD)
-        .into_iter()
-        .filter(|put| *put >= asked)
-        .collect();
+    let after = put_times(&case, RECORD).split_off(before);
     assert_eq!(after.len(), 1, "one put of the record after the signal");
-    let sweep_exit = case
-        .events("sweep", "exit")
-        .iter()
-        .map(time)
-        .max()
-        .expect("the sweep exited");
+    let exits = case.events("sweep", "exit");
+    assert_eq!(exits.len(), 1, "one sweep ran: {exits:?}");
+    assert_eq!(
+        exits[0]["terminated"], true,
+        "the sweep ran until the signal: {exits:?}"
+    );
+    let sweep_exit = time(&exits[0]);
     let snapshot = calls(&case, "aws")
         .iter()
         .filter(|call| {
@@ -8519,6 +8529,10 @@ fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
         .map(time)
         .max()
         .expect("the final snapshot upload");
+    assert!(
+        snapshot >= sweep_exit,
+        "the final snapshot upload follows the sweep's exit"
+    );
     assert!(
         after[0] >= sweep_exit && after[0] >= snapshot,
         "the stopped record follows the sweep's exit and the snapshot upload"
