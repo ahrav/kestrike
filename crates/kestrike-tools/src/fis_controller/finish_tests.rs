@@ -219,6 +219,37 @@ fn the_log_s_scan_holds_one_line_at_a_time_whatever_ends_its_lines() {
     }
 }
 
+/// A receipt line names a receipt only where its path is at most 4,096 bytes, one byte more
+/// than the longest path the kernel takes. A path of that length is the receipt. A line one
+/// byte longer names none, also behind an earlier receipt line, whose place it takes as the
+/// log's last receipt line; a line of chatter of any length leaves the earlier receipt
+/// standing. The scan keeps no more of a line than a receipt line can be long, whatever the
+/// line's length: a scan that keeps a line whole holds a megabyte at the last two rows.
+#[test]
+fn a_receipt_line_past_a_path_s_length_names_no_receipt_and_the_scan_keeps_no_longer_line() {
+    let path = |length: usize| format!("/{}", "p".repeat(length - 1));
+    let megabyte = 1 << 20;
+    let rows = [
+        (format!("receipt: {}\n", path(4096)), Some(path(4096))),
+        (format!("receipt: {}\n", path(4097)), None),
+        (format!("receipt: /first\nreceipt: {}\n", path(4097)), None),
+        (
+            format!("receipt: /first\n{}\n", "x".repeat(megabyte)),
+            Some("/first".to_owned()),
+        ),
+        (
+            format!("receipt: /first\nreceipt: {}", path(megabyte)),
+            None,
+        ),
+    ];
+    for (at, (log, named)) in rows.into_iter().enumerate() {
+        let mut line = Vec::new();
+        let found = last_receipt(Cursor::new(log.into_bytes()), &mut line).expect("the log reads");
+        assert_eq!(found, named.map(|named| Text::from(named.as_str())), "{at}");
+        assert!(line.capacity() <= 2 * 4112, "{at}: {}", line.capacity());
+    }
+}
+
 /// The closure increments `closed` before it calls `close(file)`. It returns a `close` error
 /// directly and injects `EIO` only if `close` succeeds and the count in `closed` is `failing`.
 fn closing(closed: &Cell<usize>, failing: usize) -> impl Fn(File) -> io::Result<()> + '_ {
@@ -818,15 +849,48 @@ fn the_type_check_reads_the_opened_descriptor_whatever_stands_at_its_name() {
     let status = fs::metadata(&path).expect("the name's status reads");
     assert!(status.is_file(), "a check by the name would admit it");
     let closed = Cell::new(0);
-    let read = read_checked(fifo, closing(&closed, 0)).map_err(|error| error.kind());
+    let read = read_checked(fifo, receipt.len(), closing(&closed, 0)).map_err(|error| error.kind());
     assert_eq!((read, closed.get()), (Err(io::ErrorKind::InvalidInput), 1));
 
     let regular = opened(&path);
     fs::remove_file(&path).expect("the file's name is removed");
     fs::create_dir(&path).expect("a directory takes the name");
     let closed = Cell::new(0);
-    let read = read_checked(regular, closing(&closed, 0)).ok();
+    let read = read_checked(regular, receipt.len(), closing(&closed, 0)).ok();
     assert_eq!((read, closed.get()), (Some(receipt.to_vec()), 1));
+    removed(scratch);
+}
+
+/// A receipt is read within the reader's budget and refused whole one byte past it: at a budget
+/// of its own length the file's bytes are returned, and at one byte less the read is refused as
+/// invalid data and returns no byte, with the descriptor closed once either way. A read with no
+/// bound returns the file at both budgets. Through the receipt's own reader a file of one byte
+/// more than the budget of a receipt is no readable receipt, and the same receipt with blanks
+/// behind it up to the budget reads.
+#[test]
+fn a_receipt_past_the_reader_s_budget_is_refused_whole() {
+    let scratch = Scratch::new("fis-receipt-budget");
+    let receipt = br#"{"hardware": {"credited": true}}"#;
+    let path = named(&scratch.0, Named::Regular, receipt);
+    for (most, read) in [
+        (receipt.len(), Ok(receipt.to_vec())),
+        (receipt.len() - 1, Err(io::ErrorKind::InvalidData)),
+    ] {
+        let closed = Cell::new(0);
+        let found = read_checked(opened(&path), most, closing(&closed, 0));
+        assert_eq!(found.map_err(|error| error.kind()), read, "{most}");
+        assert_eq!(closed.get(), 1, "{most}");
+    }
+    let name = Text::from_os(path.as_os_str());
+    let budget = u64::try_from(crate::hardware_host::RECEIPT_BYTES).expect("the budget fits");
+    for (length, readable) in [(budget, true), (budget + 1, false)] {
+        let mut blank = receipt.to_vec();
+        blank.resize(usize::try_from(length).expect("the length fits"), b' ');
+        fs::write(&path, &blank).expect("the receipt is written");
+        let reading = read_receipt(Some(&name), close).map(|reading| reading.data.len());
+        let whole = readable.then_some(blank.len());
+        assert_eq!(reading, whole, "{length}");
+    }
     removed(scratch);
 }
 
@@ -881,4 +945,134 @@ fn a_fifo_that_holds_a_credited_receipt_s_bytes_reads_as_no_receipt() {
         "the refused FIFO held a whole credited receipt"
     );
     removed(scratch);
+}
+
+/// A case log that is no regular file names no receipt, and its open waits for no writer: a FIFO
+/// with no writer and a directory in the log's place each give none and are closed once, inside
+/// the row's 20 seconds, and the same line in a regular file gives its receipt. A scan that opens
+/// the log with a blocking open waits for the FIFO's writer and fails the row at its deadline.
+#[test]
+fn a_case_log_that_is_no_regular_file_names_no_receipt_and_its_open_waits_for_no_writer() {
+    let scratch = Scratch::new("fis-log-kind");
+    for kind in [Named::Regular, Named::Fifo, Named::Directory] {
+        let log = named(&scratch.0, kind, b"receipt: /a/receipt.json\n");
+        let (sent, done) = mpsc::channel();
+        let reader = {
+            let log = log.clone();
+            thread::spawn(move || {
+                let closed = Cell::new(0);
+                let found = receipt_line(&log, closing(&closed, 0));
+                let _ = sent.send((found, closed.get()));
+            })
+        };
+        let found = done.recv_timeout(Duration::from_secs(20));
+        if found.is_err() {
+            release(&log, &reader);
+        }
+        let (found, closed) =
+            found.unwrap_or_else(|_| panic!("{kind:?}: the scan returns within its deadline"));
+        reader.join().expect("the reader returns");
+        let named = (kind == Named::Regular).then(|| Text::from("/a/receipt.json"));
+        assert_eq!(found, named, "{kind:?}");
+        assert_eq!(closed, 1, "{kind:?}: the descriptor is closed once");
+    }
+    removed(scratch);
+}
+
+/// The first reason of the judge's own judgment of `receipt` against `launch`, which is its
+/// reason for the first of the four names that the receipt records otherwise, where one does.
+fn judged_names(receipt: &Value, launch: &Value) -> Option<Text> {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let admitted = |_: &Value| Ok::<(), crate::hardware_lane::Error>(());
+    let reasons =
+        crate::hardware_lane::judge_launch(&manifest_path(&top), receipt, launch, admitted);
+    let first = reasons
+        .expect("the judge reads the manifest")
+        .into_iter()
+        .next();
+    first.filter(|reason| reason.to_string().starts_with("the receipt names "))
+}
+
+/// An uncredited receipt gives its verdict only as the receipt of the launch. A receipt whose
+/// test failed, recorded under the launch's four names, disproves the case. The same receipt
+/// under another profile, role, episode or revision, with a name left out, or with none of the
+/// four, as the recorded script's fixtures are, is inconclusive
+/// by the reason of the first such name and disproves nothing: a controller that reads the failed test
+/// ahead of the names disproves the launched case on another run's receipt. The reason is the
+/// judge's own for the same receipt and launch, behind the controller's opening words, so the
+/// controller's copy of the four names is held to the judge's.
+#[test]
+fn an_uncredited_receipt_of_another_launch_is_inconclusive_and_disproves_nothing() {
+    let launch = r#"{"profile": "fis-read-latency", "role": "owner", "episode": "unit",
+        "revision": "0123456789abcdef0123456789abcdef01234567", "mappings": null}"#;
+    let launch = json::parse(launch).expect("the launch is JSON");
+    let Value::Object(identity) = &launch else {
+        panic!("the launch is an object");
+    };
+    let failed = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out";
+    // The name the reason names, and what stands for it: another value, or none; the last row
+    // holds none of the four names.
+    let rows: [(&str, Option<&str>); 7] = [
+        ("the launch's own", None),
+        ("profile", Some(r#""fis-write-latency""#)),
+        ("role", Some(r#""client""#)),
+        ("episode", Some(r#""stale""#)),
+        (
+            "revision",
+            Some(r#""fedcba9876543210fedcba9876543210fedcba98""#),
+        ),
+        ("episode", None),
+        ("profile", None),
+    ];
+    for (at, (name, other)) in rows.into_iter().enumerate() {
+        let mut section = identity.clone();
+        section.remove("mappings");
+        section.insert("credited", Value::Bool(false));
+        let cases = format!(r#"[{{"id": "c", "exit": 1, "summary": ["{failed}"]}}]"#);
+        section.insert("cases", json::parse(&cases).expect("the cases are JSON"));
+        match (at, other) {
+            (0, _) => {}
+            (_, Some(other)) => section.insert(name, json::parse(other).expect("JSON")),
+            (6, None) => ["profile", "role", "episode", "revision"]
+                .into_iter()
+                .for_each(|name| drop(section.remove(name))),
+            (_, None) => drop(section.remove(name)),
+        }
+        let mut receipt = crate::json::Object::new();
+        receipt.insert("hardware", Value::Object(section));
+        let receipt = Value::Object(receipt);
+        let (first_failure, verdict) = with_episode(|episode| {
+            let scratch = Path::new(episode.invocation.custody).with_file_name("named");
+            fs::create_dir(&scratch).expect("the row's directory is made");
+            let path = scratch.join("receipt.json");
+            fs::write(&path, json::text(&receipt)).expect("the receipt is written");
+            let log = scratch.join("case.log");
+            fs::write(&log, format!("receipt: {}\n", path.display())).expect("written");
+            (episode.case, episode.case_log) = (Some(Idle(0)), Some(log));
+            episode.launch_identity = Some(launch.clone());
+            let (store, mut seam) = (Delivered::new(), Idle(0));
+            let mut record = Record::new(&store);
+            let ended = episode.finish(&mut seam, &Disk, &mut record, false);
+            assert_eq!(ended, Ok(()), "{at}");
+            assert_eq!(seam.0, 0, "{at}: an uncredited receipt reaches no judge");
+            let member = |key| episode.section.get(key).cloned();
+            (member("first_failure"), member("verdict"))
+        });
+        let reason = match judged_names(&receipt, &launch) {
+            None => {
+                assert_eq!(at, 0, "the judge names each changed name");
+                assert_eq!(verdict, Some(string("DISPROVEN")), "{at}");
+                "the case's lane receipt is uncredited and its test failed".to_owned()
+            }
+            Some(judged) => {
+                assert_eq!(verdict, Some(string("INCONCLUSIVE")), "{at}");
+                let named = format!("the receipt names {name} ");
+                assert!(judged.to_string().starts_with(&named), "{at}: {judged}");
+                judged
+                    .to_string()
+                    .replacen("the receipt", "the case's lane receipt", 1)
+            }
+        };
+        assert_eq!(first_failure, Some(string(&reason)), "{at}");
+    }
 }
