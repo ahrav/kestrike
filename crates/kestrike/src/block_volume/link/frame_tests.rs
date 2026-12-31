@@ -1,7 +1,8 @@
-//! Frames against bytes that this file lays out itself, with a CRC-32C of its own, and each refusal of a frame that does not fit.
+//! Frames against bytes that this file lays out itself, under the bit-at-a-time CRC-32C of `images`, and each refusal of a frame that does not fit.
 
 use super::frame::{ANSWER, ASK, BEAT, FAMILY, Format, FrameId, Kind, Reject, Seat, next_serial};
 use crate::block_volume::format::Lineage;
+use crate::block_volume::images;
 use crate::storage::Crc32c;
 
 pub(super) const LOCAL: Seat = Seat(0);
@@ -28,15 +29,8 @@ pub(super) fn fixture_head(
     bytes[26] = seat.0;
     bytes[27..35].copy_from_slice(&RUN.to_le_bytes());
     bytes[35..43].copy_from_slice(&serial.to_le_bytes());
-    // Reflected Castagnoli bit fold, independent of the stream encoder and its CRC backend.
-    let mut word = !0u32;
-    for &byte in bytes[..43].iter().chain(body) {
-        word ^= u32::from(byte);
-        for _ in 0..8 {
-            word = (word >> 1) ^ (0x82f6_3b78 * (word & 1));
-        }
-    }
-    bytes[43..].copy_from_slice(&(!word).to_le_bytes());
+    let sum = images::crc(&[&bytes[..43], body].concat());
+    bytes[43..].copy_from_slice(&sum.to_le_bytes());
     bytes
 }
 

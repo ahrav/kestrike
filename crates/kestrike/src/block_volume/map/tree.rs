@@ -88,9 +88,13 @@ impl Tree {
         let page = self
             .codec
             .read(pages, id, MAP_KIND + u32::from(level), base)?;
-        // The entries of a leaf end at its seal. Behind the children of a directory only zeros stand; a byte there would be copied into each later version and keep an emptied directory in the map.
-        if level > 0 && !zero_until_seal(&page, BODY + (8 << RADIX_BITS)) {
-            return Err(Error::Corrupt);
+        // Behind the last child that the booking has below a directory only zeros stand; a byte there would be copied into each later version and keep an emptied directory in the map. `rewrite` looks at the rest of a leaf, which a read does not use.
+        if level > 0 {
+            let children = (self.blocks - base).div_ceil(span(level - 1));
+            let children = children.min(1 << RADIX_BITS) as usize;
+            if !zero_until_seal(&page, BODY + 8 * children) {
+                return Err(Error::Corrupt);
+            }
         }
         Ok(page)
     }
@@ -183,6 +187,12 @@ impl Tree {
                 let bytes = encode(*entry);
                 changed |= *slot != bytes;
                 *slot = bytes;
+            }
+            // The rest of the leaf would get a new seal: each entry of the booking has to decode, and behind the booking only zeros stand.
+            let end = BODY + (self.blocks - base).min(LEAF as u64) as usize * ENTRY;
+            let booked = page[BODY..end].as_chunks::<ENTRY>().0;
+            if booked.iter().any(|slot| decode(slot).is_err()) || !zero_until_seal(&page, end) {
+                return Err(Error::Corrupt);
             }
         } else {
             let child_span = span(level - 1);
