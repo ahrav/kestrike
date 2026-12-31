@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 /// Every extent occupies whole steps, including its last page.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     FourKiB = 4096,
     EightKiB = 8192,
