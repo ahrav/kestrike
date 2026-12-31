@@ -2505,20 +2505,22 @@ its checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair cuts its reads and the writes of fills into the
 parts that stand free. A queue pair of 64 entries holds 48 commands. Of
-these, 8 stay for the journal's longest command and the longest run of
-a checkpoint pass, 4 each, and gets and fills share 40. Eight large gets
-at once leave in 4 parts each, and 2 writes of fills beside them. A write
-leaves 4 commands for each of as many gets as stand at the device and one
-more, and one command for each further get. So with no get at the device 7
-large writes leave in 4 parts each, and the next 4 as one command. At most
-16 writes stand open. A queue pair of 41 entries or fewer cuts none. On
-one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate,
-99 of 100 fills ended within [held] ms with their large writes in parts and
-within [held] ms with each write as one command, where raw writes in 4 parts
-ended within [held] ms. The gets of a mix beside them ended as before. Uncut
-gets wait as long as one command of their length: in one pair of a trial
-on such a volume, at nine tenths of its rate, 90 of 100 gets of four sizes
-ended within [held] ms, where raw reads in 4 parts ended within [held] ms. The
+these, 12 stay for the journal's longest command and the read-back and
+the write that a checkpoint pass has out at once, up to 4 each, and gets
+and fills share 36. Eight large gets at once leave in 4 parts each, and
+the write of 1 fill beside them. A write leaves 4 commands for each of
+as many gets as stand at the device and one more, and one command for
+each further get. So with no get at the device 6 large writes leave in 4
+parts each, and the next 4 as one command. At most 16 writes stand open.
+A queue pair of 46 entries or fewer cuts none. On one `st1` volume of
+12,800 GiB behind 64 entries, at half of its rate, 99 of 100 fills ended
+within [held] ms with their large writes in parts and within [held] ms
+with each write as one command, where raw writes in 4 parts ended within
+[held] ms. The gets of a mix beside them ended as before. That driver
+kept 8 commands in the place of 12. Uncut gets wait as long as one
+command of their length: in one pair of a trial on such a volume, at
+nine tenths of its rate, 90 of 100 gets of four sizes ended within
+[held] ms, where raw reads in 4 parts ended within [held] ms. The
 owner's start prints `read_part_bytes=` and `write_part_bytes=`.
 
 On a simulated rotating disk that bounds an owner's rate, objects of one

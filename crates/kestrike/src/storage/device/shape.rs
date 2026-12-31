@@ -1139,8 +1139,10 @@ impl AttachShape {
         let facts = Self::facts(kind);
         let (part, gets) = Self::part_bytes(kind).zip(facts.reads)?;
         let each = parts::count(facts.transfer, part);
+        // The journal's write, a run's read-back and, where the kind joins runs, the write of the run behind it.
+        let long = 2 + u32::from(Self::joins_runs(kind));
         match commands < Self::queue_commands(kind)? {
-            true => Shares::of(commands, (gets, each), LONG_PARTS),
+            true => Shares::of(commands, (gets, each), long * LONG_PARTS),
             false => None,
         }
     }

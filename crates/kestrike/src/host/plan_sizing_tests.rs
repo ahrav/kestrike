@@ -5923,7 +5923,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let shares = AttachShape::shares(DeviceKind::Hdd, 48).expect("a queue of 64 entries");
     page.states(&format!(
         "A queue pair of 64 entries holds 48 commands. Of these, {} stay for the journal's longest command and the \
-         longest run of a checkpoint pass, 4 each, and gets and fills share {}.",
+         read-back and the write that a checkpoint pass has out at once, up to 4 each, and gets and fills share {}.",
         48 - shares.shared,
         shares.shared
     ));
@@ -5932,8 +5932,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         cut.push(parts);
         free -= parts;
     }
-    let (whole, one) = cut.split_at(7);
-    assert_eq!((whole, one), (&[4; 7][..], &[1; 4][..]));
+    let (whole, one) = cut.split_at(6);
+    assert_eq!((whole, one), (&[4; 6][..], &[1; 4][..]));
     page.states(&format!(
         "So with no get at the device {} large writes leave in 4 parts each, and the next {} as one command. At most \
          {} writes stand open.",
@@ -5942,8 +5942,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         shares.writes
     ));
     let cut = |entries: u32| AttachShape::shares(DeviceKind::Hdd, entries - entries / 4).is_some();
-    assert_eq!((41..=43).map(cut).collect::<Vec<_>>(), [false, true, true]);
-    page.states("A queue pair of 41 entries or fewer cuts none.");
+    assert_eq!((46..=48).map(cut).collect::<Vec<_>>(), [false, true, true]);
+    page.states("A queue pair of 46 entries or fewer cuts none.");
     page.states(
         "On one `st1` volume of 12,800 GiB behind 64 entries, at half of its rate, 99 of 100 fills ended within [held] ms \
          with their large writes in parts and within [held] ms with each write as one command, where raw writes in 4 parts \
