@@ -782,6 +782,59 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
     );
 }
 
+/// The control of the launch's fresh read where the record passes. While the first target check
+/// describes the volumes, another eligible record of the contract's volume takes the file's place
+/// by a rename, as a writer publishes a whole file. The case starts, by one start, and the launch
+/// identity holds the digest of the published record: the SHA-256 that `sha256sum` prints for the
+/// record written out here. A launch that kept the facts of the file the first check read, or
+/// that read on through a descriptor of the file the rename replaced, holds the digest of the
+/// scene's own record, which differs from the published one in its `nvme.bdf` alone.
+#[test]
+fn a_record_published_during_the_first_check_is_the_one_the_launch_identity_names() {
+    let published = "format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.bdf=0000:00:1e.0\n\
+                     nvme.kind=ebs\nnvme.pci=1d0f:8061\n";
+    let digest = "2bc509523fa68b38e5f1bf2c4c406a1573561a43e102243bdeefb19ccaf54a06";
+    let mut scene = Scene::new("mapping-published-ahead-of-launch", "fis-read-latency");
+    let own = fs::read_to_string(scene.path("mappings")).expect("the mappings file reads");
+    assert_eq!(
+        own.replace("0000:00:1f.0", "0000:00:1e.0"),
+        published,
+        "the published record is the scene's own under another function"
+    );
+    assert_ne!(own, published);
+    scene.replies(vec![
+        describe(
+            Some(crate::fis_support::episode::described(&[volume(&[])])),
+            1.0,
+        ),
+        describe(None, 0.0),
+    ]);
+    scene.plane.clock.post_at(
+        T0 + 0.5,
+        scene.path("mappings"),
+        Post::Publish(published.as_bytes().to_vec()),
+    );
+    scene.ready_at(T0 + 1.5, 1);
+    let ran = scene.run();
+    assert_eq!(ran.stopped, None);
+    assert_eq!(
+        (ran.started, scene.plane.starts.log.len()),
+        (true, 1),
+        "the published record starts the case, by one start"
+    );
+    let Some(Value::Object(identity)) = &ran.launch_identity else {
+        panic!("the launch identity is recorded: {:?}", ran.launch_identity);
+    };
+    let Some(Value::Object(facts)) = identity.get("mappings") else {
+        panic!("the identity holds the file's facts: {identity:?}");
+    };
+    assert_eq!(
+        facts.get("sha256"),
+        Some(&Value::String(Text::from(digest))),
+        "the identity holds the digest of the record published during the first check"
+    );
+}
+
 /// While the first target check describes the volumes, the mappings file grows to one byte past
 /// the format's byte bound: the scene's own record with `#` bytes behind it. The launch's read
 /// refuses the file with the target check's sentence for a file past the bound: the run is INVALID

@@ -11,7 +11,8 @@
 //!
 //! A post a case sets for a time changes one file once the clock reaches that time, in the same
 //! places: it appends bytes, making the file and its directories where absent, replaces the file's
-//! bytes, or removes the file, as another process writing beside the run does. Posts take effect in
+//! bytes, puts a new file in the file's place by a rename, or removes the file, as another process
+//! writing beside the run does. Posts take effect in
 //! the order of their times, and posts due at one moment in the order they were set. A pass that a
 //! signal interrupts first makes the posts due up to the signal's time, that moment included, so
 //! they stand when the record is read there; later posts stay pending.
@@ -49,6 +50,9 @@ struct State {
 pub(crate) enum Post {
     Append(Vec<u8>),
     Replace(Vec<u8>),
+    /// A new file of these bytes takes the path by a rename, as a writer publishes a whole file:
+    /// the name holds another file from then on, and the file that stood there keeps its bytes.
+    Publish(Vec<u8>),
     Remove,
 }
 
@@ -159,6 +163,7 @@ impl Clock {
             let made = match post {
                 Post::Append(bytes) => append(&path, &bytes),
                 Post::Replace(bytes) => fs::write(&path, bytes),
+                Post::Publish(bytes) => publish(&path, &bytes),
                 Post::Remove => fs::remove_file(&path),
             };
             made.unwrap_or_else(|error| panic!("the post to {} is made: {error}", path.display()));
@@ -277,6 +282,15 @@ pub(crate) fn append(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
         .create(true)
         .open(path)?
         .write_all(bytes)
+}
+
+/// Writes `bytes` to a new file beside `path`, named as `path` with `.new` behind it, and renames
+/// that file over `path`.
+fn publish(path: &std::path::Path, bytes: &[u8]) -> io::Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".new");
+    fs::write(&beside, bytes)?;
+    fs::rename(&beside, path)
 }
 
 /// `seconds` on the clock, to the nearest nanosecond.
