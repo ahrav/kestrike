@@ -805,6 +805,35 @@ fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witnes
     assert_eq!(volume_now(&store).deposed(owner_host()), None);
 }
 
+/// FENCE-ENDS-THE-WITNESSES ahead of the first witness. Behind the standby's enrollment, inside the
+/// nomination's first wait, the shard's record comes to name the standby's host owner, as a takeover's
+/// write leaves it. The nomination's first read of the target finds it: it reserves nothing, designates
+/// nothing and writes no witness, looks for the service alone and ends with no witness. Its writes are
+/// the attach record's and, through the fixture's standby, the enrollment's; the census holds no slot
+/// and the shard's record no standby; it asks for no listing, and it waits twice, for the pair and
+/// between its two looks for the service. A nomination that held the record's owner to its own host
+/// only behind a witness reserves and designates here.
+#[test]
+fn a_record_that_names_the_standby_owner_at_the_first_target_ends_with_no_witness_and_no_slot() {
+    use crate::failover::takeover::tests::{rewrite, taken};
+    let store = served();
+    let traced = Recorder::new(&store);
+    let take = |point: &'static str| {
+        if point == "enrolled" {
+            rewrite(&store, |record| taken(&record, d_host()));
+        }
+    };
+    let (ended, beheld) = nominated(&store, traced.clone(), Some(&traced), take);
+    assert_eq!(ended.ok(), Some(None));
+    assert!(beheld.witnesses.is_empty(), "{:?}", beheld.witnesses);
+    assert!(beheld.listed_us.is_empty(), "{:?}", beheld.listed_us);
+    assert_eq!((beheld.waits, beheld.looks), (1 + 1, 2));
+    assert_eq!(writes(&traced), ordered()[..4]);
+    assert_eq!(slot(&store), None);
+    assert_eq!(shard_now(&store).standby, None);
+    assert_eq!(volume_now(&store).deposed(owner_host()), None);
+}
+
 /// FENCE-STATED over a mark that stands. A second nomination over the records a first one left finds
 /// the owner's mark: it writes its witness, waits for that witness's expiry, and then writes no mark,
 /// states no listing and waits no settle time, so its waits are the four of the expiry and the one
