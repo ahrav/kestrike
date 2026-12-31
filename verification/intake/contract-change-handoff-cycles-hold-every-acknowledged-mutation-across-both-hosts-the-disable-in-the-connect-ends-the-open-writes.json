@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts-the-disable-in-the-connect-ends-the-open-writes",
+  "kind": "contract-change",
+  "changed": "The invariant of handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts names another premise for a same-host restart and for a transfer, whose outgoing owner waits for the posted success of its writes, and keeps every other word. The clause as the base holds it: \"the fences those preempts stand for rest in the product on END-foreign and NEW-EXCLUSION for a transfer and on END-self for a same-host restart, external assumptions that a pass does not establish\"; and as this change leaves it: \"the starts those preempts stand for rest in the product on COMPLETED-LANDS-NO-LATER for a transfer, whose outgoing owner withdraws only behind the posted success of each of its payload and checkpoint writes, with END-foreign and NEW-EXCLUSION at the target's preempt, and on STOPPED-ENDS-LANDING for a same-host restart, whose connect disables the controller ahead of its preempt, external assumptions that a pass does not establish\". Runs of 2026-12-28 on volumes of the kind io2 with one host attached measured END-self false: open writes went on landing behind the completion of a preempt of the own key. What ends the earlier incarnation's open writes at a same-host restart is the disable of the controller in the start's connect, ahead of the preempt. The history rests on no premise of the fence, as before. No test, control, model or rule text changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts",
+    "reason": "Its invariant names, for each kind of exit, the external assumption that the next start rests on in the product."
+  }
+}

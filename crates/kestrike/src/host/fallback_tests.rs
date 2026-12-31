@@ -482,7 +482,7 @@ fn incarnation_through<S: Store, R>(
     let wire = Wire::new();
     let receive = wire.pool();
     let faults_of_link = [crate::net::link::Faults::default(); 2];
-    let (_far, owner_end, net) = crate::net::link::network(64, 8384, 21, faults_of_link);
+    let (_far, owner_end, net) = crate::net::link::network(64, 8400, 21, faults_of_link);
     let mut budget = EngineBudget::new(BUDGET.get());
     let mut ticks = turns(&control);
     let applied = RefCell::new(vec![0_u32; faults.len()]);
@@ -873,7 +873,7 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
     let before = shard_now(&store);
     let named = before.checkpoint.expect("the record names a checkpoint");
     let gate = HostGate::qualified();
-    let dropped = incarnation((&store, &registry, &media), |brought, read, _, given| {
+    let (refused, dropped) = incarnation((&store, &registry, &media), |brought, read, _, given| {
         let Err(unbrought) = brought else {
             panic!("the damaged load reached Live");
         };
@@ -895,35 +895,30 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
         let Fallback::Dropped(dropped) = fallen else {
             panic!("the fallback ended {fallen:?}");
         };
-        assert_eq!(
-            *dropped.value(),
-            ShardRecord {
-                checkpoint: None,
-                cut: 0,
-                ancestry: Ancestry::default(),
-                ..*read.value()
-            }
-        );
         assert_eq!(unbrought.exit, Exit::Held { recovery: target });
-        *dropped.value()
+        (*read.value(), *dropped.value())
     });
     assert_eq!(shard_now(&store), dropped);
     let ahead = page_commits(&store);
     let reason = incarnation((&store, &registry, &media), |brought, read, cold, _| {
+        let Ok(owner) = brought else {
+            panic!("the cold incarnation ended short of Live");
+        };
+        assert_eq!(
+            owner.recovery_report().warm.installed,
+            0,
+            "the incarnation behind the drop opens cold, with no saved entry installed"
+        );
         let read = read.expect("a restart returns its committed read");
         assert_eq!(read.value().checkpoint, None);
         assert_eq!(
             (read.value().generation, read.value().attempts),
             (before.generation, before.attempts + 2)
         );
-        let Ok(owner) = brought else {
-            panic!("the cold incarnation ended short of Live");
-        };
         assert_eq!(
             (owner.readiness(), owner.volume_metadata_outcome()),
             (Readiness::Live, MetadataOutcome::Open)
         );
-        assert_eq!(owner.recovery_report().warm.installed, 0);
         assert_eq!(crate::storage::owner_fixture::residents(cold), 0);
         let session = owner.tenure().get();
         let fencing = owner.coverage_mut().expect("the installed fencing");
@@ -938,6 +933,15 @@ fn a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_op
         owner.open_reason().to_string()
     });
     assert_eq!(reason, "MetadataOutcome::Open");
+    assert_eq!(
+        dropped,
+        ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::default(),
+            ..refused
+        }
+    );
     let after = shard_now(&store);
     assert_eq!(
         (after.checkpoint, after.cut, after.ancestry),
@@ -1498,7 +1502,11 @@ fn each_arm_of_an_interrupted_drop_ends_cold_and_no_later_record_names_the_old_c
             assert_eq!(owner.readiness(), Readiness::Live, "{row}");
             assert_eq!(owner.recovery_report().warm.installed, 0, "{row}");
         });
-        assert_eq!(commits(&store), at + 1, "{row}: the cold bump alone");
+        assert_eq!(
+            commits(&store),
+            at + 2,
+            "{row}: the cold bump and the close behind its page fences"
+        );
         assert_eq!(next.alarm(), Alarm::Clear, "{row}");
         assert_eq!(
             floored(),
@@ -1971,6 +1979,30 @@ pub(crate) const LIMIT_ROWS: [(Volume, &str); 2] = [
     (limit_volume, "LoadRefusal::StaleWrite cause=Limit"),
     (capped_volume, "LoadRefusal::Unrestorable cause=Limit"),
 ];
+
+/// The suffix's REPLACE carries a new entry of two extents, and this storage's largest record takes one. The load
+/// reaches `Live` with the checkpoint's other three objects and classifies the oversized INSERT as `suffix_wide`.
+#[test]
+fn a_suffix_insert_of_two_extents_stays_out_of_an_installed_load_and_the_recovery_report_counts_it()
+{
+    use crate::storage::warm_sim::past_limits;
+    let (store, media, _) = warm_volume_holding((1, 1), false, |replace, captured| {
+        vec![past_limits(replace, captured, true)]
+    });
+    let registry = own_holds();
+    let warm = incarnation((&store, &registry, &media), |brought, _, _, _| {
+        let Ok(owner) = brought else {
+            panic!("the load ended short of Live");
+        };
+        owner.recovery_report().warm
+    });
+    assert_eq!(
+        (warm.suffix_wide, warm.installed, warm.cause),
+        (1, 3, None),
+        "four objects in the checkpoint, one replaced, and the replacement left out: {warm:?}"
+    );
+    assert_eq!((warm.suffix_dropped, warm.suffix_damage), (0, 0));
+}
 
 #[test]
 fn each_limit_class_prints_its_cause_drops_once_and_the_next_incarnation_opens_cold() {

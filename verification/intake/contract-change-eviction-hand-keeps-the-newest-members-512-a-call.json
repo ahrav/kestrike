@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-eviction-hand-keeps-the-newest-members-512-a-call",
+  "kind": "contract-change",
+  "changed": "The invariant of the record eviction-hand-keeps-the-newest-members, on how many members the hand visits in one maintenance call. One call visited as many members as its allowance funded. The policy's selections of one call now visit 512 members at the most together, and a walk that stops there keeps where its pass began, whether it moved a member and its count of whole passes, so the next call's walk resumes with them at the same member and a pass that retains every member still reads the block, at the call that ends it. The record gains the bound's two cases and four scenes of a full pool of 2,000 residents: a read set of six, eight, nine and 9.5 tenths of the residents, readers of the newest quarter, half and eight tenths, and a start with no mark, each as a bound on the reads that find their key gone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "eviction-hand-keeps-the-newest-members",
+    "reason": "The call's allowance grows with the volume, so a hand that met read members alone passed them all under the pool gate in one call: a drive of 991,095 residents with hits to its last 500,000 keys visited 906,911 members in one second, 437,186 of them in one call of 110 ms. At 100,000 residents a scratch probe read 95,002 members and 0.5 ms in the longest call on a read set of 95 in 100, and 512 members and 40 to 62 microseconds with the bound; the p99 of a call rose from 1,042 to 1,090 ns. The bound is the count a window step reads under the same gate. The pass's state is carried because a call that begins its walk anew takes a pass resumed in the middle of the queue for one that began there, and never reads a volume whose every member is retained as blocked. The scenes hold what the hand loses today, so that a later form of the hand is read against them: none under nine tenths read, 5,308 of 152,000 reads at 95 in 100, and none, 4 and 129 for readers of the last 500, 1,000 and 1,600 keys written."
+  }
+}

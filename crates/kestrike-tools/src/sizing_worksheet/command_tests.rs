@@ -11,9 +11,9 @@ use super::{
 };
 use crate::environ::set;
 use crate::fixtures::tests::script;
-use crate::heap::limited;
+use crate::heap::{asked, limited};
 use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated};
-use crate::hit_gate::{Form, ObligationIds, read_document};
+use crate::hit_gate::{Form, ObligationIds, Refusal, read_document};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{edited, written as added};
@@ -1181,6 +1181,24 @@ fn a_top_that_does_not_resolve_is_refused_on_one_line() {
         refused(&mut Full, &unresolved(Path::new("/a"), &error)),
         120
     );
+}
+
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a marked
+/// refusal and returns 2, returns 120 where the stream refuses the write, and asks for no byte.
+#[test]
+fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
+    let mark = Refusal::unfit();
+    let mut err = Vec::with_capacity(64);
+    let ((taken, failed), bytes) = limited(0, || {
+        asked(|| (refused(&mut err, &mark), refused(&mut Full, &mark)))
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("sizing-worksheet: refused: \n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(bytes, 0, "bytes asked");
 }
 
 const ROLE: &str = "KESTRIKE_SIZING_COMMAND_ROLE";

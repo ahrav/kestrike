@@ -46,7 +46,7 @@ const USAGE: &str =
     "usage: measure-pair lines --workload FILE --samples FILE [--samples-sha256 DIGEST]
                            [--plan FILE] [--sustained-bits-per-second N] [--targets FILE]
                            [--record FILE] [--member NAME=NUMBER]...
-On the measurement road this tool stands last, behind measure-drive:
+On the measurement road this tool stands behind measure-drive and ahead of measure-compare:
 docs/agents/tools.md, section The measurement road.
 Prints the MEASURE lines of one samples file of the host pair on standard output and its notes on
 standard error. The first line of the samples file names its form: an object whose form is 2 is a
@@ -106,18 +106,33 @@ tracked connections and link-local traffic, and then the receiving port's count 
 frames, each a whole
 number or null where the client gave none, and handle_counters, the client's own counters, each
 a whole number under the name the client gives it, with a counter the client does not have
-absent. Behind those two a phase line may state poll_turns, a whole number, the cumulative
-count of turns of the thread that turns the client's poll, read at that bound; a line with no
-count states no such member, the command requires it of no line and reads it for nothing, and
-a header whose members name poll_turns is refused, since the count belongs to a phase's bound.
+absent. Behind those two a phase line states poll_turns, a whole number, the cumulative
+count of turns of the thread that turns the client's poll, read at that bound, and a header
+whose members name poll_turns is refused, since the count belongs to a phase's bound. A
+file whose phase lines state counters is one offered for a candidate, and the command
+refuses, with exit 1, no line and no record, such a
+file whose opening or closing line of load, steady or saturation states no poll_turns and one
+whose count stands lower on a phase's closing line than on its opening line, by one
+sentence that names the line, the phase and the fault. Equal counts are taken, and no order is
+held between two phases. The counts are held once every line of the file stands in its form,
+so a fault of a line's form is named ahead of a fault of a count.
 Between the closing line of steady and the opening line of saturation stand the opening
 and the closing line of read_back, with the same members and no row between them; the two lines
 bound the read-back's checks and open no measured phase, and the command reads them for no
-span, count, width or rate. A driver's file whose phase lines state no counters and that holds
+span, count, width or rate and requires no poll_turns of them. A driver's file whose phase
+lines state no counters and that holds
 no lines of read_back is the earlier form: every phase line of a file is of the form of its
 first one, so a file that states counters on some lines alone is refused, and so is a row
-between the two lines of read_back. The owner's port is not read in a driven run: an owner
-reports no counters to a client, and the record says so.
+between the two lines of read_back. A file of the earlier form states no poll_turns, and none
+is asked of it: it reads as that form and stands for no candidate. A file that states counters may hold one group of page
+lines directly ahead of the opening line of saturation and one directly behind its closing
+line, each a reading of the volume's statistics page at that bound of the span in the raw
+volume case's forms: the three lines of a page, or the one line of a reading that gave none
+with its state. No line reads a group, and none of the command's notes on its lines does:
+the record's volume_page alone states the two groups, with a note of its own. A second group
+at a place, a group at another place and one in a file of the earlier form are refused. The
+owner's port is not read in a driven run: an owner reports no counters to a client, and the
+record says so.
 --sustained-bits-per-second gives the client class's sustained rate in bits a second on the
 wire, a whole number above 0, as the run's order states it. It is required beside a driver's
 file, which is refused without it, and taken beside the hit gate's file, where it changes no
@@ -276,6 +291,9 @@ a phase that spans no time, written also
 where the phase's throughput row gives no line, the header's debug_assertions, each phase's two
 readings of the port's six counts with
 each count's difference, which is null where a reading is missing or the later is the lower,
+under volume_page the two groups of page lines around the saturation as the file states them,
+a side the file does not hold as missing, and a note that the saturation span has no
+attribution where the two are no pair,
 the sustained rate as given, for each of the three phases the cap that applies to it with the
 phase's figure ahead of the cap,
 the sentence that the owner's port is not read and, where the

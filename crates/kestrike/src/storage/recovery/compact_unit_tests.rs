@@ -321,7 +321,7 @@ pub(crate) fn read(
     fed.finish()
 }
 
-fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
+pub(crate) fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
     let mut whole = Box::new(*unit);
     if write == BlockWrite::Sealed {
         super::sector::gather(&mut whole);
@@ -527,7 +527,7 @@ type Plant<'a> = (&'a str, &'a dyn Fn(&mut Vec<u8>), u32);
 const INDEX: usize = 8 + 8 + 8 + 8 + 4;
 
 const DATA: [Change; 13] = [
-    ("form 2", |payload| payload[4] = 2),
+    ("form 3", |payload| payload[4] = 3),
     ("form 255", |payload| payload[4] = 255),
     ("mask bit 7", |payload| payload[5] |= 0x80),
     ("byte 6", |payload| payload[6] = 1),
@@ -599,8 +599,8 @@ fn word(payload: &[u8], at: usize) -> u64 {
 }
 
 const UNIT_0: [Change; 11] = [
-    ("form 2", |payload| payload[20] = 2),
-    ("a form word above 1", |payload| payload[23] = 1),
+    ("form 3", |payload| payload[20] = 3),
+    ("a form word above 2", |payload| payload[23] = 1),
     ("a stated-parts word above 3", |payload| payload.push(4)),
     ("a byte after a zero key pair word", |payload| {
         payload.resize(32, 0);

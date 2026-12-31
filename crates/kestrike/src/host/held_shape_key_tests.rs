@@ -217,6 +217,7 @@ fn checks() -> Vec<(String, Check)> {
         ("live-queues", Driver::LiveQueues),
         ("kernel-binding", Driver::KernelBinding),
         ("stale-record", Driver::StaleRecord),
+        ("geometry-mismatch", Driver::GeometryMismatch),
     ] {
         push(format!("driver/{name}"), Check::Driver(driver));
     }
@@ -238,10 +239,13 @@ fn checks() -> Vec<(String, Check)> {
     for (name, refused) in coverage() {
         push(format!("coverage/{name}"), Check::Coverage(refused));
     }
+    for (class, error) in store_errors() {
+        push(format!("confirm/{class}"), Check::Confirm(error));
+    }
     rows
 }
 
-fn pages(entry: VolumeEntry) -> Vec<String> {
+pub(super) fn pages(entry: VolumeEntry) -> Vec<String> {
     let catalog = catalog();
     let rows = catalog["rows"].as_array().unwrap();
     let report = |row: &&serde_json::Value| row["source"] == "report";
@@ -374,13 +378,13 @@ fn each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape() {
             .map(|(name, count)| (name.clone(), *count))
             .collect()
     };
-    assert_eq!((held, other, unbuilt), (87, 57, 3));
+    assert_eq!((held, other, unbuilt), (104, 57, 3));
     let shapes = counted(&shapes);
     let expected = [
         ("BumpUnknown", 1),
         ("BumpUnsent", 1),
         ("Lineage", 5),
-        ("Refusal", 77),
+        ("Refusal", 94),
     ];
     assert_eq!(
         shapes,
@@ -388,13 +392,13 @@ fn each_restart_refusal_that_ends_held_hands_over_one_entry_of_one_shape() {
     );
     let fired = counted(&fired);
     let expected = [
-        ("hold-device", 11),
+        ("hold-device", 12),
         ("hold-recorded-holder", 5),
-        ("hold-store", 41),
+        ("hold-store", 56),
         ("none Coverage", 5),
         ("none RecordedHolder", 17),
         ("none Unfenced", 1),
-        ("unknown-recovery-write", 4),
+        ("unknown-recovery-write", 5),
     ];
     assert_eq!(
         fired,

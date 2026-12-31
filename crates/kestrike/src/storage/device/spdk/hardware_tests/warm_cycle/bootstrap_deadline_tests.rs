@@ -31,12 +31,12 @@ impl<'a> Start<'a> for Sim<'a> {
 
     fn halted(&mut self, mut disk: Self::Disk) -> Result<(), Cut> {
         let left = self.control().map_or(0, SimControl::outstanding);
-        let ended = left == 0 || disk.quiesce() == QuiesceStatus::Stopped;
-        let stopped = self.stop_driver(disk);
-        match ended {
-            true => stopped,
-            false => Err(Cut::unproven(format!("{left} commands stay in flight")).behind(stopped)),
+        if left == 0 || disk.quiesce() == QuiesceStatus::Stopped {
+            return self.stop_driver(disk);
         }
+        // A stop with no proof leaves the commands with the device.
+        self.dropped(disk);
+        Err(Cut::unproven(format!("{left} commands stay in flight")))
     }
 }
 
@@ -116,17 +116,17 @@ fn counted(layout: (DeviceKind, u32), facts: Option<Facts>, counts: [u64; 4]) {
 
 #[test]
 fn the_opens_over_a_sealed_area_time_every_counted_command() {
-    counted((DeviceKind::Nvme, 4096), None, [15, 28, 69, 18]);
+    counted((DeviceKind::Nvme, 4096), None, [17, 28, 69, 20]);
 }
 
 #[test]
 fn the_opens_over_an_atomic_area_time_every_counted_command() {
-    counted((DeviceKind::Hdd, 16_384), None, [8, 15, 28, 5]);
+    counted((DeviceKind::Hdd, 16_384), None, [9, 15, 28, 6]);
 }
 
 #[test]
 fn the_opens_over_an_atomic_area_of_smaller_blocks_time_the_scan_s_reads_too() {
-    counted((DeviceKind::Hdd, 4096), None, [20, 27, 40, 17]);
+    counted((DeviceKind::Hdd, 4096), None, [21, 27, 40, 18]);
 }
 
 #[test]
@@ -143,13 +143,13 @@ fn an_atomic_unit_of_four_4096_byte_sectors_counts_as_one_of_16384_bytes() {
         };
         Some(facts_sized(fields, capacity / 512))
     };
-    counted((DeviceKind::Hdd, 4096), Some(facts), [8, 15, 28, 5]);
+    counted((DeviceKind::Hdd, 4096), Some(facts), [9, 15, 28, 6]);
 }
 
 #[test]
 fn the_opens_of_a_shared_volume_time_every_counted_command() {
     for unit in [4096, 16_384] {
-        counted((DeviceKind::Ebs, unit), None, [8, 15, 28, 5]);
+        counted((DeviceKind::Ebs, unit), None, [9, 15, 28, 6]);
     }
 }
 
@@ -651,7 +651,7 @@ fn a_short_queue_and_an_atomic_nvme_area_are_refused_ahead_of_the_first_write() 
             .collect();
         assert_eq!(loads, [(96, Some(88)); 4]);
         let counts: Vec<u64> = spans.iter().map(|span| span.commands).collect();
-        assert_eq!(counts, [15, 28, 69, 18]);
+        assert_eq!(counts, [17, 28, 69, 20]);
     });
 }
 
@@ -663,7 +663,7 @@ fn a_run_that_fails_part_way_keeps_the_spans_it_timed() {
         let (spans, verdict) = run(rig, DeviceKind::Hdd, (held, shape));
         assert_eq!(verdict, Err("stop-driver".to_owned()));
         let commands: Vec<u64> = spans.iter().map(|span| span.commands).collect();
-        assert_eq!((commands, rig.rig.contained), (vec![8, 15], 0));
+        assert_eq!((commands, rig.rig.contained), (vec![9, 15], 0));
     });
 }
 
@@ -968,7 +968,7 @@ fn an_unwind_of_the_timed_run_parks_in_place_of_ending_the_process() {
 const CLEAR: (u64, u32) = (3 << 17, 1 << 18);
 
 fn passing() -> [Span; 4] {
-    [15, 28, 69, 18].map(|commands| Span {
+    [17, 28, 69, 20].map(|commands| Span {
         commands,
         returned: commands,
         submitted: commands,
@@ -1198,7 +1198,8 @@ fn the_share_is_the_one_the_host_s_plan_states() {
         .unwrap()
         .split_whitespace()
         .collect();
-    assert_eq!(stated, "bytes:share,interval:1_000_000,owners:1,");
+    let of_owners = "bytes:share.saturating_mul(u64::from(owners)),interval:1_000_000,owners:u32::from(owners),";
+    assert_eq!(stated, of_owners);
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {
         let (paced, _) = crate::storage::AttachShape::pass_share(kind);
         assert_eq!(paced, SHARE.bytes, "{kind}");
@@ -1315,8 +1316,26 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let stated = timing.single_reach();
     let stated = stated.map(|stated| (stated.own(), stated.reach()));
     assert_eq!(stated, Some((own(), binding::Reach::Attached)));
-    let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
-    let timing = Timing::over(disk, None, DRAIN);
+    {
+        let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
+        let timing = Timing::over(disk, None, DRAIN);
+        let mut budget = EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
+            .ok()
+            .unwrap();
+        for _ in 0..2 {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block()).unwrap();
+        }
+        control.tick(64);
+        let mut polled = || table.poll(&mut Vec::with_capacity(1));
+        let (first, second) = (polled(), polled());
+        assert_eq!((first.delivered, first.drained), (1, false));
+        assert_eq!((second.delivered, second.drained), (1, true));
+    }
+    let (arena, (disk, control)) = (volume_fixture::arena_with(4, LOAD as u32), wide(QUEUE));
+    let load = Load::new(&arena, &(0..1 << 20), u32::from(QUEUE)).unwrap();
+    let timing = Timing::over(disk, Some(load), DRAIN);
     let mut budget = EngineBudget::new(usize::MAX);
     let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
         .ok()
@@ -1330,6 +1349,95 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let (first, second) = (polled(), polled());
     assert_eq!((first.delivered, first.drained), (1, false));
     assert_eq!((second.delivered, second.drained), (1, true));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    table.submit_read(buffer, block()).unwrap();
+    control.tick(64);
+    // After the second poll reports `drained = true`, the scripted refusal leaves one load read unsent.
+    // `poll_arrived` leaves the load read pending for the next ordinary poll and reports `drained = false` over
+    // the third read's ready completion.
+    control.refuse_next(REFUSED);
+    table.admit_medium(&Fenced::assumed());
+    let reads = || control.accepted(Operation::Read);
+    assert_eq!(
+        (control.deliverable(), reads()),
+        (1, 3 + LOAD - 1),
+        "premise: the third read's completion is ready and one load read is unsent"
+    );
+    let mut out = Vec::with_capacity(1);
+    let (reaped, taken) = table.poll_arrived(&mut out);
+    assert_eq!(
+        (taken, reaped.delivered, out.len(), reads()),
+        (0, 0, 0, 3 + LOAD - 1),
+        "the reaping pick takes no entry, hands nothing over and sends no load read"
+    );
+    assert!(
+        !reaped.drained,
+        "the reaping pick polled no device, so the drained word of the ordinary pick ahead of it is stale"
+    );
+    let third = table.poll(&mut out);
+    assert_eq!(
+        (third.delivered, third.drained, reads()),
+        (1, true, 3 + LOAD),
+        "the next ordinary pick hands over the third read, reads its driver's word and sends the unsent load read"
+    );
+    drop(out);
+    table.close();
+    let timing = table
+        .disk_mut()
+        .expect("the closed table has no command out and lends its driver");
+    drained(timing, &control);
+    drop(table);
+    assert!(
+        arena.release().is_ok(),
+        "the load's reads ended at the driver, so every buffer came back"
+    );
+}
+
+#[test]
+fn the_timing_driver_times_a_write_list_as_one_write_and_counts_no_failure_for_a_driver_that_takes_none()
+ {
+    use crate::storage::device::sim::Mode;
+    use crate::storage::{Refusal, RefusalReason};
+    let arena = volume_fixture::arena();
+    let modeled = Mode::Modeled {
+        backing_len: arena.backing().extent(),
+    };
+    let listed = |mode: Mode| {
+        let (disk, control) = sim(SimConfig {
+            mode,
+            ..config_for(7)
+        });
+        let timing = Timing::over(disk, None, DRAIN);
+        let span = Rc::clone(&timing.span);
+        let mut budget = EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
+            .ok()
+            .unwrap();
+        let packet = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let piece = packet.source(IO_UNIT..2 * IO_UNIT).unwrap();
+        let mut holds = crate::storage::device::ListRun::with_capacity(1);
+        assert!(table.list(&mut holds, piece.hold().unwrap()).is_ok());
+        let lead = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let two = DeviceRange::new(0, 2 * IO_UNIT as u32).unwrap();
+        let sent = table
+            .submit_write_list(lead, IO_UNIT as u32, &mut holds, 0..0, two)
+            .map(|_| ())
+            .map_err(|rejected| rejected.refusal);
+        control.tick(64);
+        table.poll(&mut Vec::with_capacity(2));
+        let span = span.borrow();
+        (sent, span.commands, span.returned, span.failed)
+    };
+    assert_eq!(listed(Mode::Direct), (Ok(()), 1, 1, 0));
+    let unsupported = Refusal::Device(SubmitRefusal {
+        reason: RefusalReason::Unsupported,
+        code: None,
+    });
+    assert_eq!(
+        listed(modeled),
+        (Err(unsupported), 0, 0, 0),
+        "the caller sends the list's bytes as one write, which is the timed command"
+    );
 }
 
 #[test]

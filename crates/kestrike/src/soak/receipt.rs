@@ -53,6 +53,7 @@ impl Locked<'_> {
     /// - `receipt: the owner lock: <error>` when duplicating the owner lock's descriptor fails.
     /// - `receipt: <path>: another run holds this receipt` when another open of the regular file holds its lock.
     /// - `KESTRIKE_SOAK_RECEIPT names a block device` when `path` or the opened entry is a block device.
+    /// - `KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool` when the opened entry stands on hugetlbfs.
     /// - `KESTRIKE_SOAK_RECEIPT names the <record> record` when [`placed`], [`alias`] or [`resolved`] matches the
     ///   receipt to a state record or a soak-store entry.
     /// - `receipt: the soak-store name resolves otherwise at the alias scan than at this run's first open of it`
@@ -343,6 +344,13 @@ fn opened(path: &Path, state: &OwnerLock, store: &Hold) -> Result<(File, Option<
     if own.file_type().is_block_device() {
         return Err(block.to_owned());
     }
+    if pooled(&file).map_err(|error| format!("receipt: {}: {error}", path.display()))? {
+        return Err(format!(
+            "KESTRIKE_SOAK_RECEIPT names a file of a hugepage pool: {} stands on hugetlbfs, where a \
+             run's device memory is held",
+            path.display()
+        ));
+    }
     #[cfg(test)]
     if let Some(pause) = BEHIND_OPEN.take() {
         pause();
@@ -457,8 +465,18 @@ impl<'p> Entry<'p> {
 
     /// # Errors
     ///
-    /// `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
+    /// - `partial` refuses a receipt whose name ends in [`PARTIAL_SUFFIX`]: an entry under such a name can hold
+    ///   the lines of a run whose receipt is the name without the suffix.
+    /// - `partial` refuses a receipt whose name with [`PARTIAL_SUFFIX`] appended exceeds a file name's 255 bytes.
     fn partial(&self) -> Result<OsString, String> {
+        if (self.name.as_bytes()).ends_with(PARTIAL_SUFFIX.as_bytes()) {
+            return Err(format!(
+                "receipt: {}: the name ends in {PARTIAL_SUFFIX}, the name under which a run keeps its lines beside \
+                 its receipt, and a receipt published at that name replaces an entry that holds a killed or parked \
+                 run's lines: name the receipt without {PARTIAL_SUFFIX} behind it",
+                self.path.display()
+            ));
+        }
         partial_name(self.name).map_err(|length| {
             format!(
                 "receipt: {}: the run writes its lines to this name with {PARTIAL_SUFFIX} behind it, which would \
@@ -1392,8 +1410,18 @@ fn listed_record(name: &[u8]) -> bool {
     reserved(name) && !name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }
 
+fn pooled(file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    if POOLED.get() {
+        return Ok(true);
+    }
+    use std::os::fd::AsFd;
+    Ok(crate::bind::local_fs::type_of(file.as_fd())? == libc::HUGETLBFS_MAGIC)
+}
+
 #[cfg(test)]
 thread_local! {
+    static POOLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static STAGE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static AS_USER: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static BEHIND_LINK: std::cell::Cell<Option<Linked>> = const { std::cell::Cell::new(None) };

@@ -50,7 +50,7 @@ pub(super) fn sent_to(chain: &[u8]) -> ([u8; 4], Header) {
 pub(super) fn second_hello() -> Vec<u8> {
     let pool = pool();
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
-    let (end, _far, net) = network(8, 8384, 91, [Faults::default(); 2]);
+    let (end, _far, net) = network(8, 8400, 91, [Faults::default(); 2]);
     let mut second = client(1, &pool, &releases, end);
     second.session(0);
     let _ = second.poll(0);

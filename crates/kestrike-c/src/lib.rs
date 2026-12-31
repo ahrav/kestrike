@@ -36,8 +36,9 @@ use kestrike::native::hosted::boundary;
 #[cfg(not(panic = "unwind"))]
 compile_error!("the C interface's library needs panics that unwind");
 
-/// Returns the generation of the interface's ABI, 2, or 0, a number no
-/// generation holds, where the call panicked.
+/// Returns the generation of the interface's ABI, the header's
+/// `KESTRIKE_ABI_VERSION`, or 0, a number no generation holds, where the call
+/// panicked.
 ///
 /// In C: `uint32_t kestrike_version(void)`. The call takes nothing and reads
 /// no state, so a program may make it at any time and from any thread.
@@ -277,4 +278,21 @@ pub extern "C" fn kestrike_completion_release(
     ticket: boundary::Ticket,
 ) -> i32 {
     boundary::guarded(|| boundary::completion_release(handle, ticket))
+}
+
+/// Moves a runtime's one principal to a new key on the client of every endpoint, or on none.
+///
+/// # Safety
+///
+/// The contract of [`boundary::rekey`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kestrike_rekey(
+    handle: boundary::HandleToken,
+    key_epoch: u32,
+    key: *const u8,
+    deadline_us: u64,
+    result: *mut boundary::RekeyResult,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    boundary::guarded(|| unsafe { boundary::rekey(handle, key_epoch, key, deadline_us, result) })
 }

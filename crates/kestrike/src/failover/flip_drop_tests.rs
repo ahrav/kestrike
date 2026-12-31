@@ -2549,3 +2549,245 @@ fn limit_a_reader_across_three_versions_admits_a_stale_drop_that_erased_a_later_
         assert_eq!(read_by(&mut reader), ADMITTED, "{history}");
     }
 }
+
+const KEPT: NamedCheckpoint = NamedCheckpoint {
+    session: (3 << 32) | 10,
+    ..NAMED
+};
+
+/// The standby that the first record of [`TwoTakeovers`] names, and the one a designation names in its place.
+fn standbys() -> (Host, Host) {
+    (Host::new(77).unwrap(), Host::new(78).unwrap())
+}
+
+/// Two takeovers of one tenure. The first standby holds its read of the record at `E = 5` that names it and no
+/// checkpoint. Above that read the owner publishes [`KEPT`], and `successor` takes over with the name kept: the
+/// first standby by a second read, or the other one behind a designation that names it. A case then sends the
+/// takeover that the first read conditions, `late`.
+struct TwoTakeovers<S> {
+    late: (Client<S, MemLog>, Read<ShardRecord>),
+    winner: Client<S, MemLog>,
+    taken: crate::storage::store::Bumped,
+}
+
+impl<S: crate::storage::store::Store + Clone> TwoTakeovers<S> {
+    /// `through` is the store that the two standbys' clients reach `store` by.
+    fn above_an_unnamed_record(store: &Shared, through: &S, successor: Host) -> Self {
+        let (first, _) = standbys();
+        let unnamed = ShardRecord {
+            attempts: 5,
+            standby: Some(first),
+            ..record()
+        };
+        put(store, unnamed);
+        let open = || Client::open(through.clone(), MemLog::default()).unwrap();
+        let mut late = open();
+        let held = late.read::<ShardRecord>(key()).unwrap();
+        let mut owner = client(store);
+        let read = owner.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(held.value(), read.value());
+        let mut named = owner.replace(&read, naming(KEPT)(unnamed)).unwrap();
+        if successor != first {
+            let target = Target::of(named.value());
+            named = owner.designate(&named, target, successor).unwrap();
+        }
+        let mut winner = open();
+        let read = winner.read::<ShardRecord>(key()).unwrap();
+        assert_eq!(read.value(), named.value());
+        let target = Target::of(read.value());
+        let taken = winner.take_over(&read, target, successor).unwrap();
+        Self {
+            late: (late, held),
+            winner,
+            taken,
+        }
+    }
+
+    /// Sends the takeover of the first read and returns its result with its client's alarm.
+    fn send_late(&mut self) -> Observed {
+        let (late, held) = &mut self.late;
+        let (first, _) = standbys();
+        let sent = late.take_over(held, Target::of(held.value()), first);
+        (sent.map(drop), late.alarm())
+    }
+}
+
+/// What a client observes whose write commits at another version than the one after its condition's, and one
+/// that reads the shard record below its mark.
+fn regressed() -> Observed {
+    let value = Err(StoreError::Regression(Regression::Value(key())));
+    (value, Alarm::Regression)
+}
+
+#[test]
+fn limit_a_client_admits_a_stale_takeover_of_another_host_that_two_winners_apply_one_version_above_its_own_as_the_clear_of_the_checkpoint_it_kept_until_its_poll_deposes_it()
+ {
+    use crate::failover::poll::{Holder, Reads, Verdict};
+    use crate::failover::poll_tests::{owner, polled};
+    use crate::storage::store::sim::Arm;
+    use crate::storage::store_tests::stored as end;
+    let (first, second) = standbys();
+    let (honest, stale) = (seeded(), seeded());
+    let mut plain = TwoTakeovers::above_an_unnamed_record(&honest, &honest, second);
+    let mut contended = TwoTakeovers::above_an_unnamed_record(&stale, &stale, second);
+    let won = contended.taken.committed().clone();
+    assert_eq!(&won, plain.taken.committed());
+    let clear = cleared_of(won.value());
+    put(&honest, clear);
+    stale.schedule(Arm::DoubleWin);
+    let late = contended.send_late();
+    let above = won.version().next().unwrap();
+    let other = ShardRecord {
+        owner: first,
+        ..clear
+    };
+    assert_eq!(
+        [end(&honest), end(&stale)],
+        [(above, clear), (above, other)],
+        "one version above the winner's takeover: its clear, and a record that differs in the owner alone"
+    );
+    assert_eq!(
+        [late, read_by(&mut plain.winner)],
+        [regressed(), ADMITTED],
+        "control: the stale write's client, and the winner's read of the clear of the checkpoint it kept"
+    );
+    assert_eq!(
+        read_by(&mut contended.winner),
+        ADMITTED,
+        "limit: the winner's mark names no owner"
+    );
+    let holder = Holder {
+        host: second,
+        ..owner()
+    };
+    for (store, verdict) in [(&honest, Verdict::Unobserved), (&stale, Verdict::Deposed)] {
+        let shard = stored(store);
+        let reads = Reads {
+            shard: Some(&shard),
+            ..Reads::default()
+        };
+        assert_eq!(
+            polled(&holder, Target::of(won.value()), Ok(()), &reads),
+            verdict,
+            "the winner's poll over the shard record alone"
+        );
+    }
+}
+
+#[test]
+fn limit_a_client_admits_its_own_stale_takeover_that_two_winners_apply_above_its_second_one_as_the_clear_it_equals_byte_for_byte()
+ {
+    use crate::storage::store::sim::Arm;
+    let (first, _) = standbys();
+    let (honest, stale) = (seeded(), seeded());
+    let mut plain = TwoTakeovers::above_an_unnamed_record(&honest, &honest, first);
+    let mut contended = TwoTakeovers::above_an_unnamed_record(&stale, &stale, first);
+    let won = plain.taken.committed().clone();
+    assert_eq!(&won, contended.taken.committed());
+    stale.schedule(Arm::DoubleWin);
+    assert_eq!(
+        [contended.send_late(), read_by(&mut contended.winner)],
+        [regressed(), ADMITTED],
+        "the stale write's client, and limit: the client whose second takeover kept the checkpoint"
+    );
+    let session = Session::activate(plain.taken).unwrap();
+    let clear = plain.winner.drop_checkpoint(&won, &session, KEPT);
+    assert_eq!(
+        clear.map(|clear| clear.version()),
+        Ok(won.version().next().unwrap()),
+        "the tenure's own drop commits one version above its takeover"
+    );
+    let item = |store: &Shared| store.0.borrow().current(&key()).cloned().unwrap();
+    assert_eq!(
+        item(&stale),
+        item(&honest),
+        "control: the stale takeover stands at the version and with the bytes of the tenure's own drop"
+    );
+}
+
+/// A store over a [`Shared`] that applies one write against that write's own version condition, as the write's
+/// request states it. Once `unconditioned` is set, the next exact-version write replaces its record, whatever
+/// version the record holds, at the version after the one the write expects: the `ver` that the production
+/// request of that write stores. Every later read of the key returns that item.
+#[derive(Clone)]
+struct AsRequested {
+    inner: Shared,
+    unconditioned: std::rc::Rc<std::cell::Cell<bool>>,
+    replaced: std::rc::Rc<std::cell::RefCell<Option<(Key, crate::storage::store::Item)>>>,
+}
+
+impl crate::storage::store::Store for AsRequested {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        match &*self.replaced.borrow() {
+            Some((of, item)) if of == key => Ok(Some(item.clone())),
+            _ => self.inner.read(key),
+        }
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        use crate::storage::store::{Item, Outcome, Write};
+        match write {
+            Write::Exact { expect, value } if self.unconditioned.take() => {
+                let version = expect.next().unwrap();
+                let value = value.clone();
+                *self.replaced.borrow_mut() = Some((*key, Item { version, value }));
+                Outcome::Committed(version)
+            }
+            _ => self.inner.write(key, write),
+        }
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+}
+
+#[test]
+fn a_stale_takeover_that_the_store_applies_at_the_version_its_request_carries_stands_below_the_mark_of_the_client_that_won_above_it_and_withdraws_that_client()
+ {
+    use crate::failover::records::Record;
+    let (first, second) = standbys();
+    let store = seeded();
+    let table = AsRequested {
+        inner: store.clone(),
+        unconditioned: Default::default(),
+        replaced: Default::default(),
+    };
+    let mut contended = TwoTakeovers::above_an_unnamed_record(&store, &table, second);
+    let (held, won) = (&contended.late.1, contended.taken.committed().clone());
+    let requested = held.version().next().unwrap();
+    let other = ShardRecord {
+        owner: first,
+        ..cleared_of(won.value())
+    };
+    table.unconditioned.set(true);
+    assert_eq!(
+        contended.send_late(),
+        ADMITTED,
+        "the reply names the version the write expects to commit at, and its client keeps it"
+    );
+    let (_, replaced) = table.replaced.borrow().clone().unwrap();
+    assert_eq!(
+        (replaced.version, ShardRecord::decode(&replaced.value).ok()),
+        (requested, Some(other)),
+        "the store holds the stale takeover at the version after its read"
+    );
+    assert!(requested < won.version(), "below the winner's mark");
+    let read = contended.winner.read::<ShardRecord>(key()).map(drop);
+    assert_eq!(
+        (read, contended.winner.alarm()),
+        regressed(),
+        "the winner's next read"
+    );
+}

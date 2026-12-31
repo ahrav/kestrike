@@ -17,7 +17,7 @@
 //!
 //! Both endpoints run on one thread each and do bounded, nonblocking work per call, outside the owner volume's warm bootstrap, whose ticks the `volume` module's Tick bounds state, and outside a recovery of the owner's transport's device, which holds the turn's reclaim for its pause; the caller owns the loop and the clock, passing the current time in microseconds to every call that takes `now_us`. Clients on several threads share one [`ShardRoutes`] table. A client call whose session tenure is its shard's Bound tenure reads the table without a lock. So does a call whose frame leaves a route that holds a tenure, as a Candidate or Bound, unchanged: a response below that tenure, or an ownership frame that merges as a candidate and names that tenure or a lower one. Every other call that merges a frame into a route, and a read of a route that holds no tenure, waits for the table's lock, held for one route merge, read or count.
 //!
-//! An owner starts from a [`Bundle`] of one storage's cache facade, registration and attached volume, its peers' [`Keys`] with their PUT grant, a [`Datagrams`] transport and a receive [`PacketPool`]; [`Owner::start`] checks the bundle and charges every structure once, and a refusal returns the bundle whole in [`Refused`]. The caller then calls [`Owner::poll`] each turn; when the bootstrap reads `Unformatted`, it calls [`Owner::format`] once and, on `Ok`, keeps polling while the RESET writes land; on `Err` the bootstrap is withheld, and the caller closes the owner, polls until [`Owner::blockers`] returns `None` and shuts it down. Once [`Owner::readiness`] reads `Loaded`, the caller calls [`Owner::begin_replay`], and over restored bindings [`Owner::complete_replay`]; PUT reservations refuse `Bootstrapping` until readiness reads `Live`. Between turns it may stream local fills through [`Owner::receive_fill`] and [`Owner::publish_fill`], invalidate through [`Owner::invalidate`], or, with a fencing installed by [`Owner::install_coverage`], through [`Owner::invalidate_interval`] with [`Owner::cover_pending`] writing the coverage pages that acknowledge it, or [`Owner::cover_begin`] and [`Owner::cover_end`] around store requests the caller runs, and re-key with [`Owner::rekey`] while no request is live. [`Owner::close`] stops admission and sends and closes the volume; the caller keeps polling until [`Owner::blockers`] returns `None`, then [`Owner::shutdown`] returns the facade, the registration, the quiesce proof, the volume's driver, the transport and the counters in a [`Shutdown`], or the owner whole with its blockers. A turn that unwound poisons admission, reported by [`Owner::poisoned`], while every read keeps its custody until it drains.
+//! An owner starts from a [`Bundle`] of one storage's cache facade, registration and attached volume, its peers' [`Keys`] with their PUT grant, a [`Datagrams`] transport and a receive [`PacketPool`]; [`Owner::start`] checks the bundle and charges every structure once, and a refusal returns the bundle whole in [`Refused`]. The caller then calls [`Owner::poll`] each turn; when the bootstrap reads `Unformatted`, it calls [`Owner::format`] once and, on `Ok`, keeps polling while the RESET writes land; on `Err` the bootstrap is withheld, and the caller closes the owner, polls until [`Owner::blockers`] returns `None` and shuts it down. Once [`Owner::readiness`] reads `Loaded`, the caller calls [`Owner::begin_replay`], and over restored bindings [`Owner::complete_replay`]; PUT reservations refuse `Bootstrapping` until readiness reads `Live`. Between turns it may stream local fills through [`Owner::receive_fill`] and [`Owner::publish_fill`], invalidate through [`Owner::invalidate`], or, with a fencing installed by [`Owner::install_coverage`], through [`Owner::invalidate_interval`] with [`Owner::cover_begin`], [`Owner::cover_commit`] and [`Owner::cover_answers`] around store requests the caller runs, and re-key with [`Owner::rekey`] while no request is live. [`Owner::close`] stops admission and sends and closes the volume; the caller keeps polling until [`Owner::blockers`] returns `None`, then [`Owner::shutdown`] returns the facade, the registration, the quiesce proof, the volume's driver, the transport and the counters in a [`Shutdown`], or the owner whole with its blockers. A turn that unwound poisons admission, reported by [`Owner::poisoned`], while every read keeps its custody until it drains.
 //!
 //! A client initializes from a [`ClientConfig`], its [`ClientMemory`] and one peer key with [`Client::initialize`]. A refused initialization returns the transport it was given in a [`ClientRefusal`]: the caller builds over it again or, for a native [`Burst`](crate::native::Burst), takes its port back, stops the port for the device's stop proof, releases the packet mempools with that proof and undoes the registration. The application builds one [`ShardRoutes`] table, whose capacity covers every shard its clients route over the table's life, charges it to its budget, and gives each client's memory a clone of the table's `Arc`. A client opens a session with [`Client::session`], and calls [`Client::poll`] in its own loop, sleeping no later than [`Client::next_deadline_us`] when it has nothing else to do. Under an active session, [`Client::get`] starts a GET or refuses it with a [`GetRefused`]; [`Client::take`] hands out its fragments in order as [`FragmentLease`]s, [`Client::outcome`] reports its one [`Outcome`], [`Client::cancel`] ends it early, and [`Client::retire`] frees its slot once its outcome is decided and any CANCEL went out. Taken leases stay readable after a timeout, a cancel or the client's close, and return their buffers when they drop. [`Client::put`] starts a PUT or refuses it with a [`PutRefused`]; [`Client::prepare`] declares its metadata and body lengths and TTL, [`Client::supply`] copies in one fragment's bytes, [`Client::put_outcome`] reports its one [`UploadOutcome`], and [`Client::abandon`] lets [`Client::retire`] free a PUT whose outcome is `Unknown`. GETs and PUTs share each endpoint's one request table, peer shares and wire generations, so a client's own uploads can fill its session slot cap and refuse its GET locally with [`GetRefused::RequestPressure`], while the owner's GET reserves keep slots of the owner's table for GETs and the application bounds its concurrent uploads to keep its own slots free for GETs. [`Client::close`] cancels every undecided GET, decides each live PUT `Unknown` or `NotStarted` as its possible send makes it, and sends the GETs' CANCELs, a batch per turn, until every one went out or the transport refuses a send, then returns the transport, whose device the caller stops before undoing its registration.
 //!
@@ -58,8 +58,9 @@
 // the library's test target: they reach the tree's `unit_test!`, which is
 // the one in scope there. The architecture lanes, the hardware lane, the
 // plant runner, the Quint replay and the tag comparison scan run tests of
-// these modules in the library's target by name. `client` and `owner`
-// keep their tests in that target too, each by a `unit_test!` of its own.
+// these modules in the library's target by name. `client`, `owner` and
+// `takeover_history_tests::preserve_replay` keep their tests in that
+// target too, each by a `unit_test!` of its own.
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -98,7 +99,7 @@ mod activation_tests;
 #[cfg(test)]
 mod adapters;
 #[cfg(test)]
-mod adapters_tests;
+test_module! { mod adapters_tests; }
 #[cfg(test)]
 pub(crate) use adapters::fills_written_in;
 #[cfg(test)]
@@ -108,65 +109,70 @@ pub(crate) mod audit;
 mod auth;
 pub(crate) use auth::SHA256_IV;
 pub(crate) use auth::{Keyed, digest_bytes, keyed, outer_block, padded};
+pub mod body_check;
 #[cfg(test)]
 mod campaign_tests;
 #[cfg(test)]
-mod canonical_status_tests;
+test_module! { mod canonical_status_tests; }
 #[cfg(test)]
-mod challenge_epoch_tests;
+test_module! { mod challenge_epoch_tests; }
 #[cfg(test)]
-mod chunk_device_hold_tests;
+test_module! { mod chunk_device_hold_tests; }
 mod client;
 #[cfg(test)]
-mod client_bootstrap_resend_tests;
+test_module! { mod client_bootstrap_resend_tests; }
 #[cfg(test)]
-mod client_close_sources_tests;
+test_module! { mod client_close_sources_tests; }
 #[cfg(test)]
-mod client_due_put_data_tests;
+test_module! { mod client_due_put_data_tests; }
 #[cfg(test)]
-mod client_echo_tests;
+test_module! { mod client_echo_tests; }
 #[cfg(test)]
-mod client_high_water_tests;
+test_module! { mod client_high_water_tests; }
 mod client_namespace;
 #[cfg(kani)]
 mod client_namespace_kani;
 #[cfg(test)]
 mod client_namespace_tests;
 #[cfg(test)]
-mod client_repeated_ready_tests;
+test_module! { mod client_repeated_ready_tests; }
 #[cfg(test)]
-mod client_replacement_gets_tests;
+test_module! { mod client_replacement_gets_tests; }
 #[cfg(test)]
-mod client_response_high_water_tests;
+test_module! { mod client_response_high_water_tests; }
 #[cfg(test)]
 mod client_route_full_table_tests;
 #[cfg(test)]
-mod closed_put_drain_tests;
+test_module! { mod closed_put_drain_tests; }
 #[cfg(test)]
-mod composed_custody_tests;
+mod common_gets_tests;
 #[cfg(test)]
-mod composed_down_link_tests;
+test_module! { mod composed_custody_tests; }
 #[cfg(test)]
-mod composed_held_turn_tests;
+test_module! { mod composed_down_link_tests; }
+#[cfg(test)]
+mod composed_egress_tests;
+#[cfg(test)]
+test_module! { mod composed_held_turn_tests; }
 #[cfg(test)]
 mod composed_tests;
 #[cfg(test)]
 mod composed_uncertain_reply_tests;
 #[cfg(test)]
-mod confirm_repeat_tests;
+test_module! { mod confirm_repeat_tests; }
 #[cfg(test)]
 mod coverage_room_tests;
 #[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
-mod covered_body_length_tests;
+test_module! { mod covered_body_length_tests; }
 mod data_hash;
 #[cfg(test)]
-mod data_past_grant_tests;
+test_module! { mod data_past_grant_tests; }
 #[cfg(test)]
-mod data_receipt_window_tests;
+test_module! { mod data_receipt_window_tests; }
 #[cfg(test)]
-mod data_tag_digest_tests;
+test_module! { mod data_tag_digest_tests; }
 mod datagram;
 pub mod driver;
 #[cfg(test)]
@@ -175,22 +181,22 @@ pub(crate) mod driver_tests;
 pub(crate) mod entropy_tests;
 pub mod envelope;
 #[cfg(test)]
-mod envelope_allowance_tests;
+test_module! { mod envelope_allowance_tests; }
 #[cfg(test)]
 mod envelope_tests;
 #[cfg(test)]
-mod error_before_serial_tests;
+test_module! { mod error_before_serial_tests; }
 #[cfg(test)]
-mod exposed_end_tests;
+test_module! { mod exposed_end_tests; }
 #[cfg(test)]
-mod failing_transport_tests;
+test_module! { mod failing_transport_tests; }
 mod fetch;
 #[cfg(test)]
-mod fetch_lease_reserve_tests;
+test_module! { mod fetch_lease_reserve_tests; }
 #[cfg(test)]
 mod fetch_tests;
 #[cfg(test)]
-mod former_core_lease_tests;
+test_module! { mod former_core_lease_tests; }
 mod frame;
 #[cfg(any(test, fuzzing))]
 mod frame_differential;
@@ -199,11 +205,11 @@ mod frame_differential_tests;
 #[cfg(test)]
 mod frame_kind_set_tests;
 #[cfg(test)]
-mod frame_put_ack_grant_tests;
+test_module! { mod frame_put_ack_grant_tests; }
 #[cfg(test)]
-mod frame_put_begin_duration_tests;
+test_module! { mod frame_put_begin_duration_tests; }
 #[cfg(test)]
-mod frame_put_result_tests;
+test_module! { mod frame_put_result_tests; }
 #[cfg(any(test, fuzzing))]
 mod frame_reference;
 #[cfg(test)]
@@ -216,34 +222,48 @@ mod geometry_tests;
 #[cfg(test)]
 mod get_bound_tests;
 #[cfg(test)]
+mod get_bytes_tests;
+#[cfg(test)]
 mod get_deadline_tests;
 #[cfg(test)]
+mod get_place_wait_tests;
+#[cfg(test)]
+mod get_refusals_tests;
+#[cfg(test)]
 mod get_retry_wait_tests;
+mod held;
 #[cfg(test)]
-mod held_get_retry_tests;
+test_module! { mod held_get_retry_tests; }
 #[cfg(test)]
-mod hello_active_session_tests;
+mod held_tests;
+#[cfg(test)]
+test_module! { mod hello_active_session_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod history_tests;
+test_module! { mod history_tests; }
+mod hit_walk;
 #[cfg(test)]
-mod host_loss_recovery_tests;
+test_module! { mod hit_walk_tests; }
+#[cfg(test)]
+test_module! { mod host_loss_recovery_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod hot_cold_tests;
 #[cfg(test)]
 mod late_chunk_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod late_write_tests;
 #[cfg(test)]
-mod left_tests;
+test_module! { mod left_tests; }
 #[cfg(test)]
-mod lifecycle_tests;
+test_module! { mod lifecycle_tests; }
 pub(crate) mod linear_probe;
 #[cfg(test)]
 pub(crate) mod link;
 #[cfg(test)]
 mod link_tests;
 #[cfg(test)]
-mod lost_link_close_tests;
+test_module! { mod lost_link_close_tests; }
 #[cfg(test)]
-mod manifest_grant_tests;
+test_module! { mod manifest_grant_tests; }
 mod memory;
 #[cfg(test)]
 mod memory_rebuild_tests;
@@ -261,15 +281,15 @@ mod namespace_tests;
 #[cfg(test)]
 mod observe;
 #[cfg(test)]
-mod orphan_lease_tests;
+test_module! { mod orphan_lease_tests; }
 #[cfg(test)]
 mod owner_purge_tests;
 #[cfg(test)]
-mod owner_put_begin_unavailable_tests;
+test_module! { mod owner_put_begin_unavailable_tests; }
 #[cfg(test)]
 mod owner_repeat_tests;
 #[cfg(test)]
-mod owner_turn_write_commands_tests;
+test_module! { mod owner_turn_write_commands_tests; }
 pub mod ownership;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod read_share_tests;
@@ -278,134 +298,172 @@ pub(crate) use observe::teardowns;
 #[cfg(test)]
 mod observe_tests;
 #[cfg(test)]
-mod old_nonce_stale_tests;
+test_module! { mod old_nonce_stale_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod oracle_endpoint_tests;
 #[cfg(test)]
-mod other_nonce_floor_tests;
+test_module! { mod other_nonce_floor_tests; }
 mod owner;
 #[cfg(test)]
 pub(crate) use owner::tests as owner_tenure_tests;
 #[cfg(test)]
+mod header_tag_tests;
+#[cfg(test)]
 mod overload_allowance_tests;
 #[cfg(test)]
-mod owner_deep_read_tests;
+test_module! { mod owner_deep_read_tests; }
 #[cfg(test)]
-mod owner_device_return_tests;
+test_module! { mod owner_device_return_tests; }
 #[cfg(test)]
 pub(crate) mod owner_drain_tests;
 #[cfg(test)]
 mod owner_entry_tests;
 #[cfg(test)]
-mod owner_grant_bound_tests;
+test_module! { mod owner_grant_bound_tests; }
+#[cfg(test)]
+mod owner_hit_checks_tests;
 #[cfg(test)]
 mod owner_maintain_rest_tests;
 #[cfg(test)]
-mod owner_peer_queue_pressure_tests;
+test_module! { mod owner_peer_queue_pressure_tests; }
 #[cfg(test)]
 mod owner_start_maintenance_tests;
 #[cfg(test)]
-mod owner_start_refusal_budget_tests;
+test_module! { mod owner_start_refusal_budget_tests; }
+#[cfg(test)]
+mod owner_tail_page_tests;
 #[cfg(test)]
 pub(crate) mod owner_tests;
 mod owner_view;
 #[cfg(test)]
-mod owner_view_contradiction_tests;
+test_module! { mod owner_view_contradiction_tests; }
 #[cfg(test)]
-mod owner_window_order_tests;
+test_module! { mod owner_window_order_tests; }
+#[cfg(test)]
+mod owners_loop_tests;
+#[cfg(test)]
+mod owners_ports_tests;
 mod pace;
 #[cfg(test)]
 mod pace_model_tests;
 #[cfg(test)]
-mod paced_resend_tests;
+test_module! { mod paced_resend_tests; }
 #[cfg(test)]
-mod packed_scene_tests;
+test_module! { mod packed_scene_tests; }
 #[cfg(test)]
 mod packed_tests;
 mod packet;
 #[cfg(test)]
-mod packet_data_cap_tests;
+test_module! { mod packet_data_cap_tests; }
+#[cfg(test)]
+mod packet_hold_tests;
 #[cfg(test)]
 mod packet_tests;
 #[cfg(test)]
-mod pad_block_tests;
+test_module! { mod pad_block_tests; }
 #[cfg(test)]
-mod paid_resend_tests;
+test_module! { mod paid_resend_tests; }
 mod parked;
 #[cfg(test)]
-mod parked_joins_off_tests;
+test_module! { mod parked_joins_off_tests; }
 #[cfg(test)]
 mod parked_tests;
 #[cfg(test)]
-mod path_limit_tests;
+test_module! { mod path_limit_tests; }
 #[cfg(test)]
-mod peer_get_reserve_tests;
+test_module! { mod peer_get_reserve_tests; }
 #[cfg(test)]
-mod peer_share_tests;
+test_module! { mod peer_share_tests; }
 mod permit;
 #[cfg(test)]
-mod permit_tests;
+test_module! { mod permit_tests; }
 #[cfg(test)]
-mod poll_alternation_tests;
+test_module! { mod poll_alternation_tests; }
 #[cfg(test)]
-mod poll_time_tests;
+test_module! { mod poll_time_tests; }
 #[cfg(test)]
-mod prepare_ttl_tests;
+test_module! { mod prepare_ttl_tests; }
 mod put;
 #[cfg(test)]
-mod put_at_get_row_tests;
+mod put_ack_opens_tests;
 #[cfg(test)]
-mod put_attempt_serials_tests;
+mod put_ahead_tests;
+#[cfg(test)]
+test_module! { mod put_at_get_row_tests; }
+#[cfg(test)]
+test_module! { mod put_attempt_serials_tests; }
 #[cfg(test)]
 mod put_buffer_wait_tests;
 #[cfg(test)]
+mod put_busy_lock_tests;
+#[cfg(test)]
 mod put_claim_wait_tests;
 #[cfg(test)]
-mod put_command_quota_tests;
+test_module! { mod put_command_quota_tests; }
 #[cfg(test)]
 mod put_conflict_tests;
 #[cfg(test)]
-mod put_expired_clock_tests;
+mod put_ebs_checks_tests;
 #[cfg(test)]
-mod put_fragment_length_tests;
+test_module! { mod put_expired_clock_tests; }
+#[cfg(test)]
+mod put_kept_run_tests;
+#[cfg(test)]
+test_module! { mod put_fragment_length_tests; }
+#[cfg(test)]
+mod put_header_tag_tests;
+#[cfg(test)]
+mod put_held_answer_tests;
+#[cfg(test)]
+mod put_journal_line_tests;
+#[cfg(test)]
+mod put_lend_tests;
 #[cfg(test)]
 mod put_newest_member_tests;
 #[cfg(test)]
-mod put_permission_rekey_tests;
+mod put_one_answer_tests;
 #[cfg(test)]
-mod put_receipt_base_tests;
+test_module! { mod put_permission_rekey_tests; }
 #[cfg(test)]
-mod put_replay_tests;
+test_module! { mod put_receipt_base_tests; }
+#[cfg(test)]
+mod put_record_wait_tests;
+#[cfg(test)]
+test_module! { mod put_replay_tests; }
 #[cfg(test)]
 mod put_resend_key_tests;
 #[cfg(test)]
-mod put_retained_success_tests;
+test_module! { mod put_retained_success_tests; }
 #[cfg(test)]
-mod put_run_wait_end_tests;
+test_module! { mod put_run_wait_end_tests; }
 #[cfg(test)]
-mod put_saturated_page_tests;
+test_module! { mod put_saturated_page_tests; }
 #[cfg(test)]
-mod put_terminal_window_tests;
+test_module! { mod put_terminal_window_tests; }
 #[cfg(test)]
 pub(crate) mod put_tests;
 #[cfg(test)]
+pub(crate) mod put_turn_tests;
+#[cfg(test)]
 mod put_waiter_bound_tests;
+#[cfg(test)]
+mod put_window_tests;
 #[cfg(test)]
 mod read_answer_tests;
 #[cfg(test)]
-mod read_grant_bound_tests;
+test_module! { mod read_grant_bound_tests; }
 #[cfg(test)]
 mod receipt_mask_tests;
 #[cfg(test)]
-mod refused_admission_slot_tests;
+test_module! { mod refused_admission_slot_tests; }
 #[cfg(test)]
-mod rekey_refusal_tests;
+test_module! { mod rekey_refusal_tests; }
 #[cfg(test)]
 mod replacement_tests;
 #[cfg(test)]
-mod replay_window_tests;
+test_module! { mod replay_window_tests; }
 #[cfg(test)]
-mod request_share_tests;
+test_module! { mod request_share_tests; }
 mod requests;
 #[cfg(test)]
 mod reserve_tests;
@@ -414,123 +472,129 @@ mod restart;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
-mod retired_upload_reply_tests;
+test_module! { mod retired_upload_reply_tests; }
 #[cfg(test)]
 pub(crate) mod rules;
 #[cfg(test)]
-mod same_ack_backoff_tests;
+test_module! { mod same_ack_backoff_tests; }
 #[cfg(test)]
-mod same_boot_replacement_tests;
+test_module! { mod same_boot_replacement_tests; }
 #[cfg(test)]
-mod serial_kind_tests;
+test_module! { mod serial_kind_tests; }
 mod serve;
 #[cfg(test)]
 mod serve_clone_tests;
 #[cfg(test)]
-mod serve_data_crc_tests;
+test_module! { mod serve_data_crc_tests; }
 #[cfg(test)]
-mod serve_linger_tests;
+test_module! { mod serve_linger_tests; }
 #[cfg(test)]
-mod serve_logical_end_tests;
+test_module! { mod serve_logical_end_tests; }
 #[cfg(test)]
 mod serve_search_tests;
 #[cfg(test)]
-mod serve_unsent_fragment_tests;
+test_module! { mod serve_unsent_fragment_tests; }
 mod served;
 pub(crate) mod serving;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_sigterm_tests;
+test_module! { mod serving_sigterm_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod serving_terminal_tests;
+test_module! { mod serving_terminal_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod serving_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod serving_words_tests;
 mod session;
 #[cfg(test)]
-mod session_bootstrap_floor_tests;
+test_module! { mod session_bootstrap_floor_tests; }
 #[cfg(test)]
-mod session_older_boot_hello_tests;
+test_module! { mod session_older_boot_hello_tests; }
 #[cfg(test)]
-mod session_rekey_nonce_tests;
+test_module! { mod session_rekey_nonce_tests; }
 #[cfg(test)]
-mod session_rekey_tests;
+test_module! { mod session_rekey_tests; }
 #[cfg(test)]
-mod session_repeat_confirm_tests;
+test_module! { mod session_repeat_confirm_tests; }
 #[cfg(test)]
-mod settle_replay_tests;
+test_module! { mod settle_replay_tests; }
 mod sha_lanes;
 #[cfg(all(target_arch = "aarch64", target_endian = "little", not(miri)))]
 pub(crate) mod sha_one;
 #[cfg(test)]
-mod shaper_held_count_tests;
+test_module! { mod shaper_held_count_tests; }
 #[cfg(test)]
 mod short_request_pass_tests;
 mod slot_index;
 #[cfg(test)]
-mod sources_refusal_tests;
+test_module! { mod sources_refusal_tests; }
 #[cfg(test)]
-mod stale_session_data_tests;
+test_module! { mod stale_session_data_tests; }
 #[cfg(test)]
 mod status_literal_tests;
+#[cfg(test)]
+mod superseded_get_tests;
 #[cfg(test)]
 mod tag_input_tests;
 #[cfg(test)]
 mod tag_reference;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod takeover_damaged_unit_tests;
+test_module! { mod takeover_damaged_unit_tests; }
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod takeover_history_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod takeover_serve_tests;
+test_module! { mod takeover_serve_tests; }
 #[cfg(test)]
-mod terminal_censor_tests;
+test_module! { mod terminal_censor_tests; }
 #[cfg(test)]
 pub(crate) mod terminal_tests;
 #[cfg(test)]
-mod timer_last_timestamp_tests;
+test_module! { mod timer_last_timestamp_tests; }
 #[cfg(test)]
-mod transport_tests;
+test_module! { mod transport_tests; }
 #[cfg(test)]
-mod unknown_late_reply_tests;
+test_module! { mod unknown_late_reply_tests; }
 #[cfg(test)]
 mod unknown_version_tests;
 #[cfg(test)]
-mod unpublished_upload_tests;
+test_module! { mod unpublished_upload_tests; }
 mod upload;
 #[cfg(test)]
-mod upload_close_abandon_tests;
+mod upload_ahead_tests;
 #[cfg(test)]
-mod upload_early_supply_tests;
+test_module! { mod upload_close_abandon_tests; }
 #[cfg(test)]
-mod upload_full_receipt_tests;
+test_module! { mod upload_early_supply_tests; }
 #[cfg(test)]
-mod upload_grant_take_tests;
+test_module! { mod upload_full_receipt_tests; }
 #[cfg(test)]
-mod upload_not_started_tests;
+test_module! { mod upload_grant_take_tests; }
+#[cfg(test)]
+test_module! { mod upload_not_started_tests; }
 #[cfg(test)]
 mod upload_outcome_tests;
 #[cfg(test)]
-mod upload_publication_tests;
+test_module! { mod upload_publication_tests; }
 #[cfg(test)]
 mod upload_read_back_tests;
 #[cfg(test)]
-mod upload_resend_count_tests;
+test_module! { mod upload_resend_count_tests; }
 #[cfg(test)]
-mod upload_retention_tests;
+test_module! { mod upload_retention_tests; }
 #[cfg(test)]
-mod upload_retire_nic_tests;
+test_module! { mod upload_retire_nic_tests; }
 #[cfg(test)]
-mod upload_sent_prefix_tests;
+test_module! { mod upload_sent_prefix_tests; }
 #[cfg(test)]
-mod upload_source_slot_tests;
+test_module! { mod upload_source_slot_tests; }
 #[cfg(test)]
 mod upload_tests;
 #[cfg(test)]
-mod upload_unknown_tests;
+test_module! { mod upload_unknown_tests; }
 #[cfg(test)]
-mod upload_untaken_begin_tests;
+test_module! { mod upload_untaken_begin_tests; }
 mod walk;
 #[cfg(test)]
-mod walk_tests;
+test_module! { mod walk_tests; }
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
@@ -541,11 +605,11 @@ mod witness_tests;
 #[warn(clippy::disallowed_methods)]
 pub(crate) mod world_tests;
 #[cfg(test)]
-mod write_tiling_tests;
+test_module! { mod write_tiling_tests; }
 
 pub use auth::{
-    AuthError, Authenticated, EntropyError, KEY_LEN, KeyEntry, KeyError, KeyRing, TAG_LEN,
-    boot_nonce,
+    AuthError, Authenticated, EntropyError, HeaderAuthenticated, KEY_LEN, KeyEntry, KeyError,
+    KeyRing, TAG_LEN, boot_nonce,
 };
 pub use client::{
     ActiveSession, AdmissionRefusals, Client, ClientConfig, ClientConfigField, ClientError,
@@ -556,28 +620,36 @@ pub use client_namespace::{
     ClientNamespace, ClientRecord, ClientRequest, ClientRequests, IdentityPressure,
 };
 pub use datagram::{
-    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, MAX_DATAGRAM, MAX_PACKED_GETS,
-    MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
+    DatagramError, Datagrams, FRAME_OVERHEAD, HEADER_LEN, HEADER_TAG_LEN, MAX_DATAGRAM,
+    MAX_PACKED_GETS, MAX_PAYLOAD_SLICES, MAX_PEERS, Outgoing, Payload, PeerId, Received,
 };
+#[cfg(test)]
+pub(crate) use fetch::GAP_WAIT_US;
 pub use fetch::{
-    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchConfig, FetchCore, FetchCoreError,
-    FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease, Outcome,
-    OutcomeCounts, Releases, Terminal, Wanted,
+    Ask, Decider, FIRST_SEND_BUCKETS, Fetch, FetchBoxesError, FetchConfig, FetchCore,
+    FetchCoreError, FetchLadderError, FetchLimits, FetchPressure, FetchReport, FragmentLease,
+    Outcome, OutcomeCounts, Releases, Terminal, Wanted,
 };
 pub use frame::{
-    AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError, Header, Kind,
-    MAGIC, MAX_SLOT_CAP, MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION,
-    encode, mac_input_for, parse, seal,
+    AUTHENTICATED_LEN, BOOTSTRAP_BODY_LEN, Direction, Field, Frame, FrameError,
+    HEADER_TAG_INPUT_LEN, HEADER_TAG_LABEL, Header, HeaderTagInput, Kind, MAGIC, MAX_SLOT_CAP,
+    MAX_WINDOW, MacInput, OtherVersion, RETRY_DOUBLINGS, Status, VERSION, encode, mac_input_for,
+    parse, seal,
 };
-pub(crate) use frame::{INDEX_AT, KIND_AT, REQUEST_AT};
+pub(crate) use frame::{FLAGS_AT, INDEX_AT, KIND_AT, PUT_AHEAD, REQUEST_AT};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use frame::{encode_with_body_crc, parse_apart, put_offset, put_pad};
 #[cfg(fuzzing)]
 pub use frame_differential::{Verdict, judge};
-#[cfg(test)]
-pub(crate) use geometry::read_backed;
 pub use geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     GeometryRefusal,
 };
+pub(crate) use geometry::{FLOWS, GET_WINDOW};
+#[cfg(test)]
+pub(crate) use geometry::{buffers_a_read, gets_backed, read_backed};
+#[cfg(test)]
+pub(crate) use hit_walk::LEAVES_HITS;
 pub use memory::{
     EndpointConfig, EndpointConfigError, EndpointMemory, SourcesError, ValidEndpointConfig,
     sources, sources_charge,
@@ -590,28 +662,38 @@ pub(crate) use owner::events as tick_events;
 pub use owner::{
     Blockers, Bundle, DrainStage, DropReason, Handoff, Keys, Owner, OwnerCharges, OwnerConfig,
     OwnerError, OwnerRekeyError, OwnerReport, POLL_GAP_BUCKETS, Refused, RetainedCensus, Shutdown,
-    TurnSources,
+    Tail, TurnSources,
 };
+#[cfg(test)]
+pub(crate) use owner::{HOLD_VERDICTS, MAINTAIN_REST_US, VERDICT_HELD};
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use owner::{MAINTAIN_PASS_TURNS, MAINTAIN_PASS_US};
 pub use pace::Pacer;
 pub use packet::{
     PacketExhausted, PacketLease, PacketPool, PacketPoolError, PacketPoolReport, PacketUse,
 };
 pub use parked::{FollowConfig, ParkedReport};
 pub(crate) use permit::PutPermits;
-pub use put::{PutConfig, PutReport};
+#[cfg(test)]
+pub(crate) use put::{OFFERS, Offers, take_granted};
+pub use put::{PutConfig, PutReport, SMALL_FRAGMENTS};
 pub use requests::{
     GENERATION_LIMIT, MAX_REQUEST_SLOTS, PeerCensus, RequestCensus, RequestId, RequestPressure,
     RequestTable,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use serve::header as frame_header;
 pub use serve::{
-    Chunk, ChunkInput, GetOutcome, GetRow, Manifest, Out, PressureRefusals, ReadEnd, Retained,
-    Serve, ServeConfig, ServeCore, ServeReport,
+    Chunk, ChunkInput, Fragment, Frames, GetOutcome, GetRow, Manifest, Out, PressureRefusals,
+    ReadEnd, Retained, Serve, ServeConfig, ServeCore, ServeReport,
 };
 pub use served::{Outcome as OwnerOutcome, Request as OwnerRequest, Requests as OwnerRequests};
 pub use session::{
-    Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, RekeyError, Replaced, Role,
+    Activation, Admitted, Bootstrap, CONFIRM_REPEATS, Caps, Opened, RekeyError, Replaced, Role,
     SessionReject, SessionReport, Sessions,
 };
 pub use upload::{
     PrepareRefused, SourceSlot, SupplyRefused, Upload, UploadConfig, UploadCore, UploadOutcome,
 };
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use upload::{formed_ahead, sends_ahead};

@@ -355,8 +355,8 @@ fn reused(present: bool, trusted: bool) -> (MetadataOutcome, Clocked, u64, Vec<(
         let held = held.iter().find(|(of, _)| *of == fingerprint);
         let unit = held.expect("premise: the fill is resident").1;
         assert!(
-            units.contains(&unit),
-            "the fill took a payload unit of an omitted entry: {unit} of {units:?}"
+            !units.contains(&unit),
+            "the fill took a payload unit outside the omitted entries', which C's load keeps until C's first Publish: {unit} of {units:?}"
         );
         serving.capture_pass();
         serving.run_until_quiet();

@@ -16,7 +16,9 @@ use crate::storage::device::{
     AttachFacts, DeviceAcceptance, Live, Scripted, recorded_attach, scripted_attached,
 };
 use crate::storage::gate_fixture::{OwnerClock, Strategy, bounds_with, limits};
-use crate::storage::volume_fixture::{BUFFER, DEPTH, MEDIA, TICK, Unit, config_for, facts};
+use crate::storage::volume_fixture::{
+    BUFFER, BootstrapPlant, DEPTH, MEDIA, TICK, Unit, config_for, facts, planted,
+};
 use crate::storage::{EngineBudget, FormatId, MetadataOutcome, Operation, SpdkDisk, Volume};
 
 const CONFIG: SoakConfig = SoakConfig {
@@ -458,9 +460,15 @@ fn the_second_host_s_run_at_a_session_above_the_first_host_s(functions: [u8; 2],
     let case = "at the first host's session";
     let level = refused_with_nothing_written(&mut second, &device, None, case);
     assert_eq!(level.session, fresh.session, "{level:?}");
-    let planted = plant.then(crate::storage::RootPlant::plant);
-    let (above, unchanged) = observed(&mut second, &device);
-    drop(planted);
+    let (above, unchanged) = match plant {
+        true => {
+            let _root = crate::storage::RootPlant::plant();
+            planted(BootstrapPlant::LabelUnread, || {
+                observed(&mut second, &device)
+            })
+        }
+        false => observed(&mut second, &device),
+    };
     assert!(above.session > fresh.session, "{above:?}");
     assert!(
         !(above.failure.is_none() && above.served),

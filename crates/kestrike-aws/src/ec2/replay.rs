@@ -309,6 +309,61 @@ pub(crate) fn prepended(body: &str, set: &str, row: &str) -> String {
     body.replacen(&open, &format!("{open}{row}"), 1)
 }
 
+/// The zone field of each row of the authored zone pages, which names the
+/// zone of `listing`.
+pub(crate) const NAMED: &str = "<availabilityZone>us-east-1a</availabilityZone>";
+
+/// A zone field that names another zone than the one of `listing`.
+pub(crate) const OTHER: &str = "<availabilityZone>us-east-1b</availabilityZone>";
+
+/// `bodies` with the zone field of every row replaced by `field`.
+pub(crate) fn naming(bodies: &[String], field: &str) -> Vec<String> {
+    let renamed = |body: &String| {
+        assert!(body.contains(NAMED));
+        body.replace(NAMED, field)
+    };
+    bodies.iter().map(renamed).collect()
+}
+
+/// `bodies` with one row renamed to another zone, the one such row of the
+/// reply: the first row of page `at`, or its last row.
+pub(crate) fn one_renamed(mut bodies: Vec<String>, at: usize, last: bool) -> Vec<String> {
+    let field = match last {
+        true => bodies[at].rfind(NAMED),
+        false => bodies[at].find(NAMED),
+    };
+    let field = field.expect("the page holds a zone field");
+    bodies[at].replace_range(field..field + NAMED.len(), OTHER);
+    assert_eq!(bodies.concat().matches(OTHER).count(), 1, "page {at}");
+    bodies
+}
+
+/// `body` without the row whose `element` holds `id`. An authored page
+/// indents a row by eight spaces and opens it with its ID element, and no
+/// element inside a row closes at that indent.
+pub(crate) fn without_row(body: &str, element: &str, id: &str) -> String {
+    let open = format!("        <item>\n            <{element}>{id}</{element}>");
+    let close = "\n        </item>\n";
+    let start = body.find(&open).expect("the page holds the row");
+    let end = start + body[start..].find(close).expect("the row closes") + close.len();
+    [&body[..start], &body[end..]].concat()
+}
+
+/// Zone fields that read other than the name of `listing`: the name padded,
+/// the name in upper case, an empty field, a field that holds an element
+/// beside the name, and a field of another zone beside one of the zone's
+/// own, in either order.
+pub(crate) fn misnamed() -> [String; 6] {
+    [
+        "<availabilityZone>us-east-1a </availabilityZone>".to_owned(),
+        "<availabilityZone>US-EAST-1A</availabilityZone>".to_owned(),
+        "<availabilityZone/>".to_owned(),
+        "<availabilityZone>us-east-1a<name/></availabilityZone>".to_owned(),
+        format!("{NAMED}{OTHER}"),
+        format!("{OTHER}{NAMED}"),
+    ]
+}
+
 /// A wire that waits for `delay` before each send of the wire it wraps, so
 /// a test spends a read's deadline before the reply arrives.
 pub(crate) struct Delayed<W> {

@@ -436,9 +436,9 @@ fn credited(report: &Report) -> bool {
         Scenario::Foreign | Scenario::ForeignAttach => flip(&credit) && report.failures().all(flip),
         Scenario::PageRegressed
         | Scenario::RecordRegressed
+        | Scenario::RecordNamespace
         | Scenario::ReconcilerNamespace
         | Scenario::ReconcilerRegressed => credit == Verdict::Unrun(super::HOSTILE),
-        Scenario::RecordNamespace => credit == Verdict::Inconclusive(oracles::INCONCLUSIVE),
         Scenario::HandoffFault(super::handoff_faults::HandoffFault::UnreadTakeover) => {
             credit == stated(&report.config)
         }
@@ -573,7 +573,7 @@ fn the_standby_target_witness_reads_the_exception_row_of_s5() {
 #[test]
 #[ignore = "every fleet scenario's alarm set on root 1; the search-nightly lane's row fleet-scheduled-roots runs it with --ignored"]
 fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
-    let (mut verdicts, mut passed) = (Vec::new(), Vec::new());
+    let (mut verdicts, mut passed, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     let (mut not_run, mut not_judged) = (0, 0);
     let listed = scenarios();
     let names: BTreeSet<&str> = listed.iter().map(|(name, _)| name.as_str()).collect();
@@ -610,10 +610,11 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
                 assert_eq!(stated, Expected::NotJudged, "{name}");
                 not_judged += 1;
             }
-            other => panic!("{name}: {}\n{}", other.word(), report.summary()),
+            other => failed.push(format!("{name}: {}\n{}", other.word(), report.summary())),
         }
         verdicts.push(verdict);
     }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
     assert_eq!(
         alarms::fleet_verdict(&verdicts),
         Verdict::Unrun(alarms::INCOMPLETE)
@@ -1939,13 +1940,7 @@ fn the_store_instance_scenario_fires_store_instance_change_and_its_control_fails
         "{}",
         report.summary()
     );
-    assert_eq!(
-        report.credit(),
-        Verdict::Inconclusive(oracles::INCONCLUSIVE),
-        "the boot tenure of s4 ends under a serving authority, so its teardown writes the journal block of \
-         its fill, and the recovery behind it restores that fill; the fleet's history records no journal \
-         block, so the shard's history is left undecided and the run's credit reads that verdict"
-    );
+    assert_eq!(report.credit(), Verdict::Unrun(super::HOSTILE));
     let stated = alarms::expected(&config);
     assert!(matches!(stated, Expected::Rows(rows) if rows.contains(&"store-instance-change")));
     let at = planted_set(config, Plant::NamespaceUnserved, hosts::DUTY_CELL);
@@ -2298,7 +2293,7 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 65] = [
+const UNJUDGED: [&str; 76] = [
     "hold-recorded-holder",
     "hold-no-holder",
     "hold-store",
@@ -2309,6 +2304,10 @@ const UNJUDGED: [&str; 65] = [
     "read-defect",
     "read-failed",
     "write-failed",
+    "read-failed-byte",
+    "write-failed-byte",
+    "holds-refused",
+    "volume-slot-bound",
     "owner-report-stale",
     "chain-at-cap",
     "handoff-due",
@@ -2317,6 +2316,7 @@ const UNJUDGED: [&str; 65] = [
     "coverage-page-near-cap",
     "coverage-saturated",
     "first-hit-slow",
+    "connect-slow",
     "recovery-stuck",
     "store-unknown-rate",
     "store-refused-rate",
@@ -2330,6 +2330,7 @@ const UNJUDGED: [&str; 65] = [
     "enumeration-unlisted",
     "replacement-issued",
     "replacement-exhausted",
+    "volume-unjudged",
     "report-schema",
     "report-label",
     "stale-serving",
@@ -2340,6 +2341,7 @@ const UNJUDGED: [&str; 65] = [
     "shard-unserved",
     "status-absent",
     "status-late",
+    "surveys-late",
     "budget-attempts",
     "budget-generation",
     "budget-lsn",
@@ -2364,6 +2366,10 @@ const UNJUDGED: [&str; 65] = [
     "statuses-other-version",
     "first-format-held",
     "record-uncompletable",
+    "owner-unstarted",
+    "device-refused",
+    "retirement-by-format",
+    "hold-no-holder-serving",
 ];
 
 /// The shipped catalog's rows, in catalog order, that the set of no scenario of `listed` holds, each stated set

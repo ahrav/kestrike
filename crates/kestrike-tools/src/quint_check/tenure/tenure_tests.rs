@@ -68,7 +68,11 @@ fn model_gate(document: &str, source: &Path, say: &dyn Fn(&str)) -> bool {
     other.is_none()
 }
 
-static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| model_gate(RECORDED, &source(), &noticed));
+static RECORDED_MODEL: LazyLock<bool> = LazyLock::new(|| {
+    let same = model_gate(RECORDED, &source(), &noticed);
+    recorded_tests::stands("tenure", "tenure.qnt", same).unwrap();
+    same
+});
 
 fn passes_over(same: bool, case: &str, what: &str, row: &Value, say: &dyn Fn(&str)) -> bool {
     if same {
@@ -312,7 +316,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
     }
     let replay = named("tenure-replay");
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
-    assert_eq!(declared.traces().len(), 23);
+    assert_eq!(declared.traces().len(), 30);
     assert_eq!(
         DISPATCH.inputs(replay, &source()).unwrap()[0].0,
         "tenure.qnt"

@@ -12,19 +12,18 @@ use crate::text::Text;
 const EXIT: &str = "exit.txt";
 const FAILURE: &str = "failure.txt";
 const SHARDS: &str = "shards";
-const BARRIER_END: &str = "end.txt";
+const SCAN_END: &str = "end.txt";
 
 pub(super) fn end_gap(job: &str, join: bool, evidence: &Path) -> Result<Option<String>, Fault> {
     if Checker::of(job).is_none() && job != BARRIERS {
         return Ok(None);
     }
-    let end = if job == BARRIERS { BARRIER_END } else { EXIT };
+    let scan = job == BARRIERS || TAG_COMPARE.contains(&job);
+    let end = if scan { SCAN_END } else { EXIT };
     let own = if opened(evidence, FAILURE)?.is_some() {
         Some(format!(
             "the evidence holds {FAILURE}, which the lane writes where it fails"
         ))
-    } else if TAG_COMPARE.contains(&job) {
-        None
     } else {
         match recorded(evidence, end)? {
             Some(exit) if exit == b"0\n" => None,

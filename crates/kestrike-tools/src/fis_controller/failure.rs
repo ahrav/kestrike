@@ -148,11 +148,14 @@ impl From<Interrupted> for Failure {
 /// another shape, and a field nested past what a read takes, are [`Failure::Unreadable`]; a lock
 /// another holder kept past the limit is the system error of its refused attempt, worded as the
 /// observer's error names the wait; a failed open of the log is the system error naming the log's
-/// path, and a log that cannot seek is the error naming none; every other failure is the system
+/// path, and a log that is no regular file and no directory is the error naming none; an unlock or a close that failed
+/// behind an append's whole line is the failure of the step's own error; every other failure is
+/// the system
 /// error it carries, which names no file.
 pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
     let named = |cause: &io::Error| cause.raw_os_error() != Some(libc::ESPIPE);
     match (error, observer.path()) {
+        (ObserverError::Written(error), _) => observer_failure(*error, observer),
         (ObserverError::Open(cause), Some(path)) if named(&cause) => {
             Failure::System(SystemError::of(&cause, &[path]))
         }
@@ -179,6 +182,11 @@ pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
         (ObserverError::Undecodable { log }, _) => {
             Failure::Unreadable(logged("the observer log ", &log, " is no UTF-8"))
         }
+        (ObserverError::TooLong { log, most }, _) => Failure::Unreadable(logged(
+            "the observer log ",
+            &log,
+            &format!(" is longer than {most} bytes"),
+        )),
         (ObserverError::Malformed { log, error }, _) => Failure::Unreadable(logged(
             "the observer log ",
             &log,
@@ -188,6 +196,11 @@ pub fn observer_failure(error: ObserverError, observer: &Observer) -> Failure {
             "a line of the observer log ",
             &log,
             &format!(" is no JSON: {error}"),
+        )),
+        (ObserverError::Unterminated { log }, _) => Failure::Unreadable(logged(
+            "the observer log ",
+            &log,
+            " ends in a line that no line feed ends",
         )),
         (error @ (ObserverError::Depth { .. } | ObserverError::Event(_)), _) => {
             Failure::Unreadable(Text::from(error.to_string()))

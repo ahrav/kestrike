@@ -178,6 +178,13 @@ pub(in crate::quint_check) fn holds_recording(
     for notice in notices(recorded) {
         println!("{notice}");
     }
+    let owner = &direct[0].fields().family;
+    for model in &recorded.held {
+        recorded_tests::stands(owner, model, true).unwrap();
+    }
+    for model in &recorded.passed {
+        recorded_tests::stands(owner, model, false).unwrap();
+    }
     let source = source();
     let evidence = Path::new("/evidence");
     let quint = OsStr::new("quint");
@@ -296,7 +303,7 @@ pub(in crate::quint_check) fn command_failure(
 /// under a named invariant records the script's argv, and a family whose argv drops the step
 /// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
 /// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
-/// the family's own cases hold to the test's name.
+/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -324,7 +331,15 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
                 .iter()
                 .find(|case| case.fields().command == Command::Replay);
             let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
-            assert_eq!(result, own, "{row:?}");
+            let named = (&declared.invariant, &declared.temporal, &declared.step);
+            let want = match named {
+                (None, None, None) => own,
+                _ => Err(Refusal(
+                    "stray: a replay of committed traces checks no invariant, temporal property or step"
+                        .into(),
+                )),
+            };
+            assert_eq!(result, want, "{row:?}");
             assert!(
                 matches!(row.get("result"), Some(Value::Array(_))),
                 "{row:?}"
@@ -418,55 +433,149 @@ fn prefix_module() -> &'static str {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fails() {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 44 + ADDED.len() + 1);
+    assert_eq!(cases.len(), 44 + ADDED.len() + STEPPED.len() + 1);
     recorded_tests::control(DOCUMENT, "coverage", 44);
 }
 
 /// One row for each coverage case of `added_cases.json`, in that document's order, but for the
-/// replay, which stands last: the case, a recorded case with the same argv, and SHA-256 digests for
-/// the case's `coverage.qnt` and `case.qnt`.
-const ADDED: [[&str; 4]; 7] = [
+/// cases of [`STEPPED`] and the replay, which stand behind them: the case, a recorded case with the
+/// same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
+const ADDED: [[&str; 4]; 17] = [
     [
         "coverage-run-repeatRestsOnAcknowledgedWrite",
         "coverage-run-fencedBeforeFirstFill",
-        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
         "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
     ],
     [
         "coverage-mutant-repeat-from-coverage",
         "coverage-mutant-ack-on-failed-reply",
-        "4a95180ab9f926d27b167587be04526f7823fffe008dcd8a6a6355661abe8a20",
+        "66302cd98236a9382881a44b6158b86e043dc76961f333dda6f9e797c64a28c5",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-mutant-repeat-on-committed-timeout",
         "coverage-mutant-ack-on-failed-reply",
-        "ee30d06f818e46f4ca361c6473ff3e79d3c2de35729d0fa133ded72bd8733cd9",
+        "a085607667b1b72481d97c4ecfca5b333262ed5614b2d7496d17195eff5c6f87",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-run-repeatBesideSuccessorsFences",
         "coverage-run-fencedBeforeFirstFill",
-        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
         "3fc97247ec5aa791f083fa7eaa55a784361fca593669524db1d68ffd69c431ad",
     ],
     [
         "coverage-mutant-repeat-without-acknowledged-write",
         "coverage-mutant-ack-on-failed-reply",
-        "2461ce3e78ed2093d38d9038a53bc6d226543c31b021ce43fc49d43373612ef2",
+        "3e6b66e06b2e6dff7c92acfa7da06c680d96d23eaee288000ec7d35926bf4976",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
     ],
     [
         "coverage-run-repeatRestsOnSuccessorsFenceWrite",
         "coverage-run-fencedBeforeFirstFill",
-        "9dcd5e81765d0c448445ef24bb3795475e56939d2dac3a01bf0cfd84fe89960f",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
         "866e762dfcab3f5c6eba6be362983bb088978b1af8f77e14dcca760bad162c8c",
     ],
     [
         "coverage-mutant-repeat-before-fenced",
         "coverage-mutant-ack-on-failed-reply",
-        "d7052b687dec7fe9d74062dbc4515dfe6b87057f867d958b0c47acf59619a3b2",
+        "0ec51081c90ddcf92d4ab6bdd757acef0d3878288d0710e9a74425ec641bb786",
         "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-heldEntriesShareOneWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "67a7a09aa0a9848a542ea60cbd064c0282c6fc0639cc4f1620581cc90333542b",
+    ],
+    [
+        "coverage-run-heldBesideAWriteLeavesWithTheNext",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "016e35db913451cafd0b07cf5de337df3feab1752cadbbd771a984d146dd37c0",
+    ],
+    [
+        "coverage-run-answerWaitsForTheWriteThatCarriedIt",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "8db256df6487af721abb8eb1f9e93b3745f7a937846457e14d46eaf4341e4404",
+    ],
+    [
+        "coverage-run-answersBehindTheWithdrawal",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "5e161f26b6edd658f4f868e5ca5dc4e3464bf8d1f158db44146ac92d85daf329",
+    ],
+    [
+        "coverage-mutant-answer-on-a-write-that-did-not-carry-it",
+        "coverage-mutant-ack-on-failed-reply",
+        "d89138f54a7d7d844766bb96165d6cfb7ed123a420c5b5a13bfe9e5510e81686",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-answer-on-an-unlearned-commit",
+        "coverage-mutant-ack-on-failed-reply",
+        "a4cc58964fbf1cc045c32c156c3fbc3b3150f559d5332514768fa7e6fa800bba",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-hold-leaves-the-resident",
+        "coverage-mutant-fill-before-fenced",
+        "6f9921b6271b05f015f897e3d984d888e6b8841f11dd49ea7536f01e1371eea7",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-purgeSparesTheNewerVersion",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "a5bb4fa6b8b380dc175750a12b0ea94a212e5d5eb2c80fe0d42c478487f7c1c0",
+    ],
+    [
+        "coverage-run-hullTakesTheVersionBetween",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "96fd7fff30e4efd0d259ebb9fd6ed64d342ecc74ed7cb5367b6405e6b4b70c11",
+    ],
+    [
+        "coverage-run-purgeThatSaturatesSparesNothing",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "054e8a6a368321af036dfe096f0f4184bf4177cffb2bbaadee7b3b4b0ec85ff9",
+    ],
+];
+
+/// One row for each coverage case that searches `stepVersions`, in the order of `added_cases.json`: the
+/// case, a recorded case whose argv it shares but for its last word, SHA-256 digests for the case's
+/// `coverage.qnt` and `case.qnt`, and the invariant that stands as that last word, ahead of the step.
+const STEPPED: [[&str; 5]; 4] = [
+    [
+        "coverage-safety-versions",
+        "coverage-safety",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
+        "safety",
+    ],
+    [
+        "coverage-safety-versions-successor",
+        "coverage-safety",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "86c0a5d18bd47b81427e977c52904f3775ee70c936f4c34668912f0a764bbeac",
+        "safety",
+    ],
+    [
+        "coverage-mutant-spare-foresees-no-hull",
+        "coverage-mutant-ack-on-failed-reply",
+        "1f46c6959ce6d74ae04417308f8475a992d3bdf5d50bb25c424a04f8a83b3d11",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
+        "SparedIsAdmitted",
+    ],
+    [
+        "coverage-mutant-spare-foresees-no-saturation",
+        "coverage-mutant-ack-on-failed-reply",
+        "3067b6f5dc9fa235c9a6f4ed53a5fecb82716ea8eb502e5e75f7ba126bb7dcda",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
+        "SparedIsAdmitted",
     ],
 ];
 
@@ -478,17 +587,26 @@ fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row
         .map(|case| case.name.as_str())
         .collect();
     let mut rows = ADDED.map(|row| row[0]).to_vec();
+    rows.extend(STEPPED.map(|row| row[0]));
     rows.push("coverage-replay");
     assert_eq!(listed, rows);
     let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
     let cases = (FAMILY.module.cases)(None).unwrap();
-    for [name, recorded, model, instance] in ADDED {
+    let plain = ADDED.map(|row| (row, None));
+    let stepped = STEPPED.map(|[name, recorded, model, instance, invariant]| {
+        ([name, recorded, model, instance], Some(invariant))
+    });
+    for ([name, recorded, model, instance], invariant) in plain.into_iter().chain(stepped) {
         let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
         let row = inputs.iter().find(named).expect(recorded);
-        let argv: Vec<OsString> = array(object(row).get("argv").unwrap())
+        let mut argv: Vec<OsString> = array(object(row).get("argv").unwrap())
             .iter()
             .map(|word| text(word).into())
             .collect();
+        if let Some(invariant) = invariant {
+            *argv.last_mut().unwrap() = invariant.into();
+            argv.extend(["--step".into(), "stepVersions".into()]);
+        }
         let case = cases.iter().find(|case| case.fields().name == name);
         let case = case.expect(name);
         let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
@@ -623,14 +741,12 @@ fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
     assert_eq!(texts[1], ("case.qnt".into(), case.into()));
 }
 
-/// The declaration names one committed trace for each registered run whose recipe holds no `repeat`, in the runs'
-/// order and with the run's count of steps, 215 together.
 #[test]
 fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
     let steps = [
-        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17,
+        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17, 20, 14,
     ];
-    assert_eq!(steps.iter().sum::<usize>(), 215);
+    assert_eq!(steps.iter().sum::<usize>(), 249);
     let replay = replay();
     let declared = DISPATCH.replay_steps(&replay).unwrap().unwrap();
     assert_eq!(declared, steps.map(Integer::from));
@@ -649,6 +765,11 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
         "repeatRestsOnAcknowledgedWrite",
         "repeatBesideSuccessorsFences",
         "repeatRestsOnSuccessorsFenceWrite",
+        "answerWaitsForTheWriteThatCarriedIt",
+        "answersBehindTheWithdrawal",
+        "purgeSparesTheNewerVersion",
+        "hullTakesTheVersionBetween",
+        "purgeThatSaturatesSparesNothing",
     ];
     assert!(repeats.iter().all(|run| runs.contains(run)));
     let runs = runs.into_iter().filter(|run| !repeats.contains(run));

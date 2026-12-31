@@ -12,11 +12,13 @@ fn job(load: Load) -> Job {
         name: "drive-0-4096".to_owned(),
         word: "rung.img".to_owned(),
         load,
-        block: 4096,
+        block: Block::One(4096),
         depth: 4,
         queues: 2,
         region: 33_554_432,
+        behind: None,
         timed: Some((1, 1)),
+        rates: None,
         cpus: vec![20, 21],
     }
 }
@@ -47,7 +49,7 @@ fn entry(at: u64, job: &Job) -> String {
             let count = if share > 0 { 1000 } else { 0 };
             format!(
                 "\"{name}\": {{\"total_ios\": {count}, \"io_bytes\": {}, \"runtime\": {count}, \
-             \"short_ios\": 0, \"drop_ios\": 0, \"lat_ns\": {{\"N\": {count}, \
+             \"short_ios\": 0, \"drop_ios\": 0, \"lat_ns\": {{\"N\": {count}, \"max\": 90, \
              \"bins\": {{\"700\": {}, \"90\": {count}}}}}}}",
                 count * 4096,
                 0
@@ -234,7 +236,10 @@ fn an_output_that_is_not_the_job_s_is_refused_by_name() {
             "its trim side served",
         ),
     ];
-    for (output, cause) in cases {
+    let (first, later) = text.split_at(text.rfind("{\"groupid\"").expect("a second queue"));
+    let later = later.replacen("\"error\": 0", "\"error\": 5", 1);
+    let later = (format!("{first}{later}"), "queue 1: it ended with error 5");
+    for (output, cause) in cases.into_iter().chain([later]) {
         assert_ne!(output, text, "{cause}: the case changes the output");
         let refusal = taken(&output, &mixed).expect_err(cause);
         assert!(refusal.contains(cause), "{cause}: {refusal}");
@@ -295,8 +300,20 @@ fn a_pass_moves_each_whole_block_of_its_region() {
     let issued = text.replace("\"total_ios\": 1000", "\"total_ios\": 999");
     let refusal = taken(&issued, &pass).expect_err("a pass has no warm-up");
     assert!(refusal.contains("differ by 1, above its 0"), "{refusal}");
-    let short = text.replace(&(4096 * 1000).to_string(), &(4096 * 999).to_string());
+    let short = text.replace("\"io_bytes\": 4096000", "\"io_bytes\": 4091904");
     let refusal = taken(&short, &pass).expect_err("a pass short of a block");
+    assert!(refusal.contains("and not its whole region"), "{refusal}");
+    let six_hours = |output: &str| {
+        let output = output.replace("\"runtime\": 1000,", "\"runtime\": 21600216,");
+        let elapsed = Duration::from_secs(21_600);
+        groups(output.as_bytes(), std::slice::from_ref(&pass), elapsed).map(drop)
+    };
+    assert_eq!(
+        six_hours(&text),
+        Ok(()),
+        "fio's clock read 216 ms more than the command's 21,600,000"
+    );
+    let refusal = six_hours(&short).expect_err("a pass of six hours short of a block");
     assert!(refusal.contains("and not its whole region"), "{refusal}");
 }
 
@@ -307,7 +324,11 @@ fn threads_that_need_not_have_run_half_the_span_together_are_refused() {
         let elapsed = Duration::from_millis(elapsed_ms);
         groups(output.as_bytes(), std::slice::from_ref(job), elapsed).map(drop)
     };
-    assert_eq!(within(&job(Load::Read), 2_500), Ok(()));
+    assert_eq!(
+        within(&job(Load::Read), 2_500),
+        Ok(()),
+        "2 x 1,000 ms less the 1,500 ms behind the 1 s of warm-up are 500 ms, half of the 1 s"
+    );
     let refusal = within(&job(Load::Read), 999).expect_err("a run longer than its command");
     assert_eq!(
         refusal,
@@ -321,7 +342,8 @@ fn threads_that_need_not_have_run_half_the_span_together_are_refused() {
     assert_eq!(read(2_500), Ok(()));
     let refusal = read(2_501).expect_err("the shorter queue decides");
     assert!(refusal.contains("need not have run half"), "{refusal}");
-    let refusal = within(&job(Load::Read), 2_501).expect_err("a stagger of more than half");
+    let refusal = within(&job(Load::Read), 2_501)
+        .expect_err("2 x 1,000 ms less 1,501 ms are 499 ms, under half of the 1 s");
     assert!(
         refusal.contains("need not have run half of the 1 s together"),
         "{refusal}"
@@ -351,13 +373,246 @@ fn the_edges_that_fio_s_clock_and_its_last_bin_set_are_read_as_they_are() {
         refusal.contains("queue 0: its read side ran 998 ms"),
         "{refusal}"
     );
-    let last = text.replace(
-        "\"700\": 0, \"90\": 1000",
-        "\"90\": 980, \"17112760320\": 20",
-    );
-    let group = &taken(&last, &read).expect("a slow drive")[0];
+    let one = Job {
+        queues: 1,
+        ..job(Load::Read)
+    };
+    let slow = made(&one)
+        .replace(
+            "\"700\": 0, \"90\": 1000",
+            "\"90\": 980, \"17112760320\": 20",
+        )
+        .replace("\"max\": 90", "\"max\": 17112760320");
+    let within = |elapsed_s| {
+        let elapsed = Duration::from_secs(elapsed_s);
+        groups(slow.as_bytes(), std::slice::from_ref(&one), elapsed)
+    };
+    let refusal = within(16).expect_err("a latency longer than its run");
+    assert!(refusal.contains("a latency of 17112760320 ns"), "{refusal}");
+    let group = &within(17).expect("a slow drive")[0];
     let figures = [50, 90, 99].map(|percent| group.sides[0].percentile_ns(percent));
     assert_eq!(figures, [Some(90), Some(90), None]);
+    let beyond = slow.replace("\"max\": 17112760320", "\"max\": 40000000000");
+    let seventeen = Duration::from_secs(17);
+    let refusal = groups(beyond.as_bytes(), std::slice::from_ref(&one), seventeen)
+        .expect_err("the last bin holds a latency of 40 s under its label of 17.1 s");
+    assert!(refusal.contains("a latency of 40000000000 ns"), "{refusal}");
+}
+
+#[test]
+fn a_drawn_side_moves_no_more_and_no_less_than_its_sizes_allow() {
+    let drawn = Job {
+        block: Block::Drawn {
+            options: vec![("bssplit", "4096/50:16384/50".to_owned())],
+            sizes: (4_096, 16_384),
+        },
+        ..job(Load::Read)
+    };
+    let of = |bytes: u64| {
+        let text = made(&drawn).replace("\"io_bytes\": 4096000", &format!("\"io_bytes\": {bytes}"));
+        taken(&text, &drawn).map(drop)
+    };
+    assert_eq!(of(996 * 4_096), Ok(()));
+    assert_eq!(of(1_004 * 16_384), Ok(()));
+    for bytes in [
+        996 * 4_096 - 1,
+        1_004 * 16_384 + 1,
+        995 * 4_096,
+        1_005 * 16_384,
+        996 * 4_096 + 2_048,
+    ] {
+        let refusal = of(bytes).expect_err("no such draw");
+        assert!(refusal.contains("requests of 4096 to 16384"), "{refusal}");
+    }
+}
+
+const SPDK_RECORDED: &str = include_str!("rung_spdk_recorded.json");
+
+#[test]
+fn counts_of_two_threads_whose_sum_passes_64_bits_are_refused() {
+    let read = job(Load::Read);
+    let each = 1_u64 << 51;
+    let text = made(&read)
+        .replace("\"total_ios\": 1000", &format!("\"total_ios\": {each}"))
+        .replace("\"io_bytes\": 4096000", "\"io_bytes\": 9223372036854775808")
+        .replace("\"N\": 1000", &format!("\"N\": {each}"))
+        .replace("\"90\": 1000", &format!("\"90\": {each}"));
+    let refusal = taken(&text, &read).expect_err("a sum above 64 bits");
+    let expected = "drive-0-4096: fio states the counts 9223372036854775808 and \
+                    9223372036854775808, whose sum passes 64 bits";
+    assert_eq!(refusal, expected);
+}
+
+#[test]
+fn a_recorded_output_of_spdk_s_engine_reads_to_its_queues_and_fio_s_own_percentiles() {
+    let bound = Job {
+        name: "read".to_owned(),
+        word: "trtype=PCIe traddr=0000.31.00.0 ns=1".to_owned(),
+        depth: 32,
+        region: 8_589_934_592,
+        timed: Some((2, 10)),
+        cpus: vec![2, 3],
+        ..job(Load::Read)
+    };
+    let jobs = std::slice::from_ref(&bound);
+    let ran = Duration::from_secs(13);
+    let engine = Engine::Spdk { memory_mib: 1024 };
+    let read = groups_on(engine, SPDK_RECORDED.as_bytes(), jobs, ran).expect("fio's own output");
+    assert_eq!(read[0].queue_ids, [1, 2]);
+    let figures = [50, 90, 99].map(|percent| read[0].sides[0].percentile_ns(percent));
+    assert_eq!(figures, [102_912, 138_240, 191_488].map(Some));
+    assert_eq!(read[0].sides[0].requests_per_s(), 584_990);
+    let refused = |engine, output: &str| {
+        groups_on(engine, output.as_bytes(), jobs, ran).expect_err("another run's output")
+    };
+    let one = SPDK_RECORDED.split_once('\n').expect("a line").1;
+    assert_eq!(
+        refused(engine, one),
+        "read: the engine names the queues [2] for its 2"
+    );
+    let other = Engine::Spdk { memory_mib: 1025 };
+    assert!(refused(other, SPDK_RECORDED).contains("\"mem_size_mb\""));
+    assert!(refused(Engine::Libaio, SPDK_RECORDED).starts_with("the output: "));
+    for id in [0, 1] {
+        let other = SPDK_RECORDED.replacen(" qid 2\n", &format!(" qid {id}\n"), 1);
+        let expected = format!("read: the engine names the queues [1, {id}] for its 2");
+        assert_eq!(refused(engine, &other), expected);
+    }
+    let above = SPDK_RECORDED.replacen(" qid 2\n", " qid 65536\n", 1);
+    assert!(refused(engine, &above).starts_with("the output: "));
+    let noted = |text: &str| format!("fio: a notice\n{text}");
+    assert!(refused(engine, &noted(SPDK_RECORDED)).starts_with("the output: "));
+    let kernel = groups(noted(RECORDED).as_bytes(), &[job(Load::Mixed)], ran);
+    assert!(kernel.expect_err("a notice").starts_with("the output: "));
+}
+
+#[test]
+fn a_drawn_pass_ends_within_one_of_its_largest_requests_of_its_region() {
+    for (most, region, short, whole) in [
+        (4_u64 << 20, 64_u64 << 20, (4 << 20) - 4_096, true),
+        (4 << 20, 64 << 20, 4 << 20, false),
+        (16_384, 8 << 20, 12_288, true),
+        (16_384, 8 << 20, 16_384, false),
+    ] {
+        let pass = Job {
+            timed: None,
+            region,
+            block: Block::Drawn {
+                options: vec![("bssplit", format!("4096/50:{most}/50"))],
+                sizes: (4_096, most),
+            },
+            ..job(Load::Write)
+        };
+        let moved = |bytes: u64| {
+            let text =
+                made(&pass).replace("\"io_bytes\": 4096000", &format!("\"io_bytes\": {bytes}"));
+            taken(&text, &pass).map(drop)
+        };
+        let ended = moved(region - short);
+        assert_eq!(ended.is_ok(), whole, "{short} of {most}: {ended:?}");
+        if let Err(refusal) = ended {
+            assert!(refusal.contains("and not its whole region"), "{refusal}");
+        }
+        let refusal = moved(region + 4_096).expect_err("past its region");
+        assert!(refusal.contains("and not its whole region"), "{refusal}");
+    }
+}
+
+#[test]
+fn a_paced_side_completes_no_more_than_its_rate_gives_from_fio_s_start() {
+    let paced = |rate: u64| Job {
+        rates: Some([rate, 0, 0]),
+        ..job(Load::Read)
+    };
+    let read = |job: &Job| taken(&made(job), job).map(drop);
+    assert_eq!(read(&paced(498)), Ok(()));
+    let refusal = read(&paced(497)).expect_err("a rate that fio did not hold");
+    assert!(
+        refusal.contains("completed 1000 requests, above the 998"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn each_paced_side_is_held_to_its_own_rate_by_the_requests_that_completed() {
+    let paced = |rates: [u64; 3]| Job {
+        rates: Some(rates),
+        ..job(Load::Mixed)
+    };
+    let read = |job: &Job, issued: u64| {
+        let text = made(job).replace("\"total_ios\": 1000", &format!("\"total_ios\": {issued}"));
+        taken(&text, job).map(drop)
+    };
+    assert_eq!(read(&paced([498, 498, 0]), 1000), Ok(()));
+    let refusal = read(&paced([498, 497, 0]), 998).expect_err("writes above their own rate");
+    assert!(
+        refusal.contains("its write side completed 1000 requests, above the 998"),
+        "497 a second for 2 s and 4 in flight: {refusal}"
+    );
+    let refusal = read(&paced([497, 498, 0]), 998).expect_err("reads above their own rate");
+    assert!(
+        refusal.contains("its read side completed 1000 requests, above the 998"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn a_rung_s_rates_rest_on_the_time_of_its_longest_queue() {
+    let sized = |block: u64| Job {
+        name: format!("drive-0-{block}"),
+        block: Block::One(block),
+        queues: 1,
+        timed: Some((1, 10)),
+        ..job(Load::Read)
+    };
+    let (small, large) = (sized(4_096), sized(12_288));
+    let text = output(&[(0, &small), (1, &large)]);
+    let (first, second) = text.split_at(text.rfind("{\"groupid\"").expect("a second size"));
+    let first = first
+        .replace(
+            "\"total_ios\": 1000, \"io_bytes\": 4096000, \"runtime\": 1000",
+            "\"total_ios\": 3000, \"io_bytes\": 12288000, \"runtime\": 10000",
+        )
+        .replace("\"N\": 1000", "\"N\": 3000")
+        .replace("\"90\": 1000", "\"90\": 3000");
+    let second = second.replace(
+        "\"io_bytes\": 4096000, \"runtime\": 1000",
+        "\"io_bytes\": 12288000, \"runtime\": 12000",
+    );
+    let output = format!("{first}{second}");
+    let elapsed = Duration::from_secs(13);
+    let read = groups(output.as_bytes(), &[small, large], elapsed).expect("two sizes");
+    let ([requests, bytes], each) = moved(&read).expect("sums within 64 bits");
+    assert_eq!(
+        bytes, 2_048_000,
+        "24,576,000 bytes in the 12 s of the longer size"
+    );
+    assert_eq!(
+        each,
+        [1_024_000, 1_024_000],
+        "12,288,000 bytes each in those 12 s"
+    );
+    assert_eq!(requests, 333, "4,000 requests in 12 s");
+}
+
+#[test]
+fn a_group_s_time_is_that_of_its_longest_queue_wherever_that_queue_stands() {
+    let read = job(Load::Read);
+    let text = made(&read);
+    let (first, second) = text.split_at(text.rfind("{\"groupid\"").expect("a second queue"));
+    let second = second.replacen("\"runtime\": 1000,", "\"runtime\": 1500,", 1);
+    let group = &taken(&format!("{first}{second}"), &read).expect("two unlike queues")[0];
+    let side = &group.sides[0];
+    assert_eq!(
+        (side.requests, side.bytes, side.ran_ms),
+        (2_000, 8_192_000, 1_500)
+    );
+    assert_eq!(
+        (side.requests_per_s(), side.bytes_per_s()),
+        (1_333, 5_461_333),
+        "2,000 requests and 8,192,000 bytes in 1.5 s"
+    );
+    assert_eq!(group.shortest_ms, 1_000);
 }
 
 #[test]

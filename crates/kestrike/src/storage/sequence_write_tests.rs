@@ -40,7 +40,7 @@ use super::test_platform::TestPlatform;
 use super::volume_fixture::{
     BUFFER, DEPTH, Device, ample_io, arena_with, attach_sized, read_back, settle, step,
 };
-use super::writable_tests::{RESERVED_BIT, admit, bytes, charge, receive_plain};
+use super::writable_tests::{RESERVED_BIT, admit, bytes, charge, receive_plain, whole};
 use super::{
     Admitted, FillAttempt, FillPublishError, PlacingFill, ReadStatus, ReceiveError, WorkBudget,
     WritableFill,
@@ -59,7 +59,14 @@ pub(super) fn storage() -> Storage<TestPlatform> {
 
 /// [`storage`] with `block_roots` sequence arena roots.
 pub(super) fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
-    let fills = [2usize];
+    storage_filling(2, |volume| volume.block_roots = block_roots)
+}
+
+fn storage_filling(
+    fills: usize,
+    change: impl FnOnce(&mut super::VolumeConfig),
+) -> Storage<TestPlatform> {
+    let fills = [fills];
     let index = IndexConfig {
         fills: &fills,
         ..index_config(&[8], (1, 1), 1)
@@ -67,7 +74,8 @@ pub(super) fn storage_with(block_roots: usize) -> Storage<TestPlatform> {
     let units = 768;
     let mut volume = crate::storage::test_volume(units * IO_UNIT, 8);
     volume.alloc_search_words = crate::storage::work_bound(units as u64, 8, 64);
-    volume.block_roots = block_roots;
+    volume.block_roots = 1;
+    change(&mut volume);
     let config = StorageConfig {
         body_cap: 2 * EXTENT_PAYLOAD as usize + 4096,
         metadata_cap: Some(METADATA),
@@ -223,7 +231,6 @@ fn a_verified_input_across_an_extent_end_reads_back_exactly() {
     let storage = storage();
     let buffers = arena_with(4, 4);
     let mut dev = Device::new(&storage, &buffers);
-    let crc = super::record::Crc32c::detect();
     let end = EXTENT_PAYLOAD as usize;
     for (n, (before, after)) in [(4000, 2000), (2000, 4000)].into_iter().enumerate() {
         let payload = bytes(end + 6000, 30 + n as u64);
@@ -239,7 +246,7 @@ fn a_verified_input_across_an_extent_end_reads_back_exactly() {
         );
         let input = &payload[end - before..end + after];
         assert_eq!(
-            fill.receive_verified(&mut dev.volume, input, crc.checksum(input), &mut ample_io()),
+            fill.receive_verified(&mut dev.volume, input, whole(input), &mut ample_io()),
             Ok(input.len())
         );
         assert_eq!(
@@ -427,9 +434,7 @@ fn extent_writes(storage: &Storage<TestPlatform>, len: usize) -> Vec<usize> {
 
 /// A replacement of three extents whose write at the first, middle or final
 /// extent fails publishes nothing: publication refuses `Incomplete`, the
-/// incumbent's bytes still read back, and once the fill ends and service
-/// runs, the hold set retains the extent the failed command wrote if the
-/// unit cap admits it, and every other unit of the replacement is free again.
+/// incumbent's bytes still read back.
 #[test]
 fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
     for failed in 0..3 {
@@ -487,35 +492,37 @@ fn a_failed_write_at_any_extent_publishes_nothing_and_keeps_the_incumbent() {
             service(&storage);
             let _ = storage.service(&mut budget());
         }
-        let expected = if failed == 2 {
-            (vec![extents[2]], extents[2].1)
+        let taken = extents[failed];
+        let (held, kept) = if failed == 2 {
+            ((vec![taken], taken.1), 0)
         } else {
-            (Vec::new(), 0)
+            ((Vec::new(), 0), taken.1)
         };
-        let held = expected.1;
         assert_eq!(
-            write_holds(&storage),
-            expected,
-            "extent {failed}: the hold set holds the extent the failed command wrote where the unit cap admits it"
+            (write_holds(&storage), storage.kept_units()),
+            (held, kept),
+            "extent {failed}: the hold set holds the extent the failed command wrote where the unit cap admits it, \
+             and past the cap the extent is kept"
         );
         assert_eq!(
             pool(&storage).0.free / IO_UNIT,
-            free - held as usize,
-            "extent {failed}: every unit of the replacement the hold set leaves is free again"
+            free - taken.1 as usize,
+            "extent {failed}: every unit of the replacement's other extents is free again"
         );
         for (index, extent) in extents.iter().enumerate() {
             assert_eq!(
                 units_free(&storage, (extent.0, extent.1 as u32)),
-                held == 0 || index != 2,
+                index != failed,
                 "extent {failed}: extent {index}"
             );
         }
+        assert_eq!(judged(&storage), Ok(()), "extent {failed}");
         drop(lease);
     }
 }
 
 #[test]
-fn a_failed_sequence_at_the_hold_cap_holds_the_failed_extent_it_pops_first_and_returns_the_rest_as_one_run()
+fn a_failed_sequence_at_the_hold_cap_holds_the_failed_extent_it_pops_first_and_keeps_the_other_failed_one()
  {
     let units = 2304;
     let storage = storage_admitting(units, 3);
@@ -554,23 +561,24 @@ fn a_failed_sequence_at_the_hold_cap_holds_the_failed_extent_it_pops_first_and_r
         "the last extent, popped first, takes the last entry, and the full set refuses the first extent"
     );
     assert_eq!(
-        pool(&storage).0.free / IO_UNIT,
-        free - held as usize,
-        "the replacement's other extents are free again"
+        (storage.pool_report()).map(|report| (report.holds_refused, report.kept_units)),
+        Some((1, extents[0].1)),
+        "the pool counts the first extent's refused hold alone: no command of the second extent failed"
     );
-    let rest = extents[0].1 + extents[1].1;
+    assert_eq!(
+        pool(&storage).0.free / IO_UNIT,
+        free - (held + extents[0].1) as usize,
+        "the extent that no failed command wrote is free again, and no other"
+    );
     assert!(
-        extents[0].0 + rest == extents[2].0 && units_free(&storage, (extents[0].0, rest as u32)),
-        "the first two extents adjoin below the held one and return as one free run"
+        units_free(&storage, (extents[1].0, extents[1].1 as u32))
+            && !units_free(&storage, (extents[0].0, 1)),
+        "the second extent returns alone, beside the kept first one"
     );
 }
 
 /// Service reports as reclaimed the bytes of the units that rejoin the free
-/// set. The hold set takes the last extent of a failed fill, at a partial
-/// return for a fill of three extents and at the slot's final return for a
-/// fill of one, and that extent adds no byte; a full extent exceeds the
-/// hold set's unit cap and adds its whole charge. Behind a hold set planted
-/// full, every extent of either fill adds its whole charge.
+/// set.
 #[test]
 fn service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set() {
     for (extents, full) in [(3, false), (1, false), (3, true), (1, true)] {
@@ -608,20 +616,21 @@ fn service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set() {
             returns, extents,
             "{case}: premise: service returned each extent, the first with its slot"
         );
-        let held = write_holds(&storage).1 as usize;
+        let (held, kept) = (write_holds(&storage).1, storage.kept_units());
         assert_eq!(
-            held > 0,
-            !full,
-            "{case}: premise: the hold set takes the last extent unless planted full"
+            (held > 0, kept > 0),
+            (!full, full),
+            "{case}: premise: the hold set takes the last extent, and planted full it leaves it kept"
         );
+        let held = (held + kept) as usize;
         assert!(
             held < total || extents == 1,
-            "{case}: premise: the hold set leaves a full extent"
+            "{case}: premise: no failed command wrote a full extent"
         );
         assert_eq!(
             pool(&storage).0.free / IO_UNIT,
             free - held,
-            "{case}: premise: every unit the hold set leaves is free again"
+            "{case}: premise: every other unit is free again"
         );
         assert_eq!(
             reclaimed,
@@ -629,6 +638,35 @@ fn service_reports_as_reclaimed_only_the_units_that_rejoin_the_free_set() {
             "{case}: the report counts the units that rejoined the free set"
         );
     }
+}
+
+#[test]
+fn a_builder_promised_ahead_of_the_stop_places_nothing_behind_it_and_a_promise_is_refused() {
+    use super::builder::PromiseError;
+    use super::reserve::ReserveError;
+    let storage = storage();
+    let buffers = arena_with(4, 4);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = payload(3, 1).len() - METADATA;
+    let promise = || storage.promise(Some(METADATA), Some(len), &mut budget());
+    let free = pool(&storage).0.free;
+    let mut builder = promise().expect("premise: the pool promises the object");
+    fill_holds(&storage, HOLD_LIMIT);
+    let failed = ended_sequence(&storage, &mut dev, 1, Some(0));
+    serviced(&storage);
+    assert_eq!(storage.kept_units(), failed[0].1, "premise: the stop");
+    let stopped = PromiseError::Reserve(ReserveError::WritesFailed);
+    let before = pool(&storage);
+    assert_eq!(builder.place(&mut budget()), Err(stopped));
+    assert_eq!(builder.placed(), 0);
+    assert_eq!(promise().err(), Some(stopped));
+    assert_eq!(pool(&storage), before, "a refusal moves no unit");
+    assert!(builder.cancel());
+    assert_eq!(
+        pool(&storage).0.free,
+        free - failed[0].1 as usize * IO_UNIT,
+        "the kept extent alone stays taken"
+    );
 }
 
 #[test]
@@ -741,9 +779,16 @@ fn held_exactly(
     let held_units: u64 = held.iter().map(|extent| extent.1).sum();
     let (mut holds, units_held) = write_holds(storage);
     holds.sort_unstable();
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for &(start, len) in &held {
+        match runs.last_mut() {
+            Some(run) if run.0 + run.1 == start => run.1 += len,
+            _ => runs.push((start, len)),
+        }
+    }
     assert_eq!(
         (holds, units_held),
-        (held.clone(), held_units),
+        (runs, held_units),
         "{case}: the hold set's entries and units"
     );
     assert_eq!(
@@ -2089,4 +2134,76 @@ fn a_full_extent_fill_cut_between_its_two_commands_over_a_131_072_grant_publishe
     assert!(!ready, "a fill short of its header segment is not ready");
     assert_eq!(published, Err(FillPublishError::Incomplete));
     assert_eq!(found, Err(super::lookup::LookupError::Missing));
+}
+
+const JOIN: u32 = 262_144;
+
+fn joining_arena() -> super::BufferArena<TestPlatform> {
+    super::volume_fixture::pools_on(
+        TestPlatform::heap(PAGE),
+        (72, JOIN),
+        (12, JOIN),
+        super::volume_fixture::maintenance_len(),
+    )
+}
+
+#[test]
+fn an_object_in_pieces_as_long_as_its_last_extent_of_which_one_spans_two_extents_reads_back() {
+    for last in [500, 1_000, 3_000, 3_900] {
+        let storage = storage_filling(2, |volume| volume.write_join = JOIN);
+        let buffers = joining_arena();
+        let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+        let payload = bytes(EXTENT_PAYLOAD as usize + last, 0x6B);
+        let mut fill = reserve(&storage, &key(1), &payload);
+        for piece in payload.chunks(last) {
+            let taken = fill.receive(&mut dev.volume, piece, &mut ample_io());
+            assert_eq!(taken, Ok(piece.len()), "pieces of {last} bytes");
+        }
+        dev.volume.flush_writes();
+        settle(&mut dev.volume, &dev.control);
+        let lease = fill
+            .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+            .unwrap();
+        let read = dev.read(&lease);
+        let differs = read
+            .iter()
+            .zip(&payload)
+            .position(|(read, sent)| read != sent);
+        assert_eq!((read.len(), differs), (payload.len(), None), "{last}");
+    }
+}
+
+#[test]
+fn on_a_volume_that_joins_pages_an_object_whose_last_page_follows_an_open_run_reads_back() {
+    let _nvme = super::failed_read_leaves_tests::held(crate::bind::DeviceKind::Nvme);
+    let storage = storage_filling(4, |volume| {
+        (volume.write_join, volume.best_fit, volume.pages_out) = (JOIN, true, 3);
+        volume.slot_count = 16;
+        volume.alloc_search_words = crate::storage::work_bound(768, 16, 64);
+    });
+    let buffers = joining_arena();
+    let mut dev = Device::granting(&storage, &buffers, (JOIN, 8));
+    let page = bytes(900, 0x11);
+    let [mut ahead, hole, _behind] = [1, 2, 3].map(|n| reserve(&storage, &key(n), &page));
+    let start = |slot: usize| storage.pool().records()[slot].locator().start_unit();
+    let place = start(hole.id().slot_index());
+    assert_eq!(place, start(ahead.id().slot_index()) + 1, "premise");
+    hole.abort();
+    let payload = bytes(EXTENT_PAYLOAD as usize + 1_000, 0x22);
+    let mut long = reserve(&storage, &key(4), &payload);
+    let last = storage.pool().sequence_extent(long.id(), 1).unwrap();
+    assert_eq!((last.start_unit(), last.len_units()), (place, 1), "premise");
+    let taken = ahead.receive(&mut dev.volume, &page, &mut ample_io());
+    assert_eq!((taken, dev.volume.waiting_runs()), (Ok(900), 1), "premise");
+    let (first, last) = payload.split_at(EXTENT_PAYLOAD as usize);
+    for piece in [first, last] {
+        let taken = long.receive(&mut dev.volume, piece, &mut ample_io());
+        assert_eq!(taken, Ok(piece.len()));
+    }
+    dev.volume.flush_writes();
+    settle(&mut dev.volume, &dev.control);
+    let lease = long
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
+    assert!(dev.read(&lease) == payload);
 }

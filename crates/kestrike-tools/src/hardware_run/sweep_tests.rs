@@ -733,13 +733,23 @@ fn a_roles_seconds_are_the_recorded_sum_for_every_role_of_the_committed_manifest
         let [profile, role, seconds] = list(row) else {
             panic!("a row holds a profile, a role and its seconds")
         };
-        let (profile, role) = (Text::from(string(profile)), Text::from(string(role)));
+        let (profile, role) = (string(profile), string(role));
+        // Since the recording, the role `host` of `prerequisites` gained the two gated cases of
+        // the arena's fork advice, each with a deadline of 300 s and a grace of 30 s. The
+        // recorded script counts for a case its deadline, its grace, its 50 s close and five
+        // observer operations of 5 s.
+        let gained = if (profile, role) == ("prerequisites", "host") {
+            2.0 * (300.0 + 30.0 + 50.0 + 5.0 * 5.0)
+        } else {
+            0.0
+        };
+        let (profile, role) = (Text::from(profile), Text::from(role));
         let roles = roles_of(profiles.get_text(&profile).unwrap());
         let declared = roles.get_text(&role).unwrap();
         let summed = role_seconds(&profile, roles, &role, declared);
         let beyond = CLOSE_BEYOND_THE_SCRIPT * cases(object(declared)).len() as f64;
         let script = seconds_of(seconds).expect("a recorded sum is a number");
-        assert_eq!(summed, script + beyond, "{profile}/{role}");
+        assert_eq!(summed, script + gained + beyond, "{profile}/{role}");
     }
 }
 
@@ -1176,4 +1186,41 @@ fn a_role_whose_exit_cannot_be_read_holds_the_host_under_its_marker() {
         );
         assert_eq!(markers, [("supervisor-{pid}.json".to_owned(), marker)]);
     });
+}
+
+/// A FIFO with no writer at the name a role printed for its receipt is no readable receipt: the
+/// sweep's read of it returns inside the case's bound and counts the role's kill as sent, which
+/// holds the host, as every receipt the sweep cannot read does. A read that opens the name with
+/// a blocking open waits for a writer, and the bound fails the case. So does a receipt of one
+/// byte more than the budget of a receipt, whose cases name no kill: it is read as no receipt,
+/// where the same receipt within the budget frees the host.
+///
+/// A printed path whose last component is empty or `.` names no regular file: the kernel gives
+/// the receipt's path with `/` or `/.` behind it no file. Such a path holds the host, where the
+/// receipt's own path frees it. A read that opens the pure form of the printed path, which
+/// drops such a component, reads the receipt ahead of it and frees the host.
+#[test]
+fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writer() {
+    let place = Place::new();
+    let pipe = place.at("pipe.json");
+    crate::hardware_run::kill::tests::fifo(&pipe);
+    let named = format!("receipt: {}\n", pipe.display());
+    let sent = crate::gameday::test_support::within_deadline("the sweep's read", move || {
+        sent_kill(&decoded(named.as_bytes()))
+    });
+    assert!(sent, "a FIFO at the receipt's name holds the host");
+    let receipt = place.at("receipt.json");
+    let named = format!("receipt: {}\n", receipt.display());
+    let budget = crate::hardware_host::RECEIPT_BYTES;
+    for (length, held) in [(budget, false), (budget + 1, true)] {
+        let mut text = br#"{"hardware": {"cases": [{"id": "c"}]}}"#.to_vec();
+        text.resize(length, b' ');
+        fs::write(&receipt, text).unwrap();
+        assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{length}");
+    }
+    fs::write(&receipt, br#"{"hardware": {"cases": [{"id": "c"}]}}"#).unwrap();
+    for (behind, held) in [("", false), ("/", true), ("/.", true)] {
+        let named = format!("receipt: {}{behind}\n", receipt.display());
+        assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{behind:?}");
+    }
 }

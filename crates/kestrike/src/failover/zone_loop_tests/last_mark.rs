@@ -9,6 +9,7 @@ use crate::failover::records::{
     EventKind, Host, Layout, LayoutRefusal, Record, VolumeId, VolumeRecord,
 };
 use crate::failover::report::VolumeEntry;
+use crate::failover::sim::on_threads;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::sources::{
@@ -560,18 +561,16 @@ fn a_last_write_in_flight_loses_at_the_next_actuation_whatever_the_listing_and_t
         Beside::NoDirectory,
         Beside::BarrierUnwritten,
     ];
-    for paired in [true, false] {
-        for owner_first in [true, false] {
-            for shown in shown {
-                for beside in beside {
-                    let name = format!(
-                        "paired {paired}, owner first {owner_first}, {shown:?}, {beside:?}"
-                    );
-                    in_flight(paired, owner_first, (shown, beside), &name);
-                }
+    on_threads(4, |at| {
+        let (paired, owner_first) = (at < 2, at % 2 == 0);
+        for shown in shown {
+            for beside in beside {
+                let name =
+                    format!("paired {paired}, owner first {owner_first}, {shown:?}, {beside:?}");
+                in_flight(paired, owner_first, (shown, beside), &name);
             }
         }
-    }
+    });
 }
 
 fn in_flight(paired: bool, owner_first: bool, (shown, beside): (Shown, Beside), name: &str) {

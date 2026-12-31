@@ -1,8 +1,9 @@
 use super::super::super::device::RefusalReason;
 use super::super::super::device::sim::media;
 use super::super::super::device::{
-    AtomicsRefusal, DeriveRefusal, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
+    AtomicsRefusal, DeriveRefusal, DeviceStatus, PoolKind, PoolSpec, ProfileRefusal, SupplyRefusal,
 };
+use super::super::super::recovery::checkpoint::ReadEnd;
 use super::super::super::recovery::{
     FormatId, LoadCause, LoadRefusal, MetadataOutcome, Root, Slot,
 };
@@ -468,6 +469,10 @@ const ROWS: &[(&str, &str)] = &[
         "OpenReason::Unfit",
         "open_reason_unfit_is_the_code_of_memory_with_limit_and_of_no_other_refused_load",
     ),
+    (
+        "OpenReason::SharedPages",
+        "a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them",
+    ),
     ("opened warm", "open_reason_opened_warm"),
     ("opened cold", "open_reason_opened_cold"),
     ("opened fresh", "open_reason_opened_fresh"),
@@ -505,6 +510,7 @@ fn domain(reason: &OpenReason) -> Vec<String> {
         OpenReason::OwnerLock(_) => vec!["OpenReason::OwnerLock".to_owned()],
         OpenReason::SingleReach(_) => listed::<crate::failover::single_reach::SingleReachCheck>(),
         OpenReason::Unfit => vec!["OpenReason::Unfit".to_owned()],
+        OpenReason::SharedPages { .. } => vec!["OpenReason::SharedPages".to_owned()],
         OpenReason::Caused(..)
         | OpenReason::Clocked(..)
         | OpenReason::Unread(..)
@@ -515,7 +521,7 @@ fn domain(reason: &OpenReason) -> Vec<String> {
     }
 }
 
-fn samples() -> [OpenReason; 22] {
+fn samples() -> [OpenReason; 23] {
     [
         OpenReason::Identity(crate::bind::IdentityError::VolumeId),
         OpenReason::Driver(crate::storage::SpdkAttachError::Config),
@@ -538,6 +544,7 @@ fn samples() -> [OpenReason; 22] {
             None,
         ),
         OpenReason::Unfit,
+        OpenReason::SharedPages { lacks_bytes: 1 },
         OpenReason::Unread(LoadRefusal::Unreadable, None, unread()),
         OpenReason::Stopped(
             MetadataOutcome::Bootstrapping,
@@ -836,9 +843,13 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         single(Check::Confirm(StoreError::Unknown), "SingleReachCheck::Confirm error=Unknown"),
         single(Check::Reread(StoreError::Unavailable), "SingleReachCheck::Reread error=Unavailable"),
         single(Check::Coverage(FenceRefused::Unresolved { page: 1 }), "SingleReachCheck::Coverage refused=Unresolved { page: 1 }"),
-        single(Check::Hold(AdmissionError::DurableWrite), "SingleReachCheck::Hold error=DurableWrite"),
-        single(Check::Release(AdmissionError::DurableWrite), "SingleReachCheck::Release error=DurableWrite"),
+        single(Check::Hold(AdmissionError::UNWRITTEN), "SingleReachCheck::Hold error=DurableWrite(authority: write: Input/output error (os error 5))"),
+        single(Check::Release(AdmissionError::UNWRITTEN), "SingleReachCheck::Release error=DurableWrite(authority: write: Input/output error (os error 5))"),
         (OpenReason::OwnerLock(WouldBlock), "OpenReason::OwnerLock error=WouldBlock"),
+        (
+            OpenReason::SharedPages { lacks_bytes: 4_097 },
+            "OpenReason::SharedPages lacks_bytes=4097 engine_bytes has no room for the tables of the shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of the start before",
+        ),
     ];
     printed
 }
@@ -866,15 +877,16 @@ fn every_code_that_carries_a_value_prints_each_field_as_field_value() {
     ];
     let variants = listed.iter().map(|(count, _)| count).sum::<usize>();
     assert_eq!(
-        variants + 5,
+        variants + 6,
         codes().len(),
-        "the listed enums, the owner lock, the unfit plan and the three acceptances are every code"
+        "the listed enums, the owner lock, the unfit plan, the shared pages and the three acceptances are every code"
     );
     let mut carrying = listed
         .into_iter()
         .flat_map(|(_, names)| names)
         .collect::<Vec<_>>();
     carrying.push("OpenReason::OwnerLock".to_owned());
+    carrying.push("OpenReason::SharedPages".to_owned());
     let sampled = printed
         .iter()
         .map(|(_, text)| text.split(' ').next().unwrap_or_default().to_owned())
@@ -894,6 +906,8 @@ fn unread() -> Box<super::Unread> {
         disputed_units: 1,
         disputed_blocks: 0,
         second_reads: 4,
+        unit_read: Some(ReadEnd::Status(DeviceStatus::Nvme((2 << 9) | (0x81 << 1)))),
+        lsn_read: None,
         failed_reads: super::super::report::FailedReads::default(),
     })
 }
@@ -901,7 +915,7 @@ fn unread() -> Box<super::Unread> {
 #[test]
 fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
     let account = "unread_units=2 first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 \
-                   disputed_blocks=0 second_reads=4";
+                   disputed_blocks=0 second_reads=4 first_unit_read=Nvme(1282) first_lsn_read=-";
     for (cause, code) in [
         (None, "LoadRefusal::Unreadable"),
         (
@@ -937,6 +951,40 @@ fn an_unread_reason_prints_its_refusal_code_its_cause_and_the_unread_account() {
         OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(failed)).to_string(),
         format!("LoadRefusal::Unreadable {account} failed_reads=2 failed_read_units=64,0")
     );
+    // A kernel result, a transfer of 8,192 bytes, a stop and a refused submission, each in the block's field
+    // behind the unit's status word 0x0502.
+    for (end, word) in [
+        (ReadEnd::Status(DeviceStatus::Kernel(-5)), "Kernel(-5)"),
+        (ReadEnd::Short { transferred: 8192 }, "Short(8192)"),
+        (ReadEnd::Stopped, "Stopped"),
+        (
+            ReadEnd::Refused(Some(RefusalReason::InvalidRange)),
+            "Refused(InvalidRange)",
+        ),
+        (ReadEnd::Refused(None), "Refused(Table)"),
+    ] {
+        let ended = super::Unread {
+            lsn_read: Some(end),
+            ..located
+        };
+        let printed =
+            OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(ended)).to_string();
+        let tail = format!(" second_reads=4 first_unit_read=Nvme(1282) first_lsn_read={word}");
+        assert!(printed.ends_with(&tail), "{printed}");
+    }
+    for (end, word) in [
+        (ReadEnd::Late, "Late"),
+        (ReadEnd::Unconfirmed, "Unconfirmed"),
+    ] {
+        let ended = super::Unread {
+            unit_read: Some(end),
+            ..located
+        };
+        let printed =
+            OpenReason::Unread(LoadRefusal::Unreadable, None, Box::new(ended)).to_string();
+        let tail = format!(" second_reads=4 first_unit_read={word} first_lsn_read=-");
+        assert!(printed.ends_with(&tail), "{printed}");
+    }
 }
 
 #[test]
@@ -998,7 +1046,8 @@ fn a_clock_reason_prints_ahead_of_the_unread_account_and_a_clock_cause_alone_kee
     assert_eq!(
         both.to_string(),
         "LoadRefusal::Unrestorable cause=Clock reason=MissingInput sub_reason=Missing unread_units=2 \
-         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4"
+         first_unread_unit=5 unread_blocks=3 first_unread_lsn=- disputed_units=1 disputed_blocks=0 second_reads=4 \
+         first_unit_read=Nvme(1282) first_lsn_read=-"
     );
     assert_eq!(
         OpenReason::refused(refusal, clock, Some(reason), None),

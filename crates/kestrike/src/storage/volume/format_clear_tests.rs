@@ -31,6 +31,7 @@ use crate::storage::record::Crc32c;
 use crate::storage::recovery::delta::{self, Block};
 use crate::storage::recovery::{next_session, session_at};
 use crate::storage::store_tests::client;
+use crate::storage::store_tests::format_fixture;
 use crate::storage::upcoming_session;
 use crate::storage::volume_fixture::{MEDIA, attach_under};
 use crate::storage::warm_sim as warm;
@@ -262,7 +263,8 @@ fn a_first_format_over_media_that_hold_no_block_reads_the_delta_region_in_runs_o
             let outcome = run(&mut volume, &control, 64);
             assert_eq!(outcome, MetadataOutcome::Open, "{case}");
             let surveyed = read(&control).split_off(probes);
-            assert_eq!(surveyed, runs(SMALL_AT, count, lens), "{case}");
+            let once = runs(SMALL_AT, count, lens);
+            assert_eq!(surveyed, [&once[..], &once[..]].concat(), "{case}");
             assert_eq!(written(&control), ROOTS, "{case}: the roots alone");
             one_at_a_time(&control, probes);
             assert!(
@@ -275,7 +277,7 @@ fn a_first_format_over_media_that_hold_no_block_reads_the_delta_region_in_runs_o
 }
 
 #[test]
-fn a_cold_open_over_1027_delta_blocks_reads_them_in_257_commands_of_its_16384_byte_buffer_and_writes_its_two_roots_alone()
+fn a_cold_open_over_1027_delta_blocks_reads_them_twice_in_257_commands_of_its_16384_byte_buffer_each_and_writes_its_two_roots_alone()
  {
     for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let _facts = (write == BlockWrite::Sealed).then(|| OneBlock::hold(write));
@@ -291,7 +293,7 @@ fn a_cold_open_over_1027_delta_blocks_reads_them_in_257_commands_of_its_16384_by
                     .expect("two invalid roots");
             }
             assert_eq!(
-                run(&mut volume, &control, 600),
+                run(&mut volume, &control, 1_200),
                 MetadataOutcome::Open,
                 "{write:?}"
             );
@@ -299,9 +301,10 @@ fn a_cold_open_over_1027_delta_blocks_reads_them_in_257_commands_of_its_16384_by
             let surveyed: Vec<_> = read(&control).into_iter().filter(region).collect();
             (surveyed, written(&control))
         };
-        let expected = runs(872_448, 257, (16_384, 12_288));
-        let bytes: u64 = expected.iter().map(|&(_, len)| u64::from(len)).sum();
+        let once = runs(872_448, 257, (16_384, 12_288));
+        let bytes: u64 = once.iter().map(|&(_, len)| u64::from(len)).sum();
         assert_eq!(bytes, 4_206_592);
+        let expected = [&once[..], &once[..]].concat();
         let first = cold_open(true);
         assert_eq!(first.0, expected, "{write:?}: the first format");
         assert_eq!(first.1, ROOTS, "{write:?}: the first format");
@@ -398,7 +401,8 @@ fn a_cold_open_zeros_each_unit_that_holds_a_block_of_its_shard_at_or_above_its_s
 
         let (ended, sent, root_writes, ..) = start(false);
         assert_eq!(ended.0, MetadataOutcome::Open, "{case}: the next start");
-        assert_eq!(sent, reads.collect::<Vec<_>>(), "{case}: the next start");
+        let twice: Vec<_> = reads.clone().chain(reads).collect();
+        assert_eq!(sent, twice, "{case}: the next start");
         assert_eq!(root_writes, ROOTS, "{case}: the next start");
         assert!(
             store.borrow()[2 * 4096..] == left[2 * 4096..],
@@ -473,7 +477,7 @@ fn a_crash_at_each_command_of_a_cold_open_leaves_a_volume_that_a_later_start_ope
         let (count, zeroing) = if seeds {
             (18 + second_reads, 11 + second_reads)
         } else {
-            (11 + second_reads, 0)
+            (18 + second_reads, 0)
         };
         for landed in 0..=count {
             let case = format!("a first format {formats}, blocks {seeds}, command {landed}");
@@ -518,7 +522,7 @@ fn a_cold_reset_over_a_lower_root_of_another_format_id_reads_the_delta_region_ah
     for seeds in [false, true] {
         let behind: Vec<_> = match seeds {
             true => std::iter::once(zero).chain(reads.clone()).collect(),
-            false => roots.to_vec(),
+            false => reads.clone().chain(roots).collect(),
         };
         let order: Vec<_> = (probes.into_iter().chain(reads.clone()))
             .chain(behind)
@@ -552,8 +556,8 @@ fn a_cold_reset_over_a_lower_root_of_another_format_id_reads_the_delta_region_ah
                 "{case}: the held command"
             );
             let behind_the_stop = match (seeds, landed) {
-                (false, 11) => [Some((FORMAT, stopped)); 2],
-                (false, 10) => [Some((FORMAT, stopped)), Some((FORMAT, high))],
+                (false, 18) => [Some((FORMAT, stopped)); 2],
+                (false, 17) => [Some((FORMAT, stopped)), Some((FORMAT, high))],
                 _ => [Some((STALE, low)), Some((FORMAT, high))],
             };
             assert_eq!(formats(&store), behind_the_stop, "{case}: the roots");
@@ -774,12 +778,11 @@ fn a_guarded_first_format_reads_both_slots_twice_and_then_each_signature_place_a
             let read = probes.iter().filter(|&&start| start == slot).count();
             assert_eq!(read, 2, "{write:?}: {starts:?}");
         }
-        volume
-            .format_from(fixture_format)
-            .expect("the look passed two invalid roots");
+        format_fixture(&mut volume).expect("the look passed two invalid roots");
         assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
         let surveyed = read(&control).split_off(reads.len());
-        assert_eq!(surveyed, runs(SMALL_AT, SURVEY.0, SURVEY.1), "{write:?}");
+        let once = runs(SMALL_AT, SURVEY.0, SURVEY.1);
+        assert_eq!(surveyed, [&once[..], &once[..]].concat(), "{write:?}");
         assert_eq!(written(&control), ROOTS, "{write:?}");
         assert_eq!(generations(&store), [Some(volume.session()); 2]);
     }
@@ -810,10 +813,21 @@ fn most_outstanding(control: &SimControl, from: usize) -> usize {
 }
 
 #[test]
-fn as_many_survey_reads_are_outstanding_at_once_as_the_metadata_share_holds_and_each_marks_its_own_units()
+fn as_many_survey_reads_are_outstanding_at_once_as_the_read_and_metadata_shares_and_the_maintenance_buffers_hold_and_each_marks_its_own_units()
  {
-    for (metadata_commands, buffers, at_once) in [(1, 1, 1), (1, 2, 1), (2, 2, 2), (3, 3, 3)] {
-        let case = format!("a share of {metadata_commands} and {buffers} maintenance buffers");
+    let rows = [
+        (1, 1, 1),
+        (1, 2, 2),
+        (1, 3, 3),
+        (1, 4, 3),
+        (2, 2, 2),
+        (3, 3, 3),
+        (3, 6, 5),
+    ];
+    for (metadata_commands, buffers, at_once) in rows {
+        let case = format!(
+            "two read commands, a share of {metadata_commands} and {buffers} maintenance buffers"
+        );
         let store = used_media(1 << 22);
         let (storage, arena) = (
             storage_with(SMALL, metadata_commands),
@@ -928,14 +942,13 @@ fn a_failed_first_read_of_the_look_holds_a_first_format_back_and_the_next_attach
             "{write:?}"
         );
         assert_eq!(volume.first_format_held(), None, "{write:?}");
-        volume
-            .format_from(fixture_format)
-            .expect("the second look passed");
+        format_fixture(&mut volume).expect("the second look passed");
         assert_eq!(run(&mut volume, &control, 64), MetadataOutcome::Open);
         assert_eq!(written(&control), ROOTS, "{write:?}");
         let surveyed: Vec<_> = commands(&control).into_iter().filter(region).collect();
-        let looks = surveyed.len() - survey_reads().len();
-        assert_eq!(surveyed[looks..], survey_reads(), "{write:?}");
+        let twice = [survey_reads(), survey_reads()].concat();
+        let looks = surveyed.len() - twice.len();
+        assert_eq!(surveyed[looks..], twice, "{write:?}");
     }
 }
 
@@ -987,7 +1000,7 @@ fn a_survey_read_reports(status: DeviceStatus, reads: usize) {
     let roots: Vec<_> = sent.iter().map(|&(range, _)| range).collect();
     assert_eq!(roots, ROOTS);
     let surveyed = commands(&control).split_off(probes);
-    assert_eq!(surveyed[..7], survey_reads());
+    assert_eq!(surveyed[..14], [survey_reads(), survey_reads()].concat());
     holds_zeros_in(&store, zeroed);
 }
 
@@ -1012,9 +1025,9 @@ fn a_surveyed_unit_that_holds_the_first_read_s_fill_is_kept() {
     let mut expected = survey_reads();
     expected.insert(3, (Operation::Read, range.0, range.1));
     assert_eq!(
-        commands(&control).split_off(probes)[..8],
-        expected,
-        "the range of that unit is read twice"
+        commands(&control).split_off(probes)[..16],
+        [&expected[..], &expected[..]].concat(),
+        "each of the two readings reads the range of that unit twice"
     );
     assert!(store.borrow()[unit] == fill[..], "the unit keeps its bytes");
 }
@@ -1230,3 +1243,7 @@ fn a_held_clear_command_that_lands_behind_the_next_tenure_s_first_suffix_block_l
     };
     assert_eq!(loaded_behind_a_held_clear(0, true), dropped);
 }
+
+mod clear_depth;
+mod survey_depth;
+mod survey_misread;

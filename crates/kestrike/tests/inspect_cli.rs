@@ -55,6 +55,9 @@ mod file_size_limit;
 )]
 mod format_set_word;
 
+#[path = "support/build_record/programs.rs"]
+mod programs;
+
 fn scratch(name: &str) -> PathBuf {
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     let owner = unsafe { libc::geteuid() };
@@ -63,6 +66,15 @@ fn scratch(name: &str) -> PathBuf {
         &format!("inspect-cli-{name}"),
         0o700,
     )
+}
+
+fn state_dir(name: &str) -> PathBuf {
+    let base = std::env::var_os("HOME")
+        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
+        .join(".tmp/kestrike-inspect-cli-tests");
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
+    scratch::own_dir(&fs::canonicalize(&base).unwrap(), name, 0o700)
 }
 
 /// A one-record image: the fixture padded to a whole unit.
@@ -192,7 +204,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
     let probe = inspect(&["clock-probe".as_ref(), "version".as_ref()]);
     assert_eq!(status(&probe), Some(2));
     assert!(probe.stdout.is_empty());
-    let dir = scratch("version-record");
+    let dir = state_dir("version-record");
     let read = kestrike::failover::rollout::FormatSet::current().versions(Family::Mappings);
     let above = read.reads.1.checked_add(1).unwrap();
     let below = read.reads.0.checked_sub(1).unwrap();
@@ -225,7 +237,7 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
 fn bind_record_reads_a_record_of_format_5_as_the_same_record_of_format_4_and_refuses_one_with_no_mark()
  {
     use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
-    let dir = scratch("format-5-record");
+    let dir = state_dir("format-5-record");
     let path = dir.join("mappings");
     let record = Mappings {
         instance: "i-0123456789abcdef0".into(),
@@ -1364,6 +1376,51 @@ mod volume {
             inside, 2,
             "the atomic and the sealed fixture lie in the declared range"
         );
+    }
+
+    /// The header records the 20,480-byte unit, the trailer occupies the final eight bytes, and the checksum field
+    /// holds the crc32c of the whole block with that field read as zero.
+    fn root_a_of_20480_bytes() -> Vec<u8> {
+        const LEN: usize = 20_480;
+        let mut block = ROOT_A.to_vec();
+        block.resize(LEN, 0);
+        block.copy_within(UNIT - 8..UNIT, LEN - 8);
+        block[UNIT - 8..UNIT].fill(0);
+        block[12..16].copy_from_slice(&20_480u32.to_le_bytes());
+        block[64..68].fill(0);
+        let crc = Crc32c::detect().checksum(&block);
+        block[64..68].copy_from_slice(&crc.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn a_whole_slot_a_of_20480_bytes_exits_0_with_its_unit_and_one_changed_byte_exits_1_with_its_length()
+     {
+        const NO_SLOT_B: &str =
+            "no slot B: no block from 4096 to 16384 records its offset as its unit";
+        let summary = "scanned [0, 36864) read-only: 9 units, 1 records found, 1 valid, 0 failed";
+        let mut image = root_a_of_20480_bytes();
+        image.resize(ROOTS, 0);
+        image.extend_from_slice(&golden());
+        let (status, stdout) = scanned("longer-root", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!(
+                "roots: slot A at 0 whole block format 1112131415161718191a1b1c1d1e1f20 generation 7 \
+                 sequence 3 unit 20480; {NO_SLOT_B}"
+            ),
+        );
+        assert_eq!(status, Some(0), "{stdout}");
+
+        image[20_479] ^= 1;
+        let (status, stdout) = scanned("longer-root-changed", &image, None);
+        assert_closing(
+            &stdout,
+            summary,
+            &format!("roots: slot A at 0 not whole (invalid) over 20480 bytes; {NO_SLOT_B}"),
+        );
+        assert_eq!(status, Some(1), "{stdout}");
     }
 
     #[test]
@@ -2640,12 +2697,7 @@ fn bind_starts_prints_its_four_lines_and_refuses_an_argument_outside_its_form() 
 
 #[test]
 fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_its_form() {
-    let base = std::env::var_os("HOME")
-        .map_or_else(|| std::env::current_dir().unwrap(), PathBuf::from)
-        .join(".tmp/kestrike-inspect-cli-tests");
-    let owner = fs::metadata("/proc/self").unwrap().uid();
-    kestrike::bind::prepare_state_dir(&base, owner).unwrap();
-    let dir = scratch::own_dir(&fs::canonicalize(&base).unwrap(), "bind-record", 0o700);
+    let dir = state_dir("bind-record");
     let volume = "vol-0123456789abcdef0";
     let run = |words: &[&OsStr]| inspect(&[&[OsStr::new("bind-record")], words].concat());
     let ran = run(&[
@@ -2662,11 +2714,15 @@ fn bind_record_reads_a_directory_with_no_record_and_refuses_an_argument_outside_
         String::from_utf8(ran.stdout).unwrap(),
         format!("record: none: {dir:?} holds no mappings record\n")
     );
-    let usage = "give bind-record --state-dir <dir> --volume <id> --address <pci> [--eni <id>]";
+    let usage = "give bind-record --state-dir <dir> --address <pci> with --volume <id> [--eni <id>], or with --eni <id> alone";
     for (words, said) in [
         (
             &["--state-dir", "/run/kestrike", "--volume", volume][..],
-            "--state-dir, --volume and --address are required",
+            "--state-dir and --address are required",
+        ),
+        (
+            &["--state-dir", "/run/kestrike", "--address", "0000:00:1f.0"],
+            "--volume or --eni is required",
         ),
         (
             &[
@@ -3238,20 +3294,26 @@ mod format_words {
 
 mod plan_word {
     use std::ffi::{OsStr, OsString};
+    use std::fs;
     use std::os::unix::ffi::OsStringExt;
+    use std::os::unix::fs::PermissionsExt;
 
+    use kestrike::bind::{DeviceKind, Mappings, Marks, NvmeBinding, WcManifest};
     use kestrike::host::plan::sizing::Sizing;
 
-    use super::{inspect, status};
+    use super::{inspect, scratch, status};
 
-    const PLAN: &str = "give plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>]
-  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes and engine_bytes; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key
-  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values
-  every other key of an owner's configuration is held at the values of an owner of one client, and the plan is of a volume of kind ebs, with no mapped device: an owner's start plans on the kind its mappings record, so exit 0 judges these values for kind ebs alone
-  for a sizing the plan admits, four lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index, and budget_bytes, their limit, which is engine_bytes; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, and placed_bytes, the bytes of each with its metadata, which is the largest object the storage places
+    const PLAN: &str = "give plan --config <file>, or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>]
+  each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
+  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
+  --config stands alone and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
   exit 0: the plan's figures are printed
-  exit 1: the plan refuses the sizing
+  exit 1: the plan refuses the values
   exit 2: an argument, or an answer that cannot be written";
 
     fn run(words: &[&OsStr]) -> (Option<i32>, String, String) {
@@ -3289,8 +3351,24 @@ mod plan_word {
         run(&words.map(OsStr::new))
     }
 
+    fn rated(sizing: [&str; 3], rates: [&str; 2]) -> (Option<i32>, String, String) {
+        let words = [
+            "--volume-bytes",
+            sizing[0],
+            "--keys-max",
+            sizing[1],
+            "--object-bytes",
+            sizing[2],
+            "--volume-iops",
+            rates[0],
+            "--volume-bytes-per-sec",
+            rates[1],
+        ];
+        run(&words.map(OsStr::new))
+    }
+
     fn charge(volume: u64, keys: u64, object: u64) -> usize {
-        let sizing = Sizing::of(volume, keys, object, 1 << 28);
+        let sizing = Sizing::of(volume, keys, object, 1 << 28, None);
         sizing.expect("the sizing plans").engine_charge
     }
 
@@ -3298,11 +3376,16 @@ mod plan_word {
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
             "sizing volume_bytes=1073741824 keys_max=1024 object_bytes=253888 engine_bytes=268435456\n\
-             layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099\n\
-             engine charge_bytes={} budget_bytes=268435456\n\
+             layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
+             engine charge_bytes={} budget_bytes=268435456 kept_places=1156 tails_lack_bytes=-\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
-             rest objects=1024 placed_bytes=253952\n",
-            charge(1 << 30, 1024, 253_888)
+             rest objects=1024 placed_bytes=253952 fills_a_second=1000\n\
+             journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n\
+             arena pages=21 page_bytes=2097152 bytes=44040192\n",
+            charge(1 << 30, 1024, 253_888),
+            559_232 + 1_118_465,
+            3_334_960,
+            559_510
         );
         assert_eq!(
             plan("1073741824", "1024", "253888"),
@@ -3310,8 +3393,8 @@ mod plan_word {
         );
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
-            units_bind.lines().last(),
-            Some("rest objects=3853 placed_bytes=253952")
+            units_bind.lines().nth(4),
+            Some("rest objects=3826 placed_bytes=253952 fills_a_second=4393")
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3319,10 +3402,47 @@ mod plan_word {
             (ended, lines[1], lines[4]),
             (
                 Some(0),
-                "layout units=4220 slots=4 slot_units=28 entries=1088 delta_blocks=4099",
-                "rest objects=1024 placed_bytes=64"
+                "layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099",
+                "rest objects=1024 placed_bytes=64 fills_a_second=1000"
             )
         );
+    }
+
+    /// The expected arena sizes come from `docs/sizing.md`.
+    #[test]
+    fn plan_prints_the_arena_s_pages_of_the_sizing_page_with_no_rate_and_under_the_two_rates() {
+        let rates = ["64000", "4194304000"];
+        for (keys, rates, arena) in [
+            ("581568", None, "pages=24 page_bytes=2097152 bytes=50331648"),
+            (
+                "1024",
+                Some(rates),
+                "pages=60 page_bytes=2097152 bytes=125829120",
+            ),
+            (
+                "98240",
+                Some(rates),
+                "pages=64 page_bytes=2097152 bytes=134217728",
+            ),
+        ] {
+            let sizing = ["8589934592", keys, "20000"];
+            let (ended, printed, said) = match rates {
+                None => plan(sizing[0], sizing[1], sizing[2]),
+                Some(rates) => rated(sizing, rates),
+            };
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{keys} keys");
+            let lines: Vec<&str> = printed.lines().collect();
+            let stated = rates.map_or(String::new(), |[iops, bytes]| {
+                format!(" volume_iops={iops} volume_bytes_per_sec={bytes}")
+            });
+            assert_eq!(
+                lines[0],
+                format!(
+                    "sizing volume_bytes=8589934592 keys_max={keys} object_bytes=20000 engine_bytes=268435456{stated}"
+                )
+            );
+            assert_eq!(lines[6..], [format!("arena {arena}")], "{keys} keys");
+        }
     }
 
     #[test]
@@ -3348,7 +3468,7 @@ mod plan_word {
             the values of object_bytes are refused: the largest object of 18446744073709551615 bytes passes its \
             limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 bytes holds an \
             object with the 64 bytes of its metadata; set object_bytes to the limit, and over a volume that a \
-            larger value laid out set keys_max to the volume record's entries less 64\n";
+            larger value laid out set keys_max to the count the start then names for the volume's record\n";
         assert_eq!(
             plan("1073741824", "1024", "18446744073709551615"),
             (Some(1), typed.to_owned(), String::new())
@@ -3359,6 +3479,12 @@ mod plan_word {
             plan("0", "1024", "4096"),
             (Some(1), unheld.to_owned(), String::new())
         );
+        let (ended, slow, said) = rated(["1073741824", "1024", "4096"], ["355", "93323264"]);
+        assert_eq!((ended, said.as_str()), (Some(1), ""));
+        let bound = "the values of volume_iops, volume_bytes_per_sec, report_deadline_us are refused: the rate stated \
+            of the volume ends 15 commands in half the Report deadline of 100000 microseconds";
+        let refusal = slow.lines().nth(1).expect("the refusal's line");
+        assert!(refusal.starts_with(bound), "{refusal}");
         let (ended, widest, said) = plan("18446744073709547520", "1024", "4096");
         assert_eq!((ended, said.as_str()), (Some(1), ""));
         let placed = "the values of volume_bytes, keys_max, object_bytes are refused: storage config: \
@@ -3368,6 +3494,44 @@ mod plan_word {
 
     /// On a 2 GiB volume with 1,024-byte objects, 1,835,008 keys exceed the default 256 MiB engine budget but fit
     /// within 512 MiB.
+    fn engine_of(kind: &str, sizing: [&str; 3], engine: &str) -> (u64, String) {
+        let words = [
+            "--kind",
+            kind,
+            "--engine-bytes",
+            engine,
+            "--volume-bytes",
+            sizing[0],
+            "--keys-max",
+            sizing[1],
+            "--object-bytes",
+            sizing[2],
+        ];
+        let (ended, printed, said) = run(&words.map(OsStr::new));
+        assert_eq!((ended, said.as_str()), (Some(0), ""), "{printed}");
+        let line = printed.lines().nth(2).expect("the engine line");
+        let (charge, rest) = line.split_once(" budget_bytes=").expect("the budget");
+        let charge = charge.strip_prefix("engine charge_bytes=");
+        let (_, lack) = rest.split_once(" tails_lack_bytes=").expect("the lack");
+        (charge.unwrap().parse().unwrap(), lack.to_owned())
+    }
+
+    #[test]
+    fn plan_prints_the_bytes_that_the_engine_budget_lacks_for_the_tables_of_shared_pages() {
+        let sizing = ["17179869184", "1000000", "4096"];
+        for kind in ["nvme", "hdd"] {
+            let (charge, lack) = engine_of(kind, sizing, "1073741824");
+            assert_eq!(lack, "-", "{kind} at an ample budget");
+            let at = |engine: u64| engine_of(kind, sizing, &engine.to_string());
+            assert_eq!(at(charge), (charge, "-".to_owned()), "{kind} at the charge");
+            let (without, lack) = at(charge - 4_097);
+            assert_eq!(lack, "4097", "{kind} below it");
+            assert!(without <= charge - 4_097, "{kind}: {without} of {charge}");
+        }
+        let (_, lack) = engine_of("ebs", sizing, "1073741824");
+        assert_eq!(lack, "-", "an owner on ebs asks for no tables");
+    }
+
     #[test]
     fn plan_judges_the_engine_charge_against_the_engine_bytes_it_is_given() {
         let sizing = ["2147483648", "1835008", "1024"];
@@ -3388,15 +3552,16 @@ mod plan_word {
             lines[0],
             "sizing volume_bytes=2147483648 keys_max=1835008 object_bytes=1024 engine_bytes=536870912"
         );
+        assert!(lines[1].ends_with(" delta_blocks=16387"), "{}", lines[1]);
         let engine = lines[2].split_once(" budget_bytes=");
         let (charge, budget) = engine.expect("the engine line's budget");
-        assert_eq!(budget, "536870912");
+        assert_eq!(budget, "536870912 kept_places=1260770 tails_lack_bytes=-");
         let charge = charge.strip_prefix("engine charge_bytes=");
         let charge: u64 = charge.expect("the engine line's charge").parse().unwrap();
         assert!((268_435_456..536_870_912).contains(&charge), "{charge}");
         assert_eq!(
             lines[3],
-            "budgets start_bytes=1713218123 headroom_bytes=1073741824 sum_bytes=3323830859"
+            "budgets start_bytes=1193856158 headroom_bytes=1073741824 sum_bytes=2804468894"
         );
         let large = ["137438953472", "20000000", "1024"];
         let (ended, printed, said) = keyed(large, "4294967296");
@@ -3418,16 +3583,274 @@ mod plan_word {
         assert_eq!(bytes(sum, "sum_bytes="), 4_294_967_296 + start + headroom);
     }
 
+    /// The bounds of one configuration over each kind, from the tables of `docs/sizing.md` and of the cell's case. A
+    /// line that planned every kind as `ebs`, or left the two rates out, fails here.
+    #[test]
+    fn plan_prints_the_bounds_that_a_configuration_s_start_asks_of_the_device_its_mappings_record()
+    {
+        let dir = scratch("plan-config");
+        let state = dir.join("state");
+        fs::create_dir(&state).unwrap();
+        fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("owner.conf");
+        let words = ["--config".as_ref(), file.as_os_str()];
+        let asked = |kind: DeviceKind, rates: &str| {
+            let (serial, device) = match kind {
+                DeviceKind::Nvme => ("AWS1F2E3D4C5B6A7980", 0xcd01),
+                DeviceKind::Ebs | DeviceKind::Hdd => ("vol0123456789abcdef0", 0x8061),
+            };
+            let record = Mappings {
+                instance: "i-0123456789abcdef0".into(),
+                boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+                wc: WcManifest {
+                    kernel: "6.1.0-wc".into(),
+                    config_sha256: "aa".repeat(32),
+                    patch: "wc-1".into(),
+                    modules: Vec::new(),
+                },
+                nvme: Some(NvmeBinding {
+                    volume: "vol-0123456789abcdef0".into(),
+                    bdf: "0000:00:1f.0".into(),
+                    nsid: 1,
+                    sector_size: 512,
+                    capacity: 64 << 30,
+                    original_driver: "nvme".into(),
+                    original_override: None,
+                    kind,
+                    serial: serial.into(),
+                    pci: (0x1d0f, device),
+                }),
+                eni: None,
+                marks: Marks::default(),
+            };
+            record.write(&state.join("mappings")).unwrap();
+            let text = format!(
+                "format=1\nstate={}\nkeys={}\nendpoint=7\nport=4000\nclient.0=11@10.0.0.11:4100\nput=11\n\
+                 hugepages=/dev/hugepages\nno_iommu=0\nregistrant_max=8\nretry_max=3\nwindow_us=10000000\n\
+                 report_deadline_us=100000\nreport_period_us=90000\nclock_error_us=1000\n\
+                 preempt_deadline_us=200000\nview_us=50000\nlisting_us=1000000\nstore_deadline_us=5000\n\
+                 listing_deadline_us=6000\nvolume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\n\
+                 attachment=i-0123456789abcdef0\n{rates}",
+                state.display(),
+                dir.join("principals").display()
+            );
+            fs::write(&file, text).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+            run(&words)
+        };
+        let line = |kind: DeviceKind, rates: &str| {
+            let (ended, printed, said) = asked(kind, rates);
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{kind}: {printed}");
+            let (shape, rest) = printed.split_once(" kind=").expect("the kind");
+            let shape = shape.strip_prefix("shape=").expect("the bounds");
+            let bounds: serde_json::Value = serde_json::from_str(shape).expect("one JSON object");
+            assert_eq!(bounds.as_object().map(serde_json::Map::len), Some(17));
+            let read = ["queue_pairs", "table_depth", "read_ops"].map(|name| bounds[name].as_u64());
+            (read, rest.to_owned())
+        };
+        let ebs = line(DeviceKind::Ebs, "");
+        assert_eq!(
+            ebs,
+            (
+                [Some(1), Some(16), Some(8)],
+                "ebs body_check_threads=0 tails_lack_bytes=-\n".to_owned()
+            )
+        );
+        let nvme = line(DeviceKind::Nvme, "");
+        assert_eq!(
+            nvme,
+            (
+                [Some(2), Some(192), Some(168)],
+                "nvme body_check_threads=3 tails_lack_bytes=-\n".to_owned()
+            )
+        );
+        let (hdd, rest) = line(DeviceKind::Hdd, "");
+        assert_eq!(hdd, [Some(1), Some(48), Some(8)]);
+        assert_eq!(
+            rest,
+            "hdd body_check_threads=0 tails_lack_bytes=- open_writes_at_64_entries=16\n"
+        );
+        let sizing = ["1073741824", "1024", "253888"];
+        let (charge, _) = engine_of("nvme", sizing, "268435456");
+        let short = format!("engine_bytes={}\n", charge - 4_097);
+        let (_, rest) = line(DeviceKind::Nvme, &short);
+        assert_eq!(rest, "nvme body_check_threads=3 tails_lack_bytes=4097\n");
+        let rates = "volume_iops=256000\nvolume_bytes_per_sec=4194304000\n";
+        let (rated, rest) = line(DeviceKind::Ebs, rates);
+        assert_eq!((rated[1], rated[2]), (Some(192), Some(128)));
+        assert_eq!(rest, "ebs body_check_threads=1 tails_lack_bytes=-\n");
+        let (ended, printed, said) = asked(DeviceKind::Hdd, rates);
+        assert_eq!(
+            (ended, said.as_str()),
+            (Some(1), ""),
+            "a start refuses a rate of an hdd volume"
+        );
+        assert!(
+            printed.contains("a volume of kind hdd takes no stated rate"),
+            "{printed}"
+        );
+        fs::remove_file(state.join("mappings")).unwrap();
+        let (ended, printed, said) = run(&words);
+        assert_eq!(
+            (ended, printed.as_str()),
+            (Some(2), ""),
+            "no mappings name no device"
+        );
+        assert!(
+            said.starts_with("kestrike-inspect: plan: the mappings of "),
+            "{said}"
+        );
+    }
+
+    fn stated(sizing: [&str; 3], rates: &[&str]) -> (Option<i32>, String, String) {
+        let [volume, keys, object] = sizing;
+        let words = ["--volume-bytes", volume, "--keys-max", keys];
+        let words = [&words[..], &["--object-bytes", object], rates].concat();
+        let words: Vec<&OsStr> = words.into_iter().map(OsStr::new).collect();
+        run(&words)
+    }
+
+    #[test]
+    fn plan_gives_a_new_volume_the_region_that_its_two_stated_rates_ask() {
+        let sizing = ["68719476736", "600000", "1024"];
+        let rates = [
+            "--volume-iops",
+            "256000",
+            "--volume-bytes-per-sec",
+            "4000000000",
+        ];
+        let printed = [&[][..], &rates].map(|rates| {
+            let (ended, printed, said) = stated(sizing, rates);
+            assert_eq!(
+                (ended, said.as_str()),
+                (Some(0), ""),
+                "{rates:?}: {printed}"
+            );
+            printed
+        });
+        let [bare, rated] = printed
+            .each_ref()
+            .map(|text| text.lines().collect::<Vec<_>>());
+        let asked = "sizing volume_bytes=68719476736 keys_max=600000 object_bytes=1024 engine_bytes=268435456";
+        assert_eq!(bare[0], asked);
+        assert_eq!(
+            rated[0],
+            format!("{asked} volume_iops=256000 volume_bytes_per_sec=4000000000")
+        );
+        assert_eq!(
+            (bare[1], rated[1]),
+            (
+                "layout units=75628 slots=4 slot_units=14808 entries=607080 delta_blocks=16387",
+                "layout units=321388 slots=4 slot_units=14808 entries=607080 delta_blocks=262147"
+            )
+        );
+    }
+
+    fn of_kind(words: &[&str]) -> (Option<i32>, String, String) {
+        let engine = ["--engine-bytes", "1073741824"];
+        stated(
+            ["68719476736", "4000000", "1024"],
+            &[&engine, words].concat(),
+        )
+    }
+
+    #[test]
+    fn plan_gives_each_kind_the_region_and_the_memory_of_a_start_on_that_kind() {
+        let asked = "sizing volume_bytes=68719476736 keys_max=4000000 object_bytes=1024 engine_bytes=1073741824";
+        let printed = [
+            &[][..],
+            &["--kind", "ebs"],
+            &["--kind", "nvme"],
+            &["--kind", "hdd"],
+        ]
+        .map(|words| {
+            let (ended, printed, said) = of_kind(words);
+            assert_eq!(
+                (ended, said.as_str()),
+                (Some(0), ""),
+                "{words:?}: {printed}"
+            );
+            printed
+        });
+        let [bare, ebs, nvme, hdd] = &printed;
+        let figures = bare.strip_prefix(&format!("{asked}\n"));
+        let figures = figures.expect("the first line names no kind where none is given");
+        assert_eq!(*ebs, format!("{asked} kind=ebs\n{figures}"));
+        for (kind, text, blocks, megabytes) in [
+            ("ebs", ebs, 65_539, 4_793_u64),
+            ("nvme", nvme, 262_147, 7_252),
+            ("hdd", hdd, 65_539, 5_039),
+        ] {
+            let lines: Vec<&str> = text.lines().collect();
+            assert_eq!(lines[0], format!("{asked} kind={kind}"));
+            assert!(
+                lines[1].ends_with(&format!(" delta_blocks={blocks}")),
+                "{kind}: {}",
+                lines[1]
+            );
+            let sum = lines[3].split_once(" sum_bytes=");
+            let sum: u64 = sum.expect("the budgets' sum").1.parse().unwrap();
+            assert_eq!(sum / 1_000_000, megabytes, "{kind}: {}", lines[3]);
+            let queue =
+                (kind == "hdd").then_some("queue open_writes=29 open_writes_at_64_entries=16");
+            assert_eq!(lines.get(7).copied(), queue, "{kind}");
+        }
+    }
+
+    #[test]
+    fn plan_refuses_the_two_rates_beside_a_kind_that_takes_none_by_both_keys() {
+        let rates = [
+            "--volume-iops",
+            "64000",
+            "--volume-bytes-per-sec",
+            "4000000000",
+        ];
+        for kind in ["nvme", "hdd"] {
+            let (ended, printed, said) = of_kind(&[&["--kind", kind], &rates[..]].concat());
+            let refused = format!(
+                "sizing volume_bytes=68719476736 keys_max=4000000 object_bytes=1024 engine_bytes=1073741824 \
+                 volume_iops=64000 volume_bytes_per_sec=4000000000 kind={kind}\n\
+                 the values of volume_iops, volume_bytes_per_sec are refused: a volume of kind {kind} takes no \
+                 stated rate: "
+            );
+            assert_eq!((ended, said.as_str()), (Some(1), ""), "{printed}");
+            assert!(printed.starts_with(&refused), "{printed}");
+            assert_eq!(printed.lines().count(), 2, "{printed}");
+        }
+        let bare = of_kind(&rates);
+        let named = of_kind(&[&["--kind", "ebs"], &rates[..]].concat());
+        assert_eq!((bare.0, named.0), (Some(0), Some(0)), "{bare:?} {named:?}");
+        assert_eq!(named.1.replacen(" kind=ebs\n", "\n", 1), bare.1);
+    }
+
     #[test]
     fn plan_ends_2_for_a_command_line_outside_its_form_and_prints_no_line() {
         let refused = |sentence: &str| {
             let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
             (Some(2), String::new(), said)
         };
-        let required = "--volume-bytes, --keys-max and --object-bytes are required";
+        let required =
+            "--volume-bytes, --keys-max and --object-bytes are required, or --config alone";
         assert_eq!(run(&[]), refused(required));
         let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
         assert_eq!(run(&two.map(OsStr::new)), refused(required));
+        let paired = "--volume-iops and --volume-bytes-per-sec are given together or not at all";
+        for (name, rate) in [
+            ("--volume-iops", "64000"),
+            ("--volume-bytes-per-sec", "4194304000"),
+        ] {
+            let words = [
+                "--volume-bytes",
+                "1073741824",
+                "--keys-max",
+                "1024",
+                "--object-bytes",
+                "4096",
+                name,
+                rate,
+            ];
+            assert_eq!(run(&words.map(OsStr::new)), refused(paired), "{name}");
+        }
         let valueless = ["--volume-bytes", "1073741824", "--keys-max"];
         assert_eq!(
             run(&valueless.map(OsStr::new)),
@@ -3438,10 +3861,23 @@ mod plan_word {
             run(&twice.map(OsStr::new)),
             refused("--keys-max is given twice")
         );
-        let unknown = ["--config", "/etc/kestrike/owner.conf"];
+        let unknown = ["--queue-depth", "256"];
         assert_eq!(
             run(&unknown.map(OsStr::new)),
-            refused("unknown argument --config")
+            refused("unknown argument --queue-depth")
+        );
+        let both = ["--config", "/nowhere/owner.conf", "--keys-max", "1024"];
+        assert_eq!(run(&both.map(OsStr::new)), refused(required));
+
+        for word in ["ssd", "EBS", "nvme ", ""] {
+            assert_eq!(
+                of_kind(&["--kind", word]),
+                refused(&format!("--kind needs ebs, nvme or hdd, not {word:?}"))
+            );
+        }
+        assert_eq!(
+            of_kind(&["--kind", "nvme", "--kind", "hdd"]),
+            refused("--kind is given twice")
         );
         let count = "needs a decimal count from 0 to 18446744073709551615";
         for outside in [
@@ -3472,6 +3908,35 @@ mod plan_word {
                 refused(&format!("--engine-bytes {count}")),
                 "--engine-bytes {outside:?}"
             );
+            for (name, rates) in [
+                ("--volume-iops", [outside, "4194304000"]),
+                ("--volume-bytes-per-sec", ["64000", outside]),
+            ] {
+                assert_eq!(
+                    rated(["1073741824", "1024", "4096"], rates),
+                    refused(&format!("{name} {}", count.replace("from 0", "from 1"))),
+                    "{name} {outside:?}"
+                );
+            }
+        }
+        for outside in ["0", "", "+1", "01"] {
+            let rates = [
+                "--volume-iops",
+                "3000",
+                "--volume-bytes-per-sec",
+                "125000000",
+            ];
+            for (at, name) in [(1, rates[0]), (3, rates[2])] {
+                let mut rates = rates;
+                rates[at] = outside;
+                assert_eq!(
+                    stated(["1073741824", "1024", "4096"], &rates),
+                    refused(&format!(
+                        "{name} needs a decimal count from 1 to 18446744073709551615"
+                    )),
+                    "{name} {outside:?}"
+                );
+            }
         }
         let bytes = OsString::from_vec(vec![b'1', 0xff]);
         let unreadable = [
@@ -4597,7 +5062,7 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
     };
     let absent = (
         Some(0),
-        "owners count=0 sum_bytes=0\n".to_owned(),
+        "owners count=0 sum_bytes=0 ended=0 ended_bytes=0\n".to_owned(),
         String::new(),
     );
     assert_eq!(owners(&[]), absent);
@@ -4617,15 +5082,31 @@ fn owners_prints_each_running_owner_of_the_host_s_table_with_its_bytes_and_its_p
         "9 \"3\" /etc/kestrike-owner/d.conf\n",
     )
     .unwrap();
-    let listed = "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
-                  owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
-                  owners count=2 sum_bytes=5007\n";
+    let stands = dir.join("held");
+    fs::create_dir(&stands).unwrap();
+    fs::write(stands.join("arena"), "").unwrap();
+    let ended = "11 \"5\" /etc/kestrike-owner/e.conf\n";
+    fs::write(locks.join("budgets.3"), ended).unwrap();
+    fs::write(
+        locks.join("budgets.3.held"),
+        format!("{}\n", stands.display()),
+    )
+    .unwrap();
+    let listed = format!(
+        "owner bytes=5000 processor=7 name=/etc/kestrike-owner/a.conf\n\
+         owner bytes=7 processor=unknown name=/etc/kestrike-owner/b c.conf\n\
+         ended bytes=11 processor=5 name=/etc/kestrike-owner/e.conf (ended, its files stand under {})\n\
+         owners count=2 sum_bytes=5007 ended=1 ended_bytes=11\n",
+        stands.display()
+    );
     assert_eq!(
         owners(&[]),
-        (Some(0), listed.to_owned(), String::new()),
-        "a reading that lists an entry with no lock counts an owner that ended"
+        (Some(0), listed, String::new()),
+        "a reading that lists an ended owner with no file standing counts it, and one that passes over an \
+         ended owner whose files stand leaves out bytes a start counts"
     );
     assert!(!locks.join("budgets.2").exists());
+    assert!(locks.join("budgets.3.held").exists());
     fs::write(locks.join("budgets.1"), "7\n").unwrap();
     let (code, out, err) = owners(&[]);
     let unread = format!(
@@ -4672,18 +5153,21 @@ fn format_set_of_an_inspector_that_cannot_read_its_file_prints_no_set_and_ends_2
     );
 }
 
-/// The two words of `kestrike-inspect formats`, over fixture files of sets that each case writes into a
-/// directory of its own. Every run is held to leaving that directory as it stood.
+/// The three words of `kestrike-inspect formats`, over fixture files of sets that each case writes into a
+/// directory of its own, and for the word `built` over the fixture of a build record. Every run is held to
+/// leaving that directory as it stood, but for the runs of the case that gives a pipe as a word's file, the
+/// record of `built` among them, which skips the listing.
 mod formats {
     use std::ffi::OsStr;
     use std::fs;
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Read};
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Output, Stdio};
+    use std::time::{Duration, Instant};
 
     use super::clock_probe::listing;
-    use super::{ended, fifo, scratch, status, the_limit_s_signal_ends_a_write_to};
+    use super::{ended, fifo, programs, scratch, status, the_limit_s_signal_ends_a_write_to};
 
     /// The most bytes of a file the words read, written out: 4,097 sets of 2 KiB each, one for each of the
     /// 4,096 hosts a directory lists and one for a release's target, the most format sets a release lists.
@@ -4694,6 +5178,9 @@ mod formats {
         "executable-sha256=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const BUILD_B: &str =
         "executable-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// The usage a refused command line of `formats` gets, written out.
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
 
     /// The 26 rows of a whole set, written out: a fixture, which no case takes from the build under test.
     const ROWS: &str = "\
@@ -5261,8 +5748,7 @@ family=SuffixBound reads=1-2 writes=2-2
                 .spawn()
                 .unwrap()
         };
-        let usage =
-            refused("give formats listed <file> or formats compare <listed file> <printed file>");
+        let usage = refused(USAGE);
         assert_eq!(
             files.said(&[]),
             usage,
@@ -5302,9 +5788,11 @@ family=SuffixBound reads=1-2 writes=2-2
         assert_eq!(listing(&files.0), before, "a run changed the directory");
     }
 
-    /// A command line that names neither of the two words, the word `compatible` among such lines, or gives
-    /// a word another count of files, ends 2 with
-    /// the usage and no verdict, and so does a file that cannot be read as text within the word's bound: an
+    /// A command line that names none of the three words, the word `compatible` among such lines, or gives
+    /// `listed` or `compare` another count of files, ends 2 with
+    /// the usage and no verdict, and so does a `built` with no `--record` or a second one, an option with no
+    /// value, another option, two `--laid` paths of one last name or one of no last name. A file that cannot
+    /// be read as text within the word's bound ends 2 as well, the record of `built` among them: an
     /// absent file, a directory, which is no regular file, bytes that are no UTF-8 and a file one byte above
     /// the bound. A file that its user may read and not write, in a directory that user may not write, is no
     /// such file: each word reads it and gives its report, where a word that opened its file for writing as
@@ -5315,9 +5803,8 @@ family=SuffixBound reads=1-2 writes=2-2
     fn a_refused_command_line_and_an_unreadable_file_end_2() {
         let files = Files::new("usage");
         files.write("whole", &print(BUILD_A, ROWS));
-        let usage =
-            refused("give formats listed <file> or formats compare <listed file> <printed file>");
-        let lines: [&[&str]; 7] = [
+        let usage = refused(USAGE);
+        let lines: [&[&str]; 15] = [
             &[],
             &["listed"],
             &["listed", "whole", "whole"],
@@ -5325,6 +5812,16 @@ family=SuffixBound reads=1-2 writes=2-2
             &["compatible", "whole", "whole"],
             &["compatible", "a", "b"],
             &["equal", "whole", "whole"],
+            &["built"],
+            &["built", "whole"],
+            &["built", "--record"],
+            &["built", "--record", "whole", "--record", "whole"],
+            &["built", "--record", "whole", "--laid"],
+            &["built", "--record", "whole", "--sets", "whole"],
+            &[
+                "built", "--record", "whole", "--laid", "a/whole", "--laid", "b/whole",
+            ],
+            &["built", "--record", "whole", "--laid", ".."],
         ];
         for line in lines {
             let words: Vec<&OsStr> = line.iter().map(OsStr::new).collect();
@@ -5339,10 +5836,11 @@ family=SuffixBound reads=1-2 writes=2-2
             ("binary", "stream did not contain valid UTF-8"),
             ("long", "the file holds more than 8390656 bytes"),
         ] {
-            let lines: [&[&str]; 3] = [
+            let lines: [&[&str]; 4] = [
                 &["listed", name],
                 &["compare", name, "whole"],
                 &["compare", "whole", name],
+                &["built", "--record", name],
             ];
             for words in lines {
                 let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -5400,10 +5898,11 @@ family=SuffixBound reads=1-2 writes=2-2
         let files = Files::new("pipe");
         files.write("whole", &print(BUILD_A, ROWS));
         fifo(&files.0.join("pipe"));
-        let lines: [&[&str]; 3] = [
+        let lines: [&[&str]; 4] = [
             &["listed", "pipe"],
             &["compare", "pipe", "whole"],
             &["compare", "whole", "pipe"],
+            &["built", "--record", "pipe"],
         ];
         for words in lines {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
@@ -5482,6 +5981,599 @@ family=SuffixBound reads=1-2 writes=2-2
                 );
                 assert_eq!(listing(&files.0), before, "a run changed the directory");
             }
+        }
+    }
+
+    /// The outputs of the fixture's build record, in the order of their names.
+    const OUTPUTS: [&str; 7] = [
+        "kestrike-bind",
+        "kestrike-client",
+        "kestrike-inspect",
+        "kestrike-owner",
+        "kestrike-reconciler",
+        "kestrike-record",
+        "kestrike-soak",
+    ];
+
+    /// The commit the fixture's record names as its source revision.
+    const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
+
+    /// The file `name` of the fixture `tests/support/build_record/`: the record written by hand or the rows.
+    /// The fixture's `programs.rs` holds the text of the seven programs that stand in for a build's outputs,
+    /// six that print a set and the owner's, which refuses every command line; [`lay`] writes them into a
+    /// case's directory.
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/support/build_record")
+            .join(name)
+    }
+
+    /// The SHA-256 of the file at `path` as `/usr/bin/sha256sum` prints it, which no code of the inspector
+    /// computes.
+    fn sha256sum(path: &Path) -> String {
+        let summed = Command::new("/usr/bin/sha256sum")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(summed.status.success(), "sha256sum {path:?}: {summed:?}");
+        let printed = String::from_utf8(summed.stdout).unwrap();
+        printed.split_once(' ').unwrap().0.to_owned()
+    }
+
+    /// The six outputs that print a set: each but the owner.
+    fn printing() -> impl Iterator<Item = &'static str> {
+        OUTPUTS.into_iter().filter(|name| *name != "kestrike-owner")
+    }
+
+    /// Lays the fixture into `files`: the record as `record`, each program under its output's name, written
+    /// from the text of the fixture's `programs.rs`, and for each output that prints a capture `<name>.set`,
+    /// the set under the digest `sha256sum` prints for the written program. Returns the record's text. The
+    /// premise holds the fixture's rows to the rows written out above.
+    fn lay(files: &Files) -> String {
+        let rows = fs::read_to_string(fixture("rows")).unwrap();
+        assert_eq!(rows, ROWS, "premise: the fixture's rows");
+        for name in OUTPUTS {
+            files.write(name, &programs::text(name));
+        }
+        fs::copy(fixture("record"), files.0.join("record")).unwrap();
+        for name in printing() {
+            let digest = format!("executable-sha256={}", sha256sum(&files.0.join(name)));
+            files.write(&format!("{name}.set"), &print(&digest, ROWS));
+        }
+        fs::read_to_string(fixture("record")).unwrap()
+    }
+
+    /// The words of `built` over the record `record` with each path of `laid` and of `printed`.
+    fn built<'a>(laid: &[&'a OsStr], printed: &[&'a OsStr]) -> Vec<&'a OsStr> {
+        let mut words: Vec<&OsStr> = vec!["built".as_ref(), "--record".as_ref(), "record".as_ref()];
+        for path in laid {
+            words.extend([OsStr::new("--laid"), path]);
+        }
+        for path in printed {
+            words.extend([OsStr::new("--printed"), path]);
+        }
+        words
+    }
+
+    /// The report of `built` over the fixture's record: the line of the record's digest, which `sha256sum`
+    /// prints, and of its revision; each output's line of the record with the verdict `verdict` gives its
+    /// name; and `rest`.
+    fn report(record: &str, verdict: impl Fn(&str) -> String, rest: &str) -> String {
+        let digest = sha256sum(&fixture("record"));
+        let mut report = format!("build-record-sha256={digest} source-revision={COMMIT}\n");
+        for line in record.lines().filter(|line| line.starts_with("output=")) {
+            let name = line["output=".len()..].split(' ').next().unwrap();
+            report.push_str(&format!("{line} {}\n", verdict(name)));
+        }
+        report + rest
+    }
+
+    /// Each output of the fixture as a word, a path relative to the case's directory.
+    fn outputs() -> Vec<&'static OsStr> {
+        OUTPUTS.into_iter().map(OsStr::new).collect()
+    }
+
+    /// `built` ends 0 where every output of the record has a laid file of the record's digest and every
+    /// capture given is equal: its lines are the record's digest and revision, each output's line with
+    /// `equal` and the laid path, each capture's digest line with `equal`, and the two counts. A second run
+    /// prints the same lines, so no line holds a time, and each run leaves the directory as it stood. The
+    /// second run reads files that its user may read and not write, in a directory that user may not write,
+    /// where a `built` that opened a file for writing as well would end otherwise; where the case's user
+    /// opens such a file for writing all the same, as the superuser does, the run judges nothing of the
+    /// access, and the case fails where `KESTRIKE_REQUIRE_BODY` is set. The
+    /// owner's line keeps the record's `because=it-prints-none` and the digest of the inspector, whose set
+    /// stands for it. The binder's capture is given a second time: it gets a verdict line of its own, and
+    /// the last line counts the record's six sets as with one capture of each, where a `built` that counted
+    /// the captures in the place of the record's sets that an equal capture states would print 7 of 6.
+    #[test]
+    fn built_ends_0_twice_with_equal_lines_where_every_laid_file_and_every_capture_is_equal() {
+        let files = Files::new("built-equal");
+        let record = lay(&files);
+        let given: Vec<&str> = printing().chain(["kestrike-bind"]).collect();
+        let captures: Vec<String> = given.iter().map(|name| format!("{name}.set")).collect();
+        let captures: Vec<&OsStr> = captures.iter().map(OsStr::new).collect();
+        let equal: String = given
+            .iter()
+            .map(|name| {
+                let digest = sha256sum(&files.0.join(name));
+                format!("executable-sha256={digest} equal\n")
+            })
+            .collect();
+        let whole = report(
+            &record,
+            |name| format!("equal path={name}"),
+            &format!("{equal}laid=7/7 printed=6/6\n"),
+        );
+        let inspector = sha256sum(&files.0.join("kestrike-inspect"));
+        let owner = format!(
+            "set-printed-by={inspector} because=it-prints-none equal path=kestrike-owner\n"
+        );
+        assert!(whole.contains(&owner), "premise: the owner's line: {whole}");
+        let words = built(&outputs(), &captures);
+        assert_eq!(files.said(&words), reported(0, &whole));
+        let mode = |name: &OsStr, mode: u32| {
+            fs::set_permissions(files.0.join(name), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for name in outputs().into_iter().chain(captures.iter().copied()) {
+            mode(name, 0o400);
+        }
+        mode("record".as_ref(), 0o400);
+        mode(".".as_ref(), 0o500);
+        let record = files.0.join("record");
+        let writable = fs::OpenOptions::new().write(true).open(record).is_ok();
+        let second = files.said(&words);
+        mode(".".as_ref(), 0o700);
+        assert_eq!(
+            second,
+            reported(0, &whole),
+            "a second run prints the same lines, over files its user may only read"
+        );
+        if writable {
+            let reason = "the case's user opens a read-only file for writing";
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("not run: {reason}");
+        }
+    }
+
+    /// `built` ends 1 with `differs` and the digest it computed for a laid file that differs from the
+    /// record's output of its name: in one byte, and for two laid files that hold each other's bytes, the
+    /// binder's under the client's name and the client's under the binder's. A `built` that matched a laid
+    /// file to an output by its digest alone would read the two as equal.
+    #[test]
+    fn built_ends_1_with_differs_for_one_changed_byte_and_for_two_laid_files_that_swap_names() {
+        let files = Files::new("built-differs");
+        let record = lay(&files);
+        let soak = files.0.join("kestrike-soak");
+        let mut bytes = fs::read(&soak).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&soak, &bytes).unwrap();
+        let changed = sha256sum(&soak);
+        let verdict = |name: &str| match name {
+            "kestrike-soak" => format!("differs laid-sha256={changed} path=kestrike-soak"),
+            _ => format!("equal path={name}"),
+        };
+        assert_eq!(
+            files.said(&built(&outputs(), &[])),
+            reported(1, &report(&record, verdict, "laid=6/7 printed=0/6\n"))
+        );
+        files.write("kestrike-soak", &programs::text("kestrike-soak"));
+        let swapped = Files::new("built-swapped");
+        let (binder, client) = (
+            swapped.0.join("kestrike-bind"),
+            swapped.0.join("kestrike-client"),
+        );
+        swapped.write("kestrike-bind", &programs::text("kestrike-client"));
+        swapped.write("kestrike-client", &programs::text("kestrike-bind"));
+        let mut laid = outputs();
+        (laid[0], laid[1]) = (binder.as_os_str(), client.as_os_str());
+        let verdict = |name: &str| match name {
+            "kestrike-bind" => format!(
+                "differs laid-sha256={} path={}",
+                sha256sum(&files.0.join("kestrike-client")),
+                binder.display()
+            ),
+            "kestrike-client" => format!(
+                "differs laid-sha256={} path={}",
+                sha256sum(&files.0.join("kestrike-bind")),
+                client.display()
+            ),
+            _ => format!("equal path={name}"),
+        };
+        assert_eq!(
+            files.said(&built(&laid, &[])),
+            reported(1, &report(&record, verdict, "laid=5/7 printed=0/6\n"))
+        );
+    }
+
+    /// The end of `command` with its two streams. A thread reads each stream while the child runs, so the
+    /// child waits at neither, and the wait for its end is bounded at sixty seconds, which leaves room for
+    /// a loaded host: a child that still runs then is killed and the case fails. The bound holds an open
+    /// that waits for a pipe's writer.
+    fn ended_while_read(mut command: Command) -> Output {
+        let mut child = command
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = |mut stream: Box<dyn Read + Send>| {
+            std::thread::spawn(move || {
+                let mut bytes = Vec::new();
+                stream.read_to_end(&mut bytes).map(|_| bytes)
+            })
+        };
+        let stdout = reader(Box::new(child.stdout.take().unwrap()));
+        let stderr = reader(Box::new(child.stderr.take().unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the command waited at a pipe: {command:?}");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        Output {
+            status,
+            stdout: stdout.join().unwrap().unwrap(),
+            stderr: stderr.join().unwrap().unwrap(),
+        }
+    }
+
+    /// `built` judges every output where one has no laid file and a pipe with no writer stands at another's
+    /// path: the first reads `missing`, the second `unread` with its path, each other output reads `equal`
+    /// behind them, and the run ends 1 inside the sixty seconds of [`ended_while_read`]. A `built` that
+    /// stopped at the first output it could not judge would print no line behind it, and one that opened a
+    /// laid file as a regular file is opened would wait at the pipe for a writer. The pipe stands in a
+    /// directory of its own, and the run is held to leaving the case's directory as it stood.
+    #[test]
+    fn built_judges_every_output_where_one_has_no_laid_file_and_a_pipe_stands_at_another_s_path() {
+        let files = Files::new("built-missing");
+        let record = lay(&files);
+        let pipes = Files::new("built-pipe");
+        let pipe = pipes.0.join("kestrike-record");
+        fifo(&pipe);
+        let laid: Vec<&OsStr> = OUTPUTS
+            .into_iter()
+            .filter(|name| *name != "kestrike-inspect")
+            .map(|name| match name {
+                "kestrike-record" => pipe.as_os_str(),
+                _ => OsStr::new(name),
+            })
+            .collect();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+        command
+            .env_clear()
+            .current_dir(&files.0)
+            .arg("formats")
+            .args(built(&laid, &[]))
+            .stdin(Stdio::null());
+        let before = listing(&files.0);
+        let output = ended_while_read(command);
+        assert_eq!(listing(&files.0), before, "the run changed the directory");
+        let verdict = |name: &str| match name {
+            "kestrike-inspect" => "missing".to_owned(),
+            "kestrike-record" => format!("unread path={}", pipe.display()),
+            _ => format!("equal path={name}"),
+        };
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        assert_eq!(
+            (status(&output), text(&output.stdout), text(&output.stderr)),
+            reported(1, &report(&record, verdict, "laid=5/7 printed=0/6\n"))
+        );
+    }
+
+    /// `built` ends 1 where every output has an equal laid file and something else is not equal: a further
+    /// laid file, which reads `unrecorded` with the digest `built` computed for it, and a directory under no
+    /// output's name, which reads `unrecorded unread`; a capture that states a digest outside the record,
+    /// which reads `absent`; and a capture of the soak program's digest with one row changed, which reads
+    /// `differs` with that family and both rows, and leaves the record's set of that digest out of the
+    /// count. A `built` that passed over the captures it was given would end 0 over the last two.
+    #[test]
+    fn built_ends_1_for_a_further_laid_file_and_for_a_capture_that_is_not_equal_to_the_record_s_set()
+     {
+        let files = Files::new("built-further");
+        let record = lay(&files);
+        let further = files.write("further", "a file of no output\n");
+        let digest = sha256sum(&files.0.join("further"));
+        let other = Files::new("built-directory");
+        let mut laid = outputs();
+        laid.extend([further, other.0.as_os_str()]);
+        let equal = |name: &str| format!("equal path={name}");
+        let unrecorded = format!(
+            "unrecorded laid-sha256={digest} path=further\nunrecorded unread path={}\n",
+            other.0.display()
+        );
+        assert_eq!(
+            files.said(&built(&laid, &[])),
+            reported(
+                1,
+                &report(
+                    &record,
+                    equal,
+                    &format!("{unrecorded}laid=7/7 printed=0/6\n")
+                )
+            )
+        );
+        let outside = files.write("outside.set", &print(BUILD_A, ROWS));
+        let binder = sha256sum(&files.0.join("kestrike-bind"));
+        let binder = format!("executable-sha256={binder}");
+        let captures = [outside, OsStr::new("kestrike-bind.set")];
+        assert_eq!(
+            files.said(&built(&outputs(), &captures)),
+            reported(
+                1,
+                &report(
+                    &record,
+                    equal,
+                    &format!("{BUILD_A} absent\n{binder} equal\nlaid=7/7 printed=1/6\n")
+                )
+            )
+        );
+        let frame = "family=Frame reads=3-3 writes=3-3";
+        let wider = "family=Frame reads=3-3 writes=3-4";
+        let soak = sha256sum(&files.0.join("kestrike-soak"));
+        let soak = format!("executable-sha256={soak}");
+        let changed = files.write("changed.set", &print(&soak, &rows_with(frame, wider)));
+        let differs =
+            format!("{soak} differs family=Frame held=both\nlisted {frame}\nprinted {wider}\n");
+        assert_eq!(
+            files.said(&built(&outputs(), &[changed])),
+            reported(
+                1,
+                &report(&record, equal, &format!("{differs}laid=7/7 printed=0/6\n"))
+            )
+        );
+    }
+
+    /// `record` with its line `number`, counted from 1, replaced by `to`. The premise holds the line that
+    /// is replaced to the opening `was`.
+    fn with_line(record: &str, number: usize, was: &str, to: &str) -> String {
+        let mut lines: Vec<&str> = record.lines().collect();
+        assert!(
+            lines[number - 1].starts_with(was),
+            "premise: line {number} opens with {was}"
+        );
+        lines[number - 1] = to;
+        lines.join("\n") + "\n"
+    }
+
+    /// `built` refuses a record whole, at status 2 with nothing on standard output, for each fault of its
+    /// form, by the record's line: a line that is no line of a record in its place, the form line, an output
+    /// line, a set's form line and a row among them, and an output that states `because=` for its own print;
+    /// a revision with `-dirty`, in upper case or of 39 digits; an output's name out of the names' order; a
+    /// name and a digest that two outputs share; an output that takes another file's set with no
+    /// `because=`; an owner's line that names a digest of no output, or the binder's, where the form names
+    /// the inspector's, and one that names the owner's own; another output than the owner that states
+    /// `because=` with the inspector's digest; a
+    /// set that no output prints, here one under the owner's digest, a second set of one digest and a set
+    /// with no row; and a row whose range runs high to low or whose family stands twice in its set. Each
+    /// record is the fixture with one line changed, but for three that are the fixture cut: behind its last
+    /// digest line, for the set with no row, and ahead of its last set, the soak program's, for an output
+    /// whose set the record does not hold and, with that output's line changed as well, for one that takes
+    /// the inspector's set with a `because=`. A reader that let any output take any printed set would read
+    /// the owner's line with the binder's digest and the last of the cuts as records. A capture that its
+    /// reader refuses ends 2 as well, with that reader's line. The laid files are whole in each run, so a
+    /// `built` that judged them beside a record it should refuse would print lines.
+    #[test]
+    fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
+        let files = Files::new("built-refused");
+        let record = lay(&files);
+        let digest = |name: &str| sha256sum(&files.0.join(name));
+        let output = |name: &str, own: &str, set: &str| {
+            format!("output={name} executable-sha256={own} set-printed-by={set}")
+        };
+        let (binder, client, inspector, owner, soak) = (
+            digest("kestrike-bind"),
+            digest("kestrike-client"),
+            digest("kestrike-inspect"),
+            digest("kestrike-owner"),
+            digest("kestrike-soak"),
+        );
+        let because = "because=it-prints-none";
+        let place =
+            |number: usize| format!("line {number} is no line of a build record in its place");
+        let revision = "line 2 states no revision of 40 or 64 lowercase hexadecimal digits";
+        let rows: Vec<(usize, &str, String, String)> = vec![
+            (1, "build-record=1", "build-record=2".to_owned(), place(1)),
+            (
+                3,
+                "output=kestrike-bind ",
+                "output=kestrike-bind".to_owned(),
+                place(3),
+            ),
+            (
+                3,
+                "output=kestrike-bind ",
+                format!("{} {because}", output("kestrike-bind", &binder, &binder)),
+                place(3),
+            ),
+            (12, "family=ShardRecord ", "release=1".to_owned(), place(12)),
+            (38, "format-set=1", "format-set=2".to_owned(), place(38)),
+            (
+                2,
+                "source-revision=",
+                format!("source-revision={COMMIT}-dirty"),
+                revision.to_owned(),
+            ),
+            (
+                2,
+                "source-revision=",
+                format!("source-revision={}", COMMIT.to_uppercase()),
+                revision.to_owned(),
+            ),
+            (
+                2,
+                "source-revision=",
+                format!("source-revision={}", &COMMIT[..39]),
+                revision.to_owned(),
+            ),
+            (
+                4,
+                "output=kestrike-client ",
+                output("kestrike-zz", &client, &client),
+                "line 5 names an output out of the order of the names".to_owned(),
+            ),
+            (
+                4,
+                "output=kestrike-client ",
+                output("kestrike-bind", &client, &client),
+                "line 4 names an output that an earlier line names".to_owned(),
+            ),
+            (
+                6,
+                "output=kestrike-owner ",
+                format!(
+                    "{} {because}",
+                    output("kestrike-owner", &inspector, &binder)
+                ),
+                "line 6 states a digest that an earlier output holds".to_owned(),
+            ),
+            (
+                6,
+                "output=kestrike-owner ",
+                format!(
+                    "{} {because}",
+                    output("kestrike-owner", &owner, &"a".repeat(64))
+                ),
+                "line 6 takes the set of another file than kestrike-inspect".to_owned(),
+            ),
+            (
+                6,
+                "output=kestrike-owner ",
+                format!("{} {because}", output("kestrike-owner", &owner, &binder)),
+                "line 6 takes the set of another file than kestrike-inspect".to_owned(),
+            ),
+            (
+                6,
+                "output=kestrike-owner ",
+                output("kestrike-owner", &owner, &inspector),
+                "line 6 takes another file's set with no because=".to_owned(),
+            ),
+            (
+                6,
+                "output=kestrike-owner ",
+                output("kestrike-owner", &owner, &owner),
+                "line 6 gives kestrike-owner a set of its own print".to_owned(),
+            ),
+            (
+                9,
+                "output=kestrike-soak ",
+                format!("{} {because}", output("kestrike-soak", &soak, &inspector)),
+                "line 9 states because= for an output other than kestrike-owner".to_owned(),
+            ),
+            (
+                151,
+                "executable-sha256=",
+                format!("executable-sha256={owner}"),
+                "line 150 opens a set that no output of the record prints".to_owned(),
+            ),
+            (
+                151,
+                "executable-sha256=",
+                format!("executable-sha256={client}"),
+                "line 150 opens a second set of one digest".to_owned(),
+            ),
+            (
+                15,
+                "family=Census ",
+                "family=Census reads=2-1 writes=1-1".to_owned(),
+                "line 15 holds a range that runs high to low".to_owned(),
+            ),
+            (
+                15,
+                "family=Census ",
+                "family=Receipt reads=1-1 writes=1-1".to_owned(),
+                "line 16 names a family a second time in its set".to_owned(),
+            ),
+        ];
+        let laid = outputs();
+        let mut words = vec![OsStr::new("built"), "--record".as_ref(), "changed".as_ref()];
+        for path in &laid {
+            words.extend([OsStr::new("--laid"), path]);
+        }
+        for (number, was, to, sentence) in rows {
+            files.write("changed", &with_line(&record, number, was, &to));
+            assert_eq!(
+                files.said(&words),
+                refused(&format!("\"changed\": {sentence}")),
+                "line {number} as {to}"
+            );
+        }
+        let cut: Vec<&str> = record.lines().take(151).collect();
+        assert!(
+            cut[150].starts_with("executable-sha256="),
+            "premise: the cut"
+        );
+        files.write("changed", &(cut.join("\n") + "\n"));
+        assert_eq!(
+            files.said(&words),
+            refused("\"changed\": line 150 opens a set with no row")
+        );
+        assert_eq!(cut[149], "format-set=1", "premise: the last set opens");
+        let unheld = cut[..149].join("\n") + "\n";
+        files.write("changed", &unheld);
+        assert_eq!(
+            files.said(&words),
+            refused("\"changed\": line 9 names a set that the record does not hold")
+        );
+        let taking = format!("{} {because}", output("kestrike-soak", &soak, &inspector));
+        files.write(
+            "changed",
+            &with_line(&unheld, 9, "output=kestrike-soak ", &taking),
+        );
+        assert_eq!(
+            files.said(&words),
+            refused("\"changed\": line 9 states because= for an output other than kestrike-owner")
+        );
+        let capture = files.write("refused.set", "release=1\n");
+        assert_eq!(
+            files.said(&built(&laid, &[capture])),
+            refused("\"refused.set\": Line(1)")
+        );
+    }
+
+    /// A report of `built` that cannot be written ends 2 and not by its verdict: on a device that takes no
+    /// byte, for a run whose verdict is 0, every output with its equal laid file, and for one whose verdict
+    /// is 1, with no laid file. A `built` that returned its verdict's status behind a failed write would end
+    /// 0 or 1.
+    #[test]
+    fn built_ends_2_where_its_report_cannot_be_written_whatever_its_verdict() {
+        let files = Files::new("built-unwritten");
+        lay(&files);
+        let (whole, none) = (built(&outputs(), &[]), built(&[], &[]));
+        assert_eq!(
+            [files.said(&whole).0, files.said(&none).0],
+            [Some(0), Some(1)],
+            "premise: the two verdicts where the report is written"
+        );
+        for words in [&whole, &none] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let before = listing(&files.0);
+            let output = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+                .env_clear()
+                .current_dir(&files.0)
+                .arg("formats")
+                .args(words)
+                .stdin(Stdio::null())
+                .stdout(full)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(status(&output), Some(2), "{words:?}: {stderr}");
+            assert!(
+                stderr.starts_with("kestrike-inspect: formats: writing the report: "),
+                "{words:?}: {stderr}"
+            );
+            assert_eq!(listing(&files.0), before, "a run changed the directory");
         }
     }
 }

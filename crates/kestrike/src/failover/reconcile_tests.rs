@@ -30,6 +30,8 @@ use crate::storage::store_tests::{
     OWNER, SPARE, UNKNOWN, client, committed, record, shard as sid, stored,
 };
 
+#[path = "acts_tests.rs"]
+mod acts;
 #[path = "creation_replay_tests.rs"]
 pub(in crate::failover) mod creation_replay;
 #[path = "endbind_replay_tests.rs"]
@@ -38,6 +40,8 @@ mod endbind_replay;
 mod loss_replay;
 #[path = "reconcile_reach_tests.rs"]
 mod reach;
+#[path = "operator_release_tests.rs"]
+mod release;
 #[path = "replay_driver_tests.rs"]
 pub(in crate::failover) mod replay_driver;
 #[path = "reconcile_settle_tests.rs"]
@@ -3844,9 +3848,9 @@ fn the_standby_persists_before_enrollment_and_returns_the_enrolled_pair() {
     let before = commits(&store, Key::Volume(active));
     assert_eq!(
         enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_| {
-            Err(AdmissionError::DurableWrite)
+            Err(AdmissionError::UNWRITTEN)
         }),
-        Err(StandbyRefusal::Persist(AdmissionError::DurableWrite))
+        Err(StandbyRefusal::Persist(AdmissionError::UNWRITTEN))
     );
     assert_eq!(
         enroll_standby(&gate, sid(), &standby, &wide(), &mut host_client, |_| {
@@ -6412,6 +6416,33 @@ fn a_designation_replay_refuses_a_volume_that_no_longer_serves() {
     assert_eq!(commits(&store, Key::Shard(sid())), designated);
 }
 
+#[test]
+fn a_designation_is_refused_over_a_page_0_that_reads_unfenced_and_behind_the_seal() {
+    let gate = StandbyGate::qualified();
+    let active = record().active;
+    let store = standby_world(&[SPARE + 1], &[SPARE + 1]);
+    let slot = slot_for(&store, SPARE + 1);
+    let generation = record().generation.get();
+    let (created, fenced) = (commits(&store, Key::Shard(sid())), page_fence(&store));
+    for (fence, page) in [
+        (0, "no fence"),
+        (
+            ((generation - 1) << 32) | 2,
+            "an earlier generation's session",
+        ),
+        (generation << 32, "the seal the generation began under"),
+        ((generation + 1) << 32, "the next generation's seal"),
+    ] {
+        plant_fence(&store, fence);
+        let refused = reconciler(&store).designate(&gate, &slot, active).map(drop);
+        assert_eq!(refused, Err(ReconcileError::Conflict), "{page}");
+        assert_eq!(commits(&store, Key::Shard(sid())), created, "{page}");
+    }
+    plant_fence(&store, fenced);
+    let named = reconciler(&store).designate(&gate, &slot, active).unwrap();
+    assert_eq!(named.value().standby, Some(host(SPARE + 1)));
+}
+
 /// Shard `sid() + n` of the AZ, owned and activated at `E = 1` on a volume attached to its owner alone, whose record
 /// the cap tests reserve for.
 fn extra_shard(store: &Shared, n: u32) -> crate::net::ownership::Shard {
@@ -8039,6 +8070,10 @@ impl crate::storage::store::Store for Outrun {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.0.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
 }
 
 #[test]
@@ -8132,6 +8167,10 @@ fn a_create_whose_hold_barrier_fails_at_its_read_reports_no_store_write() {
 
         fn namespace(&self) -> crate::failover::records::Namespace {
             self.0.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
         }
     }
     for unread in [false, true] {
@@ -11656,6 +11695,43 @@ fn a_standby_attach_at_the_cap_sheds_its_own_gone_entry_behind_its_mark_ahead_of
     assert!(own_entry_closed(&shed, host(earlier)), "{shed:?}");
     assert!(!own_entry_closed(&shed, host(later)), "{shed:?}");
     assert_eq!(shed.live(host(third)), Some(16));
+}
+
+#[test]
+fn a_full_record_sheds_the_second_gone_entry_of_a_marked_host_ahead_of_another_host_s_only_one() {
+    use crate::failover::sim::instance_of_host;
+    use crate::failover::standbys::own_entry_closed;
+    let active = record().active;
+    let (once, twice, newcomer) = (SPARE + 9, SPARE + 10, SPARE + 40);
+    let (mut held, mut listing) =
+        marked_gone_history(&[(once, true), (twice, false), (twice, true)]);
+    let former = instance_of_host(host(SPARE + 11));
+    let first = gone_seq(&held, twice);
+    let entry = held.events.iter_mut().find(|entry| entry.seq == first);
+    entry.unwrap().instance = Some(former);
+    listing.push(former.as_str().to_owned());
+    let (second, _) = held.latest_entry(host(twice)).unwrap();
+    assert!(gone_seq(&held, once) < second && first < second, "{held:?}");
+
+    let store = seeded_with(held.clone());
+    let owner = owner_peer();
+    let binding = binding_of(newcomer, &owner, Some(&listing));
+    reconciler(&store)
+        .record_standby(
+            &StandbyGate::qualified(),
+            sid(),
+            active,
+            host(newcomer),
+            ERA,
+            &wide(),
+            &binding,
+        )
+        .unwrap();
+    let shed = stored_volume(&store, active);
+    assert_eq!(shed, shed_into(&held, second, newcomer));
+    for marked in [once, twice] {
+        assert!(!own_entry_closed(&shed, host(marked)), "{shed:?}");
+    }
 }
 
 /// A store holding the shard created from [`empty`] and `held` as its active volume's record, with page 0 fenced and
@@ -16962,6 +17038,10 @@ fn under_another_shard_s_name_the_steps_on_an_attach_entry_act_for_the_shard_s_o
 
         fn namespace(&self) -> crate::failover::records::Namespace {
             self.0.namespace()
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
         }
     }
     let gate = &StandbyGate::qualified();

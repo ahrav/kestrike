@@ -1,13 +1,12 @@
 //! Kani proof of the loss decision [`decide`](super::loss::decide) and of the replacement receipt's successor rule,
 //! [`Receipt::succeeds`](super::loss::Receipt::succeeds), which the store client checks before every replacement of an
-//! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request). A receipt
-//! create has no predecessor; the client checks its admission, its namespace and its encoding. A third proof covers
+//! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request).
+//! On receipt creation, the client checks admission, namespace, and encoding. A separate proof covers
 //! the two judgments of the shard a volume record names, `belongs` and `nameable` of
 //! [`reconcile`](super::reconcile), which the retirement, the spare naming and the flip make before they write.
 //!
 //! [`Client::replace`]: crate::storage::store::Client::replace
 //! [`Client::replace_all`]: crate::storage::store::Client::replace_all
-//!
 //!
 //! - HOST-LOSS-KEEPS-VOLUME and LOSS-NEEDS-EVIDENCE: `decide` provisions only for `Lost` evidence about the shard
 //!   record's own active volume while no other volume of the AZ is impaired or lost, and every other evidence
@@ -522,7 +521,7 @@ mod verification {
             && record.cut == 0
             && record.ancestry.as_slice().is_empty();
         let next = record.generation.get() + 1;
-        let reference = if owner != HostEvidence::Lost || !unserved {
+        let reference = if owner != HostEvidence::Lost || !unserved || record.standby.is_some() {
             Decision::Retain
         } else if next >= u64::from(u32::MAX) {
             Decision::Hold(None)
@@ -543,11 +542,21 @@ mod verification {
         kani::cover!(
             decision == Decision::Retain && owner == HostEvidence::Lost && record.cut != 0
         );
+        kani::cover!(
+            decision == Decision::Retain
+                && unserved
+                && owner == HostEvidence::Lost
+                && record.standby.is_some()
+        );
         kani::cover!(matches!(decision, Decision::Provision(_)));
         kani::cover!(matches!(decision, Decision::Hold(Some(_))));
         kani::cover!(decision == Decision::Hold(None));
         if decision != Decision::Retain {
-            assert!(owner == HostEvidence::Lost && record.checkpoint.is_none());
+            assert!(
+                owner == HostEvidence::Lost
+                    && record.checkpoint.is_none()
+                    && record.standby.is_none()
+            );
         }
     }
 

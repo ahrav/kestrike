@@ -177,8 +177,9 @@ fn a_barrier_lane_records_its_end_only_behind_a_scan_that_exits_0() {
 
 #[test]
 fn a_barrier_run_replaces_the_summary_of_an_earlier_run_in_its_evidence_and_keeps_a_job_s() {
-    for own in [true, false] {
+    for named in [None, Some("../evidence/summary.md"), Some("../job.md")] {
         let scan = fixture(AARCH64_CPUINFO);
+        let own = named != Some("../job.md");
         let summary = match own {
             true => scan.evidence.join("summary.md"),
             false => scan.lane.path("job.md"),
@@ -186,9 +187,9 @@ fn a_barrier_run_replaces_the_summary_of_an_earlier_run_in_its_evidence_and_keep
         fs::create_dir_all(&scan.evidence).unwrap();
         fs::write(&summary, "### Barrier scan: credited (exit 0)\n").unwrap();
         let mut command = scan.command(&scan.root);
-        match own {
-            true => command.env_remove("GITHUB_STEP_SUMMARY"),
-            false => command.env("GITHUB_STEP_SUMMARY", &summary),
+        match named {
+            None => command.env_remove("GITHUB_STEP_SUMMARY"),
+            Some(named) => command.env("GITHUB_STEP_SUMMARY", named),
         };
         let step = scan.lane.run(command);
         let written = scan.lane.read_path(&summary);

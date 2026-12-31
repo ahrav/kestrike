@@ -9,7 +9,9 @@ use super::handle::{
     Ticket,
 };
 use super::lock::Report;
+use super::runtime::StartError;
 use crate::failover::identity::Exhid;
+use crate::native::bringup;
 use crate::native::{Link, PortCounts};
 use crate::net::driver::table::{Started, Table, Work};
 use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
@@ -569,6 +571,8 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(engine, None, 0);
     assert_eq!(shell.refused_reports(), 0);
@@ -621,6 +625,8 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(largest, None, 0);
     assert_eq!(
@@ -734,12 +740,15 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         failed_polls: 0,
         last_failure: None,
         strangers: pressure + 3,
+        received: pressure + 20,
+        stale: pressure + 40,
     };
     shell.report(finished(4), None, 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
     assert_eq!(first.strangers, 7);
+    assert_eq!((first.received, first.stale), (24, 44));
     assert_eq!(first.poll_turns, 1);
     let lent = handle.lend().expect("the one entry is free");
     assert_eq!(handle.lend().unwrap_err().cause, Refusal::Busy);
@@ -768,6 +777,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
+    assert_eq!((third.received, third.stale), (29, 49));
     assert_eq!(
         third.poll_turns, 2,
         "the second report's turn beside the first"
@@ -811,6 +821,8 @@ pub(super) fn quiet() -> driver::Counters {
         failed_polls: 0,
         last_failure: None,
         strangers: 0,
+        received: 0,
+        stale: 0,
     }
 }
 
@@ -937,6 +949,8 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         failed_polls: 3,
         last_failure: Some(Some(libc::ESTALE)),
         strangers: 0,
+        received: 0,
+        stale: 0,
     };
     shell.report(finished, None, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));
@@ -1238,4 +1252,19 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     let completion = ended(&scene, ticket);
     assert_eq!(completion.outcome(), Outcome::Published);
     assert_eq!(completion.admitted_us(), Some(turn_us));
+}
+
+/// A shell contained twice tells one notice, which names the stages noted ahead of the first containment. The second containment ends no request and tells nothing, so the first notice stands whole until a start or a stop reads it.
+///
+/// The case rejects a second containment that tells a notice of its own in the first one's place: the first took the list, so such a notice names no stage.
+#[test]
+fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
+    let shell = shell(1);
+    let completed = [bringup::Stage::Arena, bringup::Stage::Environment];
+    completed.iter().for_each(|stage| shell.acquired(*stage));
+    shell.contain();
+    shell.contain();
+    let held = completed.to_vec();
+    let told = Some(Err(StartError::Contained { held }));
+    assert_eq!(shell.tell.told(), told);
 }

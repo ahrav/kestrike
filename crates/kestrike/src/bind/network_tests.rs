@@ -33,8 +33,11 @@
 //! ([`round_trip_beside_same_key_routes`]): the other device gains them
 //! behind the rebind, as a returned device meets them, and a snapshot of
 //! its own behind that gain holds what the replay must leave unchanged.
-//! Namespace evidence covers the capture and the replay; PCI and VFIO
-//! hardware lie outside it.
+//! The case of the proxy lookup captures and replays nothing: it holds the
+//! lookup of a bind's neighbor read ([`without_proxy`]) to proxy entries
+//! its namespace's kernel holds.
+//! Namespace evidence covers the capture, the replay and that lookup; PCI
+//! and VFIO hardware lie outside it.
 //!
 //! This module's inventory [`REQUIRED`] is frozen here. Every case has a
 //! stable name, a lane and a deadline declared before it runs; a case past
@@ -61,14 +64,14 @@ use super::binder::{BindError, BindRequest, Binder, EniRequest, mappings_path};
 use super::binder_tests::{
     ALLOWLISTED, PEERS, bind_eni, neighbors_untouched, new_binder, observed, untouched,
 };
-use super::eni::{Eni, EniError, NetState};
+use super::eni::{Eni, EniError, NetState, without_proxy};
 use super::fake_links::{self, Address};
 use super::fake_routes::READ6;
 use super::fixture::{
     BDF, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, ROUTE_READ, VOLUME, executable_beside,
     output_quiet, status_quiet, temp_base, tmpfs_or_temp_dir,
 };
-use super::host::{Fed, Host, Kernel, Started, SysfsKernel};
+use super::host::{Census, Fed, Host, Kernel, Started, SysfsKernel};
 use super::kind::DeviceRequest;
 use super::mappings::{EniBinding, Mappings};
 use crate::exact_child::{self, ExactChild};
@@ -291,7 +294,7 @@ pub(super) const ATTRIBUTES: [Attribute; 13] = [
 ];
 
 /// The frozen inventory of the share's cases.
-const REQUIRED: [&str; 35] = [
+const REQUIRED: [&str; 36] = [
     "first-capture/scope",
     "first-capture/label",
     "first-capture/peer",
@@ -327,6 +330,7 @@ const REQUIRED: [&str; 35] = [
     "namespace/partial-batch-and-retry",
     "namespace/label-falsifier",
     "namespace/refusals",
+    "namespace/proxy-lookup",
 ];
 
 const fn scripted(name: &'static str, run: Run) -> Case {
@@ -345,7 +349,7 @@ const fn namespace(name: &'static str, id: &'static str) -> Case {
     }
 }
 
-const CASES: [Case; 35] = [
+const CASES: [Case; 36] = [
     scripted("first-capture/scope", Run::First(&ATTRIBUTES[0])),
     scripted("first-capture/label", Run::First(&ATTRIBUTES[1])),
     scripted("first-capture/peer", Run::First(&ATTRIBUTES[2])),
@@ -443,6 +447,10 @@ const CASES: [Case; 35] = [
     namespace(
         "namespace/refusals",
         "bind::network_tests::a_namespace_refuses_each_unrepresented_attribute",
+    ),
+    namespace(
+        "namespace/proxy-lookup",
+        "bind::network_tests::a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent",
     ),
 ];
 
@@ -664,7 +672,9 @@ fn refused_between_captures(attribute: &'static Attribute) {
         );
     }
     let table = fixture.root.join("proc/thread-self/net/if_inet6");
-    fs::write(&table, LINK_LOCAL).unwrap();
+    // Written through the fixture, which lays the route table a kernel holds beside an address
+    // table (`Fixture::routed6`); the write between the captures changes the address table alone.
+    fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
     if let Some(line) = attribute.inet6 {
         // The controller's bind to `vfio-pci` falls between the captures of a combined bind.
         binder.kernel.after_write.replace(Some((
@@ -862,7 +872,10 @@ const IGNORE: &str =
 /// no read of the tool's version, which a bind and a release make
 /// themselves. So the campaign first reads `ip -V` through that runner,
 /// holds the line to the listing's admission and prints it: a guest whose
-/// binder would refuse its `ip` fails here, ahead of its first case, and
+/// binder would refuse its `ip` for its version fails here, ahead of its
+/// first case, while one whose `ip` of an admitted version prints no
+/// message of the kernel passes here and fails in the case of the proxy
+/// lookup, at that case's premise, and
 /// the lane's record shows the version line of the tool a capture starts.
 /// The cases' own setup commands and snapshots start the `ip` on `PATH`,
 /// so the campaign requires that tool to print the same line ahead of its
@@ -1864,14 +1877,15 @@ impl Kernel for Partial {
     }
 
     /// A settled listing run is the real kernel's settled listing run,
-    /// which runs `ip` again until two runs in a row agree and hold each
-    /// line of the runs before them.
+    /// which runs `ip` again until two runs that count under `census`
+    /// agree and hold each line of the runs before them.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
+        census: Option<Box<Census<'k>>>,
     ) -> io::Result<Box<dyn Started + 'k>> {
-        self.real.start_settled_listing(program, args)
+        self.real.start_settled_listing(program, args, census)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {
@@ -2403,6 +2417,89 @@ fn an_ipv6_route_refuses_in_a_namespace_with_no_ipv6_address(namespace: &Namespa
     );
     assert_eq!(namespace.capture("d0"), first);
     ip("link del d0");
+}
+
+/// The kernel's own answers to the lookup of a hop's proxy entry, asked
+/// through the system kernel and the binder's `ip` for the device `d0`:
+/// an entry of `d0` and an entry of no device each refuse their hop as
+/// `Neighbor`, and an entry of `d1` alone leaves its hop without one, as
+/// the hop had none ahead of the entries. A run that looks the three up
+/// together names the first of them with an entry, behind the hop that has
+/// none on `d0`, and a run of the two hops that each have one names the
+/// first from its own output. With the two entries gone each hop is shown
+/// absent again. Ahead of the entries and behind them one run looks all
+/// three hops up and shows each absent, the entry of `d1` standing in the
+/// second: this guest's `ip` goes on behind a command that failed and
+/// numbers each failure. A device the namespace lacks refuses with
+/// `neighbors`. The independent `ip` on `PATH` lists the three entries.
+/// This is the one case in which a kernel finds an entry the lookup asks
+/// for: the scripted cases state what `ip` prints for one. Its answers are
+/// those of the guest's own kernel and `ip`. The case's premise is an
+/// `ip` that prints the kernel's message for a request the kernel
+/// refuses, which the version line does not show: it reads that message
+/// for an ordinary entry that is absent.
+#[test]
+#[ignore = "needs the disposable QEMU guest namespace campaign with ip, unshare, mount and umount"]
+fn a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent() {
+    in_namespace(
+        "bind::network_tests::a_namespace_finds_a_proxy_entry_by_its_key_or_shows_it_absent",
+        |_| {
+            let hops = [9, 10, 11].map(|last| Ipv4Addr::new(10, 0, 1, last));
+            let [of_device, of_none, of_another] = hops;
+            let each = || hops.map(|hop| without_proxy(&SysfsKernel, "d0", &[hop]));
+            ip(&format!(
+                "link add d0 address {MAC} type dummy
+                 link add d1 type dummy
+                 link set d0 up
+                 link set d1 up"
+            ));
+            let ordinary = ["-4", "neigh", "get", "10.0.1.9", "dev", "d0"];
+            assert_eq!(
+                (SysfsKernel.list("ip", &ordinary, "")).map_err(|said| said.to_string()),
+                Err("Error: Neighbour entry not found.\n".to_owned()),
+                "premise: the guest's ip prints the kernel's message for a request the kernel \
+                 refuses; an ip built without libmnl prints none, and no hop is then shown absent"
+            );
+            assert_eq!(each(), [Ok(()), Ok(()), Ok(())]);
+            assert_eq!(without_proxy(&SysfsKernel, "d0", &hops), Ok(()));
+            assert_eq!(
+                without_proxy(&SysfsKernel, "ks-no-device", &hops),
+                Err(EniError::Unverifiable("neighbors"))
+            );
+            ip("neigh add proxy 10.0.1.9 dev d0
+                neigh add proxy 10.0.1.10
+                neigh add proxy 10.0.1.11 dev d1");
+            let listed = run("ip", &["-4", "neigh", "show", "proxy"]);
+            for hop in hops {
+                assert!(
+                    listed
+                        .lines()
+                        .any(|line| line.starts_with(&format!("{hop} "))),
+                    "premise: the namespace holds a proxy entry of {hop}: {listed}"
+                );
+            }
+            assert_eq!(
+                each(),
+                [
+                    Err(EniError::Neighbor(of_device)),
+                    Err(EniError::Neighbor(of_none)),
+                    Ok(()),
+                ]
+            );
+            assert_eq!(
+                without_proxy(&SysfsKernel, "d0", &[of_another, of_none, of_device]),
+                Err(EniError::Neighbor(of_none))
+            );
+            assert_eq!(
+                without_proxy(&SysfsKernel, "d0", &[of_device, of_none]),
+                Err(EniError::Neighbor(of_device))
+            );
+            ip("neigh del proxy 10.0.1.9 dev d0
+                neigh del proxy 10.0.1.10");
+            assert_eq!(each(), [Ok(()), Ok(()), Ok(())]);
+            assert_eq!(without_proxy(&SysfsKernel, "d0", &hops), Ok(()));
+        },
+    );
 }
 
 /// Runs every namespace case of the inventory, each in its own child.

@@ -125,7 +125,7 @@ fn an_ordinary_replay_reads_the_model() {
     probe_unbound_replay("overlap");
 }
 
-/// `quint/overlap.qnt` at the blob the recording names: the model each scan row edits.
+/// `quint/overlap.qnt` at the blob that the recording's `other_blobs` names: the model each scan row edits.
 const SCANNED: &str = include_str!("overlap_scanned.qnt");
 
 const SCANNED_BOTH: &[(&str, Expected)] = &[
@@ -179,10 +179,11 @@ fn scan_rows(range: std::ops::Range<usize>) {
 
 #[test]
 fn the_scan_rows_edit_the_model_of_the_recorded_blob_whatever_the_tree_s_model_holds() {
-    let blobs = recorded_tests::blobs(DOCUMENT).unwrap();
-    let (path, id) = &blobs[1];
-    assert_eq!(path, "quint/overlap.qnt");
-    assert_eq!(&blob_id::<sha1::Sha1>(SCANNED.as_bytes()), id);
+    let document = crate::json::parse_unique(DOCUMENT).unwrap();
+    let head = object(object(&document).get("recorded").unwrap());
+    let scanned = object(head.get("other_blobs").unwrap());
+    let id = text(scanned.get("quint/overlap.qnt").unwrap());
+    assert_eq!(blob_id::<sha1::Sha1>(SCANNED.as_bytes()), id);
     assert_eq!(check_model(&edited(&[]), &SCANNED_TABLES), Ok(()));
 }
 

@@ -1000,7 +1000,11 @@ fn a_slot_and_suffix_load_gets_the_batch_verdict_at_one_four_and_many_helpers() 
                 Ok(load) => {
                     assert_eq!(&slot.load(), load, "{what}");
                     let slot_counts = (slot.slot_superseded, slot.slot_withheld);
-                    assert_eq!((&slot.suffix, slot_counts), (&report, counts), "{what}");
+                    assert_eq!(
+                        (&slot.suffix, slot_counts),
+                        (&report.counted(), counts),
+                        "{what}"
+                    );
                     warm += 1;
                     (superseded, withheld) = (superseded + counts.0, withheld + counts.1);
                 }
@@ -1090,4 +1094,39 @@ fn a_full_helper_queue_case() {
         GuardedLoad::Warm(canonical(entries)),
         "the stalled load lost no entry"
     );
+}
+
+#[test]
+#[cfg(not(loom))]
+fn a_panic_of_a_helper_or_a_warm_worker_counts_for_the_owner_whose_thread_started_it_alone() {
+    let id = concat!(
+        "storage::volume::helpers_tests::",
+        "a_panic_of_a_helper_or_a_warm_worker_counts_for_the_owner_whose_thread_started_it_alone"
+    );
+    crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+        use crate::host::panic_note::{adopt, mark};
+
+        adopt(Some(3));
+        let workers = || {
+            let ran = super::warm::spread(
+                vec![0],
+                |_| true,
+                &test_recovery().cpus,
+                |_, _| -> u32 { panic!("a planted panic in a warm load's worker") },
+            );
+            assert_eq!(ran, [None]);
+        };
+        for (started, run) in [
+            ("a recovery helper", &panicking_job as &dyn Fn()),
+            ("a warm load's worker", &workers),
+        ] {
+            let (own, neighbour) = (mark(3), mark(4));
+            run();
+            assert_eq!(
+                (own.struck(), neighbour.struck()),
+                (true, false),
+                "{started}: the panic is its starter's"
+            );
+        }
+    });
 }

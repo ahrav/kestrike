@@ -36,11 +36,14 @@ use std::time::Duration;
 use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
-use super::host::{Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of};
+use super::host::{
+    Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of, volume_id_of,
+};
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
 use super::tool::{Word, raw};
 use super::walk::{Directory, Node, RECORDS, Unanswered, slept, traces_every_process};
+use crate::failover::identity::Split;
 use crate::failover::records::Reach;
 
 /// The EBS controller's PCI vendor and device.
@@ -518,6 +521,10 @@ impl Host {
         // A stated serial identifies the controller, so resolution validates
         // the volume ID as a cache name.
         if device.serial.is_some() && !is_cache_volume(device.volume) {
+            return Err(IdentityError::VolumeId);
+        }
+        let ranged = |name: String| Split::of(&name).is_some();
+        if device.kind == DeviceKind::Nvme && volume_id_of(device.volume).is_some_and(ranged) {
             return Err(IdentityError::VolumeId);
         }
         let serial = match device.serial {

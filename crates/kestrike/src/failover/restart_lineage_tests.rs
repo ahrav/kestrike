@@ -10,7 +10,8 @@ use super::tests::{
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
 use crate::failover::takeover::tests::{lineage_on, rewrite};
-use crate::storage::store::sim::{Arm, MemLog, Recorder, Request, Shared};
+use crate::storage::store::Refusal;
+use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
 use crate::storage::store_tests::{client, shard};
 
 /// The commands of the arm over a Report #1 that lists no record of the own pair.
@@ -134,7 +135,6 @@ fn a_handoff_target_bumps_registers_rereads_and_preempts_the_recorded_predecesso
 /// rerun over the record either outcome left takes the arm at the next `E` and reaches FB.
 #[test]
 fn a_refused_or_unknown_bump_issues_no_register_or_preempt_and_the_rerun_takes_the_arm() {
-    use crate::storage::store::Refusal;
     for (arm, error) in [
         (None, StoreError::Refused(Refusal::Condition)),
         (Some(Arm::Timeout { commit: false }), StoreError::Unknown),
@@ -489,11 +489,67 @@ fn a_takeover_during_the_preempt_refuses_the_arm_after_report_two() {
         .count();
     assert_eq!(writes, 1, "the bump alone: no coverage page write");
 
-    let (result, _, _) = run(Some(Plant::NoFinalReread));
-    assert!(
-        result.is_ok(),
-        "control: with no reread after Report #2 the superseded arm reaches FB"
+    let (result, trace, _) = run(Some(Plant::NoFinalReread));
+    assert_eq!(
+        result.unwrap_err().check,
+        Check::Confirm(StoreError::Refused(Refusal::Condition)),
+        "control: with no reread after Report #2 the close alone refuses the superseded arm"
     );
+    let pages = (trace.iter())
+        .filter(|request| matches!(request, Request::Write(Key::Page(..), _)))
+        .count();
+    assert_eq!(
+        pages,
+        usize::from(shard_record(5).pages.get()),
+        "control: the superseded arm fenced every coverage page ahead of its close"
+    );
+}
+
+#[test]
+fn a_lineage_restart_closes_behind_its_last_page_fence_and_carries_the_read_its_close_returned() {
+    let store = seeded(shard_record(5), handed());
+    let (result, trace) = traced(&store, &mut predecessor_holds());
+    let restarted = result.unwrap();
+    assert!(restarted.lineage());
+    let written: Vec<Key> = (trace.iter())
+        .filter_map(|request| match request {
+            Request::Write(key, _) => Some(*key),
+            _ => None,
+        })
+        .collect();
+    let record = Key::Shard(shard());
+    let mut expected = vec![record];
+    expected.extend((0..shard_record(5).pages.get()).map(|page| Key::Page(shard(), page)));
+    expected.push(record);
+    assert_eq!(written, expected, "the bump, each page fence, the close");
+    let stored = client(&store).read::<ShardRecord>(record).unwrap();
+    assert_eq!(stored.value(), &shard_record(6));
+    assert_eq!(restarted.read(), &stored);
+}
+
+#[test]
+fn a_commit_between_a_lineage_restart_s_bump_and_its_close_leaves_it_held_with_no_tenure() {
+    let last_page = Key::Page(shard(), shard_record(5).pages.get() - 1);
+    for behind in [Key::Shard(shard()), last_page] {
+        let store = seeded(shard_record(5), handed());
+        let other = store.clone();
+        let commits = hooked(&store, behind, Point::AfterWrite, move || {
+            rewrite(&other, |record| record);
+        });
+        let mut client = Client::open(commits, MemLog::default()).unwrap();
+        let mut card = predecessor_holds();
+        let refused = restart()
+            .run(&mut client, &sample(), &mut card)
+            .expect_err("the close asks for the version that the arm's own bump returned");
+        let held = Refused {
+            check: Check::Confirm(StoreError::Refused(Refusal::Condition)),
+            flip: None,
+            recovery: Some(Target::of(&shard_record(6))),
+        };
+        assert_eq!(refused, held, "a commit behind the write of {behind:?}");
+        assert_eq!(card.log, UNLISTED, "{behind:?}");
+        assert_eq!(shard_now(&store), shard_record(6), "{behind:?}");
+    }
 }
 
 /// The handoff target's record at `E = 5`, naming a checkpoint of an earlier session in the layout's slot 1.

@@ -911,6 +911,50 @@ fn written_word_folds_match_the_variable_length_fold() {
     );
 }
 
+/// The checksum of the frame header's 22 words follows from the checksum of 22 others and the xor of the two, for a change of either word of any one 16-byte lane and of all of them.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn the_changes_of_a_span_s_lanes_carry_its_checksum_to_the_changed_span_s() {
+    if !hardware_mechanisms()
+        .iter()
+        .any(|(_, crc)| crc.folds_lanes())
+    {
+        return;
+    }
+    let bytes = seeded(2 * 22 * 8, 23);
+    let (from, to) = bytes.as_chunks::<8>().0.split_at(22);
+    let word = |words: &[[u8; 8]], at: usize| u64::from_le_bytes(words[at]);
+    let changed = |lanes: &[usize], halves: [bool; 2]| {
+        let mut words = from.to_vec();
+        let mut changes = [(0, [0; 2]); 11];
+        for &lane in lanes {
+            for half in [0, 1].into_iter().filter(|half| halves[*half]) {
+                let at = 2 * lane + half;
+                words[at] = to[at];
+                changes[lane].1[half] = word(from, at) ^ word(to, at);
+            }
+        }
+        for (lane, change) in changes.iter_mut().enumerate() {
+            change.0 = 10 - lane;
+        }
+        // SAFETY: a mechanism folds lanes only on a CPU with the CRC and AES extensions.
+        let carried =
+            unsafe { Crc32c::checksum_changed(TABLE.checksum(from.as_flattened()), changes) };
+        assert_eq!(
+            carried,
+            TABLE.checksum(words.as_flattened()),
+            "lanes {lanes:?}, words {halves:?}"
+        );
+    };
+    for halves in [[true, false], [false, true], [true, true]] {
+        for lane in 0..11 {
+            changed(&[lane], halves);
+        }
+        changed(&[4, 6, 7, 10], halves);
+        changed(&(0..11).collect::<Vec<_>>(), halves);
+    }
+}
+
 #[test]
 fn mul_mod_matches_shift_and_add_multiplication() {
     let shift_and_add = |a: u32, b: u32| {

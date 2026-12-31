@@ -36,7 +36,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": [
     "(the unit restarts by itself after 75 s)",
-    "The unit restarts by itself after 75 s; when it is stopped, start it once, by the start rule above.",
+    "The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped, start it once, by the start rule above.",
     "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },
@@ -53,6 +53,13 @@
    "in": [
     "it starts again every 75 s after exit 1, another exit status or a signal (`Restart=always`, `RestartSec=75`, `RestartPreventExitStatus=2 3 4 126`)"
    ]
+  },
+  {
+   "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"flat": true}],
+   "in": ["A start of it exits 2, and the unit is not started again (`RestartPreventExitStatus` lists 2)."],
+   "out": ["`RestartPreventExitStatus=2 3 4`"]
   },
   {
    "case": "the_reconciler_unit_restarts_on_every_exit_but_the_four_that_wait_for_an_operator",
@@ -213,7 +220,7 @@
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"section": "### The status-absent window"}],
    "in": [
-    "A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table ends inside 1.5 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's.",
+    "A restart by hand leaves the 75 s out of that sum. What is left is the time from the last publish to the exit, up to one tick period where no tick runs over, the start, whose open of the store table sends two calls at the most, each under a deadline of 1 s ([the reconciler guide](../../agents/reconciler.md#credential-read)), the first tick and the new status's collection delay, less the old status's.",
     "Leaving the two collection delays aside, in a zone whose ticks keep their period that stays inside this window; it passes the 20 s of `status-late`, which then fires once, where the start and the first tick take longer than 20 s less the time from the last publish to the exit."
    ]
   },
@@ -222,7 +229,7 @@
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "## Credential read"}],
    "in": [
-    "an open ends inside 1.5 s, the first call's wait of 500 ms and the second call's deadline of 1 s"
+    "So an open sends two calls at the most, each under a deadline of 1 s"
    ]
   },
   {
@@ -247,6 +254,36 @@
    "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
    "in": [
     "`crates/kestrike-reconciler/kestrike-reconciler.service` runs `run` as the user `kestrike-reconciler` with the configuration at `/etc/kestrike-reconciler/config.json`, whose `state` names `/var/lib/kestrike-reconciler`"
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "crates/kestrike-reconciler/kestrike-reconciler.service",
+   "region": [],
+   "in": ["\nType=exec\n"]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"after": "\n## Deployment\n"}, {"flat": true}],
+   "in": [
+    "The unit is `Type=exec`: the service manager counts a start as made once the process's `execve` of the program has succeeded, and reads the unit `activating` until then (`systemd.service(5)`)."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "docs/runbooks/failover/RB-control-plane.md",
+   "region": [{"section": "## What the code does"}],
+   "in": [
+    "The unit is `Type=exec`: the service manager counts a start as made, writes its `Started` record and reads the unit `active` only once the program was executed, and it reads the unit `activating` until then."
+   ]
+  },
+  {
+   "case": "the_reconciler_unit_counts_a_start_as_made_once_its_program_was_executed",
+   "document": "docs/runbooks/failover/RB-store-degraded.md",
+   "region": [{"step": "1", "field": "Deviation"}],
+   "in": [
+    "The unit is `Type=exec`: the service manager counts a start as made once the program was executed and reads the unit `activating` until then, so a start command that exits above 0 shows a start that it did not count."
    ]
   },
   {
@@ -314,7 +351,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "83"
+   "equals": "113"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
@@ -393,7 +430,8 @@
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "docs/agents/reconciler.md",
    "region": [{"section": "## Exit codes"}],
-   "in": ["the core limit failed to set, the signal handlers failed to install"]
+   "in": ["the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install"],
+   "out": ["the core limit failed to set, the signal handlers failed to install"]
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",

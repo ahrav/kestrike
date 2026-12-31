@@ -353,10 +353,10 @@ fn unheld(reach: Reach, version: u64, altered: Altered) -> Vec<String> {
     let mut lock = lock(&state);
     let model = Model::over(&store);
     model.borrow_mut().fails = Some(version);
-    let ended = life(&mut lock, reach);
+    let ended = life(&mut lock, reach).unwrap_err();
     assert_eq!(
-        (ended, model.borrow().failed.clone()),
-        (Err(UNKNOWN.to_owned()), vec![version]),
+        (ended.starts_with(UNKNOWN), model.borrow().failed.clone()),
+        (true, vec![version]),
         "premise: the write of version {version} ends unknown at its failed data sync"
     );
     let failed = record_of(&File::open(store.join(RECORD)).unwrap());

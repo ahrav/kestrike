@@ -10,6 +10,12 @@
 //! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
 //! every record without one.
 //!
+//! The coverage page has formats 1 and 2, of one layout: the fence, the saturation flag, the length of the entry
+//! bytes and the entry bytes. The formats differ in the page a key lies on, which no byte of a page holds: format 1
+//! places a key by its first eight bytes and format 2 by a fixed hash of the whole key ([`PageFormat`]). The page
+//! decoder accepts both and names the format in the value, and the encoder writes the format its value names. The
+//! store client refuses to write a page that names format 1, so this build reads both formats and writes format 2.
+//!
 //! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
 //! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
 //! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
@@ -76,7 +82,9 @@
 //!   after a Report shows that pair's key absent, under the fence the record holds ([`VolumeRecord::dropped`]), so
 //!   the record check judges the owner's drop by the ended entries and keeps every live attach's pair. A coverage
 //!   page keeps or raises its fence.
-//!   A successor coverage page must block every version its predecessor blocks.
+//!   A successor coverage page must block every version its predecessor blocks, and it names its predecessor's
+//!   format, which states where the keys of both lie; a tenure's fence write alone is held to the rule without
+//!   that clause ([`CoveragePage::fences`]).
 //!   The pair-identity rule compares consecutive records. Once a write drops a pair, a later write may add its
 //!   EXHID and key again under the same fence; [`VolumeRecord::enroll`] admits that key only on the attach it
 //!   derives from (KEY-PER-ATTACH).
@@ -137,7 +145,7 @@ use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::BlockWrite;
 use crate::storage::page_coverage::blocks_all;
-use crate::storage::{FormatId, LSN_LIMIT, LSN_READ_LIMIT};
+use crate::storage::{AttachShape, FormatId, LSN_LIMIT, LSN_READ_LIMIT};
 
 /// The largest attempt counter `E`, `2^31 - 2`, whose activated epoch `2E` is `ActivatedEpoch::MAX`.
 pub const ATTEMPTS_MAX: u32 = (1 << 31) - 2;
@@ -149,6 +157,7 @@ pub const MAX_EVENTS: usize = 16;
 pub const MAX_CHAIN: usize = 4;
 
 pub use crate::failover::bounds::MAX_REGISTRANTS;
+pub use crate::storage::device::Reach;
 
 /// The most hosts with a live attach that the owner's poll and restart admit on an active volume: the owner and two
 /// standbys.
@@ -461,25 +470,6 @@ pub struct ShardRecord {
     pub binding: Option<TenureBinding>,
 }
 
-/// `Reach` identifies which hosts can access the shard's device: several for `Shared`, and one for `Instance` and
-/// `Attached`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    Shared,
-    Instance,
-    Attached,
-}
-
-impl Reach {
-    pub const fn word(self) -> &'static str {
-        match self {
-            Self::Shared => "shared",
-            Self::Instance => "instance",
-            Self::Attached => "attached",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LabelState {
     Pending,
@@ -573,6 +563,12 @@ pub struct AttachmentEvent {
     pub era: u32,
     /// The instance an attach, ended or gone entry binds.
     pub instance: Option<InstanceId>,
+}
+
+impl AttachmentEvent {
+    fn closed(&self) -> bool {
+        matches!(self.kind, EventKind::Ended | EventKind::Gone) && self.instance.is_some()
+    }
 }
 
 /// One registrant of the volume's lineage that may still hold write attempts: its host, the (EXHID, reservation
@@ -689,7 +685,7 @@ pub(crate) const ENTRY_BYTES: usize = 96;
 /// The checkpoint entries one 4 KiB unit holds after its header: `q = (4096 - 128) / 96 = 41`.
 pub const UNIT_ENTRIES: u64 = ((crate::storage::IO_UNIT - UNIT_OVERHEAD) / ENTRY_BYTES) as u64;
 
-const _: () = assert!(UNIT_ENTRIES == 41);
+const _: () = assert!(UNIT_ENTRIES == AttachShape::UNIT_ENTRIES);
 
 pub const MIN_SLOTS: u64 = 3;
 
@@ -892,6 +888,41 @@ pub struct CoveragePage {
     /// saturated beside entries.
     pub saturated: bool,
     pub entries: Vec<u8>,
+    /// The format the page is stored in: the one its bytes held for a decoded page, and [`PageFormat::Hashed`],
+    /// the default, for a page this build makes. The keys a saturated page excludes, and the page an entry's key
+    /// must lie on, follow from it.
+    pub format: PageFormat,
+}
+
+/// The format of a stored coverage page. Both formats hold one layout and differ in the page of a shard that a key
+/// lies on, which `storage::cache::coverage::page_of` states for each. The coverage fence takes a page of
+/// [`PageFormat::Prefix`] only where it means the same under [`PageFormat::Hashed`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PageFormat {
+    /// Format 1: a key lies on the page its first eight bytes name.
+    Prefix,
+    /// Format 2, the one this build writes: a key lies on the page a fixed hash of its 32 bytes names.
+    #[default]
+    Hashed,
+}
+
+impl PageFormat {
+    /// The format version a page of this format stores behind its magic.
+    const fn version(self) -> u16 {
+        match self {
+            Self::Prefix => PREFIX_PAGE_VERSION,
+            Self::Hashed => PAGE_VERSION,
+        }
+    }
+
+    /// The format whose pages store `version`, or `None` for a version this build does not read.
+    const fn of(version: u16) -> Option<Self> {
+        match version {
+            PREFIX_PAGE_VERSION => Some(Self::Prefix),
+            PAGE_VERSION => Some(Self::Hashed),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) const SHARD_VERSION: u16 = 2;
@@ -914,7 +945,10 @@ pub(crate) const STAMP_VERSION: u16 = 4;
 /// The volume format of a record in which a pair states its limits: format 4's layout with a [`LIMITS`]-byte
 /// limits member behind each pair.
 pub(crate) const LIMITS_VERSION: u16 = 5;
-pub(crate) const PAGE_VERSION: u16 = 1;
+/// The page format this build writes, [`PageFormat::Hashed`].
+pub(crate) const PAGE_VERSION: u16 = 2;
+/// The page format this build reads beside the one it writes, [`PageFormat::Prefix`].
+pub(crate) const PREFIX_PAGE_VERSION: u16 = 1;
 const HEAD: usize = 6;
 pub(crate) const VOLUME: usize = 1 + MAX_VOLUME_LEN;
 /// A named checkpoint's bytes after its flag.
@@ -1862,7 +1896,7 @@ impl Record for VolumeRecord {
 
 impl Record for CoveragePage {
     fn encode(&self) -> Vec<u8> {
-        let mut out = head(b"PAGE", PAGE_VERSION, self.encoded_len());
+        let mut out = head(b"PAGE", self.format.version(), self.encoded_len());
         out.extend(self.fence.to_be_bytes());
         out.push(u8::from(self.saturated));
         out.extend((self.entries.len() as u32).to_be_bytes());
@@ -1871,24 +1905,22 @@ impl Record for CoveragePage {
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
-        let (fence, saturated) = page_header(bytes)?;
+        let (fence, saturated, format) = page_header(bytes)?;
         Ok(Self {
             fence,
             saturated,
             entries: bytes[PAGE_FIXED..].to_vec(),
+            format,
         })
     }
 
     fn succeeds(&self, prior: &Self) -> Result<(), SuccessorRule> {
-        let blocks = self.saturated || blocks_all(&self.entries, &prior.entries);
-        first_change(&[
-            (self.fence < prior.fence, SuccessorRule::Fence),
-            (
-                prior.saturated && !self.saturated,
-                SuccessorRule::Saturation,
-            ),
-            (!blocks, SuccessorRule::Blocked),
-        ])
+        self.fences(prior)?;
+        // A format states the page of the shard a key lies on, so a page that names another format than the one it
+        // replaces can block other keys than that one did, whatever its saturation and its entries read. The rule
+        // reads no key and refuses every change of format, also between two empty pages, which block no key under
+        // either format.
+        first_change(&[(self.format != prior.format, SuccessorRule::Blocked)])
     }
 }
 
@@ -2080,10 +2112,7 @@ impl VolumeRecord {
     pub(crate) fn latest_entry(&self, host: Host) -> Option<(u32, &AttachmentEvent)> {
         let mut own = self.events.iter().rev().filter(|event| event.host == host);
         let latest = own.next()?;
-        let behind = own.next().filter(|entry| {
-            let closed = matches!(entry.kind, EventKind::Ended | EventKind::Gone);
-            closed && entry.instance.is_some()
-        });
+        let behind = own.next().filter(|entry| entry.closed());
         let entry = match behind {
             Some(entry) if latest.kind == EventKind::Detach && latest.instance.is_none() => entry,
             _ => latest,
@@ -2276,7 +2305,7 @@ impl VolumeRecord {
     /// `candidates` yields the indices of removable gone entries in a full record, and `attaching` names the host whose
     /// attach the same write appends (`None` for the takeover fence's mark). `preferred_shed` returns the first
     /// candidate for which [`VolumeRecord::shed_closes`] reads false, or the first candidate when it reads true for
-    /// every one. The write sheds an entry behind another host's mark only when every candidate's shed closes a host.
+    /// every one.
     pub(crate) fn preferred_shed(
         &self,
         attaching: Option<Host>,
@@ -2285,17 +2314,14 @@ impl VolumeRecord {
         candidates.min_by_key(|&at| self.shed_closes(at, attaching))
     }
 
-    /// `shed_closes` reads true for the gone entry at `at` when it stands directly behind its host's takeover-fence mark,
-    /// as the entry [`VolumeRecord::latest_entry`] reads for that host in place of the mark, and its host differs from
-    /// `attaching`. Shedding such an entry leaves the bare mark as the host's latest event, which `latest_entry` then
-    /// reads as a detach, closing the host on this volume to new attaches. The attaching host's own entry reads false:
-    /// the same write appends that host's attach behind its mark, and the attach is its latest event.
     pub(crate) fn shed_closes(&self, at: usize, attaching: Option<Host>) -> bool {
         let gone = &self.events[at];
         let seq = |found: Option<(u32, &AttachmentEvent)>| found.map(|(seq, _)| seq);
         let entry = seq(self.latest_entry(gone.host));
         let behind = entry == Some(gone.seq) && seq(self.latest(gone.host)) != entry;
-        behind && Some(gone.host) != attaching
+        let mut older = self.events[..at].iter().rev();
+        let older = older.find(|event| event.host == gone.host);
+        behind && !older.is_some_and(AttachmentEvent::closed) && Some(gone.host) != attaching
     }
 
     /// Whether a caller binds `host` as a peer through its own instance lookup: `host`'s newest retained attach,
@@ -2612,6 +2638,33 @@ impl VolumeRecord {
 }
 
 impl CoveragePage {
+    /// Whether the page is the empty page a shard starts with, in either format: no fence, no saturation and no
+    /// entry. It blocks no key under either placement.
+    pub fn blank(&self) -> bool {
+        self.fence == 0 && !self.saturated && self.entries.is_empty()
+    }
+
+    /// The successor rule of a tenure's fence write: [`Record::succeeds`] without its clause on the format. A
+    /// fence write is the one write that stores a page in another format than the one it replaces, and the store
+    /// client holds no other write to this rule (PAGE-WRITES there). Whether the page means the same under the
+    /// new format is the fence's to ask, of the table of the formats, ahead of the write.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the page breaks over `prior`: a lower fence, a dropped saturation, or a version that
+    /// `prior` blocks and the page does not.
+    pub(crate) fn fences(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let blocks = self.saturated || blocks_all(&self.entries, &prior.entries);
+        first_change(&[
+            (self.fence < prior.fence, SuccessorRule::Fence),
+            (
+                prior.saturated && !self.saturated,
+                SuccessorRule::Saturation,
+            ),
+            (!blocks, SuccessorRule::Blocked),
+        ])
+    }
+
     pub fn encoded_len(&self) -> usize {
         PAGE_FIXED + self.entries.len()
     }
@@ -2622,25 +2675,28 @@ impl CoveragePage {
     ///
     /// The error [`Record::decode`] returns for the same bytes.
     pub fn decode_owned(mut bytes: Vec<u8>) -> Result<Self, CodecError> {
-        let (fence, saturated) = page_header(&bytes)?;
+        let (fence, saturated, format) = page_header(&bytes)?;
         bytes.drain(..PAGE_FIXED);
         Ok(Self {
             fence,
             saturated,
             entries: bytes,
+            format,
         })
     }
 }
 
-/// A page's fence and saturation flag, after the checks of its length, magic, version and flag.
-fn page_header(bytes: &[u8]) -> Result<(u64, bool), CodecError> {
+/// A page's fence, saturation flag and format, after the checks of its length, magic, version and flag. Both
+/// formats hold the one layout, so the version decides the format alone.
+fn page_header(bytes: &[u8]) -> Result<(u64, bool, PageFormat), CodecError> {
     let declared = Reader(bytes.get(PAGE_FIXED - 4..).unwrap_or_default()).u32()?;
     if bytes.len() != PAGE_FIXED + declared as usize {
         return Err(CodecError::Length);
     }
-    let mut r = Reader::open(bytes, b"PAGE", PAGE_VERSION)?;
+    let (mut r, stored) = Reader::versioned(bytes, b"PAGE")?;
+    let format = PageFormat::of(stored).ok_or(CodecError::Version)?;
     let (fence, saturated, _) = (r.u64()?, r.pick(&[false, true])?, r.u32()?);
-    Ok((fence, saturated))
+    Ok((fence, saturated, format))
 }
 
 fn first_change(changed: &[(bool, SuccessorRule)]) -> Result<(), SuccessorRule> {
@@ -2794,6 +2850,7 @@ mod tests {
             fence: session(12),
             saturated: false,
             entries: vec![0xA5, 0x5A, 0x01],
+            ..CoveragePage::default()
         }
     }
 
@@ -2906,6 +2963,15 @@ mod tests {
         "00000003",
         "a55a01"
     );
+    /// [`PAGE_GOLDEN`] with the version of format 2: the two formats hold one layout.
+    const PAGE_GOLDEN_2: &str = concat!(
+        "50414745",
+        "0002",
+        "000000030000000c",
+        "00",
+        "00000003",
+        "a55a01"
+    );
     /// Frozen version-1 encodings of a shard record with `beat = 1000` and a volume record with one event of era 8.
     const SHARD_V1: &str = concat!(
         "53485244",
@@ -2958,7 +3024,7 @@ mod tests {
         let (shard, volume, page) = (shard(), volume(), page());
         assert_eq!(hex(&shard.encode()), SHARD_GOLDEN);
         assert_eq!(hex(&volume.encode()), VOLUME_GOLDEN);
-        assert_eq!(hex(&page.encode()), PAGE_GOLDEN);
+        assert_eq!(hex(&page.encode()), PAGE_GOLDEN_2);
         assert_eq!(shard.encode().len(), SHARD_LEN);
         assert_eq!(SHARD_LEN, 259);
         assert_eq!(ShardRecord::decode(&unhex(SHARD_GOLDEN)), Ok(shard));
@@ -2966,8 +3032,26 @@ mod tests {
             VolumeRecord::decode(&unhex(VOLUME_GOLDEN)),
             Ok(volume.clone())
         );
-        assert_eq!(CoveragePage::decode(&unhex(PAGE_GOLDEN)), Ok(page.clone()));
-        assert_eq!(CoveragePage::decode_owned(unhex(PAGE_GOLDEN)), Ok(page));
+        assert_eq!(
+            CoveragePage::decode(&unhex(PAGE_GOLDEN_2)),
+            Ok(page.clone())
+        );
+        assert_eq!(
+            CoveragePage::decode_owned(unhex(PAGE_GOLDEN_2)),
+            Ok(page.clone())
+        );
+        // The golden of format 1 decodes to the same page under that format, and a page that names format 1 encodes
+        // to it: the decoder reads both formats and the encoder writes the one its value names.
+        let prefix = CoveragePage {
+            format: PageFormat::Prefix,
+            ..page
+        };
+        assert_eq!(hex(&prefix.encode()), PAGE_GOLDEN);
+        assert_eq!(
+            CoveragePage::decode(&unhex(PAGE_GOLDEN)),
+            Ok(prefix.clone())
+        );
+        assert_eq!(CoveragePage::decode_owned(unhex(PAGE_GOLDEN)), Ok(prefix));
         let bare = ShardRecord {
             spare: None,
             checkpoint: None,
@@ -3165,6 +3249,7 @@ mod tests {
         let shard_golden = unhex(SHARD_GOLDEN);
         let volume_golden = unhex(VOLUME_GOLDEN);
         let page_golden = unhex(PAGE_GOLDEN);
+        let page_golden_2 = unhex(PAGE_GOLDEN_2);
         let bare_shard = ShardRecord {
             spare: None,
             checkpoint: None,
@@ -3205,11 +3290,33 @@ mod tests {
                     }
                 }
             }
-            for at in 0..page_golden.len() {
-                let mut bytes = page_golden.clone();
-                bytes[at] ^= mask;
-                if let Ok(value) = CoveragePage::decode(&bytes) {
-                    assert_eq!(value.encode(), bytes, "page byte {at} mask {mask:#x}");
+            // Both page goldens, through the decoder that borrows and the one the store's reads use. The format a
+            // decoded page names is the one its two version bytes state, read here from the bytes: a flip that turns
+            // version 1 into 2 or 2 into 1 decodes to the other format, and every other version refuses as such.
+            for golden in [&page_golden, &page_golden_2] {
+                for at in 0..golden.len() {
+                    let mut bytes = golden.clone();
+                    bytes[at] ^= mask;
+                    let row = format!("page byte {at} mask {mask:#x}");
+                    let decoded = CoveragePage::decode(&bytes);
+                    assert_eq!(CoveragePage::decode_owned(bytes.clone()), decoded, "{row}");
+                    let named = match u16::from_be_bytes([bytes[4], bytes[5]]) {
+                        1 => Some(PageFormat::Prefix),
+                        2 => Some(PageFormat::Hashed),
+                        _ => None,
+                    };
+                    if (4..6).contains(&at) {
+                        let refused = decoded == Err(CodecError::Version);
+                        assert_eq!(
+                            (decoded.is_ok(), refused),
+                            (named.is_some(), named.is_none()),
+                            "{row}"
+                        );
+                    }
+                    if let Ok(value) = decoded {
+                        assert_eq!(Some(value.format), named, "{row}");
+                        assert_eq!(value.encode(), bytes, "{row}");
+                    }
                 }
             }
         }
@@ -3350,7 +3457,7 @@ mod tests {
 
     /// Frozen version-1 goldens refuse under the version-2 decoders, version-2 bytes fail the version-1 decoder's
     /// pinned length check, and a version-2-length value under any other version refuses with `Version`; the page
-    /// stays at version 1 and refuses version 2.
+    /// decodes at versions 1 and 2 and refuses every other.
     #[test]
     fn older_and_newer_formats_refuse_each_other() {
         let (v1_shard, v1_volume) = (unhex(SHARD_V1), unhex(VOLUME_V1));
@@ -3397,9 +3504,24 @@ mod tests {
             assert_eq!(VolumeRecord::decode(&volume), Err(CodecError::Version));
         }
         let mut page = unhex(PAGE_GOLDEN);
-        assert!(CoveragePage::decode(&page).is_ok());
-        page[5] = 2;
-        assert_eq!(CoveragePage::decode(&page), Err(CodecError::Version));
+        for (version, format) in [(1u16, PageFormat::Prefix), (2, PageFormat::Hashed)] {
+            page[4..6].copy_from_slice(&version.to_be_bytes());
+            let decoded = CoveragePage::decode(&page).map(|page| page.format);
+            assert_eq!(decoded, Ok(format), "version {version}");
+        }
+        for version in [0u16, 3, 0xFFFF] {
+            page[4..6].copy_from_slice(&version.to_be_bytes());
+            assert_eq!(
+                CoveragePage::decode(&page),
+                Err(CodecError::Version),
+                "version {version}"
+            );
+            assert_eq!(
+                CoveragePage::decode_owned(page.clone()),
+                Err(CodecError::Version),
+                "version {version}"
+            );
+        }
     }
 
     /// The ancestry decoder refuses every chain outside BOUNDED-MANIFEST, including a suffix ending past

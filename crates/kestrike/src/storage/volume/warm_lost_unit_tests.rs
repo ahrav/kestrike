@@ -157,7 +157,7 @@ fn a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_
             (buffer_len, true, &[]),
             covering(at, UNREADABLE),
             |storage, volume, _| {
-                live(storage, volume);
+                replayed(storage, volume);
                 let mut reader = storage.register().unwrap();
                 assert!(
                     matches!(lookup(&mut reader, &kept, 4), Err(LookupError::Contended)),
@@ -210,6 +210,70 @@ fn a_data_unit_the_device_cannot_read_costs_its_rows_alone_and_no_restored_slot_
         );
         assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
     }
+}
+
+#[test]
+fn a_data_unit_that_fails_its_check_costs_its_rows_alone_and_no_fill_is_taken_until_the_slot_is_replaced()
+ {
+    let (store, entries, named, layout) = wide_checkpoint();
+    let at = (slot_start(named, &layout) + 3 * UNIT) as usize;
+    store.borrow_mut()[at + IO_UNIT / 2] ^= 0xff;
+    let (kept, gone) = (entries[0].key, entries[2 * ROWS].key);
+    let ended = attached(
+        wide(|_| {}),
+        (&store, named, layout),
+        (4096, true, &[]),
+        |_, _| None,
+        |storage, volume, _| {
+            replayed(storage, volume);
+            let mut reader = storage.register().unwrap();
+            assert!(
+                lookup(&mut reader, &kept, 4).is_ok(),
+                "a restored slot grants while the fills are held"
+            );
+            assert!(
+                matches!(lookup(&mut reader, &gone, 4), Err(LookupError::Missing)),
+                "a key with its row on the failed unit misses"
+            );
+            let fill = |key| crate::storage::owner_fixture::reserve(storage, key, 0, 40);
+            let held = |cause| {
+                Some(crate::storage::FillHold {
+                    cause,
+                    units: units(storage).0,
+                })
+            };
+            assert_eq!(
+                volume.fills_held(),
+                held(crate::storage::HeldCause::Unit),
+                "the volume reports every unit outside the restored entries held for the failed unit"
+            );
+            storage.readiness.opened();
+            assert!(
+                matches!(fill(&gone), Err(FillReserveError::Bootstrapping)),
+                "no fill is taken while the record names the checkpoint whose unit failed, and the log's open leaves that hold standing"
+            );
+            assert_eq!(volume.fills_held(), held(crate::storage::HeldCause::Unit));
+            volume.replaced();
+            assert_eq!(volume.fills_held(), None, "the first Publish ends the hold");
+            fill(&entries[2 * ROWS + 1].key)
+                .expect("a fill of a lost key is taken behind the replacement")
+                .abort();
+        },
+    );
+    assert_eq!(
+        (ended.outcome, ended.resident, ended.writes, ended.replacing),
+        (MetadataOutcome::Open, WIDE - ROWS, 0, false),
+        "the 359 entries off the failed unit install with no device write"
+    );
+    assert_eq!(
+        (
+            ended.warm.installed,
+            ended.warm.failed_units,
+            ended.warm.unread_units
+        ),
+        ((WIDE - ROWS) as u64, 1, 0),
+        "the failed unit counts as failed in the loss record"
+    );
 }
 
 fn held(ended: &Attached, what: &str) {
@@ -663,7 +727,101 @@ fn a_load_with_a_lost_unit_and_an_untrusted_clock_holds_and_its_line_prints_the_
     assert_eq!(
         line,
         "LoadRefusal::Unrestorable cause=Clock reason=Other sub_reason=NoSnapshot unread_units=1 \
-         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0"
+         first_unread_unit=3 unread_blocks=0 first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads=0 \
+         first_unit_read=Nvme(1282) first_lsn_read=-"
+    );
+    assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
+}
+
+/// The open line of a refused load with at least one unit or block unread carries `first_unit_read` and
+/// `first_lsn_read`: what left the lowest unread unit, and the lowest unread LSN, unread. A device status prints as
+/// the driver returned it, a short transfer as `Short` with its byte count, and a unit that failed its check and was
+/// read no second time as `Unconfirmed`. A field reads `-` where no unit or no block is unread. A line that carries
+/// the counts alone prints neither field, and a carry that took one read's end for both fields would print the unit's
+/// status for the block.
+#[test]
+fn a_held_load_s_open_line_names_how_the_read_of_its_lowest_unread_unit_and_of_its_lowest_unread_lsn_ended()
+ {
+    let (store, named, suffix, _) = wide_tenure();
+    let before = store.borrow().clone();
+    let at = slot_start(named, &WIDE_LAYOUT) + 3 * UNIT;
+    let block = block_start(&WIDE_LAYOUT, suffix.start) as u64;
+    let mut line = String::new();
+    let failed = attached(
+        wide(|_| {}),
+        (&store, named, WIDE_LAYOUT),
+        (4096, false, &[suffix]),
+        |start, len| covering(at, UNREADABLE)(start, len).or(covering(block, FAILED)(start, len)),
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    held(&failed, "a unit and a block whose reads the device failed");
+    assert_eq!(
+        line,
+        format!(
+            "LoadRefusal::Unreadable unread_units=1 first_unread_unit=3 unread_blocks=1 first_unread_lsn={} \
+             disputed_units=0 disputed_blocks=0 second_reads={} first_unit_read=Nvme(1282) \
+             first_lsn_read=Kernel(-5)",
+            suffix.start, failed.warm.second_reads
+        ),
+        "the unit's read ended in the NVMe status word 0x0502 and the block's in the kernel result -5"
+    );
+    let short = attached(
+        wide(|_| {}),
+        (&store, named, WIDE_LAYOUT),
+        (16_384, false, &[suffix]),
+        covering(at, Fault::Short { units: 1 }),
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    let covers = |&&(start, len): &&(u64, u32)| (start..start + u64::from(len)).contains(&at);
+    let &(start, len) = short.reads.iter().find(covers).expect("a read of the unit");
+    assert!(
+        u64::from(len) > UNIT,
+        "premise: the read spans more than the unit it returned"
+    );
+    let first = (start - slot_start(named, &WIDE_LAYOUT)) / UNIT;
+    assert_eq!(
+        (short.outcome, short.warm.unread_units),
+        (
+            MetadataOutcome::Unloadable(LoadRefusal::Unreadable),
+            len / UNIT as u32
+        ),
+        "each unit of a read that came back short is unread"
+    );
+    assert_eq!(
+        line,
+        format!(
+            "LoadRefusal::Unreadable unread_units={} first_unread_unit={first} unread_blocks=0 \
+             first_unread_lsn=- disputed_units=0 disputed_blocks=0 second_reads={} first_unit_read=Short(4096) \
+             first_lsn_read=-",
+            short.warm.unread_units, short.warm.second_reads
+        ),
+        "the read returned one unit of 4,096 bytes, and no block of the suffix went unread"
+    );
+    let (checked, twice) = (at + 2 * UNIT, at + 3 * UNIT);
+    let (mut failures, mut wrong) = (2, misread_alone(checked, 1));
+    let unconfirmed = attached(
+        wide(|_| {}),
+        (&store, named, WIDE_LAYOUT),
+        (16_384, true, &[suffix]),
+        |start, len| {
+            let failed = covering(twice, UNREADABLE)(start, len).filter(|_| failures > 0);
+            failures -= usize::from(failed.is_some());
+            failed.or_else(|| wrong(start, len))
+        },
+        |_, volume, _| line = volume.open_reason().to_string(),
+    );
+    let both = |&&(start, len): &&(u64, u32)| start <= checked && twice < start + u64::from(len);
+    assert_eq!(
+        unconfirmed.reads.iter().filter(both).count(),
+        1,
+        "premise: one read window holds both units"
+    );
+    assert_eq!(unconfirmed.reads_of(checked), 2);
+    assert_eq!(
+        line,
+        "LoadRefusal::Unreadable unread_units=2 first_unread_unit=5 unread_blocks=0 first_unread_lsn=- \
+         disputed_units=0 disputed_blocks=0 second_reads=1 first_unit_read=Unconfirmed first_lsn_read=-",
+        "unit 6 failed in the window's command and once alone, and unit 5 failed its check in its one read alone"
     );
     assert_eq!(store.borrow()[..], before[..], "the media are unchanged");
 }
@@ -786,20 +944,12 @@ fn keyed_wide_checkpoint(pair: crate::index::KeyPair) -> Checkpointed {
 fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_lost_unit_0_holds_the_load()
  {
     use crate::storage::policy::PolicySlot;
-    use crate::storage::recovery::CutHand;
     use crate::storage::recovery::read_mark_tests::{encoded, third};
     let (k0, k1) = WIDE_HASH;
     let pair = crate::index::KeyPair::new(k0, k1);
-    let mut stated = 0;
     let ((store, entries, named, layout), changed) =
         encoded_wide_checkpoint(|checkpoint, entries| {
-            stated = entries[2 * ROWS].slot();
-            let hand = CutHand {
-                slot: stated as u32,
-                swept: true,
-            };
-            let parts = (Some(pair), Some(hand));
-            encoded(BlockWrite::Atomic, checkpoint, entries, parts)
+            encoded(BlockWrite::Atomic, checkpoint, entries, (Some(pair), true))
         });
     assert_eq!(
         changed,
@@ -818,8 +968,6 @@ fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_
         slots
     };
     let (every, marked) = (slots_of(false), slots_of(true));
-    let split = every.partition_point(|&slot| slot < stated);
-    let from_the_hand = [&every[split..], &every[..split]].concat();
     for (buffer_len, windows) in [(4096, 0), (16_384, 1)] {
         let storage = wide(|_| {});
         let retries = storage.metadata_retries as usize;
@@ -829,16 +977,13 @@ fn a_lost_data_unit_of_a_slot_that_states_the_hand_costs_its_rows_alone_and_its_
             (buffer_len, true, &[]),
             covering(at, UNREADABLE),
             |storage, volume, _| {
-                live(storage, volume);
+                replayed(storage, volume);
                 let pool = storage.live_pool().unwrap();
                 let mut access = pool.lock().unwrap();
                 let mut order = access.tables().queue().members();
                 access.release();
-                order.reverse();
-                assert_eq!(
-                    order, from_the_hand,
-                    "the hand's own member is lost: the list starts at the next installed slot behind it"
-                );
+                order.sort_unstable();
+                assert_eq!(order, every, "the list holds each installed slot once");
                 let visited =
                     |&slot: &usize| word::checked(pool.records()[slot].word()) & word::VISITED != 0;
                 let marks: Vec<usize> = every.iter().copied().filter(visited).collect();

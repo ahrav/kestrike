@@ -927,6 +927,83 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
+/// The admission answers from the upload step whose artifact name opens with the Quint
+/// upload's words. Each row plants a step ahead of that one which lists the shards directory
+/// behind another text than the inputs' key `name:` and those words, and the answer stays the no
+/// of the real step, which lists `receipt.json` alone; a workflow that holds the planted step
+/// alone has no upload step of the form the admission reads. The first four rows hold a name
+/// that only ends in the words, behind a `-` or a blank, folded and on the key's line: they refuse
+/// a pattern that takes the words anywhere in a name, or behind a blank, in either form. The next
+/// three hold the words behind another key, in a comment, and under `name:` in the step's
+/// environment: they refuse a pattern that asks nothing of what stands ahead of the key. The
+/// next two fold the name behind another mark than `>-`, a form that the admission does not
+/// read. The last three are the real step's own form with a blank, a tab or a comment behind the
+/// mark: the workflow's reader drops each, so the planted step answers with its own list.
+#[test]
+fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_upload_s_words() {
+    let scratch = Scratch::new("verify-receipts-admit");
+    let workflow = scratch.0.join(WORKFLOW);
+    fs::create_dir_all(workflow.parent().expect("a directory")).expect("the directory is made");
+    let real = quint_workflow(&["receipt.json"]);
+    let no_step = "Crash: the committed workflow holds no evidence-quint upload step of the shape this checkout reads";
+    let listed = "            ${{ steps.prepare.outputs.path }}/shards\n";
+    let mut differing = Vec::new();
+    let (passed_over, read) = ([Ok(false), Err(no_step)], [Ok(true), Ok(true)]);
+    for (named, answers) in [
+        (
+            "with:\n          name: >-\n            backup-evidence-quint-",
+            passed_over,
+        ),
+        (
+            "with:\n          name: >-\n            backup evidence-quint-",
+            passed_over,
+        ),
+        ("with:\n          name: backup-evidence-quint-", passed_over),
+        ("with:\n          name: backup evidence-quint-", passed_over),
+        (
+            "with:\n          artifact-name: evidence-quint-",
+            passed_over,
+        ),
+        ("with:\n          # name: evidence-quint-", passed_over),
+        ("env:\n          name: evidence-quint-", passed_over),
+        (
+            "with:\n          name: >\n            evidence-quint-",
+            passed_over,
+        ),
+        (
+            "with:\n          name: |-\n            evidence-quint-",
+            passed_over,
+        ),
+        (
+            "with:\n          name: >- \n            evidence-quint-",
+            read,
+        ),
+        (
+            "with:\n          name: >-\t\n            evidence-quint-",
+            read,
+        ),
+        (
+            "with:\n          name: >- # the join's\n            evidence-quint-",
+            read,
+        ),
+    ] {
+        let own = "with:\n          name: >-\n            evidence-quint-";
+        let planted = AHEAD_OF_LIST.replace(own, named);
+        assert_ne!(planted, AHEAD_OF_LIST);
+        let planted = planted + listed;
+        for (behind, wanted) in [real.as_str(), BEHIND_LIST].into_iter().zip(answers) {
+            fs::write(&workflow, planted.clone() + behind).expect("the workflow is written");
+            let said = quint_shards_uploaded(&scratch.0).map_err(|fault| fault.to_string());
+            if said != wanted.map_err(str::to_owned) {
+                differing.push(format!(
+                    "a step with {named:?} answers {said:?}, not {wanted:?}"
+                ));
+            }
+        }
+    }
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+}
+
 /// The admission holds the `blocked` mapping of the Quint declaration to the lane's own
 /// validation whatever the upload lists. A mapping that names an undeclared case, an empty
 /// gate, or a case beside no `tests` member is the same fault under an upload that lists the
@@ -1238,6 +1315,8 @@ fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_ad
         "controls": [{"test": "unit::held", "violation": "v"}], "reference": "r"}"#;
     let lacking = r#"{"id": "lacking", "property": "p", "transition": "t", "invariant": "i",
         "job": "quint", "tests": ["unit::held"], "controls": []}"#;
+    let ungated = r#"{"id": "ungated", "property": "p", "transition": "t", "invariant": "i",
+        "job": "quint", "tests": ["unit::open"], "controls": [], "reference": "r"}"#;
     let catalog = |records: &[&str]| {
         json::parse(&format!(r#"{{"records": [{}]}}"#, records.join(", "))).expect("a catalog")
     };
@@ -1247,8 +1326,12 @@ fn the_quint_gates_and_the_withheld_ids_agree_over_the_records_the_shape_rule_ad
     };
     let held = r#"{"by-control": {"unit::held": "a gate"}}"#;
     assert_eq!(gates(&catalog(&[lacking, by_control, r#""a text""#])), held);
-    let admitted = catalog(&[by_control]);
-    assert_eq!(gates(&admitted), held);
+    let admitted = catalog(&[by_control, ungated]);
+    assert_eq!(
+        gates(&admitted),
+        held,
+        "an admitted record that cites no blocked case has no entry"
+    );
     let withheld = quint_withheld(&scratch.0, &admitted).expect("the ids are read");
     assert_eq!(
         withheld.into_iter().collect::<Vec<_>>(),

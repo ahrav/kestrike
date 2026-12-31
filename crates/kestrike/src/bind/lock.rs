@@ -147,8 +147,8 @@
 //!   Each of the three, a release's replay, a rollback's replay and a
 //!   bind's capture and move, takes the lock last, behind its owner lock
 //!   and each device lock that its release or bind holds, and acquires no
-//!   lock under it. It alone of this module's locks waits, so its holder
-//!   waits for no lock and a waiter holds only locks that refuse at once:
+//!   lock under it. It waits. Its holder waits for no lock, and a waiter
+//!   holds only its owner lock and device locks, which refuse at once:
 //!   it closes no cycle. A bind lets its hold go ahead of its own
 //!   rollback, whose replay takes the lock on another open file. Its
 //!   entry is held to one name ahead of the lock
@@ -158,8 +158,8 @@
 //!   the directory's entries are: where a mount makes the entry one file
 //!   with a lock the caller holds, the request ends at the wait's bound
 //!   with the `network` step failed, a replay's with its record kept, and
-//!   does not wait without end. It waits, where every other lock of
-//!   this module refuses at once: a refusal would come behind the driver
+//!   does not wait without end. It waits, where the owner lock and the
+//!   device locks refuse at once: a refusal would come behind the driver
 //!   restores, and would fail all releases but one where every owner of a
 //!   host is stopped at once. The wait ends at 180 seconds
 //!   ([`ROUTE_STEP_WAIT`]) with `TimedOut`, which fails the replay's
@@ -236,7 +236,7 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, canonical_bdf, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -273,10 +273,10 @@ fn authority_record(name: &[u8]) -> bool {
 /// eligible file at such a name alone and keeps an entry of every other spelling, so a caller that must not lose
 /// a file to an acquisition of the owner lock holds the file's name against this rule. The predicate reads the
 /// name and no file: it is also true for an entry the sweep would keep, such as a link or a file of two names.
-#[cfg(test)]
+#[cfg(any(test, feature = "measure"))]
 pub(crate) fn swept_name(name: &[u8]) -> bool {
     let record = name.strip_suffix(super::mappings::STAGING_SUFFIX.as_bytes());
-    record.is_some_and(|record| OWNER_RECORDS.iter().any(|family| (family.names)(record)))
+    record.is_some_and(owner_record)
 }
 
 /// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
@@ -527,7 +527,15 @@ pub struct OwnerLock {
     state_dir: PathBuf,
     named: PathBuf,
     kept: Vec<KeptStaging>,
+    lent: std::cell::OnceCell<NvmeBinding>,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
+}
+
+#[derive(Debug)]
+pub enum Unlent {
+    Mappings(MappingsError),
+    Mapped,
+    Twice,
 }
 
 /// If [`OwnerLock`] implements `Sync`, two `AmbiguousIfSync` implementations apply and the lookup becomes ambiguous.
@@ -634,6 +642,19 @@ impl OwnerLock {
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
         let named = std::path::absolute(state_dir)?;
         Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
+    }
+
+    /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
+    /// [`acquire`](Self::acquire) does where `make` holds and as `acquire_unswept` does where it does not. It
+    /// follows no link at that name, and `state_dir` has to lead to the directory it locked.
+    pub(crate) fn acquire_below(
+        root: &HeldDirectory,
+        state_dir: &Path,
+        make: bool,
+    ) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        let directory = super::owners_root::own_directory(root, state_dir)?;
+        Self::acquire_in(directory, state_dir, named, None, make)
     }
 
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
@@ -771,6 +792,7 @@ impl OwnerLock {
             state_dir: canonical,
             named,
             kept,
+            lent: std::cell::OnceCell::new(),
             _one_thread: std::marker::PhantomData,
         })
     }
@@ -954,7 +976,7 @@ impl OwnerLock {
         Ok(self)
     }
 
-    pub(crate) fn directory(&self) -> &HeldDirectory {
+    pub fn directory(&self) -> &HeldDirectory {
         &self.directory
     }
 
@@ -998,7 +1020,30 @@ impl OwnerLock {
     /// `Io` for an absent or unreadable file, with `ELOOP` for a final symbolic link and `InvalidData` for a
     /// non-regular, oversized or non-UTF-8 file, then the parse errors of [`Mappings::read`].
     pub fn mappings(&self) -> Result<Mappings, MappingsError> {
-        self.mappings_where(|_| true)
+        Mappings::ruled_in(&self.directory, &self.state_dir)
+    }
+
+    /// [`entered`](Self::entered) uses `entry` as a fallback NVMe mapping for this lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Mappings` if `mappings()` fails, `Mapped` if the file supplies an NVMe mapping, and
+    /// `Twice` if the lock already holds a lent entry.
+    pub fn lend_entry(&self, entry: NvmeBinding) -> Result<(), Unlent> {
+        let mappings = self.mappings().map_err(Unlent::Mappings)?;
+        if mappings.nvme.is_some() {
+            return Err(Unlent::Mapped);
+        }
+        self.lent.set(entry).map_err(|_| Unlent::Twice)
+    }
+
+    /// Returns [`mappings`](Self::mappings) with the lent entry as the NVMe mapping when the file holds none.
+    pub(crate) fn entered(&self) -> Result<Mappings, MappingsError> {
+        let mut mappings = self.mappings()?;
+        if mappings.nvme.is_none() {
+            mappings.nvme = self.lent.get().cloned();
+        }
+        Ok(mappings)
     }
 
     /// [`mappings`](Self::mappings) where `accept` admits the metadata of the file the read opened, so a rule of
@@ -1027,15 +1072,13 @@ impl OwnerLock {
         Mappings::read_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 
-    /// [`mappings`](Self::mappings) with the SHA-256 of the bytes that read decoded, taken in the call that
-    /// decoded them. A release reads its record through this call, so the digest it reports is of the bytes
-    /// it decoded under this lock, and of no earlier and no later read (THE RELEASE'S RECORD).
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`mappings`](Self::mappings).
-    pub(crate) fn mappings_digested(&self) -> Result<(Mappings, String), MappingsError> {
-        Mappings::read_digested_in(&self.directory, OsStr::new(MAPPINGS_NAME), |_| true)
+    /// `mappings_digested_of` returns the record that `pin` holds and the SHA-256 digest of the exact bytes it
+    /// decoded.
+    pub(crate) fn mappings_digested_of(
+        pin: &File,
+        accept: impl FnOnce(&fs::Metadata) -> bool,
+    ) -> Result<(Mappings, String), MappingsError> {
+        Mappings::read_digested_pinned(OsStr::new(MAPPINGS_NAME), pin, accept)
     }
 }
 
@@ -1262,8 +1305,10 @@ impl DeviceLock {
 /// `dir`, making it where the first open fails, holds the opened directory to the checks of [`DeviceLock::acquire`],
 /// and opens the entry through that descriptor's `/proc/thread-self/fd` path: an entry that stands is pinned, its
 /// type is read on the pin and a regular file is opened for writing alone through the pin, and an absent entry is
-/// made with mode `0o600` by a create that fails where an entry stands by then. Each lock of the directory takes its
-/// lock on the file this returns, so each opens its entry in the checked directory.
+/// made with mode `0o600` by a create that fails where an entry stands by then. A device lock, the route-step lock
+/// and the table's `budgets.lock` each take their lock on the file this returns, so each opens its entry in the
+/// checked directory. A budget entry is a lock of the directory too, and the table opens it through a descriptor
+/// of its own (`table` of `owner_budgets.rs`).
 ///
 /// Callers supply a single normal path component as `name`: a canonical PCI address with `.lock`,
 /// [`ROUTE_STEP_LOCK`], or the table's `budgets.lock`.

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-chain-trace-correspondence-compares-the-outcome-of-each-load",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-chain-trace-correspondence says that at each load the outcome is the one that the model's phase names, Unloadable for refused, and that the load counts suffix damage exactly where the model reports it. It said that the load opens or is refused as the model's does, and asked for the outcome and the count at a refused load alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-chain-trace-correspondence",
+    "reason": "The record gains the control that alters the last phase of damageBelowClosedEnd to serving, which fails at that state while the cut, the ancestry, the live set and the owed end stay those of the refusal."
+  }
+}

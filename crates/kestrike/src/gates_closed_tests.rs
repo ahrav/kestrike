@@ -20,8 +20,9 @@
 //!    cfg alone, with its listed parameters and no generic parameter, which could carry the name of the type
 //!    a parameter spells. Each gate type is declared once, in its file, with the field list [`FIELDS`] gives it
 //!    and no `Default` among its attributes.
-//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose one parameter is the
-//!    authenticated assignment, and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
+//! 2. `LabQualification` has one construction site, the function [`ADMITTED`] lists, whose two parameters are the
+//!    authenticated assignment and the evidence that the host built the program (`BuiltHere`),
+//!    and `AuthenticatedAssignment` has one, in `verify`. Each is declared once, with a
 //!    field list that holds a field and no public one, since a type with no field is constructed wherever it is
 //!    named, and no `Default`; the qualification is declared under the lab cfg alone. The `impl` blocks of the
 //!    two types hold the functions [`METHODS`] lists and no other, none with `mut` in its signature, so no
@@ -68,6 +69,10 @@
 //!    commands carry ([`LANE_MARKER`]). A build script of the two packages spells the name of each variable it
 //!    sets for the compiler's environment: behind each `rustc-env=` of its text stands an identifier, which the
 //!    clause then reads by its letters.
+//!    The name of the variable in which a lab build names the instance that builds it ([`BUILDER`]) is held as the
+//!    marker's is, but that no script sets it: the lane's lab step names none. It stands in `host/built_here.rs`, in the
+//!    one item that takes it into the binary where the crate is compiled ([`WORD`]), and in the files that
+//!    [`BUILDER_SOURCES`] lists beside it.
 //!
 //! A seventh clause stands beside the six, named in the findings it produces as each of them is:
 //!
@@ -310,7 +315,7 @@ type Admitted = (
 
 /// The parameter list of a gate type's lab constructor and of the qualification's constructor, as tokens.
 const BY_QUALIFICATION: &str = "_qualification : & LabQualification";
-const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment";
+const BY_ASSIGNMENT: &str = "assignment : & AuthenticatedAssignment , _here : BuiltHere";
 
 /// The six constructors of the gate types and the one construction site of the qualification and of the verified
 /// assignment. A subject's first row names the file that declares it.
@@ -383,33 +388,48 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 22] = [
+const LAB_SOURCES: [&str; 36] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
     "crates/kestrike/src/bind/boot_mark.rs",
+    "crates/kestrike/src/bind/held_memory.rs",
+    "crates/kestrike/src/bind/owners_root.rs",
     ASSIGNMENT,
     RECONCILE,
     RULE,
     CONFIG,
     GATE,
+    BUILT,
     HOST_MOD,
     PROVISION,
     SERVING,
+    "crates/kestrike/src/native/device_file.rs",
     "crates/kestrike/src/native/mod.rs",
     "crates/kestrike/src/native/pci.rs",
     "crates/kestrike/src/oracle/reach_guard_tests.rs",
     STORE,
+    "crates/kestrike/src/storage/store/mod.rs",
+    "crates/kestrike/src/storage/store/watermark.rs",
+    ACCEPTANCE,
     DEVICE_MOD,
     PORTABLE,
     SCRIPTED,
     DISK,
+    "crates/kestrike/src/storage/device/spdk/connect.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/counted.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/loads.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/mod.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/shipped.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/gated/authority.rs",
+    HELD,
     SPDK_MOD,
     WITHHELD,
 ];
 
 /// This file.
 const RULE: &str = "crates/kestrike/src/gates_closed_tests.rs";
+const ACCEPTANCE: &str = "crates/kestrike/src/storage/device/acceptance.rs";
 const BIND_MOD: &str = "crates/kestrike/src/bind/mod.rs";
 const CONFIG: &str = "crates/kestrike/src/host/config.rs";
 const HOST_MOD: &str = "crates/kestrike/src/host/mod.rs";
@@ -422,6 +442,7 @@ const SCRIPTED: &str = "crates/kestrike/src/storage/portable/scripted.rs";
 /// the two module files that declare it and give the door its path, and the driver's file, which holds the
 /// attach and the install of an authority on it for tests and under the lab cfg alone.
 const WITHHELD: &str = "crates/kestrike/src/storage/device/spdk/withheld.rs";
+const HELD: &str = "crates/kestrike/src/storage/device/spdk/held.rs";
 const SPDK_MOD: &str = "crates/kestrike/src/storage/device/spdk/mod.rs";
 const DEVICE_MOD: &str = "crates/kestrike/src/storage/device/mod.rs";
 const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
@@ -437,7 +458,7 @@ const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 11] = [
+const LAB_ITEMS: [(&str, &str); 13] = [
     ("lab_client", STORE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
@@ -449,6 +470,8 @@ const LAB_ITEMS: [(&str, &str); 11] = [
     ("LabPending", WITHHELD),
     ("LabHanded", WITHHELD),
     ("LabStopped", WITHHELD),
+    ("LabHeldDrive", HELD),
+    ("LabRangesStore", STORE),
 ];
 
 /// The lab clock's provider, which is private to its file.
@@ -468,7 +491,7 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 16] = [
+const LAB_DECLARED: [(&str, &str, &str); 18] = [
     (STORE, "fn", "lab_client"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
@@ -485,6 +508,8 @@ const LAB_DECLARED: [(&str, &str, &str); 16] = [
     (WITHHELD, "type", "LabPending"),
     (WITHHELD, "type", "LabHanded"),
     (WITHHELD, "type", "LabStopped"),
+    (HELD, "type", "LabHeldDrive"),
+    (STORE, "type", "LabRangesStore"),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
@@ -524,6 +549,27 @@ const LANE_FLAGS: &str = "\n  lab_flags=\"--cfg kestrike_lab ";
 /// guard reads.
 const MARKER: &str = "KESTRIKE_LAB_SETTER";
 
+/// The environment variable in which a lab build names the instance that builds it.
+const BUILDER: &str = "KESTRIKE_LAB_INSTANCE";
+
+/// The sources that hold [`BUILDER`]: the file whose one item reads it ([`WORD`]), this file, and the owner binary's
+/// cases, of which one gives it to a child to show that a running program does not read it.
+const BUILDER_SOURCES: [&str; 3] = [
+    BUILT,
+    RULE,
+    "crates/kestrike-aws/src/bin/kestrike-owner/run/tests.rs",
+];
+
+/// The file whose one item reads [`BUILDER`].
+const BUILT: &str = "crates/kestrike/src/host/built_here.rs";
+
+/// The one item that reads [`BUILDER`], as it stands in [`BUILT`]. `option_env!` reads the variable where the
+/// crate is compiled, so the running host's environment gives the program no other name.
+const WORD: &str = concat!(
+    "#[cfg(kestrike_lab)]\n",
+    "const BUILT_ON: Option<&str> = ::core::option_env!(\"KESTRIKE_LAB_INSTANCE\");\n",
+);
+
 /// The Rust sources that hold the marker's name: this file, which holds it as text, and the gate's file, whose
 /// guard reads it. A test [`TEXT_CASES`] lists holds it beside them.
 const MARKER_SOURCES: [&str; 2] = ["crates/kestrike/src/gates_closed_tests.rs", GATE];
@@ -553,6 +599,36 @@ const GUARD: &str = concat!(
     "    \"kestrike lab guard: the cfg kestrike_lab reached this build with no setter named in KESTRIKE_LAB_SETTER\"\n",
     ");\n",
 );
+
+const SELECTED: &str = r#"#[cfg(any(test, all(feature = "measure", kestrike_lab)))]
+pub(super) fn serving_selected(kind: DeviceKind) -> bool {
+    assumed(kind)
+}
+
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
+pub(super) const fn serving_selected(_: DeviceKind) -> bool {
+    false
+}
+
+#[cfg(not(any(test, all(feature = "measure", kestrike_lab))))]
+const _: () = assert!(
+    !serving_selected(DeviceKind::Ebs)
+        && !serving_selected(DeviceKind::Nvme)
+        && !serving_selected(DeviceKind::Hdd),
+    "only the crate's tests and a lab build of the measuring program select a single-reach kind that a serving admission accepts"
+);
+"#;
+
+const JOINED: [&str; 2] = [
+    r#"all(feature="measure",kestrike_lab"#,
+    r#"all(kestrike_lab,feature="measure""#,
+];
+
+const MEASURING: [&str; 3] = ["assume_label", "assume_supplies", "device::measure"];
+
+const LAB_COMMANDS: [&str; 2] = ["\"${lab[@]}\"", "\"${lab_rustdoc[@]}\""];
+
+const WIDER: [&str; 5] = ["--all-features", "--features", "-F", "--workspace", "--all"];
 
 /// The text that opens a build script's directive for a cfg, in either spelling of Cargo's prefix.
 const EMITS: &str = "rustc-cfg=";
@@ -2319,6 +2395,21 @@ fn marker_findings(files: &Reading) -> Vec<String> {
             "clause 6: {LANE} holds {MARKER} outside the one assignment of its lab step's marker"
         ));
     }
+    for (path, _) in files.holding(BUILDER) {
+        if !BUILDER_SOURCES.contains(&path.as_str()) {
+            found.push(format!(
+                "clause 6: {path} holds {BUILDER}, and BUILDER_SOURCES does not list the file"
+            ));
+        }
+    }
+    let quoted = format!("\"{BUILDER}\"");
+    let words = [quoted.as_str(), WORD].map(|held| text(BUILT).matches(held).count());
+    if words != [1, 1] {
+        found.push(format!(
+            "clause 6: {BUILT} holds {BUILDER} {} times and its one item {} times, where the rule lists one of each",
+            words[0], words[1]
+        ));
+    }
     let guards = text(GATE).matches(GUARD).count();
     if guards != 1 {
         found.push(format!(
@@ -2840,6 +2931,58 @@ fn item_findings(files: &Reading) -> Vec<String> {
     found
 }
 
+fn selection_findings(files: &Reading) -> Vec<String> {
+    static ALONE: Kept<bool> = Kept::new();
+    static JOINS: Kept<usize> = Kept::new();
+    let map = files.files;
+    let text = |path: &str| map.get(path).map(String::as_str).unwrap_or_default();
+    let mut found = Vec::new();
+    let held = text(ACCEPTANCE).matches(SELECTED).count() == 1
+        && files.kept(&ALONE, "", ACCEPTANCE, text(ACCEPTANCE), || {
+            stands_alone(text(ACCEPTANCE), SELECTED)
+        });
+    if !held {
+        found.push(format!(
+            "clause 8: {ACCEPTANCE} holds the serving selection otherwise than once, at the file's top level, with the text the rule lists"
+        ));
+    }
+    for (path, source) in files.holding(LAB) {
+        let joins = || {
+            let packed: String = source.split_whitespace().collect();
+            JOINED.iter().map(|join| packed.matches(join).count()).sum()
+        };
+        let listed = if path == ACCEPTANCE { 3 } else { 0 };
+        if path != RULE && files.kept(&JOINS, "", path, source, joins) > listed {
+            found.push(format!(
+                "clause 8: {path} joins the feature measure and {LAB} in a further predicate"
+            ));
+        }
+    }
+    for name in MEASURING {
+        for (path, _) in files.holding(name) {
+            if path.starts_with("crates/kestrike-aws/") {
+                found.push(format!("clause 8: {path} names {name}"));
+            }
+        }
+    }
+    for (path, manifest) in map.iter().filter(|(path, _)| path.ends_with("Cargo.toml")) {
+        if path != "crates/kestrike/Cargo.toml" && manifest.contains("\"measure\"") {
+            found.push(format!("clause 8: {path} turns on the feature measure"));
+        }
+    }
+    let measures = |line: &str| {
+        let lab = LAB_COMMANDS.iter().any(|command| line.contains(command));
+        lab && (line.contains("measure")
+            || line.split_whitespace().any(|word| WIDER.contains(&word)))
+    };
+    if text(LANE).lines().any(measures) {
+        found.push(format!(
+            "clause 8: {LANE} can turn on the feature measure in a command of its lab step"
+        ));
+    }
+    found
+}
+
 /// Each finding of the rule over `files`. Where a text stands outside its kind's closed form, the findings are
 /// those of the forms alone, each opening with the row of the module's table that refuses the text
 /// ([`form_findings`]): the readers behind the forms read no such text as the compiler or Cargo does.
@@ -2857,6 +3000,7 @@ fn findings(files: &Files) -> Vec<String> {
     found.extend(marker_findings(files));
     found.extend(unsafe_findings(files));
     found.extend(item_findings(files));
+    found.extend(selection_findings(files));
     found
 }
 
@@ -3030,6 +3174,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 #[test]
 fn each_planted_opening_fails_its_own_clause() {
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
+    const END_TO_END: &str = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
     const AWS: &str = "crates/kestrike-aws/Cargo.toml";
     // A test of the tools crate, the cases of the lane's probe: a file whose cases start programs.
     const PROBE_CASES: &str = "crates/kestrike-tools/tests/lane_probe.rs";
@@ -3064,7 +3209,19 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 167] = [
+    let plants: [(&str, &str, &str, &str); 171] = [
+        (
+            STORE,
+            "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabRangesStore<'l> = RangesStore<'l>;",
+            "clause 7: crates/kestrike/src/soak/store.rs: a build without kestrike_lab compiles LabRangesStore",
+        ),
+        (
+            HELD,
+            "#[cfg(kestrike_lab)]\npub type LabHeldDrive<'l> = HeldDrive<'l, Spdk>;",
+            "#[cfg(any(test, kestrike_lab))]\npub type LabHeldDrive<'l> = HeldDrive<'l, Spdk>;",
+            "clause 7: crates/kestrike/src/storage/device/spdk/held.rs: a build without kestrike_lab compiles LabHeldDrive",
+        ),
         (
             WITHHELD,
             "#[cfg(kestrike_lab)]\npub fn lab_withheld_attach<'l>(",
@@ -3470,8 +3627,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             STORE,
-            "    let lock: &'l OwnerLock = lock;",
-            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    let lock: &'l OwnerLock = lock;",
+            "    owner_client(lock, nvme, call_us)\n",
+            "    #![cfg_attr(kestrike_lab, cfg(debug_assertions))]\n    owner_client(lock, nvme, call_us)\n",
             "clause 7: crates/kestrike/src/soak/store.rs: fn lab_client holds an inner cfg attribute, where the rule lists cfg(kestrike_lab) alone",
         ),
         (
@@ -3524,8 +3681,8 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             SERVING,
-            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
-            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        _serving: Serving,\n    }\n}",
+            "#[cfg(kestrike_lab)]\npub struct LabStop {\n    /// The guard's [`StopWord`], which reserves one table entry until drop.\n    word: StopWord,\n    /// Its drop tries to put back the action the install replaced.\n    _serving: Serving,\n}",
+            "forward! {\n    #[cfg(kestrike_lab)]\n    pub struct LabStop {\n        word: StopWord,\n        _serving: Serving,\n    }\n}",
             "clause 7: crates/kestrike/src/net/serving.rs: struct LabStop stands inside a macro's input, where no attribute is read as applied",
         ),
         (
@@ -3716,9 +3873,15 @@ fn each_planted_opening_fails_its_own_clause() {
         ),
         (
             GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {",
+            "pub fn new(assignment: &Assignment, _here: BuiltHere) -> Self {",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment , _here : BuiltHere), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)",
+        ),
+        (
+            GATE,
+            "pub fn new(assignment: &AuthenticatedAssignment, _here: BuiltHere) -> Self {",
             "pub fn new(assignment: &AuthenticatedAssignment) -> Self {",
-            "pub fn new(assignment: &Assignment) -> Self {",
-            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & Assignment), where the rule lists (assignment : & AuthenticatedAssignment)",
+            "clause 2: crates/kestrike/src/host/gate.rs: LabQualification::new takes (assignment : & AuthenticatedAssignment), where the rule lists (assignment : & AuthenticatedAssignment , _here : BuiltHere)",
         ),
         (
             GATE,
@@ -4044,6 +4207,15 @@ fn each_planted_opening_fails_its_own_clause() {
             "fn main() -> ExitCode {\n    let _gate: kestrike::host::HostGate = unsafe { std::mem::zeroed() };",
             "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs holds `unsafe`, in a binary source that names a subject",
         ),
+        // The end-to-end program's root is a binary source by one bin table of the cache crate's
+        // manifest alone, which names it under `benches`: a rule that knew a binary source by
+        // its place under `src` would pass this row.
+        (
+            END_TO_END,
+            "fn main() -> std::process::ExitCode {",
+            "fn main() -> std::process::ExitCode {\n    let _gate: kestrike::host::HostGate = unsafe { std::mem::zeroed() };",
+            "clause 5: crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs holds `unsafe`, in a binary source that names a subject",
+        ),
         (
             "crates/kestrike/src/host/mod.rs",
             "pub use gate::HostGate;",
@@ -4073,7 +4245,19 @@ fn each_planted_opening_fails_its_own_clause() {
     let commented = format!("/*\n{GUARD}*/\n");
     let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
     let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
-    let marked: [(&str, &str, &str, &str); 11] = [
+    let marked: [(&str, &str, &str, &str); 13] = [
+        (
+            LANE,
+            "  step check deadline",
+            "  export KESTRIKE_LAB_INSTANCE=i-any\n  step check deadline",
+            "clause 6: scripts/rust-lane.sh holds KESTRIKE_LAB_INSTANCE, and BUILDER_SOURCES does not list the file",
+        ),
+        (
+            BUILT,
+            WORD,
+            "#[cfg(kestrike_lab)]\nstatic BUILT_ON: std::sync::LazyLock<Option<String>> =\n    std::sync::LazyLock::new(|| std::env::var(\"KESTRIKE_LAB_INSTANCE\").ok());\n",
+            "clause 6: crates/kestrike/src/host/built_here.rs holds KESTRIKE_LAB_INSTANCE 1 times and its one item 0 times, where the rule lists one of each",
+        ),
         (
             ".cargo/config.toml",
             "",
@@ -4125,6 +4309,76 @@ fn each_planted_opening_fails_its_own_clause() {
         (GATE, GUARD, &commented, UNDER),
         (GATE, GUARD, &nested, UNDER),
         (GATE, GUARD, &decoyed, UNDER),
+    ];
+    const SELECTION: &str = "clause 8: crates/kestrike/src/storage/device/acceptance.rs holds the serving selection otherwise than once, at the file's top level, with the text the rule lists";
+    const SWITCHES: &str = "#[cfg(any(test, all(feature = \"measure\", kestrike_lab)))]\npub(super) fn serving_selected(";
+    let selected: [(&str, &str, &str, &str); 11] = [
+        (
+            ACCEPTANCE,
+            SWITCHES,
+            "#[cfg(any(test, feature = \"measure\"))]\npub(super) fn serving_selected(",
+            SELECTION,
+        ),
+        (
+            ACCEPTANCE,
+            SWITCHES,
+            "#[cfg(any(test, kestrike_lab))]\npub(super) fn serving_selected(",
+            SELECTION,
+        ),
+        (
+            ACCEPTANCE,
+            "pub(super) fn serving_selected(kind: DeviceKind) -> bool {\n    assumed(kind)\n",
+            "pub(super) fn serving_selected(_: DeviceKind) -> bool {\n    true\n",
+            SELECTION,
+        ),
+        (
+            SPDK_MOD,
+            "#[cfg(any(test, kestrike_lab))]\nmod marked_start;",
+            "#[cfg(any(test, all(kestrike_lab, feature = \"measure\")))]\nmod marked_start;",
+            "clause 8: crates/kestrike/src/storage/device/spdk/mod.rs joins the feature measure and kestrike_lab in a further predicate",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    kestrike::storage::device::measure();",
+            "clause 8: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names device::measure",
+        ),
+        (
+            MAIN,
+            ENTERS,
+            "fn main() -> ExitCode {\n    let _selected = assume_label(kind);",
+            "clause 8: crates/kestrike-aws/src/bin/kestrike-owner/main.rs names assume_label",
+        ),
+        (
+            AWS,
+            "\n[dependencies]\n",
+            "\n[dependencies]\nspare = { path = \"../kestrike\", features = [\"measure\"] }\n",
+            "clause 8: crates/kestrike-aws/Cargo.toml turns on the feature measure",
+        ),
+        (
+            LANE,
+            "\"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner",
+            "\"${lab[@]}\" build --locked -p kestrike-aws --features kestrike/measure --bin kestrike-owner",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+        (
+            LANE,
+            "\"${lab_rustdoc[@]}\" test --locked -p kestrike --doc",
+            "\"${lab_rustdoc[@]}\" test --locked -p kestrike --features measure --doc",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+        (
+            LANE,
+            "\"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner",
+            "\"${lab[@]}\" build --locked -p kestrike-aws --all-features --bin kestrike-owner",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
+        (
+            LANE,
+            "\"${lab[@]}\" build --locked -p kestrike-aws --bin kestrike-owner",
+            "\"${lab[@]}\" build --locked -p kestrike-aws --workspace --bin kestrike-owner",
+            "clause 8: scripts/rust-lane.sh can turn on the feature measure in a command of its lab step",
+        ),
     ];
     // The rows of the closed forms, a table of their own beside the two above: each plants one text that
     // stands outside a form, or that a reading of the forms counts, and draws the one finding of its row. The
@@ -4446,7 +4700,8 @@ fn each_planted_opening_fails_its_own_clause() {
     ];
     let mut files = tree().clone();
     let mut passed = Vec::new();
-    for (path, from, to, finding) in plants.into_iter().chain(marked).chain(outside) {
+    let rows = plants.into_iter().chain(marked).chain(selected);
+    for (path, from, to, finding) in rows.chain(outside) {
         let original = files[path].clone();
         assert!(original.contains(from), "{path}: {from}");
         files = edited(files, path, |text| text.replacen(from, to, 1));
@@ -5825,13 +6080,18 @@ fn the_lab_door_and_the_withheld_attach_name_no_canary_and_the_test_attach_stays
         }
     }
     let untested = without(&files[DISK], excludes_non_test);
-    let submits: Vec<&[&str]> = (untested.windows(14))
+    let submits: Vec<&[&str]> = (untested.windows(16))
         .filter(|window| window[..4] == ["self", ".", "submit", "("])
         .collect();
-    assert_eq!(submits.len(), 2, "the read's and the write's submit");
+    let kinds: Vec<&[&str]> = submits.iter().map(|submit| &submit[4..7]).collect();
+    assert_eq!(
+        kinds,
+        [["Data", "::", "Read"], ["Data", "::", "Write"]],
+        "the read's submit and the write's"
+    );
     for submit in submits {
         assert_eq!(
-            submit[5..],
+            submit[7..],
             [
                 ",", "token", ",", "device", ",", "memory", ",", "false", ")"
             ],
@@ -5892,4 +6152,15 @@ fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and
         ["attach_withheld", "install"],
         "control: with the attribute off the impl block, the same reading finds both functions"
     );
+}
+
+/// The supervisor's agent and simulated cases have exclusive use of `BuiltHere::no_device`.
+#[test]
+fn the_statement_of_no_device_stands_with_the_supervisor_s_agent_and_with_cases_alone() {
+    let calls: Vec<(&str, usize)> = (tree().iter())
+        .filter(|(path, _)| path.ends_with(".rs") && !path.ends_with("tests.rs"))
+        .map(|(path, text)| (path.as_str(), text.matches("::no_device").count()))
+        .filter(|(path, calls)| *calls > 0 && *path != BUILT)
+        .collect();
+    assert_eq!(calls, [(BIND_MOD, 1)]);
 }

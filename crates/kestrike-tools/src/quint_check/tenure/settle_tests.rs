@@ -7,11 +7,13 @@ use crate::quint_check::names_tests::ADDED;
 use crate::quint_check::{Case, DISPATCH};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str, &str, &str); 4] = [
+const CASES: [(&str, &str, &str, &str); 6] = [
     ("tenure-mutant-settle-adopts-record", "NoEpochReuse", "restartStep", "94f27cbaba7227e18c7028e61117bd4feac81ad43a6be8a8f38e2e06dc535263"),
     ("tenure-run-settleReachesFbAheadOfTheLateCopy", "runSafety", "recipe", "b4aeea99954ca432b9351094e0b9d20cb326dca40fc074614e37134376a82e80"),
     ("tenure-run-settleRefusesBehindTheLateCopy", "runSafety", "recipe", "c3c8271d4a029ce2cad22b99169accaa013536bd65166eb62528719183aaeee6"),
     ("tenure-run-settleRefusesBesideAPausedTwin", "runSafety", "recipe", "4617d1217428fe1a1f9406ee097e933b4aa84e44af50129e5e61fee013111b24"),
+    ("tenure-run-settleEndsForTheResumeOfALandedBump", "runSafety", "recipe", "fb0bf254e39a61b86e9bd9cefefa3ca01815698049448e9eb7e95fbff39de346"),
+    ("tenure-run-settleRefusesBehindASecondHostsBoundary", "runSafety", "recipe", "e95c65e3ca76a899f63b2f8c3130bb87e62a1cdfff4081929219551496f343b4"),
 ];
 
 fn source() -> PathBuf {
@@ -19,26 +21,27 @@ fn source() -> PathBuf {
 }
 
 #[test]
-fn the_added_rows_place_the_settlement_s_cases_directly_ahead_of_the_handoff_replay() {
+fn the_added_rows_place_the_settlement_s_cases_directly_ahead_of_the_further_ask() {
     let built = settle_cases().unwrap();
     let names: Vec<&str> = built.iter().map(|c| c.fields().name.as_str()).collect();
     assert_eq!(names, CASES.map(|row| row.0));
     let family = super::cases::family_cases().unwrap();
-    let (last, ahead) = family.split_last().unwrap();
-    assert_eq!(last.fields().name, "tenure-handoff-replay");
+    let behind = again_cases().unwrap().len()
+        + pause_cases().unwrap().len()
+        + doubt_cases().unwrap().len()
+        + held_cases().unwrap().len()
+        + asked_cases().unwrap().len()
+        + 1;
+    let ahead = &family[..family.len() - behind];
     assert_eq!(ahead[ahead.len() - built.len()..], built);
     let rows: Vec<_> = ADDED.iter().filter(|row| row.family == "tenure").collect();
-    let (last, rows) = rows.split_last().unwrap();
-    assert_eq!(
-        (last.name.as_str(), last.after.as_str()),
-        ("tenure-handoff-replay", names[3])
-    );
+    let rows = &rows[..rows.len() - behind];
     let rows = &rows[rows.len() - names.len()..];
     let added: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     assert_eq!(added, names);
     let after: Vec<&str> = rows.iter().map(|row| row.after.as_str()).collect();
     let ahead = "tenure-mutant-reclaim-fenced-without-mark";
-    assert_eq!(after, [&[ahead][..], &names[..3]].concat());
+    assert_eq!(after, [&[ahead][..], &names[..5]].concat());
 }
 
 #[test]

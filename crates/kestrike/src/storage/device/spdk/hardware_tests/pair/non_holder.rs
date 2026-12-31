@@ -516,9 +516,8 @@ fn parked() {
 /// test binding; `register` needs the binding's state directory outside `/run`. A withheld run writes nothing to
 /// the volume and registers nothing. It attaches under the bound claim of the mapped entry, which the case takes
 /// ahead of the environment's initialization and of its read of the function ([`ahead`]), as the owner's stage
-/// takes it. The mappings file's format holds no
-/// mark of the instance its bind bound, so that claim is refused for an entry read from the file and a withheld
-/// run ends there, ahead of every lock and native call, until a bind records a mark. The registration leaves
+/// takes it. The claim rejects entries lacking the instance mark recorded at bind time before acquiring a device
+/// lock or making a native call. The registration leaves
 /// this host's pair registered, holding nothing: the driver binds no command that ends a registration.
 #[test]
 #[ignore = "needs a cell: root, a bound Multi-Attach io2 volume shared with the holder's host, and KESTRIKE_MAPPINGS and KESTRIKE_PAIR_RUN of the module documentation"]

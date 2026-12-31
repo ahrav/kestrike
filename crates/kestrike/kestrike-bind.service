@@ -52,7 +52,8 @@ ExecStart=/usr/local/bin/kestrike-bind --earlier-boot --wc-manifest ${KESTRIKE_B
 # kestrike-bind exits 75 where the same command may pass later: another holder has a lock the tool takes, the
 # instance metadata service gave the token request no answer, or, at this unit's bind with --earlier-boot, no
 # controller carries the serial (identity: not-found), the controller lists no namespace (identity: namespaces
-# count=0), or a listing of the process table did not settle (rings-listing, processes-listing).
+# count=0), a listing of the process table did not settle (rings-listing, processes-listing), or the write of
+# the record or the open of a lock's file met a full or a read-only file system.
 # Of the tool's exit statuses that one alone starts the unit again,
 # inside the start limit, 60 seconds behind the end of the run. Exit 1 is every other refusal and failure of a
 # bind, whose line names the check or the repair. Exit 2 is a command line the tool refuses, which the

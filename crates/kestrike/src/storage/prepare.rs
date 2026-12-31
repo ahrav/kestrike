@@ -31,9 +31,9 @@
 //! lookups before it. The two bucket lines hold the control word, link and
 //! all fourteen pairs. Last, the lookahead reads position `i + PEEK`'s base
 //! bucket, hinted `STAGE - PEEK` lookups earlier, for the pair that carries
-//! the key's tag, and issues read hints for the three lines a hit loads for
-//! the slot that pair names: the slot's record, record generation and
-//! cache version lines. Those misses overlap the `PEEK` lookups before
+//! the key's tag, and issues read hints for the four lines a hit loads for
+//! the slot that pair names: the slot's record, record generation, cache
+//! version and insertion step lines. Those misses overlap the `PEEK` lookups before
 //! position `i + PEEK`. The base bucket's lowest pair of the tag names a candidate slot, inside the key's placement window or outside it: another key's slot where a lower pair shares the tag or the key's own pair stands in an overflow bucket. The guarded lookup decides the result. An
 //! absent key whose summary excludes its tag therefore costs the lookahead
 //! one summary line, beside the two bucket hints of a position that `hint_head` covers.

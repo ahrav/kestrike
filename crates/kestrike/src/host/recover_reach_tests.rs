@@ -56,8 +56,9 @@ fn spdk_config() -> crate::storage::SpdkConfig {
     crate::storage::SpdkConfig {
         queue_depth: 8,
         queue_pairs: 1,
-        timeout_io_us: 1_000_000,
+        timeout_io_us: Some(1_000_000),
         timeout_admin_us: 1_000_000,
+        slice: None,
     }
 }
 
@@ -562,7 +563,7 @@ fn an_unnamed_attach_error_is_the_single_reach_refusal_s_code() {
         crate::storage::OpenReason::SingleReach(refused.check.clone()).to_string(),
         "SpdkAttachError::Config"
     );
-    assert!(matches!(fencer.release(), Release::Unconnected));
+    assert!(matches!(fencer.release(), Release::Refused));
     assert_eq!(shard_now(&store), record);
 }
 
@@ -592,7 +593,7 @@ fn a_single_reach_restart_s_attach_error_stays_the_cause_its_check_wraps() {
             crate::storage::OpenReason::SingleReach(check)
         ))
     );
-    assert!(matches!(ended.device, Release::Unconnected));
+    assert!(matches!(ended.device, Release::Refused));
     assert_eq!(shard_now(&store), record);
 }
 
@@ -669,7 +670,7 @@ fn a_refused_single_reach_fencer_answers_each_later_start_with_its_attach_error(
             )),
             "{kept:?}"
         );
-        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert!(matches!(ended.device, Release::Refused), "{kept:?}");
         assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
     }
 }
@@ -733,7 +734,7 @@ fn a_refused_single_reach_fencer_refuses_a_fresh_admission_ahead_of_the_bump() {
             )),
             "{kept:?}"
         );
-        assert!(matches!(ended.device, Release::Unconnected), "{kept:?}");
+        assert!(matches!(ended.device, Release::Refused), "{kept:?}");
         assert_eq!(shard_now(&store), record, "{kept:?}: no bump");
     }
 }
@@ -2442,6 +2443,10 @@ impl crate::storage::store::Store for LostShardWrite {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2991,7 +2996,7 @@ struct Lent {
         Option<super::cause::Cause>,
         Option<super::recover_tests::Class>,
     )>,
-    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding` or `unconnected`.
+    /// What reached the caller: `driver`, in a tenure or in an end, `outstanding`, `unconnected` or `refused`.
     device: &'static str,
     /// The connects and the admissions that ran.
     calls: (u32, u32),
@@ -3085,6 +3090,7 @@ fn lent_recovery(
                 Release::Driver(_) => "driver",
                 Release::Outstanding(_) => "outstanding",
                 Release::Unconnected => "unconnected",
+                Release::Refused => "refused",
             };
             (Some((exit, cause, class_of(refusal))), device)
         }
@@ -3409,5 +3415,33 @@ fn a_fresh_single_reach_acquisition_refused_at_its_admission_on_every_start_fire
             "RB-blocker",
             "the row's runbook"
         );
+    }
+}
+
+#[test]
+fn a_single_reach_tenure_carries_the_head_its_inputs_state_and_none_where_they_state_none() {
+    use crate::storage::{FormatId, Head, HeadSlots};
+    let head = Head {
+        slots: HeadSlots::Roots(FormatId([0x22; 16]), None),
+        first: crate::storage::Labeled::Committed(FormatId([0x44; 16])),
+    };
+    for reach in reaches() {
+        for stated in [None, Some(head)] {
+            let record = single(crate::failover::restart::tests::shard_record(3), reach);
+            let store = restart_store(record);
+            let (device, arena) = (media(MEDIA), arena_with(16, 9));
+            let log = fresh_tests::Log::default();
+            let given = match stated {
+                Some(head) => inputs().headed(head),
+                None => inputs(),
+            };
+            let sources = (&given, |role| local_for(role, &store, &log));
+            let clocked = (
+                &arena,
+                Box::new(ZeroClock) as Box<dyn crate::storage::ServingClock>,
+            );
+            let (recovery, _) = recovered_under(&store, (&device, true), clocked, sources);
+            assert_eq!(tenure(recovery).authority.head(), stated, "{reach:?}");
+        }
     }
 }

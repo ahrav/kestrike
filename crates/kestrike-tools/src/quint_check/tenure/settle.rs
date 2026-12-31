@@ -20,8 +20,18 @@ const PAUSED_TWIN_SERVES: &str = concat!(
     "and procs.get(3).phase == \"refused\"",
 );
 
+const LANDED_IS_RESUMED: &str = concat!(
+    "activations == Set((1, 1, 2)) and fb.keys() == Set(2) and writes == Set((2, 12)) and rec.e == 2 ",
+    "and decided == Map(1 -> true, 2 -> true) and procs.get(1).phase == \"refused\" and procs.get(2).resume",
+);
+const SECOND_HOST_OWNS: &str = concat!(
+    "activations == Set((2, 0, 4)) and fb.keys() == Set(4) and deviceActs == Set(4) and rec.g == 2 ",
+    "and rec.owner == \"h2\" and rec.e == 1 and decided == Map(1 -> false, 2 -> false, 3 -> true, 4 -> true) ",
+    "and procs.get(1).phase == \"refused\" and procs.get(2).phase == \"refused\"",
+);
+
 #[rustfmt::skip]
-pub static SETTLE_RUNS: LazyLock<[(&'static str, Vec<String>, &'static str); 3]> = LazyLock::new(|| [
+pub static SETTLE_RUNS: LazyLock<[(&'static str, Vec<String>, &'static str); 5]> = LazyLock::new(|| [
     ("settleReachesFbAheadOfTheLateCopy", acts(&[
         r#"start("h1")"#, "settle(1)", "decideOf(2)", "reply(2)", "freshReport(2)", "freshWrite(2)", "decideOf(1)",
      ]), LATE_COPY_REFUSED),
@@ -32,6 +42,14 @@ pub static SETTLE_RUNS: LazyLock<[(&'static str, Vec<String>, &'static str); 3]>
         r#"start("h1")"#, r#"start("h1")"#, "settle(1)", "decideOf(2)", "reply(2)", "freshReport(2)", "decideOf(3)",
         "reply(3)", "decideOf(1)",
      ]), PAUSED_TWIN_SERVES),
+    ("settleEndsForTheResumeOfALandedBump", acts(&[
+        r#"start("h1")"#, "decideOf(1)", "settle(1)", r#"restartRecords("h1")"#, "restartReady(2)", "restartReport1(2)",
+        "restartBump(2)", "decideAny", "reply(2)", "restartRegister(2)", "resumeReport(2)", "freshWrite(2)",
+     ]), LANDED_IS_RESUMED),
+    ("settleRefusesBehindASecondHostsBoundary", acts(&[
+        r#"start("h1")"#, "settle(1)", r#"spare("v3", "h2")"#, "requestFlip", "decideOf(3)", r#"start("h2")"#,
+        "decideOf(4)", "reply(4)", "freshReport(4)", "decideOf(1)", "decideOf(2)", "reply(2)",
+     ]), SECOND_HOST_OWNS),
 ]);
 
 pub(super) fn settle_cases() -> Result<Vec<Case>, Refusal> {

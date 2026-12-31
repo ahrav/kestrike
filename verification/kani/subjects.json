@@ -129,6 +129,9 @@
    "crates/kestrike/src/failover/zone_loop/directory.rs",
    "crates/kestrike/src/failover/zone_loop/evidence.rs"
   ],
+  "crates/kestrike/src/geometry_kani.rs": [
+   "crates/kestrike/src/net/mod.rs"
+  ],
   "crates/kestrike/src/host/fallback_kani.rs": [
    "crates/kestrike/src/failover/serving.rs",
    "crates/kestrike/src/failover/serving/record_window_kani.rs",
@@ -171,6 +174,10 @@
    "crates/kestrike/src/net/datagram.rs"
   ],
   "crates/kestrike/src/net/driver/policy.rs": [],
+  "crates/kestrike/src/net/driver/rekey.rs": [
+   "crates/kestrike/src/net/requests.rs",
+   "crates/kestrike/src/net/session.rs"
+  ],
   "crates/kestrike/src/net/driver/table_kani.rs": [
    "crates/kestrike/src/net/driver/operation.rs",
    "crates/kestrike/src/net/driver/table.rs",
@@ -350,9 +357,11 @@
  },
  "by_hand": {
   "crates/kestrike/src/failover/flip_kani.rs": [
+   "crates/kestrike/src/storage/device/reach.rs",
    "crates/kestrike/src/storage/recovery/block.rs"
   ],
   "crates/kestrike/src/failover/loss_kani.rs": [
+   "crates/kestrike/src/storage/device/reach.rs",
    "crates/kestrike/src/storage/recovery/block.rs",
    "crates/kestrike/src/storage/recovery/layout.rs",
    "crates/kestrike/src/storage/recovery/load_guard.rs",
@@ -360,10 +369,16 @@
    "crates/kestrike/src/storage/volume/fence.rs"
   ],
   "crates/kestrike/src/failover/serving/record_window_kani.rs": [
-   "crates/kestrike/src/storage/volume/fence.rs"
+   "crates/kestrike/src/storage/device/fenced.rs"
   ],
   "crates/kestrike/src/failover/serving/report_window_kani.rs": [
-   "crates/kestrike/src/storage/volume/fence.rs"
+   "crates/kestrike/src/storage/device/fenced.rs"
+  ],
+  "crates/kestrike/src/failover/standbys/population_kani.rs": [
+   "crates/kestrike/src/storage/device/reach.rs"
+  ],
+  "crates/kestrike/src/geometry_kani.rs": [
+   "crates/kestrike/src/net/geometry.rs"
   ],
   "crates/kestrike/src/host/fallback_kani.rs": [
    "crates/kestrike/src/storage/recovery/layout.rs",

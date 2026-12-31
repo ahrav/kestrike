@@ -16,6 +16,7 @@ use crate::storage::device::{
     AtomicsRefusal, DeriveRefusal, ProfileRefusal, SpdkAttachError, SupplyRefusal,
 };
 use crate::storage::portable::ClockReason;
+use crate::storage::recovery::checkpoint::ReadEnd;
 use crate::storage::recovery::{AreaRefusal, LoadCause, LoadRefusal, MetadataOutcome, TileRefusal};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,11 +37,16 @@ pub enum OpenReason {
     SingleReach(SingleReachCheck),
     /// `Caused` formats a warm load's refusal code followed by ` cause={cause:?}`.
     Caused(LoadRefusal, LoadCause),
-    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`.
+    /// `Clocked` formats a warm load's refusal code followed by ` cause=Clock {reason}`, then the fields of an
+    /// [`Unread`] it holds.
     Clocked(LoadRefusal, ClockReason, Option<Box<Unread>>),
     Unfit,
+    SharedPages {
+        lacks_bytes: u64,
+    },
     /// `Unread` formats a warm load's refusal code, then ` cause={cause:?}` for a recorded cause, then the fields
-    /// of [`Unread`].
+    /// of [`Unread`]. The account stands behind a box in both variants that hold one, so its fields add nothing
+    /// to the size of an open reason or of a cause that carries one.
     Unread(LoadRefusal, Option<LoadCause>, Box<Unread>),
     Stopped(MetadataOutcome, FailedReads),
     OpenedWarm,
@@ -48,7 +54,9 @@ pub enum OpenReason {
     OpenedFresh,
 }
 
-/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load.
+/// `Unread` summarizes unread slot units and suffix blocks for a refused warm load. `unit_read` and `lsn_read`
+/// state what left `first_unit` and `first_lsn` unread; each is `None` where nothing is unread and where two
+/// completed reads of the place returned other bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unread {
     pub units: u32,
@@ -58,6 +66,8 @@ pub struct Unread {
     pub disputed_units: u32,
     pub disputed_blocks: u64,
     pub second_reads: u32,
+    pub unit_read: Option<ReadEnd>,
+    pub lsn_read: Option<ReadEnd>,
     pub failed_reads: FailedReads,
 }
 
@@ -72,25 +82,33 @@ impl Unread {
             disputed_units: warm.disputed_units,
             disputed_blocks: warm.disputed_blocks,
             second_reads: warm.second_reads,
+            unit_read: warm.first_unit_read,
+            lsn_read: warm.first_lsn_read,
             failed_reads: warm.failed_reads,
         })
     }
 }
 
 impl fmt::Display for Unread {
+    /// Each `Option` prints `-` for `None`. `first_unit_read` and `first_lsn_read` print `unit_read` and
+    /// `lsn_read` as [`ReadEnd`] formats them.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let first = |first: Option<u64>| first.map_or_else(|| "-".to_owned(), |at| at.to_string());
+        let ended =
+            |read: Option<ReadEnd>| read.map_or_else(|| "-".to_owned(), |end| end.to_string());
         write!(
             f,
             "unread_units={} first_unread_unit={} unread_blocks={} first_unread_lsn={} disputed_units={} \
-             disputed_blocks={} second_reads={}",
+             disputed_blocks={} second_reads={} first_unit_read={} first_lsn_read={}",
             self.units,
             first(self.first_unit.map(u64::from)),
             self.blocks,
             first(self.first_lsn),
             self.disputed_units,
             self.disputed_blocks,
-            self.second_reads
+            self.second_reads,
+            ended(self.unit_read),
+            ended(self.lsn_read)
         )?;
         self.failed_reads.named(f)
     }
@@ -264,7 +282,7 @@ coded!(restart::Check = "restart::Check":
     PastLimit(past: fields), Volume(trigger),
     Exhausted(refusal), SuffixOnly, Named, Local(local), Driver(driver), Ready(failed), HostId(failed),
     FirstReport(failed), NotHolding(refusal), Unobserved, Bump(error), Preempt(failed), SecondReport(failed),
-    NotSole(refusal), Coverage(refused)
+    NotSole(refusal), Coverage(refused), Confirm(error)
 );
 coded!(fresh::Check = "fresh::Check":
     Records(error), Unobserved, Deposed, Restart, Reach(reach), PastLimit(past: fields), Volume(trigger), Origin,
@@ -342,6 +360,12 @@ impl fmt::Display for OpenReason {
             }
             Self::Unfit => f.write_str(
                 "OpenReason::Unfit warm plan past the engine budget, cold plan attached",
+            ),
+            Self::SharedPages { lacks_bytes } => write!(
+                f,
+                "OpenReason::SharedPages lacks_bytes={lacks_bytes} engine_bytes has no room for the tables of the \
+                 shared tail pages that hold objects of this volume; the checkpoint is kept; start under the file of \
+                 the start before"
             ),
             Self::Unread(refusal, cause, unread) => {
                 refusal.write_code(f)?;

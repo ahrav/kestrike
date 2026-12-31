@@ -7,9 +7,9 @@ use std::path::Path;
 use super::command::Call;
 use crate::hardware_host::{self, BOOT_ID, Clocks, System};
 use crate::measure::reader::{self, Value};
-use crate::measure::samples::{PHASES, PhaseName};
+use crate::measure::samples::PHASES;
 use crate::measure::tape::quoted;
-use crate::measure::workload::Shape;
+use crate::measure::workload::{CONCURRENCY_MAX, Shape};
 use crate::measure::{input, sha256};
 use crate::text::Text;
 use crate::tools::measure_pair::object;
@@ -18,7 +18,15 @@ use crate::verify_receipts::open_at;
 const RECORD: &str = "cell-record";
 const IDENTITY: &str = "cell-identity";
 const FORM: u64 = 1;
-const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare journal";
+const ALIKE: &str = "phases class seed tools_sha256 volume_rates shape clock compare pool_bytes concurrency fills_in_flight journal";
+const QUEUED: [&str; 6] = [
+    "compare",
+    "clock",
+    "journal",
+    "phases",
+    "shape_selected",
+    "pool_bytes",
+];
 const CLASSES: [&str; 4] = ["baseline", "noise", "characterization", "candidate"];
 const PATTERN_BYTES: u128 = 1 << 26;
 pub(super) const TEXT_MAX_BYTES: u64 = 1 << 20;
@@ -29,6 +37,13 @@ pub(super) struct Refusal {
     pub(super) word: &'static str,
     pub(super) serial: Option<String>,
     pub(super) why: String,
+}
+
+impl Refusal {
+    pub(super) fn within(self, name: &str) -> Refusal {
+        let why = format!("{name}: {}", self.why);
+        Refusal { why, ..self }
+    }
 }
 
 impl Refusal {
@@ -52,7 +67,7 @@ pub(super) fn refusal(word: &'static str, why: impl Into<String>) -> Refusal {
 pub(super) struct Host {
     pub(super) product: Option<String>,
     pub(super) boot_id: String,
-    booted_s: i64,
+    pub(super) booted_s: i64,
     pub(super) now_us: u64,
 }
 
@@ -113,7 +128,7 @@ impl Members {
         }
     }
 
-    fn member(&self, key: &str) -> Result<&Value, String> {
+    pub(super) fn member(&self, key: &str) -> Result<&Value, String> {
         let held = self.1.iter().find(|(name, _)| name == key);
         let lacks = || format!("{} lacks the member {key}", self.0);
         held.map(|(_, value)| value).ok_or_else(lacks)
@@ -161,6 +176,16 @@ impl Members {
         Err(refusal(word, why))
     }
 
+    fn of_run(&self, run: &str, cycle: u64, build: [&str; 2]) -> Result<(), Refusal> {
+        let text = |text: &str| Value::Text(text.to_owned());
+        self.holds("form", Value::Integer(FORM), "unlike")?;
+        self.holds("run", text(run), "stale")?;
+        self.holds("cycle", Value::Integer(cycle), "stale")?;
+        self.holds("commit", text(build[0]), "stale")?;
+        self.holds("executable_sha256", text(build[1]), "stale")?;
+        Ok(())
+    }
+
     fn shaped(&mut self, concurrency: u64) -> Result<(), String> {
         if *self.member("shape")? == Value::Null {
             return Ok(());
@@ -173,6 +198,9 @@ impl Members {
         let joins = |join: u64| join > 0 && join >> 32 == 0 && join.is_multiple_of(4096);
         let joined = |value: &Value| matches!(value, Value::Integer(join) if joins(*join));
         known.retain(|(name, value)| name != "write_join" || !joined(value));
+        let stated = |value: &Value| matches!(value, Value::Bool(true));
+        let placed = |name: &str| matches!(name, "best_fit" | "hold_full");
+        known.retain(|(name, value)| !placed(name) || !stated(value));
         let read = Shape::read(shown(&Value::Object(known)).as_bytes());
         let read = read.map_err(|why| format!("{} holds another form of shape: {why}", self.0))?;
         let commands = read.read_commands().min(read.metadata_commands());
@@ -180,6 +208,24 @@ impl Members {
         self.known("shape", "counts that the cell takes", served)?;
         self.1.retain(|(name, _)| name != "shape");
         self.1.push(("shape".to_owned(), Value::Object(shape.1)));
+        Ok(())
+    }
+
+    fn serving(&self) -> Result<(), Refusal> {
+        if *self.member("serving").unwrap_or(&Value::Null) == Value::Null {
+            let why = "states no serving, so its owner served under a clock that stood still";
+            return Err(refusal("serving", format!("{} {why}", self.0)));
+        }
+        let serving = self.object("serving")?;
+        serving.holds("clock", Value::Text("boottime".to_owned()), "missing")?;
+        for key in ["period_us", "deadline_us", "start_gap_us_max"] {
+            serving.number(key)?;
+        }
+        let reports = serving.object("reports")?;
+        for key in ["sent", "ended", "given_up"] {
+            reports.number(key)?;
+        }
+        serving.object("answer_us")?;
         Ok(())
     }
 
@@ -196,7 +242,30 @@ impl Members {
         )
     }
 
-    fn generator(&self, bound: u64) -> Result<(u128, [u128; 2]), Refusal> {
+    fn part(&self, key: &str) -> Result<Option<Members>, String> {
+        match self.member(key) {
+            Err(_) | Ok(Value::Null) => Ok(None),
+            Ok(_) => self.object(key).map(Some),
+        }
+    }
+
+    fn queued(&self) -> Result<Option<[u64; 2]>, Refusal> {
+        let io = self.part("io")?;
+        let Some(queue) = io.map_or(Ok(None), |io| io.part("queue"))? else {
+            return Ok(None);
+        };
+        let (asked, held) = (queue.number("pairs_requested")?, queue.number("pairs")?);
+        if asked != held {
+            let why = format!(
+                "{} states {held} queue pairs where {asked} were asked",
+                queue.0
+            );
+            return Err(refusal("queue", why));
+        }
+        Ok(Some([asked, held]))
+    }
+
+    fn generator(&self, bound: u64) -> Result<(u128, [u128; 3]), Refusal> {
         let refused = |why: String| refusal("generator", format!("{} {why}", self.0));
         self.member("generator")?;
         let generator = self.object("generator");
@@ -209,7 +278,8 @@ impl Members {
         let share = cost.checked_div(whole);
         let share = share.map(|times| times * 1_000_000 + cost % whole * 1_000_000 / whole);
         let edges = self.member("compare") == Ok(&Value::Text("edges".to_owned()));
-        let uncompared = (hit_bytes == 0) != (compared == 0) || (compared < hit_bytes && !edges);
+        let least = if edges { hit_bytes.min(1) } else { hit_bytes };
+        let uncompared = compared < least || (!edges && hit_bytes == 0 && compared > 0);
         if pattern != PATTERN_BYTES || pattern_us == 0 || uncompared || share != Some(ppm) {
             let why = format!("states a generator's share of {ppm} that its members do not give");
             return Err(refused(why));
@@ -218,7 +288,7 @@ impl Members {
             let why = format!("states that the harness took {ppm} ppm of the owner's time");
             return Err(refused(format!("{why}, at or above the bound of {bound}")));
         }
-        Ok((ppm, [span_us, hit_bytes]))
+        Ok((ppm, [span_us, hit_bytes, compared]))
     }
 }
 
@@ -226,7 +296,7 @@ pub(super) fn listed(items: impl Iterator<Item = String>) -> String {
     format!("[{}]", items.collect::<Vec<_>>().join(", "))
 }
 
-fn shown(value: &Value) -> String {
+pub(super) fn shown(value: &Value) -> String {
     match value {
         Value::Null => "null".to_owned(),
         Value::Bool(held) => held.to_string(),
@@ -244,9 +314,21 @@ pub(super) fn volume(serial: &str) -> Option<&str> {
     (hex && !digits.is_empty()).then_some(digits)
 }
 
+pub(super) fn drive_name(kind: &str, serial: &str) -> String {
+    let volume = volume(serial).filter(|_| matches!(kind, "ebs" | "hdd"));
+    volume.map_or(serial.to_owned(), |digits| format!("vol{digits}"))
+}
+
+/// `namespace` extracts the namespace number from a kernel node name of the form
+/// `nvme<controller>n<namespace>`.
+pub(super) fn namespace(node: &str) -> Option<&str> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let (controller, number) = node.strip_prefix("nvme")?.split_once('n')?;
+    (digits(controller) && digits(number)).then_some(number)
+}
+
 fn one_drive(kind: &str, one: &str, other: &str) -> bool {
-    let volumes = matches!(kind, "ebs" | "hdd") && volume(one).is_some();
-    one == other || (volumes && volume(one) == volume(other))
+    drive_name(kind, one) == drive_name(kind, other)
 }
 
 pub(super) struct Unit {
@@ -257,7 +339,9 @@ pub(super) struct Unit {
     serial: String,
     pub(super) cpu: u64,
     pub(super) generator_ppm: u128,
-    pub(super) saturation: [u128; 2],
+    pub(super) saturation: [u128; 3],
+    pub(super) short: bool,
+    pub(super) queue: Option<[u64; 2]>,
 }
 
 impl Unit {
@@ -270,11 +354,8 @@ impl Unit {
             return Err(refusal("stale", why));
         }
         let text = |text: &str| Value::Text(text.to_owned());
-        record.holds("form", Value::Integer(FORM), "unlike")?;
-        record.holds("run", text(&asked.run), "stale")?;
-        record.holds("cycle", Value::Integer(asked.cycle), "stale")?;
-        record.holds("commit", text(&asked.commit), "stale")?;
-        record.holds("executable_sha256", text(&asked.executable), "stale")?;
+        let build = [asked.commit.as_str(), &asked.executable];
+        record.of_run(&asked.run, asked.cycle, build)?;
         let (exit, mut failed) = (record.number("exit")?, String::new());
         for mark in "cut teardown unstopped release judge limit unsynced".split(' ') {
             match record.member(mark) {
@@ -287,19 +368,33 @@ impl Unit {
             return Err(format!("{RECORD} reads exit {exit}{failed}").into());
         }
         record.text("kernel_read", "text", |_| true)?;
-        if record.member("phases").is_ok() {
-            let five = PHASES.map(|phase| text(phase.word()));
+        let five = PHASES.map(|phase| text(phase.word()));
+        let phases = record.member("phases");
+        let short = matches!(phases, Ok(Value::Array(held)) if *held == five[..3]);
+        if phases.is_ok() && !short {
             record.holds("phases", Value::Array(five.into()), "unlike")?;
         }
-        record.known("measures", "judged line", record.number("measures")? > 0)?;
-        record.holds("verdict", Value::Null, "missing")?;
+        let measures = record.number("measures")?;
+        let (ran, form, counted, verdict) = if short {
+            (&PHASES[..3], "count of 0", measures == 0, text("none"))
+        } else {
+            (&PHASES[..], "judged line", measures > 0, Value::Null)
+        };
+        record.known("measures", form, counted)?;
+        record.holds("verdict", verdict, "missing")?;
         let drained = record.object("gets_reported_from_draining")?;
-        for phase in PHASES.map(PhaseName::word) {
-            let counts = drained.object(phase)?;
+        for phase in ran {
+            let counts = drained.object(phase.word())?;
             counts.holds("hit", Value::Integer(0), "missing")?;
         }
+        let own = drained.1.len() == ran.len();
+        let form = "count of the phases that ran alone";
+        record.known("gets_reported_from_draining", form, own)?;
         record.holds("workload_sha256", text(workload.sha256()), "unlike")?;
         record.holds("kind", text(workload.kind()), "unlike")?;
+        if workload.kind() == "ebs" {
+            record.serving()?;
+        }
         let (generator_ppm, saturation) = record.generator(asked.bound_ppm)?;
         let (meta, mut identity) = Members::read(&dir, IDENTITY)?;
         identity.holds("form", Value::Integer(FORM), "unlike")?;
@@ -319,6 +414,8 @@ impl Unit {
         (identity.1).retain(|(name, _)| named || name != "namespace");
         record.shaped(workload.concurrency())?;
         let class = record.text("class", "known class", |class| CLASSES.contains(&class))?;
+        let runs = !short || class == "characterization";
+        record.known("phases", "list that its class runs", runs)?;
         record.text("tools_sha256", "SHA-256", sha256::is_hex)?;
         record.text("samples_sha256", "SHA-256", sha256::is_hex)?;
         let seeded = workload.seeds().contains(&record.number("seed")?);
@@ -332,12 +429,38 @@ impl Unit {
         if record.member("clock").is_ok() {
             record.text("clock", "text of a clock", |word| word != "unstated")?;
         }
+        if record.member("fills_in_flight").is_ok() {
+            let fills = record.number("fills_in_flight")?;
+            record.known("fills_in_flight", "count above 0", fills > 0)?;
+            let bounded = fills <= CONCURRENCY_MAX;
+            record.known("fills_in_flight", "count of 1024 or less", bounded)?;
+        }
+        let pool = record.member("pool_bytes").unwrap_or(&Value::Null);
+        let pool = matches!(pool, Value::Null | Value::Integer(_));
+        record.known("pool_bytes", "whole number or null", pool)?;
+        if *record.member("concurrency").unwrap_or(&Value::Null) != Value::Null {
+            let slots = Value::Integer(workload.concurrency());
+            record.holds("concurrency", slots, "unlike")?;
+        }
         record.rated()?;
         let selected = record.member("shape_selected").unwrap_or(&Value::Null);
         let selected = matches!(selected, Value::Null | Value::Bool(_));
         record.known("shape_selected", "boolean", selected)?;
-        let cpu = record.object("cpus")?.number("owner")?;
+        let queue = record.queued()?;
+        let cpus = record.object("cpus")?;
+        let cpu = cpus.number("owner")?;
         record.known("cpus", "owner of 32 bits", cpu >> 32 == 0)?;
+        let io = record.member("io").is_ok();
+        let io = io.then(|| record.object("io")).transpose()?;
+        if io.is_some_and(|io| io.member("queue").is_ok()) {
+            for key in QUEUED {
+                record.member(key)?;
+            }
+            record.number("concurrency")?;
+        }
+        if cpus.member("node").is_ok() {
+            record.member("fills_in_flight")?;
+        }
         Ok(Unit {
             dir,
             place,
@@ -347,6 +470,8 @@ impl Unit {
             cpu,
             generator_ppm,
             saturation,
+            short,
+            queue,
         })
     }
 
@@ -371,6 +496,23 @@ impl Unit {
     }
 }
 
+fn directory(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    let options = options.read(true).custom_flags(libc::O_DIRECTORY);
+    options.open(path)
+}
+
+/// `build` is the commit and the executable's SHA-256.
+pub(super) fn run_record(
+    state: &Path,
+    (run, cycle): (&str, u64),
+    build: [&str; 2],
+) -> Result<Members, Refusal> {
+    let dir = directory(state).map_err(|error| format!("{state:?}: {error}"))?;
+    let (_, record) = Members::read(&dir, RECORD)?;
+    record.of_run(run, cycle, build).map(|()| record)
+}
+
 pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
     let (asked, workload, _) = call;
     let (named, owners) = (asked.units.len(), asked.owners);
@@ -380,10 +522,7 @@ pub(super) fn read(call: &Call) -> Result<Vec<Unit>, Refusal> {
     let mut units: Vec<Unit> = Vec::new();
     for (path, serial) in &asked.units {
         let unit = || {
-            let mut options = File::options();
-            let options = options.read(true).custom_flags(libc::O_DIRECTORY);
-            let dir = options.open(path);
-            let dir = dir.and_then(|dir| Ok((dir.metadata()?, dir)));
+            let dir = directory(path).and_then(|dir| Ok((dir.metadata()?, dir)));
             let (meta, dir) = dir.map_err(|error| format!("{path:?}: {error}"))?;
             let place = (meta.dev(), meta.ino());
             if let Some(at) = units.iter().position(|other| other.place == place) {

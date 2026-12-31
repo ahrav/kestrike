@@ -2,13 +2,14 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::num::NonZeroU32;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::super::authority_tests::states;
 use super::super::cut_tests::{STRAY, reached, rendezvous};
-use super::super::{HeldMemory, Host, OwnerLock};
+use super::super::{HeldMemory, HeldRanges, Host, OwnerLock};
 use super::SWEPT;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::storage::device::{marked_ahead, quiet_boot};
@@ -68,9 +69,12 @@ fn each_start_takes_a_numbered_directory_of_mode_0700_under_the_owner_s_name() {
     let (first, second) = (place.start(), place.start());
     assert_eq!(first.path(), place.owner_dir().join("0"));
     assert_eq!(second.path(), place.owner_dir().join("1"));
-    for dir in [place.owner_dir(), first.path().to_owned()] {
+    for (dir, wanted) in [
+        (place.owner_dir(), 0o700),
+        (first.path().to_owned(), 0o1700),
+    ] {
         let mode = fs::metadata(dir).unwrap().permissions().mode();
-        assert_eq!(mode & 0o7777, 0o700);
+        assert_eq!(mode & 0o7777, wanted);
     }
     assert_eq!(first.page_bytes(), None);
 }
@@ -229,7 +233,7 @@ fn a_start_s_directory_too_long_for_the_native_library_is_refused_with_its_lengt
     }
     pool.push("p".repeat(4_040 - pool.as_os_str().len() - 1));
     assert_eq!(pool.as_os_str().len(), 4_040);
-    fs::create_dir_all(&pool).unwrap();
+    crate::bind::fixture::owner_dir(&pool).unwrap();
     let start = place.lock.held_start(&pool).unwrap();
     let refused = start.directory().unwrap_err();
     assert_eq!(
@@ -397,16 +401,27 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
         beside,
         "another owner's files ask for no reboot"
     );
-    filled(start.directory().unwrap(), "arena", 4096);
+    const PAGE: u64 = 2 << 20;
+    filled(start.directory().unwrap(), "engine", 50 * PAGE);
+    let own = format!(
+        "; this start itself holds 1 file of 104857600 bytes in length under {}",
+        one.owner_dir().display()
+    );
+    let mut parts = [
+        (one.owner_dir(), own.clone()),
+        (other.owner_dir(), others.clone()),
+    ];
+    parts.sort();
+    let stood: String = parts.iter().map(|(_, part)| part.as_str()).collect();
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(3), &[(0, 3)]),
-        beside,
-        "the start's own directory is no earlier start's"
+        start.short_pool(64, PAGE, Some(3), &[(0, 3)]),
+        format!("{}{stood}", short("3")),
+        "a start short by what it holds itself asks for no reboot"
     );
 
-    filled(&one.start(), "arena", 8192);
+    filled(&one.start(), "arena", PAGE);
     let earlier = format!(
-        "; earlier starts of this owner left 1 file of 8192 bytes in length under {}",
+        "{own}; earlier starts of this owner left 1 file of 2097152 bytes in length under {}",
         one.owner_dir().display()
     );
     let mut parts = [(one.owner_dir(), earlier), (other.owner_dir(), others)];
@@ -418,6 +433,15 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
     assert_eq!(
         start.short_pool(64, 2 << 20, Some(63), &[(0, 63)]),
         format!("{}{stood}{reboot}", short("63"))
+    );
+    assert_eq!(
+        start.short_pool(64, PAGE, Some(62), &[(0, 62)]),
+        format!(
+            "{}{stood}; the earlier files hold 1 of its pages, so a reboot alone leaves it short by 1: give \
+             the pool more pages",
+            short("62")
+        ),
+        "the one page of the earlier start does not make up two"
     );
     assert_eq!(
         start.short_pool(64, 2 << 20, None, &[]),
@@ -442,15 +466,20 @@ fn a_short_pool_s_line_tells_this_owner_s_earlier_files_from_another_owner_s_and
         "each node holds the arena's pages"
     );
     assert_eq!(
-        start.short_pool(64, 2 << 20, Some(64), &[(0, 3), (1, 61)]),
+        start.short_pool(64, 2 << 20, Some(126), &[(0, 63), (1, 63)]),
         format!(
             "the hugepage pool {pool} holds the pages and the mapping still ended for want of memory: the \
-             arena takes 64 pages of 2097152 bytes and 64 are free, 3 on node 0 and 61 on node 1{stood}; \
+             arena takes 64 pages of 2097152 bytes and 126 are free, 63 on node 0 and 63 on node 1{stood}; \
              the mapping met a shortage on the memory nodes this start takes pages from, or a limit on \
              this start, as the hugetlb limit of its control group, and a reboot of the host lifts a \
              shortage that files keep and no limit of a control group{reboot}"
         ),
         "a line that names the control group alone beside a node that is short names the wrong cause"
+    );
+    let far = start.short_pool(64, PAGE, Some(64), &[(0, 3), (1, 61)]);
+    assert!(
+        far.ends_with("and no limit of a control group"),
+        "no node holds the arena with the earlier start's one page: {far}"
     );
 }
 
@@ -486,6 +515,29 @@ fn a_pool_its_group_or_other_users_can_write_is_refused_unless_its_sticky_bit_st
         let standing = place.lock.held_standing(&place.pool).unwrap();
         assert_eq!(standing.held.files, 1, "{mode:o}");
     }
+}
+
+#[test]
+fn a_pool_is_taken_where_root_or_this_user_owns_it_and_refused_where_a_third_user_does() {
+    let own = fs::metadata("/proc/thread-self").unwrap().uid();
+    let third = own.wrapping_add(1).max(1);
+    let said = "a user other than root and this owner's owns the pool and can rename this owner's directory";
+    for mode in [0o1777, 0o700] {
+        assert_eq!(super::kept(mode, 0, own), Ok(()), "root, {mode:o}");
+        assert_eq!(super::kept(mode, own, own), Ok(()), "this user, {mode:o}");
+        assert_eq!(
+            super::kept(mode, third, own),
+            Err(said),
+            "a third, {mode:o}"
+        );
+    }
+    let root = super::HeldDirectory::open(Path::new("/proc")).unwrap();
+    assert_eq!(
+        root.metadata().unwrap().uid(),
+        0,
+        "premise: root owns /proc"
+    );
+    super::kept_pool(&root, Path::new("/proc")).expect("a pool that root owns is taken");
 }
 
 const KILLED: &str = "bind::held_memory::tests::\
@@ -533,7 +585,13 @@ fn a_child_killed_by_sigkill_leaves_its_mark_and_its_files_and_the_next_start_is
         };
         reached_fill = report == reached("filled");
     }
+    let beside = OwnerLock::acquire(&state).map(drop);
     let outcome = child.kill();
+    assert_eq!(
+        beside.map_err(|error| error.kind()),
+        Err(std::io::ErrorKind::WouldBlock),
+        "no start takes the lock, and so removes no file, beside a start that holds files"
+    );
     assert!(reached_fill, "the child reports its files: {outcome:?}");
     let killed = matches!(
         outcome,
@@ -593,5 +651,152 @@ fn a_child_killed_by_sigkill_leaves_its_mark_and_its_files_and_the_next_start_is
     drop(lock);
     for made in [&state, &pool] {
         fs::remove_dir_all(made).unwrap();
+    }
+}
+
+fn ranges(place: &Place, count: u32) -> HeldRanges {
+    let count = NonZeroU32::new(count).unwrap();
+    let held = place.lock.held_ranges(&place.pool, count).unwrap();
+    for k in 0..count.get() {
+        let range = held.range(k).unwrap();
+        filled(range.directory().unwrap(), "arena", 4096);
+    }
+    held
+}
+
+fn unlocked(directory: &Path) -> bool {
+    let beside = fs::File::open(directory).unwrap();
+    crate::bind::lock::alone_on(&beside, 0).unwrap()
+}
+
+#[test]
+fn a_living_start_s_directory_is_locked_and_leaves_the_native_library_s_flock_free() {
+    let place = Place::new();
+    let alone = place.lock.held_start(&place.pool).unwrap();
+    let held = ranges(&place, 2);
+    let shared = [held.start(), held.range(0).unwrap(), held.range(1).unwrap()];
+    let shared = shared.map(|held| held.directory().unwrap());
+    for directory in [alone.directory().unwrap()].into_iter().chain(shared) {
+        let (path, at) = (directory.path(), directory.path().display());
+        assert!(!unlocked(path), "{at}: a living start holds its lock");
+        let library = fs::File::open(path).unwrap();
+        let flocked = library.try_lock();
+        assert!(
+            flocked.is_ok(),
+            "{at}: the library's flock waits for no one"
+        );
+    }
+}
+
+#[test]
+fn the_native_library_s_files_stand_beside_the_ranges_and_go_back_with_them() {
+    let place = Place::new();
+    let held = ranges(&place, 2);
+    filled(held.start().directory().unwrap(), "library-0", 4096);
+    let start = place.owner_dir().join("0");
+    assert_eq!(names(&start), ["library-0", "owner.0", "owner.1"]);
+    assert!(
+        !super::RANGE.contains(SWEPT),
+        "the library's sweep passes a range over"
+    );
+    let standing = place.lock.held_standing(&place.pool).unwrap();
+    assert_eq!((standing.held.files, standing.held.bytes), (3, 12288));
+    assert_eq!(held.start().clear_behind(true).unwrap(), None);
+    assert_eq!(names(&start).len(), 3, "the start gives nothing back alone");
+    let gone = held.clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (3, 12288));
+    assert!(!start.exists());
+}
+
+/// A right of the group on the new directory is one refusal of its open. Every range laid ahead of it goes as well.
+#[test]
+fn a_range_s_directory_that_was_made_and_does_not_open_goes_back_with_its_start() {
+    use crate::bind::replay_control::ahead_of;
+    let place = Place::new();
+    let start = place.owner_dir().join("0");
+    let count = NonZeroU32::new(2).unwrap();
+    let kept = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (slot, second) = (std::rc::Rc::clone(&kept), start.join("owner.1"));
+    let first = ahead_of("rangeOpen", move || {
+        slot.set(Some(ahead_of("rangeOpen", move || {
+            fs::set_permissions(&second, fs::Permissions::from_mode(0o750)).unwrap();
+        })));
+    });
+    let refused = place.lock.held_ranges(&place.pool, count).unwrap_err();
+    drop((first, kept.take()));
+    let refused = refused.to_string();
+    let named = format!("{}: the directory grants ", start.join("owner.1").display());
+    assert!(refused.starts_with(&named), "{refused}");
+    assert_eq!(names(&place.owner_dir()), [""; 0], "no directory is left");
+}
+
+#[test]
+fn each_range_has_a_directory_of_its_own_under_the_start_s_in_the_order_of_the_ranges() {
+    let place = Place::new();
+    let held = ranges(&place, 2);
+    let start = place.owner_dir().join("0");
+    assert_eq!(names(&start), ["owner.0", "owner.1"]);
+    for (k, name) in ["owner.0", "owner.1"].into_iter().enumerate() {
+        let range = held.range(k as u32).unwrap();
+        assert_eq!(range.made().unwrap().path(), start.join(name));
+        assert_eq!(names(&start.join(name)), ["arena"]);
+        let mode = fs::metadata(start.join(name)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o1700, "{name} is locked and private");
+    }
+    assert!(held.range(2).is_none(), "no third range was asked for");
+    let standing = place.lock.held_standing(&place.pool).unwrap();
+    assert_eq!((standing.held.files, standing.held.bytes), (2, 8192));
+
+    let own = held.range(0).unwrap();
+    let line = own.short_pool(2, 4096, Some(0), &[]);
+    assert!(!line.contains("earlier starts of this owner"), "{line}");
+    let alone = place.lock.held_start(&place.pool).unwrap();
+    let path = alone.directory().unwrap().path().to_owned();
+    assert_eq!(path, place.owner_dir().join("1"), "one owner has no range");
+    let line = alone.short_pool(2, 4096, Some(0), &[]);
+    let earlier = "earlier starts of this owner left 2 files of 8192 bytes in length";
+    assert!(line.contains(earlier), "{line}");
+}
+
+#[test]
+fn a_range_s_files_go_back_behind_the_drive_s_close_alone_and_then_with_every_range_s() {
+    let place = Place::new();
+    let held = ranges(&place, 2);
+    let start = place.owner_dir().join("0");
+    let ended_well = held.range(0).unwrap();
+    assert_eq!(ended_well.clear_behind(true).unwrap(), None);
+    assert_eq!(
+        names(&start.join("owner.0")),
+        ["arena"],
+        "it ended well, alone"
+    );
+    assert_eq!(
+        held.clear_behind(false).unwrap(),
+        None,
+        "the close was kept"
+    );
+    for name in ["owner.0", "owner.1"] {
+        assert_eq!(names(&start.join(name)), ["arena"], "{name} stays");
+    }
+    let gone = held.clear_behind(true).unwrap().unwrap();
+    assert_eq!((gone.files, gone.bytes), (2, 8192));
+    assert!(
+        !start.exists(),
+        "the start's directory goes behind its ranges'"
+    );
+}
+
+#[test]
+fn a_drive_whose_close_was_kept_leaves_every_range_s_files_under_their_locks() {
+    let place = Place::new();
+    let held = ranges(&place, 2);
+    let start = place.owner_dir().join("0");
+    drop(held);
+    for name in ["owner.0", "owner.1"] {
+        assert_eq!(names(&start.join(name)), ["arena"], "{name} stays");
+        assert!(
+            !unlocked(&start.join(name)),
+            "{name}: the process keeps its lock"
+        );
     }
 }
