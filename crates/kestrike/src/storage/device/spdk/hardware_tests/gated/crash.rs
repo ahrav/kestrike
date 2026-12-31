@@ -56,7 +56,8 @@
 //!   start's records admit it, and behind none, in the pattern's own tenure and behind a clean stop, as the
 //!   record that `reuse` writes there, which names no earlier start and no range. A reuse record is a
 //!   start's own only where one pass of `reuse` can write it: it lists the keys it read, each once and each a
-//!   filled key of the ledger wherever the judgment's lookup of the ledger's name finds it, names its misses and its
+//!   filled key of the ledger's rows up to the session of its own start's open, which a pass behind that open
+//!   could read, wherever the judgment's lookup of the ledger's name finds it, names its misses and its
 //!   hit with other bytes among them, and ends on a miss only where it read every filled key. Where that
 //!   lookup fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
 //!   a record that carries a miss is a refusal. A record at a start behind no interrupted start that names no
@@ -239,6 +240,18 @@ pub(crate) fn filled(ledger: &Ledger) -> Vec<(u64, u64)> {
 /// reads. A refill appends a fill of a filled key, so the set is the same ahead of a pass and behind it.
 fn domain(ledger: &Ledger) -> BTreeSet<u64> {
     filled(ledger).into_iter().map(|(key, _)| key).collect()
+}
+
+/// The keys that one pass of `reuse` behind the open of `session` could read from `ledger`: the keys that
+/// [`domain`] reads from the rows that stand under a session up to `session`. A row under a later session is
+/// one that a command of a later start appended, so no pass behind that open read the ledger with it: a key
+/// that a later start filled first is no key of such a pass. Under the session of the cycle's last start the
+/// keys are those of the whole ledger.
+fn domain_at(ledger: &Ledger, session: u64) -> BTreeSet<u64> {
+    let rows = (ledger.lines.iter()).filter(|line| line.session <= session);
+    let last: BTreeMap<u64, Op> = rows.map(|line| (line.key, line.op)).collect();
+    let fills = last.into_iter().filter(|(_, op)| *op == Op::Fill);
+    fills.map(|(key, _)| key).collect()
 }
 
 /// `sessioned` requires the owner's reply to stand under `session`, the session of the open record.
@@ -2279,7 +2292,9 @@ fn unrecorded(interrupted: &Interrupted) -> Option<String> {
 /// the caller holds that ledger: a pass reads those keys alone, so each key of the list is one of them, and a
 /// list whose last key is a miss holds every one of them. The set is the pass's own at each later judgment
 /// too: one fill writes a cycle's pattern, every `reuse` runs behind it, and a refill appends a fill of a
-/// filled key. A
+/// filled key. [`changed`] hands, for the record of each start, the keys of the rows up to the session of that
+/// start's own open, as [`domain_at`] reads them, so a record at a start ahead of the cycle's fill is held to
+/// no key that a later start filled. A
 /// caller that holds no ledger hands `None`, and the record is then held to its own list alone.
 ///
 /// A `reuse` behind a start that was armed with `late` counts the refills the owner acknowledged in `acked`, and
@@ -3248,8 +3263,12 @@ pub(super) fn read_start(
 /// counts and its list of keys are those [`written`] holds. A hit with other bytes in a record of either kind
 /// stands for the `check`
 /// of its start and of every later start of the cycle. `changed` holds a record that names a key to the filled
-/// keys of the cycle's ledger where `held` finds that ledger's name, and to the record's own list where it
-/// finds none: a hit with other bytes then stands ahead of the refusal of a ledger that has left its name. Whatever the
+/// keys of the cycle's ledger as a pass behind the record's own start could read them, where `held` finds that
+/// ledger's name: the keys of the rows up to the session of the accepted open of that start, as [`domain_at`]
+/// reads them, behind an interrupted start and behind none. A key that a later start filled first admits no
+/// record of an earlier start, and the record of `last` is held to every row up to its own session. Where
+/// `held` finds no name, the record is held to its own list: a hit with other bytes then stands ahead of the
+/// refusal of a ledger that has left its name. Whatever the
 /// ledger, it holds each key of the list below the exercise's count of keys, which no pass reads past.
 ///
 /// A miss that the record of an earlier recovery names is carried to the `check` of each later start: where
@@ -3304,10 +3323,10 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
     }
     // Only a start whose open was accepted holds a reuse record of the cycle.
     let opens = accepted_opens(dir, base, last)?;
-    recoveries.retain(|recovery| opens.iter().any(|(ordinal, _)| ordinal == recovery));
     // An `Ok` is what the record proves, a hit or a count of misses that fail; an `Err` is evidence that was
-    // not read.
-    let met = |recovery: u64| -> Result<Carried, String> {
+    // not read. `session` is the session of the accepted open of the record's own start: the record is held
+    // to the keys that a pass behind that open could read.
+    let met = |&(recovery, session): &(u64, u64)| -> Result<Carried, String> {
         let name = record_name("reuse", recovery);
         let reused: Option<Reused> = Reused::read(held.exercise, recovery)?;
         let Some(reused) = reused else {
@@ -3356,7 +3375,7 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
                 true => held.ledger().ok(),
                 false => held.named.get().and_then(|_| held.ledger().ok()),
             };
-            let filled = filled.map(domain);
+            let filled = filled.map(|ledger| domain_at(ledger, session));
             return match written(&reused, filled.as_ref()) {
                 Ok(()) if hit => Ok(Carried::Hit),
                 Ok(()) => Ok(Carried::Misses(0)),
@@ -3367,19 +3386,20 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
         if let Some(beyond) = beyond {
             return refused(beyond);
         }
-        let filled = held.ledger().ok().map(domain);
+        let filled = (held.ledger().ok()).map(|ledger| domain_at(ledger, session));
         match admitted(&interrupted, Some(&reused), filled.as_ref()) {
             Ok(_) if hit => Ok(Carried::Hit),
             Ok(_) => {
-                let unserved = unserved(held, pattern, (recovery, &opens), &reused);
+                let read = (&reused, filled.as_ref());
+                let unserved = unserved(held, pattern, (recovery, &opens), read);
                 (unserved.map(Carried::Misses)).map_err(|why| format!("{name}: {why}"))
             }
             Err(why) => refused(why),
         }
     };
     let (mut unread, mut failing) = (None, 0);
-    for recovery in recoveries {
-        match met(recovery) {
+    for start in (opens.iter()).filter(|(ordinal, _)| recoveries.contains(ordinal)) {
+        match met(start) {
             Ok(Carried::Hit) => return Ok(Carried::Hit),
             Ok(Carried::Misses(unserved)) => failing += unserved,
             Err(why) => {
@@ -3424,7 +3444,8 @@ impl Held<'_> {
 /// those that `reused`, its admitted reuse record, names as missed. It judges them as that recovery's own
 /// `check` does: against the ledger and the records of the interrupted starts of the cycle as that recovery
 /// stands behind them, each held to the exercise's keys by [`Interrupted::halved`]. It reads those records
-/// itself, behind the read that admitted `reused`, and admits `reused` again against the latest of them: the
+/// itself, behind the read that admitted `reused`, and admits `reused` again against the latest of them, over
+/// `filled`, the keys that [`changed`] held the record to at its first admission: the
 /// misses are judged by the records that admit the record that names them. The rows that bind are those
 /// of [`binding`] for those starts, and the invalidation in flight is the one [`in_flight`] reads from them. A
 /// row of a later session binds nothing there, and the keys whose last ledger row is a fill are the same behind
@@ -3461,7 +3482,7 @@ fn unserved(
     held: &Held<'_>,
     pattern: &Pattern,
     (recovery, opens): (u64, &[(u64, u64)]),
-    reused: &Reused,
+    (reused, filled): (&Reused, Option<&BTreeSet<u64>>),
 ) -> Result<u64, String> {
     let (base, keys) = (&held.exercise.base, held.exercise.keys);
     let (dir, ledger) = (base.state.as_path(), held.ledger()?);
@@ -3520,8 +3541,8 @@ fn unserved(
     interrupted.push(latest.with_settle(dir, base)?);
     let latest = &interrupted[interrupted.len() - 1];
     // The record is admitted against the interruptions that its misses are judged by, and not against an
-    // earlier read of them alone.
-    admitted(latest, Some(reused), Some(&domain(ledger)))?;
+    // earlier read of them alone, over the keys that the first admission held it to.
+    admitted(latest, Some(reused), filled)?;
     unplaced(dir, pattern, ledger, &interrupted)?;
     let read = (ledger, stream_of(pattern, ledger));
     // Behind `late` the rules on the records cut in the late order of `ruled`, and no rule of the event is

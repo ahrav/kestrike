@@ -7324,6 +7324,106 @@ fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_ch
     }
 }
 
+/// A reuse record is held to the keys that a pass behind its own start could read: the filled keys of the
+/// ledger's rows up to the session of that start's open. Start 1 stops clean, start 2 is killed and start 3
+/// stops clean, each with no fill, and start 4 sends the pattern. A record at start 1, which stands behind no
+/// interrupted start, and a record at start 3, which stands behind the interrupted start 2, each name a hit of
+/// the pattern's first key with other bytes. No pass at either start could read that key, which start 4
+/// filled first, so the check of start 4 prints the standing lines beside each. The same tally at start 4,
+/// behind the fill, is that start's own and fails the cycle with `check:1`.
+#[test]
+fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_key_that_a_later_start_filled()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| ());
+    assert_eq!(first.stopped, Stopped::Clean, "{first:?}");
+    cycle.ended(1);
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| ());
+    assert_eq!(third.stopped, Stopped::Clean, "{third:?}");
+    cycle.ended(3);
+    let fourth = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fourth);
+    // The tally of a pass that ended at its first read, a hit of `key` with other bytes, as a record of start
+    // `ordinal` behind the interrupted start `earlier`, or behind none.
+    let met = |ordinal: u64, earlier: Option<u64>, key: u64| {
+        let record = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "earlier": earlier,
+            "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [],
+            "ranges": 0, "covered": 0,
+        });
+        let record: Reused = serde_json::from_value(record).unwrap();
+        let name = record_name("reuse", ordinal);
+        state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+    };
+    let both = || (standing_check(exercise), check(exercise));
+    let (last, (sent, lone, behind, own), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
+            let sent = fill(exercise, &given);
+            let key = first_filled(exercise);
+            met(1, None, key);
+            let lone = both();
+            met(3, Some(2), key);
+            let behind = both();
+            met(4, None, key);
+            (sent, lone, behind, check_with(exercise, None, 4))
+        });
+    assert_eq!(
+        (&last.stopped, sent),
+        (&Stopped::Clean, (0, String::new())),
+        "{last:?}"
+    );
+    let opens = super::super::cell::exercise::accepted_opens(dir, base, 4).unwrap();
+    let (starts, sessions): (Vec<u64>, Vec<u64>) = opens.iter().copied().unzip();
+    assert!(
+        starts == [1, 2, 3, 4] && sessions.is_sorted() && sessions[2] < sessions[3],
+        "premise: each start opened, and start 4 under a later session than start 3: {opens:?}"
+    );
+    let rows = cycle.ledger().lines;
+    assert!(
+        rows.iter().all(|row| row.session == sessions[3]),
+        "premise: each row of the ledger stands under the session of start 4: {rows:?}"
+    );
+    let roads = [
+        (lone, "a record at start 1, behind no interrupted start"),
+        (
+            behind,
+            "a record at start 3, behind the interrupted start 2",
+        ),
+    ];
+    for ((plain, tapped), row) in roads {
+        let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
+        assert_eq!(
+            (plain.0, standing["ok"].as_bool()),
+            (0, Some(true)),
+            "{}",
+            plain.1
+        );
+        assert_eq!(
+            tapped, plain,
+            "{row}, names a hit of a key that start 4 filled first: no pass of that start read the key, \
+             and the standing check's lines pass through"
+        );
+    }
+    let (exit, result, report) = own;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:1")),
+        "the same tally at start 4, behind the fill of its key, is that start's own: {report}"
+    );
+}
+
 /// A start is interrupted where the start it stands behind left no clean stop, and an end record of status 0
 /// alone reads as one. An end record of a failure, which an owner's command writes behind a tenure that ended
 /// in error, and no end record, which a killed command leaves, both leave the start behind them interrupted:
