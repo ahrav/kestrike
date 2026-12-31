@@ -141,6 +141,89 @@ fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
     }
 }
 
+/// A page holds nothing behind the booking, at each level. A block that is mapped alone has its leaf in page one and the directories above it in the next pages, up to the root.
+#[test]
+fn a_directory_with_a_child_behind_the_booking_is_damage_at_each_level() {
+    // Four directory levels: the last block is alone below its leaf and three directories, and the directories above block 0 are full but for the root.
+    const WIDE: u64 = 204 * 128 * 128 * 128 + 1;
+    // The last child word that the booking has on a page: 12 for the first child, 20 for the second and 1,028 for the last of 128.
+    for (blocks, block, page, last) in [
+        (205, 204, 2, 20),
+        (408, 0, 2, 20),
+        (26_112, 0, 2, 1_028),
+        (WIDE, WIDE - 1, 2, 12),
+        (WIDE, WIDE - 1, 3, 12),
+        (WIDE, WIDE - 1, 4, 12),
+        (WIDE, WIDE - 1, 5, 20),
+        (WIDE, 0, 2, 1_028),
+        (WIDE, 0, 3, 1_028),
+        (WIDE, 0, 4, 1_028),
+    ] {
+        for (at, want) in [(last, Ok(())), (last + 8, Err(Error::Corrupt))] {
+            let tree = Tree::new(blocks).unwrap();
+            let mut pages = Kept(Vec::new());
+            let value = Some(entry(5, 0));
+            let (root, _) = tree.replace(&mut pages, None, block, &[value]).unwrap();
+            let written = pages.0.len();
+            let image = &mut pages.0[page - 1];
+            if image[at] == 0 {
+                image[at] = 1;
+                close(Crc32c::detect(), image);
+            }
+            let context = format!("byte {at} of page {page} above block {block} of {blocks}");
+            assert_eq!(
+                tree.replace(&mut pages, root, block, &[None]).map(|_| ()),
+                want,
+                "a replacement: {context}"
+            );
+            assert_eq!(
+                tree.read(&mut pages, root, block, &mut [None]),
+                want,
+                "a read: {context}"
+            );
+            if want.is_err() {
+                assert_eq!(pages.0.len(), written, "no page is written: {context}");
+            }
+        }
+    }
+}
+
+/// A replacement gives the rest of its leaf a new seal, so it takes no leaf that keeps an entry without a birth or one behind the booking. A read answers for the entries that it returns.
+#[test]
+fn a_replacement_keeps_no_entry_without_a_birth_and_none_behind_the_booking() {
+    let value = Some(entry(5, 0));
+    // The second leaf begins at block 204. It ends with the booking of 408 blocks, and that of 205 has its first entry alone.
+    for (blocks, slot, born, block, want) in [
+        (205, 1, true, 204, Err(Error::Corrupt)),
+        (205, 203, true, 204, Err(Error::Corrupt)),
+        (408, 203, true, 204, Ok(())),
+        (408, 203, false, 204, Err(Error::Corrupt)),
+        (408, 203, false, 407, Ok(())),
+    ] {
+        let tree = Tree::new(blocks).unwrap();
+        let mut pages = Kept(Vec::new());
+        let (root, _) = tree.replace(&mut pages, None, 204, &[value]).unwrap();
+        let leaf = &mut pages.0[0];
+        let at = 12 + 20 * slot;
+        leaf.copy_within(12..32, at);
+        if !born {
+            leaf[at + 12..at + 20].fill(0);
+        }
+        close(Crc32c::detect(), leaf);
+        let context = format!("block {block} of {blocks} beside entry {slot}, born: {born}");
+        let mut first = [None];
+        assert_eq!(tree.read(&mut pages, root, 204, &mut first), Ok(()));
+        assert_eq!(first, [value]);
+        assert_eq!(
+            tree.replace(&mut pages, root, block, &[None]).map(|_| ()),
+            want,
+            "{context}"
+        );
+        let written = if want.is_ok() { 4 } else { 2 };
+        assert_eq!(pages.0.len(), written, "{context}");
+    }
+}
+
 /// 205 blocks have two leaves below one directory, and block 204 is alone in the second one.
 #[test]
 fn a_page_that_loses_its_last_entry_leaves_the_path_and_an_absent_leaf_reads_as_holes() {
