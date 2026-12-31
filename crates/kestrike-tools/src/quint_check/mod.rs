@@ -66,7 +66,6 @@ mod starting;
 mod stepped;
 pub(crate) mod suffix;
 mod tail;
-mod tails;
 pub mod tenure;
 mod traces;
 pub(crate) mod visit;

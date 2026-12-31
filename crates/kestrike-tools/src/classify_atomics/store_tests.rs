@@ -12,7 +12,6 @@ use crate::{
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::path::Path;
 
 use super::{
     spans::PARSES,
@@ -120,29 +119,6 @@ fn an_open_source_survives_a_status_error_except_for_a_bad_descriptor() {
     }
 }
 
-/// A source is scanned as the compiler reads it. A carriage return with no line feed behind it keeps a
-/// line comment open, so a source that holds one ends the read with its file and line. The interpreter
-/// line of a source is blank: the quote on it opens no literal over the item below.
-#[test]
-fn a_source_is_read_without_its_interpreter_line_and_refused_for_a_lone_carriage_return() {
-    let dir = Scratch::new("source-form");
-    let item = "static X: AtomicU8 = 0;\n";
-    for (name, text) in [
-        ("line.rs", format!("#!/bin/tool \"\n{item}")),
-        ("lone.rs", format!("// a note\r{item}")),
-    ] {
-        fs::write(dir.0.join(name), text).unwrap();
-    }
-    let mut store = Store::new(&dir.0);
-    let blank = " ".repeat("#!/bin/tool \"".len());
-    let read = store.text(&val("line.rs")).unwrap();
-    assert_eq!(read, Some(format!("{blank}\n{item}").as_str()));
-    let Err(super::End::SourceForm(reason)) = store.text(&val("lone.rs")) else {
-        panic!("the read ends")
-    };
-    assert!(reason.contains("lone.rs: line 1: "), "{reason}");
-}
-
 #[test]
 fn a_source_read_failure_reaches_the_word_as_an_end_or_a_refusal() {
     let dir = Scratch::new("word-read");
@@ -206,7 +182,7 @@ fn a_nonblocking_prefix_becomes_source_only_after_eof() {
     for bytes in [b"".as_slice(), b"static X: AtomicU8 = 0;", b"\xff"] {
         writer.write_all(bytes).unwrap();
         assert!(
-            super::store::read_opened(reader.try_clone().unwrap(), Path::new("source"))
+            super::store::read_opened(reader.try_clone().unwrap())
                 .unwrap()
                 .is_none()
         );
@@ -214,10 +190,7 @@ fn a_nonblocking_prefix_becomes_source_only_after_eof() {
     writer.write_all(b"static X: AtomicU8 = 0;").unwrap();
     writer.shutdown(std::net::Shutdown::Write).unwrap();
     assert_eq!(
-        super::store::read_opened(reader, Path::new("source"))
-            .unwrap()
-            .unwrap()
-            .original,
+        super::store::read_opened(reader).unwrap().unwrap().original,
         "static X: AtomicU8 = 0;"
     );
 }

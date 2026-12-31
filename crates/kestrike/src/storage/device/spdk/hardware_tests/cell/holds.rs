@@ -206,25 +206,23 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
     worded(var).map(|(arm, word)| word.filter(|_| arm == Arm::Event))
 }
 
-/// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold and the
-/// exercise's word among the names its unit reads. Its unit gets the hold's two for an armed start and the
-/// exercise's for a start that [`commands::in_service`] admits. Every other call passes to the kind's object
-/// unchanged.
-pub(crate) struct Worded(Box<dyn Owner>, Option<Instant>, bool);
+/// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold among the
+/// names its unit reads and, for an armed start, among the words its unit gets. Every other call passes to
+/// the kind's object unchanged.
+pub(crate) struct Worded(Box<dyn Owner>, Option<Instant>);
 
-/// `owning` wraps the owner object that `kind` makes with the instant and the exercise `var` names.
+/// `owning` wraps the owner object that `kind` makes with the instant `var` names.
 ///
 /// # Errors
 ///
-/// `owning` returns the errors of [`named`], of `kind` and of [`commands::in_service`].
+/// `owning` returns the errors of [`named`] and of `kind`.
 pub(crate) fn owning<'k>(
     var: Var<'k>,
     kind: Kind<'k>,
 ) -> impl Fn(super::binding::Binder, Option<&str>) -> Result<Box<dyn Owner>, String> + 'k {
     move |binder, word| {
-        let (instant, owner) = (named(var)?, kind(binder, word)?);
-        let in_service = commands::in_service(var, &*owner)?;
-        Ok(Box::new(Worded(owner, instant, in_service)))
+        let instant = named(var)?;
+        Ok(Box::new(Worded(kind(binder, word)?, instant)))
     }
 }
 
@@ -309,16 +307,12 @@ impl Owner for Worded {
             passed.push((Reader::name(ARM), Arm::Event.word().to_owned()));
             passed.push((Reader::name(INSTANT), instant.word().to_owned()));
         }
-        if self.2 {
-            let word = commands::IN_SERVICE.to_owned();
-            passed.push((Reader::name(commands::EXERCISE), word));
-        }
         passed
     }
 
     fn read_names(&self) -> Vec<String> {
         let mut names = self.0.read_names();
-        for name in [ARM, INSTANT, commands::EXERCISE].map(Reader::name) {
+        for name in [Reader::name(ARM), Reader::name(INSTANT)] {
             if !names.contains(&name) {
                 names.push(name);
             }

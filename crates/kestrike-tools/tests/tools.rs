@@ -2,7 +2,7 @@
 //! `<case>/` with a `mod.rs`. The generated `cases.rs` declares each case module and the constant `CASES`,
 //! the entry names listed when the package was built.
 
-::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/cases.rs"));
+include!(concat!(env!("OUT_DIR"), "/cases.rs"));
 
 // The tools' entries reach `process::spawned`, which reads the library's `crt-static` flag, so the
 // Linux test executable must match that flag.

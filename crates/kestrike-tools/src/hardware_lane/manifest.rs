@@ -73,24 +73,16 @@ pub(crate) fn read_checked(
     }
 }
 
-/// `read_whole` opens `path` as a pure POSIX path and reads the file to its end through
-/// [`read_open`].
-fn read_whole(path: &Path, close: impl FnOnce(File) -> io::Result<()>) -> io::Result<Vec<u8>> {
-    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
-    read_open(File::open(spelled)?, usize::MAX, close)
-}
-
-/// `read_open` reads `file` through a read that stops one byte past `most`, so it returns more
-/// than `most` bytes only for a file that holds more. `close` takes the file once the read has
-/// ended; its error stands ahead of the read's.
-pub(super) fn read_open(
-    file: File,
-    most: usize,
+/// `read_whole` opens `path` as a pure POSIX path and reads the file to its end. `close` takes the file
+/// once the read has ended; its error stands ahead of the read's.
+pub(super) fn read_whole(
+    path: &Path,
     close: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
-    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
+    let spelled = OsString::from_vec(paths::pure_os(path.as_os_str().as_bytes()));
+    let mut file = File::open(spelled)?;
     let mut bytes = Vec::new();
-    let read = (&file).take(past).read_to_end(&mut bytes);
+    let read = file.read_to_end(&mut bytes);
     close(file)?;
     read?;
     Ok(bytes)

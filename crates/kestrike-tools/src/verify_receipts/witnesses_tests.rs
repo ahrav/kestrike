@@ -317,10 +317,8 @@ fn a_libtest_target_at_the_binary_root_reads_that_root_alone() {
     }
 }
 
-/// A libtest root under `tests` reads without its one leading byte order mark and with its
-/// interpreter line blank, also where that line opens a comment.
 #[test]
-fn a_libtest_root_reads_without_its_leading_mark_and_its_interpreter_line() {
+fn a_libtest_root_reads_without_its_one_leading_byte_order_mark() {
     let scratch = Scratch::new("witness-mark");
     let top = &scratch.0;
     written(
@@ -335,19 +333,12 @@ fn a_libtest_root_reads_without_its_leading_mark_and_its_interpreter_line() {
                 "crates/kit/tests/twice.rs",
                 "\u{feff}\u{feff}#[test]\nfn runs() {}\n// \u{feff}\n".as_bytes(),
             ),
-            (
-                "crates/kit/tests/line.rs",
-                b"#!/bin/tool /*\n#[test]\nfn runs() {}\n",
-            ),
         ],
     );
     let root = libtest_root(top, "kit", "marked").unwrap();
     assert_eq!(root.text(), "#[test]\nfn runs() {}\n");
     let root = libtest_root(top, "kit", "twice").unwrap();
     assert_eq!(root.text(), "\u{feff}#[test]\nfn runs() {}\n// \u{feff}\n");
-    let root = libtest_root(top, "kit", "line").unwrap();
-    let blank = " ".repeat("#!/bin/tool /*".len());
-    assert_eq!(root.text(), format!("{blank}\n#[test]\nfn runs() {{}}\n"));
 }
 
 #[test]
@@ -357,10 +348,6 @@ fn a_required_witness_that_names_no_source_test_is_a_problem() {
     written(
         top,
         &[
-            (
-                "crates/kestrike/Cargo.toml",
-                b"[package]\nname = \"kestrike\"\n",
-            ),
             (
                 "crates/kestrike/src/lib.rs",
                 b"mod net;\nmod storage;\nmod flat;\n",
@@ -396,17 +383,15 @@ fn a_required_witness_that_names_no_source_test_is_a_problem() {
         "ghost::held",
     ];
     let problems = witness_sources(top, "kestrike", "kestrike", &modules, &tests).unwrap();
-    let absent =
-        "is no #[test] fn under its module path in the target kestrike of the kestrike sources";
     assert_eq!(
         problems,
         [
-            "kestrike/kestrike: required module storage holds no #[test] in its sources".to_owned(),
-            "kestrike/kestrike: required module absent holds no #[test] in its sources".to_owned(),
-            format!("kestrike/kestrike: required test flat::helper_fn {absent}"),
-            format!("kestrike/kestrike: required test flat::edge {absent}"),
-            format!("kestrike/kestrike: required test flat::test {absent}"),
-            format!("kestrike/kestrike: required test ghost::held {absent}"),
+            "kestrike/kestrike: required module storage holds no #[test] in its sources",
+            "kestrike/kestrike: required module absent holds no #[test] in its sources",
+            "kestrike/kestrike: required test flat::helper_fn names no fn of its module's scope",
+            "kestrike/kestrike: required test flat::edge names no fn of its module's scope",
+            "kestrike/kestrike: required test flat::test names no fn of its module's scope",
+            "kestrike/kestrike: required test ghost::held names no fn of its module's scope",
         ]
     );
     let clean = witness_sources(top, "kestrike", "kestrike", &["net"], &tests[..2]).unwrap();
@@ -420,56 +405,6 @@ fn a_required_witness_that_names_no_source_test_is_a_problem() {
     }
     let fault = witness_sources(top, "../kestrike", "kestrike", &["net"], &[]).unwrap_err();
     assert_eq!(fault.class(), "ValueError");
-}
-
-/// A required test is one that a build of the lane compiles: the compiler builds `named.rs` for
-/// `m` and leaves the file `m.rs` beside it. `gone` stands in that file alone, `arm` behind a
-/// `cfg` of one architecture and `off` behind one that no build holds. Where the `#` of the
-/// module's attribute stands apart from its `[`, the reader follows it into neither file, so each
-/// of the four is a problem. So is a test of `src/lib.rs` in a package whose manifest roots its
-/// library at another file.
-#[test]
-fn a_required_test_that_no_build_of_the_lane_compiles_is_a_problem() {
-    let scratch = Scratch::new("witness-beside");
-    let top = &scratch.0;
-    let named = "#[test]\nfn t() {}\n#[cfg(target_arch = \"aarch64\")]\n#[test]\nfn arm() {}\n\
-                 #[cfg(any())]\n#[test]\nfn off() {}\n";
-    let beside = "#[test]\nfn t() {}\n#[test]\nfn gone() {}\n";
-    for (krate, head, library) in [
-        ("touching", "#[path", ""),
-        ("apart", "# [path", ""),
-        ("stale", "#[path", "\n[lib]\npath = \"src/m.rs\"\n"),
-    ] {
-        let root = format!("{head} = \"named.rs\"]\nmod m;\n");
-        let manifest = format!("[package]\nname = \"{krate}\"\n{library}");
-        for (file, text) in [
-            ("Cargo.toml", manifest.as_str()),
-            ("src/lib.rs", root.as_str()),
-            ("src/named.rs", named),
-            ("src/m.rs", beside),
-        ] {
-            let path = format!("crates/{krate}/{file}");
-            written(top, &[(path.as_str(), text.as_bytes())]);
-        }
-    }
-    let tests = ["m::t", "m::gone", "m::arm", "m::off"];
-    let problems = |krate| witness_sources(top, krate, krate, &[], &tests).unwrap();
-    let words = "is no #[test] fn under its module path in the target";
-    let named = |krate: &str, tests: &[&str]| -> Vec<String> {
-        let line = |test| {
-            format!("{krate}/{krate}: required test {test} {words} {krate} of the {krate} sources")
-        };
-        tests.iter().map(line).collect()
-    };
-    let expected = named("touching", &["m::gone", "m::off"]);
-    assert_eq!(problems("touching"), expected);
-    assert_eq!(problems("apart"), named("apart", &tests));
-    let rooted = "the manifest of stale roots its library at src/m.rs";
-    let stale = problems("stale");
-    assert!(
-        stale.len() == 4 && stale.iter().all(|line| line.ends_with(rooted)),
-        "{stale:?}"
-    );
 }
 
 #[test]
@@ -508,11 +443,8 @@ fn a_listing_s_refused_gate_names_the_sibling_file_that_holds_its_declaration() 
     written(
         top,
         &[
-            (
-                "crates/k/Cargo.toml",
-                b"[package]\nname = \"k\"\nedition = \"2024\"\n",
-            ),
-            ("crates/k/src/lib.rs", b"::core::include!(\"mod.rs\");\n"),
+            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
+            ("crates/k/src/lib.rs", b"include!(\"mod.rs\");\n"),
             ("crates/k/src/mod.rs", tree.as_bytes()),
             ("crates/k/src/known.rs", b"#[test]\nfn t() {}\n"),
         ],
@@ -543,16 +475,13 @@ fn a_listing_opens_the_sibling_of_an_inline_module_for_the_build_that_compiles_t
     let scratch = Scratch::new("witness-sibling-selected");
     let top = &scratch.0;
     let root = concat!(
-        "#[cfg(target_arch = \"aarch64\")]\nmod arm {\n    ::core::include!(\"returned.rs\");\n}\n",
-        "mod on {\n    ::core::include!(\"body.rs\");\n}\n",
+        "#[cfg(target_arch = \"aarch64\")]\nmod arm {\n    include!(\"returned.rs\");\n}\n",
+        "mod on {\n    include!(\"body.rs\");\n}\n",
     );
     written(
         top,
         &[
-            (
-                "crates/k/Cargo.toml",
-                b"[package]\nname = \"k\"\nedition = \"2024\"\n",
-            ),
+            ("crates/k/Cargo.toml", b"[package]\nname = \"k\"\n"),
             ("crates/k/src/lib.rs", root.as_bytes()),
             (
                 "crates/k/src/returned.rs",

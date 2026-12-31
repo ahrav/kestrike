@@ -89,41 +89,20 @@ enum Unselected {
 fn jar(values: &Values, environ: &Environ) -> Result<PathBuf, Unselected> {
     let absent =
         || Unselected::Usage("provide --jar or TLA_TOOLS_JAR pointing to tla2tools.jar".to_owned());
-    let named = values
+    let jar = values
         .get("--jar")
         .or_else(|| environ::get(environ, "TLA_TOOLS_JAR").map(OsString::as_os_str))
+        .map(pure)
         .ok_or_else(absent)?;
-    class_path_entry(named)?.ok_or_else(absent)
-}
-
-fn class_path_entry(named: &OsStr) -> Result<Option<PathBuf>, Unselected> {
-    let jar = pure(named);
     match crate::ownership::is_file(&jar) {
         Ok(true) => {}
-        Ok(false) => return Ok(None),
+        Ok(false) => return Err(absent()),
         Err(error) => return Err(Unselected::Lookup(error.into())),
     }
     let resolved =
         crate::paths::resolve(&jar).map_err(|error| Unselected::Lookup(at(&jar)(error)))?;
     sole_entry(&resolved).map_err(|refusal| Unselected::Usage(refusal.to_string()))?;
-    Ok(Some(resolved))
-}
-
-/// `environment_jar` returns the resolved path of the jar that `TLA_TOOLS_JAR` names in `environ`.
-///
-/// # Errors
-///
-/// `environment_jar` returns the reason as text when `environ` lacks `TLA_TOOLS_JAR`, when the
-/// variable fails to name a regular file, when file lookup or path resolution fails, or when
-/// `sole_entry` rejects the resolved path.
-pub(crate) fn environment_jar(environ: &Environ) -> Result<PathBuf, String> {
-    let absent = || "TLA_TOOLS_JAR names no tla2tools.jar".to_owned();
-    let named = environ::get(environ, "TLA_TOOLS_JAR").ok_or_else(absent)?;
-    match class_path_entry(named) {
-        Ok(found) => found.ok_or_else(absent),
-        Err(Unselected::Usage(reason)) => Err(reason),
-        Err(Unselected::Lookup(failure)) => Err(failure.to_string()),
-    }
+    Ok(resolved)
 }
 
 fn pure(path: &OsStr) -> PathBuf {

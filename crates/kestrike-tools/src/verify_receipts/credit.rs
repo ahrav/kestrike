@@ -61,11 +61,10 @@ pub trait CheckerAnswers {
     ) -> Result<Vec<Value>, Fault>;
 }
 
-/// `CasesGap` returns why the bytes of one of the workspace lane's two outputs of listed cases
-/// that the receipt's `inputs` bind in the evidence directory do not show the one passing run of
-/// each case of the output's list and, for the lab step's output, the lane's end line behind those
-/// runs, or `None` where they do.
-pub type CasesGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
+/// `UnheldGap` returns why the bytes of the workspace lane's `unheld.txt` that the receipt's
+/// `inputs` bind in the evidence directory do not show the mounting case's one passing run
+/// outside the hold, or `None` where they do.
+pub type UnheldGap<'a> = &'a dyn Fn(&Path, &Value) -> Result<Option<Text>, Fault>;
 
 /// The workspace lane's bounds, as the lane script declares them.
 #[derive(Clone, Copy)]
@@ -78,11 +77,7 @@ pub struct Workspace<'a> {
     pub peak_mib: &'a Integer,
     /// `tree_mib` bounds a library test process's tree in MiB.
     pub tree_mib: Option<&'a Integer>,
-    /// The gap of `unheld.txt`, the run of the cases that mount outside the hold.
-    pub unheld_gap: CasesGap<'a>,
-    /// The gap of `lab-test.txt`, the run of the owner binary's lab cases in the lab step with
-    /// the line behind it by which the lane says that each of its lab commands returned 0.
-    pub lab_gap: CasesGap<'a>,
+    pub unheld_gap: UnheldGap<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -666,7 +661,7 @@ fn bound_inputs(receipt: &Object) -> Result<Value, Fault> {
 ///    domain, the refusals of [`qualification_gaps`]; for the Miri lane, `missing-result` for
 ///    each gap of [`control_gaps`] against the inventory's `miri.controls`.
 /// 8. For a completed workspace receipt, `missing-result` for the gap of
-///    `lane.workspace.unheld_gap` and then for the gap of `lane.workspace.lab_gap`.
+///    `lane.workspace.unheld_gap`.
 /// 9. The refusals of `record_refusals` for each record.
 ///
 /// `credit` refuses an input as changed if `read_or_none` cannot read its file within
@@ -850,12 +845,10 @@ pub fn credit<'a>(
             refusals.refuse("missing-result", reason);
         }
     }
-    if let Some(bounds) = workspace {
-        for gap in [bounds.unheld_gap, bounds.lab_gap] {
-            if let Some(reason) = gap(lane.evidence, &inputs)? {
-                refusals.refuse("missing-result", reason);
-            }
-        }
+    if let Some(bounds) = workspace
+        && let Some(reason) = (bounds.unheld_gap)(lane.evidence, &inputs)?
+    {
+        refusals.refuse("missing-result", reason);
     }
     for record in &records {
         record_refusals(record, held, &executed, violation, &mut refusals)?;

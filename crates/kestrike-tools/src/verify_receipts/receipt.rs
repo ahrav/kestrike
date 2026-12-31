@@ -26,7 +26,7 @@ use crate::text::{newlines, text};
 use crate::{ownership, python, selector};
 
 /// The receipt binds the digest of each listed file present in the lane's evidence directory.
-const INPUTS: [&str; 18] = [
+const INPUTS: [&str; 17] = [
     "list.txt",
     "ignored.txt",
     "run.txt",
@@ -43,7 +43,6 @@ const INPUTS: [&str; 18] = [
     "unheld.txt",
     "contract.txt",
     "peak-rss.txt",
-    "lab-test.txt",
     ARCHIVE_ROWS,
 ];
 

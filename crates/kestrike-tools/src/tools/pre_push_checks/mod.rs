@@ -76,9 +76,6 @@
 //! print is the refusal with that
 //! command, and a listing that exits nonzero is the refusal with its own command, as it is where the
 //! tool asks whether a tip holds a row's file. The tool warns if `git worktree remove` exits nonzero.
-//! It removes nothing of a worktree that holds a directory of another file system, at whose name
-//! another entry stands than the directory it made, or that it cannot read to tell, and warns that the
-//! worktree stays. Neither warning changes the exit.
 //! The tool
 //! asks for the merge base of `refs/remotes/origin/main` and a tip where `git for-each-ref` lists a ref
 //! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
@@ -120,7 +117,6 @@
 
 mod cancel;
 mod clock;
-mod devices;
 mod lock;
 mod piped;
 mod place;
@@ -129,10 +125,6 @@ mod worktree;
 
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use cancel::tests::serial as unsignalled;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) use devices::tests::unread;
-#[cfg(target_os = "linux")]
-pub(crate) use devices::{Made, Stray, Worktree, strayed};
 #[cfg(target_os = "linux")]
 pub(crate) use worktree::{filesystem as held_on_procfs, scratch_refusal, statx};
 

@@ -29,7 +29,7 @@ const ASSIGNED: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
 ///
 /// A sentence that names the variables, or with none of them the configuration's entries, and
 /// the sentence of a configuration that is not read or whose `build` or `env` is no table.
-pub(crate) fn unshaped(environ: &Environ, top: &Path) -> Result<(), String> {
+pub(super) fn unshaped(environ: &Environ, top: &Path) -> Result<(), String> {
     let names = environ.iter().filter_map(|(name, _)| name.to_str());
     let shapes = |name: &&str| shapes_as_variable(name) && !ASSIGNED.contains(name);
     let mut set: Vec<&str> = names.filter(shapes).collect();
@@ -57,7 +57,7 @@ pub(crate) fn unshaped(environ: &Environ, top: &Path) -> Result<(), String> {
 /// # Errors
 ///
 /// A sentence for a Cargo that does not start and for an end that is not read.
-pub(crate) fn ran(
+fn ran(
     environ: &Environ,
     top: &Path,
     words: &[&OsStr],

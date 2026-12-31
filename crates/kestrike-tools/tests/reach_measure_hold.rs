@@ -2300,22 +2300,8 @@ fn late_child() -> bool {
 #[test]
 fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_line() {
     own_proc();
-    // The kernel returns `/proc` entries in blocks, so the member's offset affects which entries
-    // the pass has buffered at `getpgid(member)`. The processes in `ahead` raise that offset.
-    let mut ahead = Vec::new();
-    let missed = (0..3).any(|_| {
-        let missed = late_child();
-        if !missed {
-            ahead.extend((0..128).map(|_| {
-                let mut sleep = Command::new("sleep");
-                sleep.arg("300").stdout(Stdio::null()).stderr(Stdio::null());
-                Spawned(sleep.spawn().expect("premise: sleep starts"))
-            }));
-        }
-        missed
-    });
     assert!(
-        missed,
+        (0..3).any(|_| late_child()),
         "premise: in one run of three, the pass that stood at the member's getpgid ends with \
          the running child out of its listing"
     );

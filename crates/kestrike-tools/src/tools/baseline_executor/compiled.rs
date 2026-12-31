@@ -31,12 +31,7 @@ const SHOWN: usize = 40;
 
 const LIMIT: &str = "6h";
 
-/// `ended_with_parent` has the kernel send the process of `command` SIGTERM when the thread that
-/// starts it ends, and ends that process ahead of its `exec` where the starting process is gone by
-/// then. The build's supervisor starts with it, here and in the tool `start-form-overlays`, so the
-/// death of the tool's process sends the supervisor SIGTERM. That delivery proves no end of the
-/// build: a supervisor that does not act on SIGTERM leaves the build running.
-pub(crate) fn ended_with_parent(command: &mut Command) {
+fn ended_with_parent(command: &mut Command) {
     // SAFETY: `getpid` takes no argument and cannot fail.
     let parent = unsafe { libc::getpid() };
     // SAFETY: the hook runs in the forked child before `exec` and calls `prctl`, `getppid` and

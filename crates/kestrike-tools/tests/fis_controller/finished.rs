@@ -75,7 +75,6 @@ fn ended(name: &str, row: &Object) -> Option<(Ended, Scene, u64)> {
         closing.observe.push("restored");
     }
     closing.receipt_text = text(row, "lane_receipt");
-    closing.launched = true;
     closing.no_receipt = closing.receipt_text.is_none();
     match row.get("ends") {
         Some(Value::Integer(code)) => {

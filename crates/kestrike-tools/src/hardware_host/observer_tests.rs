@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Seek, Write};
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
@@ -20,9 +20,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use super::{EventError, Held, LOG_BYTES, Observer, ObserverError, settled};
+use super::{EventError, Held, Observer, ObserverError, settled};
 use crate::hardware_host::probe::{DIRECTORY, Reaped, alone, childless, chosen, finished, sigchld};
-use crate::hardware_host::within::{fifo, within};
+use crate::hardware_host::within::{BOUND, fifo, within};
 use crate::hardware_host::{Clocks, System, reserve_host};
 use crate::host_stop::{Delivered, Interrupted, Record, Signal};
 use crate::json::{self, Integer, Object, Text, Value};
@@ -344,7 +344,7 @@ fn torn_line_probe() {
     ));
     assert!(matches!(
         observer.append(&mut clocks, &mut record, "y", Object::new()),
-        Err(ObserverError::Unterminated { .. })
+        Err(ObserverError::Line { .. })
     ));
     assert_eq!(fs::read(&log).expect("reads"), after);
     drop(child);
@@ -355,8 +355,7 @@ fn torn_line_probe() {
 /// When the soft file size limit cuts the second append's line short, `Observer::append` returns
 /// [`ObserverError::Write`] with `EFBIG`, and the log holds the first event and a strict prefix of
 /// the second line. Both `events` and `ready` return [`ObserverError::Malformed`] on that log, and a
-/// third append returns [`ObserverError::Unterminated`], since the torn line ends with no line
-/// feed, and leaves the bytes as they stand. The child ignores
+/// third append returns [`ObserverError::Line`] and leaves the bytes as they stand. The child ignores
 /// `SIGXFSZ`, so the write past the limit returns `EFBIG`. The failed write leaves its lock free
 /// beside a child that holds a copy of the append's descriptor; the control is [`left_to_the_close`].
 #[test]
@@ -452,58 +451,49 @@ fn a_read_gives_every_event_in_order() {
     assert_eq!(events, expected);
 }
 
-/// A log that holds text and does not end at a line boundary refuses an append by the error of
-/// an unterminated log and keeps its bytes: a whole event without its line feed, a cut event, and
-/// a last line of blanks. The refusal is by the line's end and not by what the joined line would
-/// be: an append that writes behind a whole or a cut event joins the two on one line, which is
-/// no JSON, so the judge can read no event of the log again, and a last line of blanks is
-/// refused as well, though an event behind blanks would parse. The same event behind a
-/// line feed, behind a carriage return and a line feed, and behind a lone carriage return, each
-/// of which the log's reads take as a line's end, takes the append as its second event.
+/// A log whose last line is a whole event without its line feed takes an append on the same line, so
+/// the two events stand joined, the read refuses that line and the next append refuses the log; the
+/// same event with its line feed leaves two events.
 #[test]
-fn an_append_after_an_unterminated_line_is_refused_and_writes_nothing() {
+fn an_append_after_an_unterminated_line_joins_it() {
     let scratch = Scratch::new("observer-unterminated");
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut clocks = Scripted::constant(READING);
-    for (episode, earlier) in [
-        ("whole", "{\"a\": 1}"),
-        ("cut", "{\"a\": 1}\n{\"b\""),
-        ("blank", "{\"a\": 1}\n  "),
+    for (episode, earlier, joined) in [
+        ("open", "{\"a\": 1}", true),
+        ("closed", "{\"a\": 1}\n", false),
     ] {
         let log = scratch.0.join(format!("{episode}.jsonl"));
         fs::write(&log, earlier).expect("written");
-        let observer = observer(scratch.0.as_os_str(), episode);
-        let refused = observer.append(&mut clocks, &mut record, "x", Object::new());
-        let sentence = format!(
-            "the observer log {} ends in a line that no line feed ends",
-            log.display()
-        );
-        match refused {
-            Err(error @ ObserverError::Unterminated { .. }) => {
-                assert_eq!(error.to_string(), sentence, "{episode}");
-            }
-            other => panic!("{episode}: the append is refused: {other:?}"),
-        }
-        let kept = fs::read_to_string(&log).expect("reads");
-        assert_eq!(kept, earlier, "{episode}");
-    }
-    for (episode, end) in [("fed", "\n"), ("both", "\r\n"), ("returned", "\r")] {
-        let earlier = format!("{{\"a\": 1}}{end}");
-        let log = scratch.0.join(format!("{episode}.jsonl"));
-        fs::write(&log, &earlier).expect("written");
         let observer = observer(scratch.0.as_os_str(), episode);
         let event = observer
             .append(&mut clocks, &mut record, "x", Object::new())
             .expect("the append succeeds")
             .expect("a log stands");
-        let second = Value::Integer(Integer::from(2u64));
-        assert_eq!(event.get("ordinal"), Some(&second), "{episode}");
+        assert_eq!(
+            event.get("ordinal"),
+            Some(&Value::Integer(Integer::from(2u64)))
+        );
         let line = json::line_sorted(&Value::Object(event)) + "\n";
-        let written = fs::read_to_string(&log).expect("reads");
-        assert_eq!(written, format!("{earlier}{line}"), "{episode}");
+        assert_eq!(
+            fs::read_to_string(&log).expect("reads"),
+            format!("{earlier}{line}")
+        );
         let read = observer.events(&mut clocks, &mut record);
-        assert_eq!(read.expect("reads").len(), 2, "{episode}");
+        if joined {
+            assert!(
+                matches!(read, Err(ObserverError::Malformed { .. })),
+                "{read:?}"
+            );
+            let refused = observer.append(&mut clocks, &mut record, "y", Object::new());
+            assert!(
+                matches!(refused, Err(ObserverError::Line { .. })),
+                "{refused:?}"
+            );
+        } else {
+            assert_eq!(read.expect("reads").len(), 2);
+        }
     }
 }
 
@@ -573,8 +563,8 @@ fn an_append_refuses_a_field_that_would_nest_the_line_past_the_reader_limit() {
     assert!(fresh.join("e.jsonl").exists());
 }
 
-/// A FIFO at the log's name refuses the append with `ESPIPE`, the error of a log that is no
-/// regular file, before the lock, so the append does not wait on the FIFO and leaves no lock held.
+/// A FIFO at the log's name refuses the append with the seek's `ESPIPE` before the lock, so the append
+/// does not wait on the FIFO and leaves no lock held.
 #[test]
 fn an_append_refuses_a_fifo_at_the_log_name() {
     let scratch = Scratch::new("observer-fifo");
@@ -598,33 +588,6 @@ fn an_append_refuses_a_fifo_at_the_log_name() {
         .open(&pipe)
         .expect("the FIFO opens for reading and writing");
     probe.try_lock().expect("no lock of the FIFO is held");
-}
-
-/// A FIFO with no writer at the log's name refuses a read with `ESPIPE`, the error of a log that
-/// is no regular file, inside the bound: a read that opens the name with a blocking open waits
-/// for a writer, and the bound fails the case. A directory there is refused at the open with
-/// `EISDIR`.
-#[test]
-fn a_read_refuses_a_fifo_or_a_directory_at_the_log_name_and_waits_for_no_writer() {
-    let scratch = Scratch::new("observer-read-kind");
-    fifo(&scratch.0.join("pipe.jsonl"));
-    fs::create_dir(scratch.0.join("held.jsonl")).expect("made");
-    for (episode, errno) in [("pipe", libc::ESPIPE), ("held", libc::EISDIR)] {
-        let directory = scratch.0.clone();
-        let refused = within("a read of a log that is no regular file", move || {
-            let delivered = Delivered::new();
-            let mut record = Record::new(&delivered);
-            observer(directory.as_os_str(), episode)
-                .events(&mut Scripted::new(&[]), &mut record)
-                .map(drop)
-        });
-        match refused {
-            Err(ObserverError::Open(error)) => {
-                assert_eq!(error.raw_os_error(), Some(errno), "{episode}");
-            }
-            other => panic!("{episode}: the log is refused at its open: {other:?}"),
-        }
-    }
 }
 
 /// A malformed line refuses a read with a sentence that names the log, and refuses an append, which
@@ -1119,65 +1082,80 @@ fn a_lock_freed_during_the_sleep_that_crosses_the_deadline_is_taken() {
     assert_eq!(seen, 2);
 }
 
-thread_local! {
-    /// What [`copied`] found at a read's unlock: the offset of the log's descriptor, the log's
-    /// length, and whether an exclusive attempt through another descriptor was refused.
-    static AT_UNLOCK: Cell<Option<(u64, u64, bool)>> = const { Cell::new(None) };
+fn unread(pipe: &File) -> libc::c_int {
+    let mut count: libc::c_int = 0;
+    // SAFETY: `FIONREAD` writes one `c_int` through the pointer, and `count` outlives the call.
+    let read = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut count) };
+    assert_eq!(read, 0, "ioctl: {}", io::Error::last_os_error());
+    count
 }
 
-/// The unlock of [`a_read_copies_the_log_under_its_lock`]: it records where the log's descriptor
-/// stands and whether the lock is still held, then unlocks.
-fn copied(file: &File) -> io::Result<()> {
-    let mut log = file;
-    let at = log.stream_position()?;
-    let length = file.metadata()?.len();
-    let probe = File::open(fs::read_link(format!(
-        "/proc/self/fd/{}",
-        file.as_raw_fd()
-    ))?)?;
-    let held = matches!(probe.try_lock(), Err(TryLockError::WouldBlock));
-    AT_UNLOCK.with(|found| found.set(Some((at, length, held))));
-    file.unlock()
-}
-
-/// `events` holds its shared lock for as long as it copies the log, from ahead of the copy's first
-/// byte to behind its last. The case holds the log's exclusive lock when the read starts, so the
-/// read's first attempt is refused and it sleeps; in that sleep the case appends a second event
-/// through its own descriptor and frees its lock. The read returns both events: it took its lock
-/// ahead of its copy, where a read that copies first returns the first event alone. At the read's
-/// unlock, the unlock in the observer's place finds the log's descriptor at the log's end and an
-/// exclusive attempt through another descriptor refused: the copy ended under the lock, where a
-/// read that lets the lock go ahead of the copy stands at the log's start there.
+/// `events` holds its shared lock for as long as it copies the log. The log is a FIFO, so the copy
+/// lasts until the writer closes. While `events` holds the shared lock, each exclusive attempt
+/// through the writer's descriptor fails with `WouldBlock`. The case looks for that refusal before
+/// it writes a byte, so the lock stands ahead of the copy's first read, and again behind each
+/// fragment the copy has consumed. An attempt that takes the lock ahead of the reader frees it at
+/// once, and the reader's wait takes it on a later turn. At EOF, `events` returns the single parsed
+/// event.
 #[test]
 fn a_read_copies_the_log_under_its_lock() {
     let scratch = Scratch::new("observer-read-locked");
-    let log = scratch.0.join("e.jsonl");
-    fs::write(&log, "{\"a\": 1}\n").expect("written");
-    let holder = File::options()
-        .append(true)
-        .open(&log)
-        .expect("the log opens");
-    holder.try_lock().expect("the case takes the lock");
-    let mut clocks = Scripted::constant(READING);
-    clocks.on_sleep = Box::new(move |sleeps| {
-        if sleeps == 1 {
-            (&holder)
-                .write_all(b"{\"b\": 2}\n")
-                .expect("the case appends");
-            holder.unlock().expect("the case frees its lock");
-        }
+    let pipe = scratch.0.join("e.jsonl");
+    fifo(&pipe);
+    let directory = scratch.0.clone();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let delivered = Delivered::new();
+        let mut record = Record::new(&delivered);
+        let read = observer(directory.as_os_str(), "e")
+            .events(&mut Scripted::constant(READING), &mut record)
+            .map_err(|error| error.to_string());
+        let _ = sender.send(read);
     });
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
-    let read = observer(scratch.0.as_os_str(), "e")
-        .unlocking(copied)
-        .events(&mut clocks, &mut record)
-        .expect("the read succeeds");
-    let expected = ["{\"a\": 1}", "{\"b\": 2}"].map(|text| json::parse(text).expect("JSON"));
-    assert_eq!(read, expected);
-    assert_eq!(clocks.sleeps, 1);
-    let length = fs::metadata(&log).expect("the log stands").len();
-    assert_eq!(AT_UNLOCK.with(Cell::take), Some((length, length, true)));
+    let end = std::time::Instant::now() + BOUND;
+    let pause = |what: &str| {
+        if std::time::Instant::now() >= end {
+            panic!("{what}; the reader said {:?}", receiver.try_recv().ok());
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    let mut writer = loop {
+        let opened = File::options()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe);
+        match opened {
+            Ok(writer) => break writer,
+            Err(error) => assert_eq!(error.raw_os_error(), Some(libc::ENXIO), "{error}"),
+        }
+        pause("the read has not opened the log");
+    };
+    loop {
+        match writer.try_lock() {
+            Err(TryLockError::WouldBlock) => break,
+            Ok(()) => writer.unlock().expect("the writer frees the lock it took"),
+            Err(TryLockError::Error(error)) => panic!("the writer's attempt fails: {error}"),
+        }
+        pause("the read holds no lock before the log's first byte");
+    }
+    for fragment in [&b"{\"a\":"[..], b" 1}\n"] {
+        writer
+            .write_all(fragment)
+            .expect("the writer writes a fragment");
+        while unread(&writer) != 0 {
+            pause("the read has not consumed the fragment");
+        }
+        assert!(
+            matches!(writer.try_lock(), Err(TryLockError::WouldBlock)),
+            "the read holds its lock while it copies"
+        );
+    }
+    drop(writer);
+    let read = receiver.recv_timeout(BOUND).expect("the read ends");
+    assert_eq!(
+        read.expect("the read succeeds"),
+        [json::parse(r#"{"a": 1}"#).expect("JSON")]
+    );
 }
 
 /// Under a zero limit, `events` reads a free log after one clock reading and no sleep, and returns
@@ -1714,30 +1692,20 @@ fn a_signal_stored_before_the_write_ends_an_append() {
     }
 }
 
-/// A read of the opened log that fails is `ObserverError::Read`: the log's read over a descriptor
-/// of a directory, whose read gives `EISDIR`. `events` meets no directory at its read: its open
-/// refuses one with `EISDIR`, and the same name as a regular file reads.
+/// A directory at the log path triggers `EISDIR` on read, which `events` reports as
+/// `ObserverError::Read`.
 #[test]
 fn a_failed_read_of_the_log_is_a_read_error() {
     let scratch = Scratch::new("observer-read-error");
     let log = scratch.0.join("e.jsonl");
     fs::create_dir(&log).expect("made");
-    let named = super::Log {
-        path: log.clone(),
-        text: Text::from("e.jsonl"),
-    };
-    let held = File::open(&log).expect("a directory opens for reading");
-    match super::read_text(&held, &named, LOG_BYTES) {
-        Err(ObserverError::Read(error)) => assert_eq!(error.raw_os_error(), Some(libc::EISDIR)),
-        other => panic!("the read of a directory fails: {other:?}"),
-    }
     let delivered = Delivered::new();
     let mut record = Record::new(&delivered);
     let mut clocks = Scripted::constant(READING);
     let observer = observer(scratch.0.as_os_str(), "e");
     match observer.events(&mut clocks, &mut record) {
-        Err(ObserverError::Open(error)) => assert_eq!(error.raw_os_error(), Some(libc::EISDIR)),
-        other => panic!("the open of a directory is refused: {other:?}"),
+        Err(ObserverError::Read(error)) => assert_eq!(error.raw_os_error(), Some(libc::EISDIR)),
+        other => panic!("the read of a directory fails: {other:?}"),
     }
     fs::remove_dir(&log).expect("removed");
     fs::write(&log, "{\"a\": 1}\n").expect("written");
@@ -2113,7 +2081,7 @@ fn ending(ended: std::thread::Result<Result<(), ObserverError>>) -> String {
         Ok(Ok(())) => "returned".to_owned(),
         Ok(Err(ObserverError::Malformed { .. })) => "malformed".to_owned(),
         Ok(Err(ObserverError::Undecodable { .. })) => "undecodable".to_owned(),
-        Ok(Err(ObserverError::Unterminated { .. })) => "unterminated".to_owned(),
+        Ok(Err(ObserverError::Read(_))) => "read".to_owned(),
         Ok(Err(ObserverError::Line { .. })) => "line".to_owned(),
         Ok(Err(ObserverError::Clock(_))) => "clock".to_owned(),
         Ok(Err(ObserverError::Interrupted(_))) => "interrupted".to_owned(),
@@ -2126,8 +2094,8 @@ fn ending(ended: std::thread::Result<Result<(), ObserverError>>) -> String {
 }
 
 /// [`an_error_or_a_panic_behind_the_lock_leaves_no_lock_to_a_copy_in_a_child`] runs
-/// `error_copy_probe` as the child's only test. Each row has its own log, whose bytes the row writes,
-/// and a child forked at the call's first clock reading. A
+/// `error_copy_probe` as the child's only test. Each row has its own log, whose bytes the row writes
+/// or which the row makes as a directory, and a child forked at the call's first clock reading. A
 /// formatter that panics first finds the log held, so the panic starts under the lock. The row whose
 /// unlock panics has [`scripted`] as its observer's unlock, which panics at the read's release and
 /// unlocks at the call the unwinding guard makes; every other row's observer unlocks as
@@ -2138,25 +2106,28 @@ fn error_copy_probe() {
         return;
     };
     let unlock_panic = "panic: the scripted unlock panics";
-    let rows: [(&str, &[u8], Way, &str); 9] = [
-        ("r1", b"{oops\n", Way::Read, "malformed"),
-        ("r2", b"\xff\n", Way::Read, "undecodable"),
-        ("r4", b"", Way::UnlockPanics, unlock_panic),
-        ("a1", b"{oops\n", Way::Append, "line"),
-        ("a6", b"{\"a\": 1}", Way::Append, "unterminated"),
-        ("a2", b"\xff\n", Way::Append, "undecodable"),
-        ("a3", b"", Way::FailedClock, "clock"),
-        ("a4", b"", Way::Signal, "interrupted"),
+    let rows: [(&str, Option<&[u8]>, Way, &str); 9] = [
+        ("r1", Some(b"{oops\n"), Way::Read, "malformed"),
+        ("r2", Some(b"\xff\n"), Way::Read, "undecodable"),
+        ("r3", None, Way::Read, "read"),
+        ("r4", Some(b""), Way::UnlockPanics, unlock_panic),
+        ("a1", Some(b"{oops\n"), Way::Append, "line"),
+        ("a2", Some(b"\xff\n"), Way::Append, "undecodable"),
+        ("a3", Some(b""), Way::FailedClock, "clock"),
+        ("a4", Some(b""), Way::Signal, "interrupted"),
         (
             "a5",
-            b"",
+            Some(b""),
             Way::FormatterPanics,
             "panic: the formatter panics",
         ),
     ];
     for (episode, bytes, way, expected) in rows {
         let log = directory.join(format!("{episode}.jsonl"));
-        fs::write(&log, bytes).expect("written");
+        match bytes {
+            Some(bytes) => fs::write(&log, bytes).expect("written"),
+            None => fs::create_dir(&log).expect("made"),
+        }
         let delivered = Delivered::new();
         let mut record = Record::new(&delivered);
         let observer = match way {
@@ -2212,9 +2183,8 @@ fn error_copy_probe() {
 }
 
 /// Each error behind the lock's taking leaves the lock free though a child holds a copy of the
-/// descriptor: a read of a line that is no JSON, and of bytes outside UTF-8, and an
-/// append beside a line that is no JSON, behind a line that no line feed ends, beside bytes outside
-/// UTF-8, with a failed clock reading under
+/// descriptor: a read of a line that is no JSON, of bytes outside UTF-8 and of a directory, and an
+/// append beside a line that is no JSON, beside bytes outside UTF-8, with a failed clock reading under
 /// its lock and with a signal stored before its write. So does a panic that unwinds through the lock:
 /// of a read's unlock at its first call, and of an append's formatter. The control is
 /// [`left_to_the_close`].
@@ -2481,49 +2451,4 @@ fn an_append_unlocks_behind_its_readings_and_its_write() {
     let length = fs::metadata(&log).expect("the log stands").len();
     assert_eq!(unlocks.lengths, [length]);
     assert!(free(&log), "the append left its lock free");
-}
-
-/// A log of more bytes than the budget of a log is refused whole by a read and by an append, in
-/// words that name the log and the budget, and an append writes nothing to it. The log is a
-/// whole event with its line feed and a hole behind it, one byte past the budget: a read with no
-/// bound takes the hole as a line and fails by that line, and an append with none fails by the
-/// line that no line feed ends. The log's reader holds the budget as an argument: a log of 9
-/// bytes reads whole at a budget of 9 and is refused at 8, so the refusal stands one byte past
-/// the budget and not below it.
-#[test]
-fn a_log_past_its_budget_is_refused_whole_by_a_read_and_by_an_append() {
-    let scratch = Scratch::new("observer-budget");
-    let log = scratch.0.join("e.jsonl");
-    fs::write(&log, "{\"a\": 1}\n").expect("written");
-    let named = super::Log {
-        path: log.clone(),
-        text: Text::from("the log"),
-    };
-    let text = |most: usize| {
-        let file = File::open(&log).expect("opens");
-        super::read_text(&file, &named, most).map_err(|error| error.to_string())
-    };
-    assert_eq!(text(9), Ok("{\"a\": 1}\n".to_owned()));
-    let refused = "the observer log the log is longer than 8 bytes";
-    assert_eq!(text(8), Err(refused.to_owned()));
-    let past = u64::try_from(LOG_BYTES).expect("the budget fits") + 1;
-    let file = File::options().write(true).open(&log).expect("opens");
-    file.set_len(past).expect("the hole is made");
-    let delivered = Delivered::new();
-    let mut record = Record::new(&delivered);
-    let mut clocks = Scripted::constant(READING);
-    let observer = observer(scratch.0.as_os_str(), "e");
-    let long = format!(
-        "the observer log {} is longer than 67108864 bytes",
-        log.display()
-    );
-    let read = observer.events(&mut clocks, &mut record).map(drop);
-    assert_eq!(read.map_err(|error| error.to_string()), Err(long.clone()));
-    let appended = observer.append(&mut clocks, &mut record, "x", Object::new());
-    assert_eq!(
-        appended.map(drop).map_err(|error| error.to_string()),
-        Err(long)
-    );
-    let kept = fs::metadata(&log).expect("the log stands").len();
-    assert_eq!(kept, past, "the append writes nothing");
 }

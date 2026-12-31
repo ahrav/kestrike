@@ -99,7 +99,6 @@ fn checkout(top: &Path, catalog: Value) -> Checkout<'_> {
         quint: Runner::new(Starts::own(top)),
         declaration: QuintDeclaration::new(top),
         catalog,
-        committed: Value::Null,
         inventory: Value::Null,
         fuzz: Vec::new(),
         qualified: Vec::new(),
@@ -291,7 +290,6 @@ fn a_row_of_the_tlc_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         records: records.iter().map(|id| held(id)).collect(),
         refusals,
         receipt: Value::Null,
-        imported_sha256: None,
         passed: Vec::new(),
     };
     let mutant = ["tla/Identity.tla", "a", "b", "c"];

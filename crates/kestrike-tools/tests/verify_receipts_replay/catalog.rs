@@ -15,13 +15,13 @@ const GATED: &str = "model::gated";
 const QUINT_RECORD: &str = r#"{"id": "quint-one", "property": "p", "transition": "t",
     "invariant": "i", "job": "quint", "tests": ["model::gated"], "controls": [], "reference": "r"}"#;
 
-pub(super) struct Planted {
-    pub(super) top: PathBuf,
-    pub(super) work: PathBuf,
-    pub(super) _removed: Box<dyn Any>,
+struct Planted {
+    top: PathBuf,
+    work: PathBuf,
+    _removed: Box<dyn Any>,
 }
 
-pub(super) fn recorded_checkout() -> Object {
+fn recorded_checkout() -> Object {
     let Value::Object(mut recorded) = document(CHILDREN) else {
         panic!("the recorded file holds an object");
     };
@@ -93,7 +93,7 @@ fn ran(top: &Path, words: &[OsString]) -> (u8, Object) {
     (code, report)
 }
 
-pub(super) fn aggregated(planted: &Planted) -> (u8, Object) {
+fn aggregated(planted: &Planted) -> (u8, Object) {
     let lanes = planted.work.join("lanes");
     let words = [
         "aggregate".into(),
@@ -111,8 +111,7 @@ pub(super) fn aggregated(planted: &Planted) -> (u8, Object) {
     ran(&planted.top, &words)
 }
 
-/// `lane_entry` is the entry of `lane` in the lanes that `report` lists.
-pub(super) fn lane_entry<'r>(report: &'r Object, lane: &str) -> &'r Object {
+fn lane_reason(report: &Object, lane: &str) -> String {
     let Some(Value::Array(lanes)) = report.get("lanes") else {
         panic!("the report lists its lanes: {report:?}");
     };
@@ -123,11 +122,7 @@ pub(super) fn lane_entry<'r>(report: &'r Object, lane: &str) -> &'r Object {
     let Some(Value::Object(entry)) = lanes.iter().find(named) else {
         panic!("the report holds the lane {lane}: {report:?}");
     };
-    entry
-}
-
-fn lane_reason(report: &Object, lane: &str) -> String {
-    match lane_entry(report, lane).get("reason") {
+    match entry.get("reason") {
         Some(Value::String(reason)) => reason.to_string(),
         other => panic!("the lane {lane} holds a reason: {other:?}"),
     }

@@ -9,12 +9,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::control_text::lexed;
 use crate::json::Value;
 use crate::paths::pure_bytes;
 use crate::production_text::{Analysis, analyzed};
 use crate::python;
-use crate::text::{LONE_RETURN, Text, lone_return, newlines, words};
+use crate::text::{Text, newlines, words};
 
 use super::spans::{Span, enclosing_fns};
 
@@ -31,9 +30,6 @@ pub enum End {
     SourceMemory,
     /// The source file contains invalid UTF-8.
     SourceEncoding,
-    /// A source holds a carriage return with no line feed behind it, or a literal that the mask opens
-    /// elsewhere than the compiler does. The text names the file and the reason.
-    SourceForm(String),
     /// Span lookup requires a readable source, including for an empty span list.
     MissingSpanSource,
     /// The requested list of paths contains a non-text glob entry.
@@ -90,7 +86,6 @@ impl std::fmt::Display for End {
             End::PathNul => "a source path holds a NUL".to_owned(),
             End::SourceMemory => "a source read cannot reserve its memory".to_owned(),
             End::SourceEncoding => "a source is no UTF-8 text".to_owned(),
-            End::SourceForm(reason) => reason.clone(),
             End::MissingSpanSource => "the fn spans of an unreadable source are asked".to_owned(),
             End::GlobEntry => "a list of paths holds an entry that is no text".to_owned(),
             End::AbsoluteGlob => "a glob names an absolute path".to_owned(),
@@ -196,17 +191,13 @@ fn read(top: &Path, name: &Text) -> Result<Option<Source>, End> {
     let path = pure_bytes(os.as_bytes());
     #[cfg(test)]
     OPENS.set(OPENS.get() + 1);
-    let path = top.join(OsStr::from_bytes(&path));
-    let Ok(file) = File::open(&path) else {
+    let Ok(file) = File::open(top.join(OsStr::from_bytes(&path))) else {
         return Ok(None);
     };
-    read_opened(file, &path)
+    read_opened(file)
 }
 
-/// The source `file` as the compiler reads it: a carriage return with no line feed behind it, which
-/// the compiler reads on through in a line comment, ends the census, and the interpreter line of the
-/// file at `path` is blank ([`lexed`]).
-pub(super) fn read_opened(mut file: File, path: &Path) -> Result<Option<Source>, End> {
+pub(super) fn read_opened(mut file: File) -> Result<Option<Source>, End> {
     let mut bytes = Vec::new();
     let status = file.metadata();
     #[cfg(test)]
@@ -226,15 +217,7 @@ pub(super) fn read_opened(mut file: File, path: &Path) -> Result<Option<Source>,
     if !read_complete(read, close_source(file))? {
         return Ok(None);
     }
-    let text = String::from_utf8(bytes).map_err(|_| End::SourceEncoding)?;
-    if let Some(line) = lone_return(&text) {
-        let place = path.display();
-        return Err(End::SourceForm(format!(
-            "{place}: line {line}: {LONE_RETURN}"
-        )));
-    }
-    let original = lexed(newlines(text), path);
-    let original = original.map_err(|error| End::SourceForm(error.to_string()))?;
+    let original = newlines(String::from_utf8(bytes).map_err(|_| End::SourceEncoding)?);
     Ok(Some(Source {
         analysis: analyzed(&original),
         original,

@@ -410,48 +410,6 @@ const TLA_CHECK_CASES: &str = "crates/kestrike-tools/src/tla_check/mod.rs";
 const TLA_CHECK_RUN: &str = "cargo test --locked --package kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::";
 
 #[cfg(target_os = "linux")]
-#[test]
-fn only_the_judges_change_capture_when_cargo_rows_share_their_build() {
-    let mut fx = Fixture::new();
-    fx.set("CARGO_PROFILE_DEV_OPT_LEVEL", "0");
-    fx.set("CARGO_PROFILE_DEV_DEBUG", "full");
-    fx.set("CARGO_TERM_QUIET", "true");
-    fx.set("RUST_TEST_NOCAPTURE", "1");
-    contract(&fx);
-    let base = fx.commit(&[(SUITE_CASES, ""), (TLA_CHECK_CASES, "")]);
-    let tip = fx.commit(&[
-        (CONTROLS, "changed\n"),
-        (SUITE_CASES, "changed\n"),
-        ("tla/Lifecycle.cfg", "changed\n"),
-    ]);
-    let run = fx.push(&[(&tip, &base)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        cargo_runs(&fx),
-        [JUDGES_RUN, JUDGES_RUN, SUITE_RUN, TLA_CHECK_RUN]
-    );
-    let targets = fx.targets();
-    assert_eq!(targets[0], targets[2]);
-    assert_eq!(targets[0], targets[3]);
-    assert_ne!(targets[0], targets[1]);
-    assert_eq!(
-        fx.lines(".profile"),
-        [
-            "1 line-tables-only false unset",
-            "1 line-tables-only false unset",
-            "1 line-tables-only true 1",
-            "1 line-tables-only true 1",
-        ]
-    );
-    fx.clear();
-    let next = fx.commit(&[("tla/Lifecycle.cfg", "another\n")]);
-    let run = fx.push(&[(&next, &tip)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(cargo_runs(&fx), [TLA_CHECK_RUN]);
-    assert_eq!(fx.lines(".profile"), ["0 full true 1"]);
-}
-
-#[cfg(target_os = "linux")]
 fn ended(stderr: &str, tip: &str) -> usize {
     let line = format!("pre-push: {}: {TLA_CHECK_RUN}: N s\n", &tip[..12]);
     masked(stderr).matches(&line).count()

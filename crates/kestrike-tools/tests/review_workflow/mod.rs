@@ -2788,46 +2788,6 @@ fn runbook_references_resolve_but_for_the_readmes_placeholders() {
     );
 }
 
-/// `user_pages` returns `README.md`, `SECURITY.md` and each entry named `*.md` directly under `docs/`,
-/// whether `README.md` links to it or not, sorted by path. It leaves out `docs/DECISIONS.md`, whose
-/// entries name files that later changes removed. Its caller is the one case that holds these pages to
-/// the reference check.
-///
-/// # Panics
-///
-/// `user_pages` panics where `docs/` cannot be listed.
-fn user_pages(root: &Path) -> Vec<PathBuf> {
-    let record = root.join("docs/DECISIONS.md");
-    let mut pages: Vec<PathBuf> = listed(&root.join("docs"))
-        .expect("docs is listed")
-        .into_iter()
-        .map(|(path, _)| path)
-        .filter(|path| path.extension().is_some_and(|extension| extension == "md"))
-        .filter(|path| *path != record)
-        .collect();
-    pages.extend([root.join("README.md"), root.join("SECURITY.md")]);
-    pages.sort();
-    pages
-}
-
-#[test]
-fn user_page_references_resolve_but_for_the_script_of_another_tree() {
-    let root = root();
-    let pages = user_pages(&root);
-    assert!(
-        pages.contains(&root.join("docs/sizing.md")),
-        "the walk of docs/ finds its pages: {pages:?}"
-    );
-    // README names the path of a script in an SPDK tree, which a clone of this repository does not hold.
-    assert_eq!(
-        broken(&root, pages),
-        [(
-            PathBuf::from("README.md"),
-            Ok(vec![Text::from("scripts/pkgdep.sh")])
-        )]
-    );
-}
-
 #[test]
 fn reference_check_reports_each_broken_or_local_reference() {
     let scratch = Tree::new();

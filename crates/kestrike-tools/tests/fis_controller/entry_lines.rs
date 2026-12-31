@@ -451,11 +451,7 @@ fn refuse_children(role: &str) {
 /// descriptor 0 is closed or close-on-exec, the controller completes its first target check and
 /// stops at the revision read. Each ends `INCONCLUSIVE` with exit 1 and a receipt, and starts
 /// neither a lane nor `git`. Control arm: the same entry in a window left as it started reads the
-/// revision and starts its lane. The lane's stand-in reads the revision too once the controller
-/// has abandoned it, through the same stand-in for `git`, so that stand-in writes whether the
-/// lane's mark `lane-ran` stood when it ran, and the control arm holds one read ahead of the mark:
-/// a controller that reads no revision leaves a log of reads behind the mark alone. Each arm is a
-/// window of its own, since the state is the whole
+/// revision and starts its lane. Each arm is a window of its own, since the state is the whole
 /// process's.
 #[test]
 fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_revision() {
@@ -485,7 +481,7 @@ fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_re
     fs::create_dir(&first).expect("the directory is made");
     crate::restart::executable(
         &first.join("git"),
-        "#!/bin/sh\nwhen=ahead\n[ ! -e \"${0%/*}/../lane-ran\" ] || when=behind\nprintf '%s\\n' \"$when\" >> \"${0%/*}/../git.log\"\nprintf '%s\\n' 0123456789abcdef0123456789abcdef01234567\n",
+        "#!/bin/sh\nprintf 'started\\n' >> \"${0%/*}/../git.log\"\nprintf '%s\\n' 0123456789abcdef0123456789abcdef01234567\n",
     );
     let mut path = first.into_os_string();
     path.push(":");
@@ -500,18 +496,14 @@ fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_re
     let entered = enter(&args, &environ);
     let (lane, git) = (
         fixture.at("lane-ran").exists(),
-        fs::read_to_string(fixture.at("git.log")).ok(),
+        fixture.at("git.log").exists(),
     );
     let failed = "fis-read-latency: INCONCLUSIVE: the controller failed: ";
     match role.as_str() {
         "open" => {
-            let ahead = git
-                .as_deref()
-                .is_some_and(|reads| reads.lines().any(|read| read == "ahead"));
             assert!(
-                lane && ahead,
-                "the control reads the revision ahead of its lane's start and starts the lane: \
-                 {git:?} {entered:?}"
+                lane && git,
+                "the control starts its lane and reads the revision: {entered:?}"
             );
             assert!(!entered.out.starts_with(failed), "{entered:?}");
             assert_eq!(
@@ -526,10 +518,7 @@ fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_re
                     && entered.out.contains("SIGCHLD"),
                 "{entered:?}"
             );
-            assert!(
-                !lane && git.is_none(),
-                "no lane and no revision: {entered:?}"
-            );
+            assert!(!lane && !git, "no lane and no revision: {entered:?}");
             assert_eq!(
                 fixture.calls(),
                 Vec::<String>::new(),
@@ -552,10 +541,7 @@ fn a_controller_that_cannot_start_or_reap_a_child_starts_no_lane_and_reads_no_re
                 "(closed: 0)"
             };
             assert!(entered.out.contains(state), "{role}: {entered:?}");
-            assert!(
-                !lane && git.is_none(),
-                "no lane and no revision: {entered:?}"
-            );
+            assert!(!lane && !git, "no lane and no revision: {entered:?}");
             assert_eq!(fixture.calls(), ["ec2 describe-volumes"], "{entered:?}");
         }
     }

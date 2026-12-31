@@ -175,7 +175,7 @@ fn every_recorded_seam_row_is_used() {
             "--nocapture",
         ])
         .env(TRACE, "1");
-    let output = crate::restart::bounded(child, Duration::from_secs(1800));
+    let output = crate::restart::bounded(child, Duration::from_secs(300));
     let err = String::from_utf8(output.stderr).expect("the replay trace is UTF-8");
     assert!(
         output.status.success(),

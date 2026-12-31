@@ -8,7 +8,6 @@
 
 use std::any::Any;
 use std::ffi::OsString;
-use std::fs::File;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::panic::AssertUnwindSafe;
@@ -18,16 +17,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure, transcript};
+use super::lane::{Case, Error, Lane, failure};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, dumping, group_alive, send, unmark_sentinel, write_custody_marker,
+    Clocks, Leader, Marked, POLL, dumping, group_alive, read, send, unmark_sentinel,
+    write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
 use crate::paths::pure_bytes;
 use crate::python;
-use crate::test_run::{INTERRUPTED, REJECTED, start_leader_on, truncated};
+use crate::test_run::{INTERRUPTED, REJECTED, start_leader};
 use crate::text::{Text, text};
 
 /// [`Lane::end`] measures the reap timeout `REAP` on the lane's clock.
@@ -156,9 +156,7 @@ impl Supervised {
 
 impl<C: Clocks> Lane<'_, C> {
     /// `supervise` writes the sentinel `starting-<own pid>.json`. If it finds a recorded signal, it
-    /// refuses to start the case. Otherwise, it starts the case through the crate's `start_leader_on`,
-    /// over the two transcripts it makes and of which the lane keeps a handle each until the read
-    /// behind the case,
+    /// refuses to start the case. Otherwise, it starts the case through the crate's `start_leader`
     /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
@@ -245,14 +243,13 @@ impl<C: Clocks> Lane<'_, C> {
                 &error.sentence()
             )));
         }
-        let (child, made) = match self.start_case(case, start) {
-            Ok(started) => started,
+        let child = match self.start_case(case, start) {
+            Ok(child) => child,
             Err(error) => {
                 unmark_sentinel(&self.directory, &sentinel);
                 return Err(error);
             }
         };
-        self.transcripts = Some(made);
         self.running = Some(child.id());
         self.guarded = Some(child.id());
         let mut started = None;
@@ -310,11 +307,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
     }
 
-    /// `start_case` makes the case's two transcripts, standard output's first, and starts the
-    /// case over them. Beside the child it returns a duplicate of each of the two descriptors,
-    /// taken ahead of the spawn: while the lane holds them, the files it made keep their device
-    /// and inode numbers, whatever the case puts at their names.
-    fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<(Child, [File; 2]), Error> {
+    fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<Child, Error> {
         if let Some(signal) = self.interrupt.recorded() {
             return Err(Error::Refused {
                 code: INTERRUPTED,
@@ -327,12 +320,14 @@ impl<C: Clocks> Lane<'_, C> {
                 ),
             });
         }
-        let out = truncated(start.stdout).map_err(Error::Start)?;
-        let err = truncated(start.stderr).map_err(Error::Start)?;
-        let made = out.try_clone().and_then(|out| Ok([out, err.try_clone()?]));
-        let made = made.map_err(Error::Unstarted)?;
-        match start_leader_on(start.argv, out, err, start.cwd, start.environ) {
-            Ok(Ok(child)) => Ok((child, made)),
+        match start_leader(
+            start.argv,
+            start.stdout,
+            start.stderr,
+            start.cwd,
+            start.environ,
+        ) {
+            Ok(Ok(child)) => Ok(child),
             Ok(Err(error)) => Err(Error::Unstarted(error)),
             Err(stop) => Err(Error::Start(stop)),
         }
@@ -470,8 +465,7 @@ impl<C: Clocks> Lane<'_, C> {
 
     /// `note_ready` appends a `ready` event with `case.id` in the `case` field when the role's
     /// readiness string occurs in the stripped stdout text followed by the stderr text and `entry`
-    /// lacks a `ready` key. A stream that the reader does not return, or that is longer than the
-    /// lane's budget of a transcript, gives no text to that search. The entry stores the returned event or `null` under `ready`. After the
+    /// lacks a `ready` key. The entry stores the returned event or `null` under `ready`. After the
     /// append succeeds, `note_ready` reads the monotonic clock and stores the reading in `ready_at`.
     /// It returns `Ok(Some(stop))` when `failure(&error)` is true and propagates other append errors
     /// as `Error::Observer`.
@@ -488,8 +482,8 @@ impl<C: Clocks> Lane<'_, C> {
         if entry.get("ready").is_some() {
             return Ok(None);
         }
-        let mut output = transcript(start.stdout).unwrap_or_default();
-        output.push_text(&transcript(start.stderr).unwrap_or_default());
+        let mut output = read(start.stdout).unwrap_or_default();
+        output.push_text(&read(start.stderr).unwrap_or_default());
         if !output.contains(ready) {
             return Ok(None);
         }
@@ -779,11 +773,10 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 
 /// The sentence under which the kill point withholds the kill, from one read of the case's
 /// output, or `None` where the kill goes out. Standard output and standard error are each read
-/// within the lane's budget of a transcript as [`Lane::note_ready`] reads them, and the lines of each apart, so the last line of
+/// whole as [`Lane::note_ready`] reads them, and the lines of each apart, so the last line of
 /// standard output and the first of standard error are never one line. A custody notice is a line
 /// of either that ends with [`NOTICE_END`], and it gives the notice's sentence, also where the
-/// other stream gave no text. With no notice, a stream that gave no text, one past the budget
-/// among them, gives the sentence of an
+/// other stream gave no text. With no notice, a stream that gave no text gives the sentence of an
 /// output that cannot be read: the lane knows nothing of what such a case wrote, and the kill
 /// would free its memory.
 ///
@@ -793,7 +786,7 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 /// has met a fault and has not yet written its notice is killed.
 fn withheld(start: &Start<'_>) -> Option<&'static str> {
     let end = Text::from(NOTICE_END);
-    let streams = [start.stdout, start.stderr].map(transcript);
+    let streams = [start.stdout, start.stderr].map(read);
     let noticed = |text: &Text| text.splitlines().iter().any(|line| line.ends_with(&end));
     if streams.iter().flatten().any(noticed) {
         Some("kill withheld: the case's output holds a custody notice")

@@ -221,13 +221,6 @@ fn a_frame_outside_the_one_request_for_the_named_endpoint_is_recorded_and_not_re
     }
 }
 
-/// The two streams of a case that has printed no census line, as a started case leaves them: the
-/// relay asks its controller only where it read both.
-fn quiet_streams(place: &Place) {
-    fs::write(place.stdout(), "").unwrap();
-    fs::write(place.stderr(), "").unwrap();
-}
-
 fn census_streams(place: &Place) {
     fs::write(place.stdout(), "running 1 test\ncensus device=3\n").unwrap();
     fs::write(place.stderr(), "census host=1\nnoise\n").unwrap();
@@ -301,7 +294,6 @@ fn the_one_request_is_acknowledged_once_the_controller_reports_each_containment(
 fn a_request_read_once_the_close_began_is_recorded_and_not_relayed() {
     for closing in [true, false] {
         let place = Place::new("channel-gate");
-        quiet_streams(&place);
         let interrupt = Interrupt::new();
         let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
         let standin = Standin::new("answer", WORDS, 0);
@@ -325,7 +317,6 @@ fn a_request_read_once_the_close_began_is_recorded_and_not_relayed() {
 fn a_silent_controller_of_the_relay_marks_the_host_and_a_marker_that_fails_fails_the_role() {
     for marked in [true, false] {
         let place = Place::new("channel-silent");
-        quiet_streams(&place);
         let interrupt = Interrupt::new();
         let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
         let standin = Standin::new("silent", b"", 0);
@@ -443,7 +434,6 @@ fn null(write: bool) -> File {
 fn a_request_read_once_the_case_ended_is_recorded_and_not_relayed() {
     for stopping in [true, false] {
         let place = Place::new("channel-stopping");
-        quiet_streams(&place);
         let standin = Standin::new("answer", WORDS, 0);
         let mut relay = relay(&place, &standin, null(false), null(true));
         let mut relayed = Relayed::default();
@@ -463,7 +453,6 @@ fn a_request_read_once_the_case_ended_is_recorded_and_not_relayed() {
 fn a_failed_read_or_acknowledgement_ends_the_relay_with_the_failure_recorded() {
     let refused = io::Error::from_raw_os_error(libc::EBADF);
     let place = Place::new("channel-faults");
-    quiet_streams(&place);
     let standin = Standin::new("answer", WORDS, 0);
     let mut unwritable = relay(&place, &standin, null(false), null(false));
     let mut relayed = Relayed::default();
@@ -484,32 +473,4 @@ fn a_failed_read_or_acknowledgement_ends_the_relay_with_the_failure_recorded() {
         lines(&[exchange("", &[], false, &answer)])
     );
     assert!(!unstarted.started());
-}
-
-/// One of the case's streams is a FIFO and the other holds a census line. The one request for the
-/// named endpoint is recorded with no census line and no acknowledgement, its answer names the
-/// stream the relay could not read, and no controller is started. A relay that takes the unread
-/// stream as an empty one asks the controller with the other stream's line alone, and
-/// acknowledges on its answer.
-#[test]
-fn a_request_beside_a_stream_the_relay_cannot_read_is_not_relayed_and_names_the_stream() {
-    for unread in [0, 1] {
-        let place = Place::new("channel-unread");
-        let streams = [place.stdout(), place.stderr()];
-        crate::hardware_run::kill::tests::fifo(streams[unread]);
-        fs::write(streams[1 - unread], "census device=3\n").unwrap();
-        let interrupt = Interrupt::new();
-        let mut lane = lane_in(&place, role("owner", "{}"), &interrupt, System);
-        let standin = Standin::new("answer", WORDS, 0);
-        let mut made = opened(&mut lane, &place, &standin, 5.0);
-        made.send(b"contain /dev/endpoint\n");
-        let exchanges = made.channel.close(&mut lane);
-        let answer = format!(
-            "not relayed: the case's output at '{}' cannot be read",
-            streams[unread].display()
-        );
-        let expected = exchange("contain /dev/endpoint", &[], false, &answer);
-        assert_eq!(lines(&exchanges), lines(&[expected]), "{unread}");
-        assert!(!standin.started(), "{unread}");
-    }
 }

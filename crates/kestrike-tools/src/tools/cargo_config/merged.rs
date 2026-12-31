@@ -26,72 +26,24 @@ pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 /// refuses an output longer than this.
 pub(crate) const CEILING: u64 = 1 << 20;
 
-/// Why there is no table, as the rest of a sentence that opens `cargo config get in DIR`, or that
-/// sentence whole.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Unread {
-    /// Cargo did not start or was reaped. A process that Cargo started is not looked for behind a
-    /// kill at a signal, an output past [`CEILING`], a failed read of the output or a reader that
-    /// did not start.
-    Ended(String),
-    /// Cargo was not seen to exit, or a process still held its standard output when the time of the
-    /// read was over: one of the two can still run in Cargo's directory.
-    Running(String),
-}
-
-impl Unread {
-    fn worded(self, words: impl FnOnce(String) -> String) -> Self {
-        match self {
-            Self::Ended(reason) => Self::Ended(words(reason)),
-            Self::Running(reason) => Self::Running(words(reason)),
-        }
-    }
-}
-
-impl From<Unread> for String {
-    fn from(unread: Unread) -> Self {
-        match unread {
-            Unread::Ended(reason) | Unread::Running(reason) => reason,
-        }
-    }
-}
-
 /// `merged` returns the JSON table that `cargo [+TOOLCHAIN] -Zunstable-options config get --format
 /// json` prints on standard output when started in `directory` under `environ` with
-/// `RUSTC_BOOTSTRAP=1`, which makes a stable Cargo accept the `-Z` option. It is [`merged_under`]
-/// with a record of signals of its own, which no handler writes to.
+/// `RUSTC_BOOTSTRAP=1`, which makes a stable Cargo accept the `-Z` option.
 ///
 /// # Errors
 ///
-/// The errors of [`merged_under`] but for a recorded signal.
+/// `merged` returns a sentence for an ignored SIGCHLD, a Cargo that fails to start and each error
+/// of [`printed`], a recorded signal included. Each error names `directory` and reports the
+/// failure reason.
 pub(crate) fn merged(
     environ: &Environ,
     directory: &OsStr,
     toolchain: Option<&OsStr>,
     limit: Duration,
-) -> Result<Object, Unread> {
-    merged_under(environ, directory, toolchain, limit, &Interrupt::new())
-}
-
-/// `merged_under` is the read of [`merged`] under the caller's record of signals: a signal
-/// recorded in `interrupt` ends the read as [`printed`] states, with Cargo reaped.
-///
-/// # Errors
-///
-/// `merged_under` returns a sentence for an ignored SIGCHLD, a Cargo that fails to start and each error
-/// of [`printed`], a recorded signal included. Each error names `directory` and reports the
-/// failure reason.
-pub(crate) fn merged_under(
-    environ: &Environ,
-    directory: &OsStr,
-    toolchain: Option<&OsStr>,
-    limit: Duration,
-    interrupt: &Interrupt,
-) -> Result<Object, Unread> {
+) -> Result<Object, String> {
     let shown = Text::from_os(directory).repr();
     let refused = |words: String| format!("cargo config get in {shown} {words}");
-    let ended = |words: String| Unread::Ended(refused(words));
-    refuse_ignored_sigchld().map_err(|words| ended(format!("was not started: {words}")))?;
+    refuse_ignored_sigchld().map_err(|words| refused(format!("was not started: {words}")))?;
     let child = spawned(environ, "cargo", |cargo| {
         if let Some(toolchain) = toolchain {
             let mut selector = std::ffi::OsString::from("+");
@@ -107,10 +59,10 @@ pub(crate) fn merged_under(
             .stderr(Stdio::null());
         Ok(())
     })
-    .map_err(|error: io::Error| ended(format!("did not start: {error}")))?;
-    match printed(child, limit, interrupt) {
-        Ok(read) => read.map_err(|unread| unread.worded(refused)),
-        Err(stop) => Err(ended(format!("was interrupted by signal {}", stop.0))),
+    .map_err(|error: io::Error| refused(format!("did not start: {error}")))?;
+    match printed(child, limit, &Interrupt::new()) {
+        Ok(read) => read.map_err(refused),
+        Err(stop) => Err(refused(format!("was interrupted by signal {}", stop.0))),
     }
 }
 
@@ -137,8 +89,7 @@ impl Control for Child {
 }
 
 /// The two bounds of [`supervised`]: `limit` for Cargo's exit and the end of its standard
-/// output, and `grace` for the reap that follows SIGKILL and, behind a reap at the limit, once
-/// more for the end of the output.
+/// output, and `grace` for the reap that follows SIGKILL.
 #[derive(Clone, Copy)]
 struct Bounds {
     limit: Duration,
@@ -184,7 +135,7 @@ pub(crate) fn printed(
     mut child: Child,
     limit: Duration,
     interrupt: &Interrupt,
-) -> Result<Result<Object, Unread>, Interrupted> {
+) -> Result<Result<Object, String>, Interrupted> {
     let reading = reading(child.stdout.take());
     let bounds = Bounds {
         limit,
@@ -219,10 +170,9 @@ fn stopped(cargo: &mut impl Control, grace: Duration) -> Option<String> {
 /// arrives.
 ///
 /// A `cargo` that runs at the limit or at a recorded signal, and one whose reader failed to
-/// start, gets SIGKILL and a reap bounded by `grace`, as [`stopped`] states. Behind a reap at the
-/// limit the reader has until `grace` once more to reach the output's end. `supervised`
-/// therefore returns within `limit` and twice `grace` and the pauses between polls, and one call
-/// of [`Control::try_wait`] or [`Control::kill`] has no bound of its own.
+/// start, gets SIGKILL and a reap bounded by `grace`, as [`stopped`] states. `supervised`
+/// therefore returns within `limit` and `grace` and the pauses between polls, and one call of
+/// [`Control::try_wait`] or [`Control::kill`] has no bound of its own.
 ///
 /// # Errors
 ///
@@ -234,28 +184,23 @@ fn stopped(cargo: &mut impl Control, grace: Duration) -> Option<String> {
 /// key or a JSON value other than a table. Where [`stopped`] returns a clause, the inner error
 /// is the cause, `; ` and that clause, and the cause of a recorded signal reads `was interrupted
 /// by signal N`. A failed poll ahead of the limit sends no signal, since the process id may then
-/// name another process. An inner error is [`Unread::Running`] behind such a clause, behind a
-/// failed poll, and for an output that has not ended at the limit behind Cargo's exit, or at the
-/// grace behind its kill there.
+/// name another process.
 fn supervised(
     mut cargo: impl Control,
     reading: io::Result<Reading>,
     bounds: Bounds,
     interrupt: &Interrupt,
-) -> Result<Result<Object, Unread>, Interrupted> {
+) -> Result<Result<Object, String>, Interrupted> {
     let Bounds { limit, grace } = bounds;
     let uncaptured = |error: &dyn std::fmt::Display| format!("was not captured: {error}");
     let late = || format!("did not end within {} seconds", limit.as_secs_f64());
-    let left_unreaped =
-        |cause: String, clause: String| Unread::Running(format!("{cause}; {clause}"));
+    let left_unreaped = |cause: String, clause: String| format!("{cause}; {clause}");
     let cutoff = Instant::now().checked_add(limit);
     let receive = match reading {
         Ok(receive) => receive,
         Err(start) => {
             return match stopped(&mut cargo, grace) {
-                None => interrupt
-                    .check()
-                    .map(|()| Err(Unread::Ended(uncaptured(&start)))),
+                None => interrupt.check().map(|()| Err(uncaptured(&start))),
                 Some(clause) => Ok(Err(left_unreaped(uncaptured(&start), clause))),
             };
         }
@@ -273,15 +218,12 @@ fn supervised(
                 Err(Interrupted(signal)) => format!("was interrupted by signal {signal}"),
             };
             return match (stopped(&mut cargo, grace), stop) {
-                (None, Ok(())) => Ok(Err(match receive.recv_timeout(grace) {
-                    Err(RecvTimeoutError::Timeout) => Unread::Running(cause),
-                    _ => Unread::Ended(cause),
-                })),
+                (None, Ok(())) => Ok(Err(cause)),
                 (None, Err(stop)) => Err(stop),
                 (Some(clause), _) => Ok(Err(left_unreaped(cause, clause))),
             };
         }
-        Err(error) => return Ok(Err(Unread::Running(uncaptured(&error)))),
+        Err(error) => return Ok(Err(uncaptured(&error))),
     };
     let mut pause = FIRST_PAUSE;
     let read = loop {
@@ -297,20 +239,20 @@ fn supervised(
     };
     let bytes = match read {
         Ok(Ok(bytes)) => bytes,
-        Ok(Err(error)) => return Ok(Err(Unread::Ended(uncaptured(&error)))),
-        Err(RecvTimeoutError::Timeout) => return Ok(Err(Unread::Running(late()))),
+        Ok(Err(error)) => return Ok(Err(uncaptured(&error))),
+        Err(RecvTimeoutError::Timeout) => return Ok(Err(late())),
         Err(RecvTimeoutError::Disconnected) => {
-            return Ok(Err(Unread::Ended(uncaptured(
+            return Ok(Err(uncaptured(
                 &"the reader of its standard output ended without a result",
-            ))));
+            )));
         }
     };
     if u64::try_from(bytes.len()).map_or(true, |read| read > CEILING) {
-        return Ok(Err(Unread::Ended(format!(
+        return Ok(Err(format!(
             "printed more than {CEILING} bytes on standard output"
-        ))));
+        )));
     }
-    Ok(table(status, bytes).map_err(Unread::Ended))
+    Ok(table(status, bytes))
 }
 
 /// `table` reads `printed`, the whole standard output of a Cargo that ended with `status`, as one

@@ -241,9 +241,9 @@ in this file or beside it.
   `HOME`, where the caller holds neither of those two (`the environment holds neither CARGO_HOME nor
   HOME, so Cargo's home is unknown`), where Git
   makes no start tree, where the start tree's root is a link or no directory, where the start tree holds
-  an entry at the module's path, a link among the directories above that path or above the file of test modules, a directory there that
+  an entry at the module's path, a link among the directories above that path, a directory there that
   cannot be read, or a file of test modules that is no regular file or has a second name, each read with
-  no link followed and ahead of the overlay's first write, where a file of `head`'s module is no regular file, where `head` holds no file at a path the overlay lays, where the start tree stands at
+  no link followed and ahead of the overlay's first write, where a file of `head`'s module is no regular file, where the start tree stands at
   another commit or holds another change than the overlay, where Git warns beside its status of the start
   tree, as of a directory it could not open, where a file of the module is no regular file
   in the start tree, a link at its path among them, or is not `head`'s

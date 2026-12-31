@@ -1,12 +1,9 @@
+//! Scope rows retain declaration order, including identical text reached from different roots.
 //! Each tree supplies files and two sets of expectations: `(package, roots)` and
-//! `(id, package, scopes)`, the scopes of the library's root and behind them those of the binary's,
-//! each in its declarations' order. Either result may be a fault. A trailing result and reason
-//! identify a difference. When mode-zero files open, the readable
+//! `(id, package, scopes)`. Either result may be a fault. A trailing result and reason
+//! identify a difference. `native link limit` selects the alternate on ELOOP and
+//! `native directory traversal` on ENOTDIR. When mode-zero files open, the readable
 //! control supplies expectations for the planted tree.
-//!
-//! The recorded program searched both roots of a package in one walk and read some forms by
-//! their spelling, as an include by another name than `::core::include!` or two files of one
-//! module. The rows are the ones that a lookup from each root answers as that program did.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Write};
@@ -17,8 +14,8 @@ use crate::json::{self, Object, Value};
 use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
-use super::roots::placed_root;
-use super::walk::{Declared, Start, constant_gate, scopes_from};
+use super::module_scopes;
+use super::roots::crate_roots;
 
 pub(super) fn object(value: &Value) -> &Object {
     let Value::Object(v) = value else {
@@ -126,32 +123,6 @@ pub(super) fn plant(top: &Path, tree: &Value) -> bool {
     reads_mode_zero
 }
 
-/// The scopes that `id` reaches from the library's root of `package` and from the binary's, each
-/// with its root.
-fn scopes(top: &Path, id: &str, package: &str) -> Result<Vec<(&'static str, String)>, PathError> {
-    let mut found = Vec::new();
-    for (root, start) in [("lib.rs", Start::Library), ("main.rs", Start::Binary)] {
-        let (declared, gate) = (&mut Declared::default(), &mut constant_gate);
-        let texts = scopes_from(top, id, package.as_ref(), start, declared, gate)?;
-        found.extend(
-            texts
-                .into_iter()
-                .map(|text| (root, text.unwrap_or_default())),
-        );
-    }
-    Ok(found)
-}
-
-/// The text of each root of `package`, the library's and the binary's, with its includes.
-fn roots(package: &Path) -> Result<Vec<(&'static str, String)>, PathError> {
-    let mut found = Vec::new();
-    for binary in [false, true] {
-        let root = placed_root(package, binary)?;
-        found.extend(root.map(|(name, root)| (name, root.text)));
-    }
-    Ok(found)
-}
-
 fn compare(result: Result<Vec<Value>, PathError>, top: &Path, expected: &Value, label: &str) {
     match result {
         Ok(scopes) => assert_eq!(&Value::Array(scopes), expected, "{label}"),
@@ -185,15 +156,34 @@ fn compare(result: Result<Vec<Value>, PathError>, top: &Path, expected: &Value, 
     }
 }
 
-fn expected<'a>(same: &'a Value, diff: &'a [Value]) -> &'a Value {
+fn expected<'a>(top: &Path, same: &'a Value, diff: &'a [Value]) -> &'a Value {
     match diff {
         [] => same,
+        [value, reason] if string(reason) == "native link limit" => {
+            match top.join("crates/tree/src/part0").canonicalize() {
+                Ok(_) => same,
+                Err(e) => {
+                    assert_eq!(e.raw_os_error(), Some(libc::ELOOP));
+                    value
+                }
+            }
+        }
+        [value, reason] if string(reason) == "native directory traversal" => {
+            match top.join("crates/tree/src/part").canonicalize() {
+                Ok(_) => same,
+                Err(e) => {
+                    assert_eq!(e.raw_os_error(), Some(libc::ENOTDIR));
+                    value
+                }
+            }
+        }
         [value, reason]
             if matches!(
                 string(reason),
                 "literal crate name"
                     | "Unicode letter added after Python 3.9"
                     | "module depth limit"
+                    | "entry kind asked by an overlong path"
             ) =>
         {
             value
@@ -236,39 +226,27 @@ fn check(tree: &Value, trees: &[Value]) {
             panic!("bad root row")
         };
         let package = string(package);
-        let result = roots(&top.join("crates").join(package)).map(|roots| {
+        let result = crate_roots(&top.join("crates").join(package)).map(|roots| {
             roots
                 .into_iter()
                 .map(|(name, text)| strings([name.into(), text]))
                 .collect()
         });
-        compare(result, top, expected(same, diff), package);
+        compare(result, top, expected(top, same, diff), package);
     }
     for row in array(field(tree, "rows")) {
         let [id, package, same, diff @ ..] = array(row) else {
             panic!("bad scope row")
         };
-        let expected = expected(same, diff);
-        let (id, package) = (string(id), string(package));
-        let result = scopes(top, id, package).map(|scopes| {
-            let row = |(root, text): (&str, String)| strings([package.into(), root.into(), text]);
-            scopes.into_iter().map(row).collect()
+        let expected = expected(top, same, diff);
+        let result = module_scopes(top, string(id), string(package).as_ref()).map(|scopes| {
+            scopes
+                .into_iter()
+                .map(|s| strings([s.crate_name.into_string().unwrap(), s.root.into(), s.text]))
+                .collect()
         });
         compare(result, top, expected, &format!("{package:?} {id:?}"));
     }
-}
-
-/// `path`, a planted file's path below its scratch tree.
-///
-/// # Panics
-///
-/// `below` panics where `path` holds a root, a prefix or a `..`, so a caller that asks it ahead of
-/// a write writes no file outside its tree.
-pub(super) fn below(path: &str) -> &Path {
-    let path = Path::new(path);
-    let plain = |part| matches!(part, std::path::Component::Normal(_));
-    assert!(path.components().all(plain), "{path:?} leaves its tree");
-    path
 }
 
 pub(super) fn checkout() -> &'static Path {
@@ -393,11 +371,11 @@ fn a_pinned_name_of_another_kind_is_refused() {
 #[test]
 fn a_path_attribute_moves_a_test_module_into_its_file() {
     let test = "native::env::init_tests::concurrent_entrants_elect_one_native_initializer";
-    let scopes = scopes(checkout(), test, "kestrike").unwrap();
+    let scopes = module_scopes(checkout(), test, "kestrike".as_ref()).unwrap();
     assert!(
-        scopes.first().is_some_and(
-            |(_, text)| text.contains("fn concurrent_entrants_elect_one_native_initializer()")
-        ),
+        scopes.first().is_some_and(|scope| scope
+            .text
+            .contains("fn concurrent_entrants_elect_one_native_initializer()")),
         "the fully resolved scope for {test} must contain the initializer test"
     );
 }
@@ -418,33 +396,45 @@ fn a_witness_resolves_only_through_declarations_from_the_crate_root() {
 }
 
 #[test]
+fn a_crate_root_keeps_the_line_of_an_include_whose_file_cannot_be_read() {
+    check_named("includes");
+}
+
+#[test]
 fn file_layout_attributes_and_faults_select_the_recorded_scopes() {
     let doc = recorded();
     let trees = array(field(&doc, "trees"));
-    assert_eq!(trees.len(), 17);
+    assert_eq!(trees.len(), 25);
     for tree in trees {
-        if string(field(tree, "tree")) != "declarations" {
+        if !matches!(string(field(tree, "tree")), "declarations" | "includes") {
             check(tree, trees);
         }
     }
 }
 
 #[test]
-fn an_include_uses_its_sibling_only_at_a_code_semicolon() {
+fn every_qualified_include_uses_its_sibling_only_at_a_code_semicolon() {
     let scratch = Scratch::new("qualified-include");
     let src = scratch.0.join("src");
     fs::create_dir(&src).unwrap();
-    let quoted = ["", "core::", "std::", "::", "::core::", "::std::"]
-        .map(|prefix| format!("\t{prefix}include!(\"none\");\n"))
+    let calls = ["", "core::", "std::", "::", "::core::", "::std::"]
+        .map(|prefix| format!("\t{prefix}include!(\"part\");\n"))
         .concat();
-    let quoted = format!("const S: &str = r#\"\n{quoted}\"#;\n/*\n{quoted}*/\n");
-    let calls = "\t::core::include!(\"part\");\n".repeat(2);
-    fs::write(src.join("lib.rs"), format!("{quoted}{calls}{quoted}")).unwrap();
-    fs::write(src.join("part"), "fn read() {}").unwrap();
-    let read = "fn read() {}\n".repeat(2);
+    let quoted = format!("r#\"\n{calls}\"#\n");
+    let comment = format!("/*\n{calls}*/\n");
+    let body = format!("{quoted}{calls}{comment}");
+    File::create_new(src.join("lib.rs"))
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert_eq!(crate_roots(&scratch.0).unwrap(), [("lib.rs", body)]);
+    File::create_new(src.join("part"))
+        .unwrap()
+        .write_all(b"read")
+        .unwrap();
     assert_eq!(
-        roots(&scratch.0).unwrap(),
-        [("lib.rs", format!("{quoted}{read}{quoted}"))]
+        crate_roots(&scratch.0).unwrap(),
+        [("lib.rs", format!("{quoted}{}{comment}", "read\n".repeat(6)))]
     );
 }
 
@@ -475,8 +465,83 @@ fn a_path_override_resolves_relative_to_the_file_or_inline_directory() {
         .unwrap()
         .write_all(b"link parent")
         .unwrap();
-    let result = scopes(&top, "entry::group::mapped::x", "example").unwrap();
-    assert_eq!(result, [("lib.rs", "link parent".to_owned())]);
+    let result = module_scopes(&top, "entry::group::mapped::x", "example".as_ref()).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].text, "link parent");
+}
+
+#[test]
+fn a_denied_package_lookup_ends_wildcard_enumeration_in_directory_order() {
+    let scratch = Scratch::new("package-permissions");
+    let top = &scratch.0;
+    let crates = top.join("crates");
+    fs::create_dir(&crates).unwrap();
+    for name in ["a", "b"] {
+        let package = top.join(name).join("pkg");
+        fs::create_dir_all(package.join("src")).unwrap();
+        File::create_new(package.join("src/lib.rs")).unwrap();
+        symlink(package, crates.join(name)).unwrap();
+    }
+    let selected = || module_scopes(top, "root", "*".as_ref()).unwrap();
+    let complete = selected();
+    assert_eq!(complete.len(), 2);
+    let first = fs::read_dir(&crates)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name();
+    let parent = top.join(&first);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o000)).unwrap();
+    let status = fs::metadata(crates.join(&first));
+    let limited = module_scopes(top, "root", "*".as_ref());
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    match status {
+        Ok(_) => assert_eq!(limited.unwrap(), complete),
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+            assert!(limited.unwrap().is_empty());
+        }
+    }
+    assert_eq!(selected(), complete);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn wildcard_package_names_can_select_a_single_package_again() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new("package-order");
+    let names = [
+        OsStr::new("a"),
+        OsStr::from_bytes(b"\xff"),
+        OsStr::new("😀"),
+    ];
+    for name in names {
+        let src = scratch.0.join("crates").join(name).join("src");
+        fs::create_dir_all(&src).unwrap();
+        File::create_new(src.join("lib.rs")).unwrap();
+    }
+    let all = module_scopes(&scratch.0, "x", "*".as_ref()).unwrap();
+    assert_eq!(
+        all.iter()
+            .map(|s| s.crate_name.as_os_str())
+            .collect::<Vec<_>>(),
+        names
+    );
+    for scope in &all {
+        assert_eq!(
+            module_scopes(&scratch.0, "x", &scope.crate_name).unwrap(),
+            std::slice::from_ref(scope)
+        );
+    }
+    let literal = scratch.0.join("crates/*/src");
+    fs::create_dir_all(&literal).unwrap();
+    File::create_new(literal.join("main.rs")).unwrap();
+    let both = module_scopes(&scratch.0, "x", "*".as_ref()).unwrap();
+    assert_eq!(both[0].crate_name, "*");
+    assert_eq!(both[0].root, "main.rs");
+    assert_eq!(both[1..], all);
 }
 
 #[test]
@@ -484,7 +549,7 @@ fn an_include_accepts_the_last_byte_at_its_limit() {
     let scratch = Scratch::new("include-bound");
     let source = scratch.0.join("src");
     fs::create_dir(&source).unwrap();
-    let call = "::core::include!(\"part\");";
+    let call = "include!(\"part\");";
     File::create_new(source.join("lib.rs"))
         .unwrap()
         .write_all(call.as_bytes())
@@ -494,11 +559,12 @@ fn an_include_accepts_the_last_byte_at_its_limit() {
     file.set_len(size - 1).unwrap();
     std::io::Seek::seek(&mut file, std::io::SeekFrom::End(0)).unwrap();
     file.write_all(b"x").unwrap();
-    let found = roots(&scratch.0).unwrap();
-    assert_eq!(found[0].1.len() as u64, size);
-    assert!(found[0].1.ends_with('x'));
+    let roots = crate_roots(&scratch.0).unwrap();
+    assert_eq!(roots[0].1.len() as u64, size);
+    assert!(roots[0].1.ends_with('x'));
     file.write_all(b"y").unwrap();
-    let fault = roots(&scratch.0).unwrap_err();
-    assert_eq!(fault.path(), source.join("part"));
-    assert_eq!(fault.error().kind(), ErrorKind::InvalidData);
+    assert_eq!(
+        crate_roots(&scratch.0).unwrap(),
+        [("lib.rs", call.to_owned())]
+    );
 }

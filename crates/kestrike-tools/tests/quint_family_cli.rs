@@ -301,7 +301,6 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         .env("PATH", path)
         .env("LC_ALL", "C.UTF-8")
         .env("QUINT_HOME", root)
-        .env("TLA_TOOLS_JAR", root.join("tla2tools.jar"))
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -313,12 +312,7 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         Some(script) => install_cargo(root, name, script, &mut cmd),
         None => cargo_tripwire(root),
     }
-    let mut found = observed(bounded(cmd, WITHIN), root);
-    let bin = format!("out/{name}/bin/");
-    if found.files.remove(&format!("{bin}java")).is_some() {
-        assert!(found.files.remove(&bin).is_some(), "{name}");
-    }
-    found
+    observed(bounded(cmd, WITHIN), root)
 }
 
 fn logged(

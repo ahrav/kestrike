@@ -199,23 +199,10 @@ fn read_line(
 }
 
 /// The architecture that `labels`, the value of a job's `runs-on` line, names: the one
-/// architecture whose label of [`RUNNERS`] stands among the labels as a whole word. A comment behind
-/// the labels, from a `#` that a blank stands ahead of outside every quote, is no label. Labels
+/// architecture whose label of [`RUNNERS`] stands among the labels as a whole word. Labels
 /// that name no architecture, or both, name none: such a job's hosts are of no one
 /// architecture the reader can state, as a hosted image's or a matrix expression's.
 fn runner_arch(labels: &str) -> Option<Arch> {
-    let (mut quote, mut ahead) = (None, ' ');
-    let comment = labels.char_indices().find(|&(_, c)| {
-        let opens = c == '#' && quote.is_none() && matches!(ahead, ' ' | '\t');
-        match quote {
-            Some(open) if open == c => quote = None,
-            None if matches!(c, '"' | '\'') => quote = Some(c),
-            _ => {}
-        }
-        ahead = c;
-        opens
-    });
-    let labels = &labels[..comment.map_or(labels.len(), |(at, _)| at)];
     let separators = |c: char| c.is_whitespace() || matches!(c, '[' | ']' | ',' | '"' | '\'');
     let mut named = RUNNERS
         .iter()
@@ -506,22 +493,6 @@ impl<'a> Catalog<'a> {
         Ok((declared, ignored))
     }
 
-    /// Whether a record of `job` and `module` may cite `test` by [`Self::known_tests`]: the
-    /// inventory declares the test for them and does not ignore it.
-    ///
-    /// # Errors
-    ///
-    /// The faults of [`Self::known_tests`].
-    pub(super) fn citable(
-        &mut self,
-        test: &Text,
-        job: &Text,
-        module: Option<&Text>,
-    ) -> Result<bool, Fault> {
-        let (declared, ignored) = self.known_tests(job, module)?;
-        Ok(declared.contains(test) && !ignored.contains(test))
-    }
-
     fn runner_cases(&mut self, job: &'static str) -> Result<&HashMap<String, String>, Fault> {
         if !self.runners.contains_key(job) {
             let cases = if job == "tlc" {
@@ -582,10 +553,7 @@ impl<'a> Catalog<'a> {
     /// answers on its expected panic text yield the unreadable answer. For a lane that runs
     /// libtest, a build holds the function where
     /// it holds it as a test: a plain function of the name in a build that holds no such test
-    /// is no text of the test, and does not stand against the text of the build that does. A
-    /// build that can hold the test where the reader does not read it, as
-    /// [`Reader::unread_in`] says, or that holds it with a text the reader does not give, stands
-    /// against every text: the control is refused on another build's.
+    /// is no text of the test, and does not stand against the text of the build that does.
     /// A harness of the `kani` lane is no libtest function, and its text is the function's.
     /// The text is the function's as the build reads it, by [`live_text`]: its comments are
     /// blank, and a function whose body holds a statement under a `cfg` gives no text.
@@ -617,17 +585,13 @@ impl<'a> Catalog<'a> {
             if build.mode != Mode::Kani
                 && !reader.declares_test_in(&key.0, krate, start, name, gate)?
             {
-                if reader.unread_in(&key.0, krate, start, name, gate)? {
-                    read.push((String::new(), ExpectedPanic::NoText));
-                }
                 continue;
             }
             let text = reader.own_text_in(&key.0, krate, start, name, gate)?;
-            let expected = match text.is_empty() {
-                true => ExpectedPanic::NoText,
-                false => reader.expected_panic_in(&key.0, krate, start, name, gate)?,
-            };
-            read.push((text, expected));
+            if !text.is_empty() {
+                let expected = reader.expected_panic_in(&key.0, krate, start, name, gate)?;
+                read.push((text, expected));
+            }
         }
         let found = match read.pop() {
             None => (String::new(), ExpectedPanic::NoText),
@@ -1071,7 +1035,7 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
             *test,
             " is unreadable: should_panic stands in another form than one #[should_panic] or ",
             "one #[should_panic(expected = \"<text>\")], or differs between the places of the ",
-            "function, or macro syntax hides where the function's body opens"
+            "function"
         )),
     }
 }
@@ -1434,30 +1398,6 @@ impl Catalog<'_> {
             Read::Nothing | Read::Cases(_) => unread(Text::default()),
             Read::Refused(_) => None,
         })
-    }
-
-    /// The own text of `test` that a control of it is judged against for a record of `job`, whose
-    /// lane runs on the architecture `runner`, by the text of [`Self::resolved_item`]. It is
-    /// empty for a test that [`Self::unresolved`] refuses for the record, among them one that
-    /// nothing places and a unit test that the build of its target drops.
-    ///
-    /// # Errors
-    ///
-    /// The faults of [`Self::unresolved`] and of [`Self::resolved_item`].
-    pub(super) fn cited_text(
-        &mut self,
-        test: &Text,
-        job: &str,
-        resolved: Resolved<'_>,
-        runner: Option<Arch>,
-    ) -> Result<String, Fault> {
-        let builds = self.builds_of(job, runner);
-        if self.unresolved(test, resolved, builds)?.is_some() {
-            return Ok(String::new());
-        }
-        let item = self.resolved_item(test, job, resolved, builds)?;
-        let text = item.and_then(|(text, _)| text.to_str().map(str::to_owned));
-        Ok(text.unwrap_or_default())
     }
 
     /// The text of [`Self::resolved_item`] alone, which the catalog's cases compare.

@@ -11,23 +11,18 @@ use std::rc::Rc;
 use super::super::super::cell::commands::told;
 use super::super::super::cell::inputs::Base;
 use super::super::instants::{ASK_PERIOD_US, line};
-use super::form::Form;
 use super::records::{Answer, Ask};
 use super::worker::{Done, Exchange, Piece, Worker};
 
-/// How long the disk waits for the terminals of its own writes when the tenure hands its driver back, and for those of a
-/// displaced owner's late writes and of its late reads behind that.
+/// How long the disk waits for the terminals of its own writes when the tenure hands its driver back.
 pub(crate) const PATIENCE_US: u64 = 1_000_000;
 
-/// What arms a tenure's disk: where its records go and whose they are, the form of its start, whether the tenure is the
-/// former's and not the second host's, the end of the tenure's shape in bytes, the clock its records state and
-/// [`PATIENCE_US`], which a case shortens where nothing runs its device at the hand-back.
+/// What arms a tenure's disk: where its records go and whose they are, the end of the tenure's shape in bytes, the
+/// clock its records state and [`PATIENCE_US`], which a case shortens where nothing runs its device at the hand-back.
 pub(crate) struct Armed {
     pub(crate) dir: PathBuf,
     pub(crate) base: Base,
     pub(crate) ordinal: u64,
-    pub(crate) form: Form,
-    pub(crate) former: bool,
     pub(crate) ends: u64,
     pub(crate) clock: fn() -> Option<u64>,
     pub(crate) patience_us: u64,
@@ -78,11 +73,9 @@ pub(crate) fn turned() {
 /// `asked` is what the last look found, until the disk's next pick takes it or leaves it for a later look, and
 /// `answered` is the number of the last ask the disk took. `looked_us` is the reading at which the last look was handed
 /// over. `denied` is set once an ask that the disk does not take was told. `waits` holds at most one record of a kind.
-/// `late` is whether the disk tries the named extents once more at the hand-back (LATE-LAST of `disk.rs`).
-/// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick, a submit or a loss query of the
-/// driver said that unwound at the hand-back.
+/// `unconfirmed` is set once a record's publication failed. `unwound` holds what a pick of the driver said that unwound
+/// at the hand-back.
 pub(super) struct Desk {
-    pub(super) late: bool,
     pub(super) clock: fn() -> Option<u64>,
     pub(super) patience_us: u64,
     exchange: Exchange,
@@ -97,9 +90,8 @@ pub(super) struct Desk {
 
 /// `laid` lays the desk of a tenure that `armed` arms, with the worker that serves it once a thread runs it.
 pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
-    let (exchange, worker) = Worker::new(armed.dir, armed.base, (armed.ordinal, armed.form));
+    let (exchange, worker) = Worker::new(armed.dir, armed.base, armed.ordinal);
     let desk = Desk {
-        late: armed.former && armed.form == Form::Refused,
         clock: armed.clock,
         patience_us: armed.patience_us,
         exchange,
@@ -115,13 +107,6 @@ pub(super) fn laid(armed: Armed) -> (Shared, Worker) {
 }
 
 impl Desk {
-    /// `confirms` is whether each record so far was confirmed and the worker still serves, as far as its answers show. It
-    /// reads the worker's last answer, so one refill can still go out behind the worker's end, and that refill stands in no
-    /// record.
-    pub(super) fn confirms(&self) -> bool {
-        !self.unconfirmed && !self.exchange.gone
-    }
-
     /// `turned` is the disk's part of the owner's turn. It takes the answer that the worker has ready and hands over one
     /// piece, and it never waits: while the worker has a piece, what is due keeps its place. A record goes ahead of a
     /// look, so a directory so slow that a look is always due holds back no record.
@@ -177,11 +162,7 @@ impl Desk {
                     told(format_args!("{why}"));
                 }
             }
-            Done::Record(Ok(unlisted)) => {
-                if let Some(why) = unlisted {
-                    told(format_args!("the listing of the store: {why}"));
-                }
-            }
+            Done::Record(Ok(())) => {}
             Done::Record(Err(why)) => {
                 told(format_args!("{why}"));
                 self.unconfirmed = true;

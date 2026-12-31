@@ -8,12 +8,9 @@
 //! record of the stream or of a check that a command asks for ends it with 1 and no line as well, ahead of its ask, where
 //! that record is of another session or start record, or does not state the four named extents. The two checks end so
 //! behind either of their records, and behind one of this tenure that a named extent failed; a readback where it has no
-//! overwrite to stand behind or came ahead of its wait; `pending` in a form of a made mark whose record states no whole
-//! listing of the store; and `successor` where the restart took no interrupted start over, the second host's record states
-//! no takeover on a made mark, or the fence shows no takeover. `late`, which asks the disk for nothing and prints what it
-//! left at the tenure's end, ends so where that record does not come inside the limit or is no late attempt. A command
-//! exits 1 with its line where a named extent is not equal to its verified block, by a failed command or by another byte,
-//! and `late` where the device accepted a late write or read.
+//! overwrite to stand behind or came ahead of its wait; and `successor` where the restart took no interrupted start over
+//! or its fence shows no takeover. A command exits 1 with its line where a named extent is not equal to its verified
+//! block, by a failed command or by another byte.
 
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -28,20 +25,16 @@ use super::super::super::cell::exercise::{Exercise, preceding, record_name, rese
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::measure::{clock_us, inside, persisted_by, tagged};
 use super::super::super::cell::owner::{FORM, Opened};
-use super::super::super::cell::rules::Opening;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::Printed;
 use super::super::authority::holder_synced;
 use super::super::commands::{demanded, usage};
 use super::super::crash::{ASK_AGAIN, Timing, WATCH, answer, window};
-use super::super::instant::once;
 use super::super::instants::{Journal, line, recorded};
 use super::super::reading::launched;
-use super::super::successor as overtaking;
 use super::block::{Ranges, ranges};
-use super::fence::{Fence, Issuer};
+use super::fence::Fence;
 use super::form::{Form, TAKEOVER, matched};
-use super::late::Late;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
 use crate::failover::evidence::Pair;
 
@@ -61,14 +54,13 @@ fn unmet(why: String) -> Cut {
 }
 
 /// The start a command asks: the cycle's exercise over the held state directory, and the last start with the digest of its
-/// record, its accepted open and the session it opened under. `_alone` is the lock of [`alone`], which the command holds to its end.
+/// record and the session it opened under. `_alone` is the lock of [`alone`], which the command holds to its end.
 struct Asked {
     exercise: Exercise,
     _held: File,
     _alone: File,
     ordinal: u64,
     started: String,
-    open: Opening,
     session: u64,
 }
 
@@ -114,9 +106,8 @@ fn alone(dir: &Path, ordinal: u64) -> Result<File, String> {
 }
 
 impl Asked {
-    /// `of` holds the state directory of `owner` and reads its last start, which was given the command's `form`. `names` is
-    /// the count of the names that the command can add to that directory.
-    fn of(exercise: &Exercise, (owner, form): (u32, Form), names: usize) -> Result<Self, Cut> {
+    /// `of` holds the state directory of `owner` and reads its last start, which was given the command's `form`.
+    fn of(exercise: &Exercise, (owner, form): (u32, Form)) -> Result<Self, Cut> {
         let refused = |why: String| (2, why);
         let held = held(&exercise.base.state, owner).map_err(refused)?;
         let mut exercise = exercise.clone();
@@ -127,7 +118,7 @@ impl Asked {
         let unread = || refused(format!("{} does not read", record_name("start", ordinal)));
         let started = launched(&exercise.base.state, ordinal).ok_or_else(unread)?;
         let alone = alone(&exercise.base.state, ordinal).map_err(refused)?;
-        reserved(&exercise.base.state, "the takeover's command", names).map_err(refused)?;
+        reserved(&exercise.base.state, "the takeover's command", RESERVE).map_err(refused)?;
         let accepted = open.session.filter(|_| open.open != Opened::Refused);
         let session =
             accepted.ok_or_else(|| unmet(format!("the open of start {ordinal} was refused")))?;
@@ -137,7 +128,6 @@ impl Asked {
             _alone: alone,
             ordinal,
             started,
-            open,
             session,
         })
     }
@@ -174,9 +164,7 @@ impl Asked {
     ///
     /// A record of this ask answers it only while [`Answer::answers`] holds for it. The command syncs the state directory
     /// ahead of its return, since a record is visible behind its rename also where the owner's own sync of the directory
-    /// failed. Limit: a file system can report a failed write of the directory once and answer the next sync with
-    /// success, so behind such a failure a record that a command printed can be gone after a power cut, and the cycle
-    /// then gives no result.
+    /// failed.
     fn ask<T: Answer>(&self, act: Act, (clock, pause): Timing<'_>) -> Result<T, Cut> {
         let base = &self.exercise.base;
         let (dir, ordinal) = (base.state.as_path(), self.ordinal);
@@ -224,80 +212,17 @@ impl Asked {
                 continue;
             };
             if *record.of() == of && record.answers(act) {
-                return self.synced().map(|()| record);
+                let synced = state::sync_directory(dir);
+                let unsynced = |error: std::io::Error| {
+                    unmet(format!("the state directory's sync: {:?}", error.kind()))
+                };
+                return synced.map(|()| record).map_err(unsynced);
             }
             return Err(unmet(format!(
                 "{} is no answer to ask {number}",
                 record_name(T::KIND, ordinal)
             )));
         }
-    }
-
-    fn synced(&self) -> Result<(), Cut> {
-        state::sync_directory(&self.exercise.base.state)
-            .map_err(|error| unmet(format!("the state directory's sync: {:?}", error.kind())))
-    }
-
-    /// `late` waits for the late record of the last start and holds it to `own` ([`Late::judged`]). The disk writes it as
-    /// the tenure ends, so it stands behind that, and the command syncs the directory ahead of its return as
-    /// [`ask`](Self::ask) does.
-    ///
-    /// # Errors
-    ///
-    /// 2 where the start's successor record stands: this directory is then the second host's. 1 where no record comes
-    /// inside the limit, and for one that [`stands`](Self::stands) or the rule refuses.
-    fn late(&self, own: Pair, ranges: &Ranges, (clock, pause): Timing<'_>) -> Result<Late, Cut> {
-        let (base, ordinal) = (&self.exercise.base, self.ordinal);
-        let name = overtaking::record_name(ordinal);
-        match std::fs::symlink_metadata(base.state.join(&name)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(unmet(format!("{name}: {:?}", error.kind()))),
-            Ok(_) => {
-                return Err((
-                    2,
-                    format!("{name} stands: the late record is the former's, on the first host"),
-                ));
-            }
-        }
-        let limit_us = window(clock, base.limit_s).map_err(unmet)?;
-        loop {
-            let record = self.stands::<Late>(ranges)?;
-            if !inside(clock(), limit_us) {
-                return Err(unmet(format!(
-                    "the disk of start {ordinal} left no late record inside the limit"
-                )));
-            }
-            if let Some(record) = record {
-                record.judged(own).map_err(unmet)?;
-                return self.synced().map(|()| record);
-            }
-            pause(WATCH);
-        }
-    }
-
-    /// `overtaken` is the pair of the former that this start took the volume over from, as the start's successor record
-    /// states it behind an accepted takeover on a made mark by `own`, this host's pair.
-    ///
-    /// # Errors
-    ///
-    /// 2 with the refusal of the form where no such record stands: this directory is then the former's, whose start took
-    /// nothing over. 1 for a record that does not read or hold beside the start's open, that is of another start or states
-    /// a played mark, that names another pair as the successor's, or that states no pair of the former.
-    fn overtaken(&self, form: Form, own: Pair) -> Result<Issuer, Cut> {
-        let name = overtaking::record_name(self.ordinal);
-        let named = |why: String| unmet(format!("{name}: {why}"));
-        let text = state::read(&self.exercise.base.state, &name)
-            .map_err(|error| named(format!("{:?}", error.kind())))?;
-        let text = text.ok_or_else(|| (2, elsewhere(form)))?;
-        let record = overtaking::Record::parse(&text).map_err(named)?;
-        record.held_to(&self.open).map_err(named)?;
-        let issuer = |(host_id, key)| Issuer { host_id, key };
-        let made = record.made && record.ordinal == self.ordinal;
-        let (former, successor) = record.hosts;
-        let ours = made && successor.map(issuer) == Some(own.into());
-        let none =
-            || named("it states no takeover of this start by this host on a made mark".to_owned());
-        former.filter(|_| ours).map(issuer).ok_or_else(none)
     }
 
     fn read<T: Answer>(&self) -> Result<Option<T>, Cut> {
@@ -379,19 +304,14 @@ fn answered<T: Answer>(asked: Result<T, Cut>, out: &mut impl Write) -> i32 {
     let printed = asked.and_then(|record| {
         let printed = tagged(out, T::TAG, line(&record).trim_end());
         let printed = printed.map(|()| i32::from(!record.exact()));
-        printed.map_err(|error| unprinted(&error))
+        printed.map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
     });
     printed.unwrap_or_else(cut)
 }
 
-fn unprinted(error: &std::io::Error) -> Cut {
-    unmet(format!("standard output: {:?}", error.kind()))
-}
-
 /// `pending` asks the disk of the last start for its stream over the four named extents below `bound`, the owner's byte
 /// bound, and prints the record of one that runs. A stream's record that stands and is no such tenure's is refused ahead
-/// of both asks. In the forms of a made mark the record states the store as well, whole, and in no other
-/// ([`Pending::listed`]): behind one that was not read whole a further ask gets a listing of its own.
+/// of both asks.
 pub(super) fn pending(
     exercise: &Exercise,
     by: (u32, Form),
@@ -399,12 +319,11 @@ pub(super) fn pending(
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
+    let asked = Asked::of(exercise, by).and_then(|asked| {
         let ranges = named(bound)?;
         asked.stands::<Pending>(&ranges)?;
         asked.quiet((&mut *clock, &mut *pause))?;
-        let record = whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)?;
-        record.listed(by.1).map_err(unmet).map(|()| record)
+        whole(asked.ask::<Pending>(Act::Pending, (clock, pause))?, &ranges)
     });
     answered(asked, out)
 }
@@ -429,11 +348,9 @@ pub(super) fn former(base: &Base, ordinal: u64) -> Result<u64, String> {
     }
 }
 
-/// `successor` asks for the fence of the start that took the volume over, and is no result unless that fence shows the
-/// takeover by `own`, the pair of the host that the successor of the form runs on ([`issuing`]). In the form `self` that
-/// start is a restart that the cycle made behind an interrupted one ([`former`]), and it preempted its own host's
-/// registration ([`Fence::preempted`]). In the two other forms it is the second host's, and it preempted the pair that the
-/// carried records state for the former ([`Asked::overtaken`], [`Fence::took`]).
+/// `successor` asks for the fence of a restart that the cycle made behind an interrupted start ([`former`]), and is no
+/// result unless that restart preempted the registration of `own`, its host's pair ([`Fence::preempted`]). It exits 2 for
+/// a form whose successor runs on the second host.
 pub(super) fn successor(
     exercise: &Exercise,
     by: (u32, Form),
@@ -441,31 +358,16 @@ pub(super) fn successor(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
-        let overtaken = match by.1.made() {
-            true => Some(asked.overtaken(by.1, own)?),
-            false => {
-                former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
-                None
-            }
-        };
+    if let Err(why) = first_host(Some(by.1)) {
+        return usage(&why);
+    }
+    let asked = Asked::of(exercise, by).and_then(|asked| {
+        former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;
         let fence = asked.ask::<Fence>(Act::Fence, timing)?;
-        let shown = match &overtaken {
-            Some(issuer) => fence.took(own, issuer),
-            None => fence.preempted(own),
-        };
-        shown.map(|()| fence).map_err(unmet)
+        fence.preempted(own).map_err(unmet)?;
+        Ok(fence)
     });
     answered(asked, out)
-}
-
-/// The pair that the successor of a takeover of `form` issues its commands as: the second host's fixed one, or in the
-/// form `self` the first host's.
-pub(super) fn issuing(form: Form) -> Pair {
-    match form.made() {
-        true => overtaking::pair(),
-        false => demanded(),
-    }
 }
 
 /// `overwrite` asks for verified blocks over the named extents below `bound` and their first read, and for nothing behind
@@ -477,7 +379,7 @@ pub(super) fn overwrite(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
+    let asked = Asked::of(exercise, by).and_then(|asked| {
         let ranges = named(bound)?;
         asked.unfailed(&ranges)?;
         whole(asked.ask::<Overwrite>(Act::Overwrite, timing)?, &ranges)
@@ -498,7 +400,7 @@ pub(super) fn readback(
     (clock, pause): Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
-    let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
+    let asked = Asked::of(exercise, by).and_then(|asked| {
         let (ranges, ordinal) = (named(bound)?, asked.ordinal);
         let none = || unmet(format!("start {ordinal} overwrote no named extent"));
         let overwrite = asked.unfailed(&ranges)?.ok_or_else(none)?;
@@ -543,26 +445,6 @@ pub(super) fn readback(
     answered(asked, out)
 }
 
-/// `late` prints what the disk of a displaced owner tried on the named extents below `bound` behind the loss of its
-/// registration. In the form `refused` that is the record of the former's start, whose owner issued its commands as
-/// `own` ([`Asked::late`]). In the two other forms a disk tries nothing there, and the line reads `LATE none`.
-pub(super) fn late(
-    exercise: &Exercise,
-    by: (u32, Form),
-    (own, bound): (Pair, u64),
-    timing: Timing<'_>,
-    out: &mut impl Write,
-) -> i32 {
-    let asked = Asked::of(exercise, by, 0).and_then(|asked| match by.1 {
-        Form::Refused => asked.late(own, &named(bound)?, timing).map(Some),
-        Form::Own | Form::Foreign => Ok(None),
-    });
-    match asked.transpose() {
-        Some(asked) => answered(asked, out),
-        None => tagged(out, Late::TAG, "none").map_or_else(|error| cut(unprinted(&error)), |()| 0),
-    }
-}
-
 /// `stated` reads the exercise of a takeover's command and the form that its word names.
 fn stated(var: Var<'_>) -> Result<(Exercise, Form), String> {
     let exercise = stated_as(var, (0, (own_euid(), &Host::system())))?;
@@ -604,17 +486,9 @@ pub(crate) fn pending_command(var: Var<'_>) -> i32 {
     })
 }
 
-/// `successor_command` refuses a held instant beside a made mark ([`overtaking::unjoined`]) ahead of the exercise's words,
-/// as the second host's start does.
 pub(crate) fn successor_command(var: Var<'_>) -> i32 {
-    let var: Var<'_> = &once(var, Reader::name(TAKEOVER));
-    let made = Form::read(var).map(|form| form.filter(|form| form.made()));
-    let joined = made.and_then(|form| form.map_or(Ok(()), |form| overtaking::unjoined(var, form)));
-    if let Err(why) = joined {
-        return usage(&why);
-    }
     run(var, |exercise, by, timing, out| {
-        Ok(successor(exercise, by, issuing(by.1), timing, out))
+        Ok(successor(exercise, by, demanded(), timing, out))
     })
 }
 
@@ -624,15 +498,11 @@ pub(crate) fn successor_command(var: Var<'_>) -> i32 {
 ///
 /// The variable with the form.
 pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
+    let rule = "its successor runs on the second host, whose cycle this command does not judge";
     match form {
         None | Some(Form::Own) => Ok(()),
-        Some(form) => Err(elsewhere(form)),
+        Some(form) => Err(Reader::refused(TAKEOVER, form.word(), rule)),
     }
-}
-
-fn elsewhere(form: Form) -> String {
-    let rule = "its successor runs on the second host, whose cycle this command does not judge";
-    Reader::refused(TAKEOVER, form.word(), rule)
 }
 
 /// `unarmed` refuses the takeover's word at the gated check, whose verdict the standing rules alone give.
@@ -659,12 +529,5 @@ pub(crate) fn readback_command(var: Var<'_>) -> i32 {
         let wait_us = waited(var, exercise.base.limit_s)?;
         let reads = (exercise.base.bytes, wait_us);
         Ok(readback(exercise, by, reads, timing, out))
-    })
-}
-
-pub(crate) fn late_command(var: Var<'_>) -> i32 {
-    run(var, |exercise, by, timing, out| {
-        let of = (demanded(), exercise.base.bytes);
-        Ok(late(exercise, by, of, timing, out))
     })
 }

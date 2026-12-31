@@ -1622,12 +1622,6 @@ const FIO_RUN_USAGE: &str = "measure-judge fio-run collects an output that a tar
 #[test]
 fn the_usage_text_states_fio_run_the_receipt_and_its_admission() {
     let text = manual();
-    let opening = "FILE and JOBFILE each read /proc/self/fd/0/N";
-    assert!(
-        text.lines().any(|line| line.starts_with(opening)),
-        "the operator's text of the raw ceiling run asks the operator to find the line of this help \
-         that opens with {opening:?}: {text}"
-    );
     let flat = text.split_whitespace().collect::<Vec<&str>>().join(" ");
     assert_eq!(
         flat.matches(FIO_RUN_USAGE).count(),

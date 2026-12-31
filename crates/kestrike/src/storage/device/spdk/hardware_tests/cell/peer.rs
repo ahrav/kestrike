@@ -373,9 +373,6 @@ pub(super) const READY: u8 = 2;
 
 /// From a phase's offer to its first instant: longer than the owner's thread takes to read its journal and its counters at the phase's word.
 const LEAD_NS: u64 = 50_000_000;
-
-/// The answers for which a queue has pages ahead of a phase: 0.3 seconds of one session's gets at 200,000 a second.
-const QUEUED: usize = 1 << 16;
 pub(super) const NEAR_NS: u64 = 2_000;
 const WAIT_US: u64 = 10_000_000;
 const INVALIDATE_WAIT_US: u64 = 1_000_000;
@@ -389,8 +386,6 @@ pub(super) const BATCH: u32 = 16;
 #[derive(Default)]
 struct Mail {
     offer: Option<Phase>,
-    /// The latest phase, once each of its sends has an answer. The next offer frees it.
-    spent: Option<Phase>,
     answers: VecDeque<Answer>,
     failed: Option<String>,
     gone: bool,
@@ -447,32 +442,6 @@ impl Shared {
 
     pub(super) fn held(&self, kind: usize, count: u32) {
         self.most[kind].fetch_max(count, Ordering::Relaxed);
-    }
-
-    /// Keeps `phase`, whose sends all have answers, until the next offer. Its lists take hundreds of megabytes, and the
-    /// kernel holds the process's memory map for tens of milliseconds while it takes them back. A thread of another
-    /// owner that maps or meets a page in that time sleeps, and that owner's phase still runs.
-    pub(super) fn keep(&self, phase: Phase) {
-        self.mail().spent = Some(phase);
-    }
-
-    #[cfg(test)]
-    pub(super) fn keeps(&self) -> Option<usize> {
-        self.mail().spent.as_ref().map(Phase::len)
-    }
-
-    /// Frees the phase before and gives the empty queues of answers pages for `sends` answers, ahead of a begin.
-    pub(super) fn readied(&self, left: &mut VecDeque<Answer>, sends: usize) {
-        let mut mail = self.mail();
-        let spent = mail.spent.take();
-        for queue in [&mut mail.answers, left] {
-            if queue.is_empty() {
-                queue.resize(sends.min(QUEUED), UNSENT);
-                queue.clear();
-            }
-        }
-        drop(mail);
-        drop(spent);
     }
 
     /// Answers what is left of `phase`, or of an offer that no thread took, as unanswered and refuses further offers.
@@ -832,14 +801,11 @@ impl Phase {
         (sends, mine, closed): (Arc<[Planned]>, Vec<u32>, bool),
         filled: Arc<Mutex<HashMap<[u8; 32], u64>>>,
     ) -> Self {
-        let mut waited = vec![false; mine.len()];
-        // A zeroed list has no page until its first write, which would come at a send.
-        waited.fill(std::hint::black_box(false));
         Self {
             begin: 0,
             next: 0,
             answers: vec![None; mine.len()],
-            waited,
+            waited: vec![false; mine.len()],
             mine,
             published: 0,
             closed,
@@ -1316,9 +1282,8 @@ impl Turn<'_, '_> {
         if stirred || admitted {
             self.progress(&mut phase, now_us)?;
         }
-        match phase.publish(shared) {
-            true => shared.keep(phase),
-            false => self.phase = Some(phase),
+        if !phase.publish(shared) {
+            self.phase = Some(phase);
         }
         Ok(())
     }
@@ -1675,9 +1640,6 @@ impl loads::Peer for Peer<'_> {
             span_ns,
             from,
         } = self.bound;
-        for ((shared, _), left) in self.threads.iter().zip(&mut self.left) {
-            shared.readied(left, sends.len());
-        }
         let mut mine = vec![Vec::new(); self.threads.len()];
         if most.is_some() && mine.len() > 1 {
             return Err("a bounded phase asks for both sessions on one thread".to_owned());

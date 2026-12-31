@@ -573,11 +573,6 @@ pub(crate) trait Attach {
     fn turn(&mut self) -> Turn {
         Turn::Patience
     }
-
-    /// `open` asks `unstated` whether it may load an owner line that states no format ID. Under the default answer such a line opens cold as `Unauthorized`.
-    fn unstated(&self) -> bool {
-        false
-    }
 }
 
 /// `Turn` determines whether a warm wait makes its next attempt. `Over` ends the wait as a spent patience does, and `Cut` ends it and refuses the open with the cut.
@@ -764,23 +759,6 @@ pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
 ) -> Option<u32> {
     let warm = tenure.filter(|_| record.open == Opened::Warm)?;
     super::binding::warm_reads_peak(warm.volume())
-}
-
-/// `unstated` is the open record's member `format_id` for a warm open that took an owner line without an ID: `owner_line` holds `stated none`, and `volume` holds `read`, the ID in the volume's root blocks, in 32 lowercase hexadecimal digits.
-pub(crate) fn unstated(read: u128) -> serde_json::Value {
-    serde_json::json!({"owner_line": "stated none", "volume": format!("{read:032x}")})
-}
-
-/// `opened_row` is the row of `record` with the member [`unstated`] builds where `tenure` took an owner line without an ID.
-pub(crate) fn opened_row<D: crate::storage::Disk>(
-    record: &OpenRecord,
-    tenure: Option<&Tenure<'_, '_, D>>,
-) -> serde_json::Value {
-    let mut row = record.row(warm_reads_peak(record, tenure));
-    if let Some(read) = tenure.and_then(|tenure| tenure.unstated) {
-        row["format_id"] = unstated(read);
-    }
-    row
 }
 
 /// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
@@ -1104,8 +1082,6 @@ pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     marks: Marks,
     layout: Layout,
     shape: Shape,
-    /// The format ID that the volume read, where the open took an owner line that states none.
-    unstated: Option<u128>,
 }
 
 /// The owner file a clean stop writes behind its checkpoint units: the device's serial, the tenure's session and the checkpoint, in one line that parses only if writing it again gives the same bytes.
@@ -1425,15 +1401,12 @@ fn warm<'s, 'a, R: CellRig<'a>>(
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(super::binding::events(&volume));
-    // A volume that read no ID is refused under every line, one without an ID included.
-    let differs =
-        |read: Option<u128>| read.is_none() || file.format.is_some_and(|id| read != Some(id));
     let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
         if outcome != MetadataOutcome::Open {
             Some(label(&outcome))
-        } else if super::binding::FORMAT_IDS && differs(super::binding::format_id(volume)) {
+        } else if super::binding::FORMAT_IDS && super::binding::format_id(volume) != file.format {
             Some("OtherDevice".to_owned())
         } else if warm.first_damage.is_some() {
             Some("Damage".to_owned())
@@ -1679,7 +1652,7 @@ fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
     }
 }
 
-/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. So does a file that states no format ID, or whose line [`authorized`] does not hold, both with the code `Unauthorized`; where `attach` answers [`Attach::unstated`], a file without an ID needs the authorization alone, and the tenure keeps the ID that the volume read for [`opened_row`]. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
+/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1735,8 +1708,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 }
             }
         }
-        let unstated = hooks.attach.unstated() || !super::binding::FORMAT_IDS;
-        let stated = |file: &OwnerFile| file.format.is_some() || unstated;
+        let stated = |file: &OwnerFile| file.format.is_some() || !super::binding::FORMAT_IDS;
         if let Some(file) = placing
             && !(stated(file) && authorized(held.as_ref(), rig.serial(), file)?)
         {
@@ -1761,13 +1733,11 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                             record.reason_code = label(&MetadataOutcome::Open);
                             let marks = Marks::new(dir, (held, rig.serial()));
                             let shape = carried;
-                            let read = super::binding::format_id(&volume);
                             return Ok(Tenure {
                                 volume,
                                 marks,
                                 layout,
                                 shape,
-                                unstated: read.filter(|_| file.format.is_none()),
                             });
                         }
                         Err(code) => record.reason_code = code,
@@ -1819,7 +1789,6 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             marks,
             layout,
             shape,
-            unstated: None,
         })
     })();
     match attempt {
@@ -1884,7 +1853,6 @@ fn stopped<'a, R: CellRig<'a>>(
         marks,
         layout,
         shape,
-        unstated: _,
     } = tenure;
     let placed = (&marks, layout, &shape);
     let written = checkpoint(rig, placed, &mut volume, journal, admit, draw);

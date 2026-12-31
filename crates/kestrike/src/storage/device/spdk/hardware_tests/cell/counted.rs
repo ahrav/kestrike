@@ -310,9 +310,7 @@ pub(super) struct Seated {
     pub(super) watcher: Option<usize>,
 }
 
-const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most and one whole set for the lane, recovery and checks by four at most";
-/// Hits below a page hand no bytes to the checking threads, so the lanes and the checks of four owners may stand on one set.
-const SET_OWNERS: usize = 4;
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most";
 const OWNERS_RULE: &str =
     "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
@@ -354,14 +352,10 @@ impl Seated {
         })
     }
 
-    /// The processors that no other owner may name.
-    fn own(&self) -> impl Iterator<Item = usize> + '_ {
-        std::iter::once(self.turn as usize).chain(self.peers.iter().copied())
-    }
-
-    #[cfg(any(test, kestrike_lab))]
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
-        self.own().chain(self.recovery.iter().copied())
+        let turn = std::iter::once(self.turn as usize);
+        let others = self.recovery.iter().chain(&self.peers);
+        turn.chain(others.copied())
     }
 
     /// The threads of this owner over a drive of `kind`, with the run's word for the watcher where its part names none.
@@ -407,15 +401,11 @@ impl Several {
         let mut held = std::collections::BTreeSet::new();
         let seats = seats.filter(|seats| {
             let watched = seats.iter().filter(|seat| seat.watcher.is_some()).count();
-            let mut sets = std::collections::BTreeMap::<&[usize], usize>::new();
-            for seat in seats {
-                *sets.entry(&seat.recovery).or_default() += 1;
-            }
             seats.len() == owners
                 && (watched == 0 || watched == owners)
-                && sets.values().all(|owners| *owners <= SET_OWNERS)
-                && (sets.keys().copied().flatten().copied())
-                    .chain(seats.iter().flat_map(Seated::own))
+                && seats
+                    .iter()
+                    .flat_map(Seated::named)
                     .all(|cpu| held.insert(cpu))
                 && seats.iter().filter_map(|seat| seat.watcher).all(|cpu| {
                     let owners = seats.iter().filter(|seat| seat.watcher == Some(cpu));
@@ -859,15 +849,9 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
-    #[cfg(test)]
-    let seat = loads::turns::another();
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
-            #[cfg(test)]
-            if seat.is_some() {
-                loads::turns::hold(seat);
-            }
             let placed = match seats.peers.is_empty() {
                 true => Ok(()),
                 false => seats.recovery.apply_current(),
@@ -892,8 +876,6 @@ pub(super) fn played<R: Send>(
                 let ran = loads::phased(&mut lives, asks, &waits, &mut gate);
                 let [Running { phases, .. }] = lives;
                 Flags::stop(control);
-                #[cfg(test)]
-                let _ = loads::turns::leave();
                 let _ = telling.recv();
                 let (peer, rounds) = peer.done();
                 let stopped = peer.stop();

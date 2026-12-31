@@ -1,13 +1,18 @@
-use crate::control_text::walk_tests::planted;
+use super::is_test;
+use crate::control_text::items::direct_items;
 
-/// A comment between `fn` and the name of a test, or behind the name, is a blank of the header, as
-/// it is to the compiler: the function is a test, with the comment in its text.
+/// Each scope is a direct `#[test]` fn `named`; a comment between `fn` and the name leaves the
+/// original header unmatched, and a comment behind the name keeps it a test.
 #[test]
-fn a_comment_beside_a_function_s_name_leaves_it_a_test() {
-    for header in ["fn /* x */ named()", "fn named/* x */()", "fn named()"] {
-        let item = format!("#[test]\n{header} {{}}");
-        let top = placed_sources("reader-header", &item);
-        assert_eq!(placed_read(&top.0, "named"), (true, item));
+fn a_test_header_is_read_from_the_item_s_original_text() {
+    for (scope, tested) in [
+        ("#[test]\nfn /* x */ named() {}\n", false),
+        ("#[test]\nfn named() {}\n", true),
+        ("#[test]\nfn named/* x */() {}\n", true),
+    ] {
+        let items = direct_items(scope, "named");
+        assert_eq!(items.len(), 1, "{scope:?}");
+        assert_eq!(is_test(items[0], "named"), tested, "{scope:?}");
     }
 }
 
@@ -17,16 +22,23 @@ fn a_comment_beside_a_function_s_name_leaves_it_a_test() {
 /// own does, whichever id it reads first.
 #[test]
 fn an_id_that_opens_with_the_separator_shares_no_scopes_with_the_bare_name() {
-    use super::{Reader, Start};
     use std::ffi::OsStr;
+    use std::fs;
 
-    let source = "#[test]\nfn named() {}\n";
-    let top = planted("reader-keys", &[("crates/k/src/lib.rs", source)]);
-    let read = |reader: &mut Reader<'_>, id: &str| {
-        let text = reader.control_text_from(id, OsStr::new("k"), Start::Library);
-        text.unwrap()
-    };
-    let alone = |id: &str| read(&mut Reader::new(&top.0), id);
+    use super::Reader;
+    use crate::paths::tests::Scratch;
+
+    let top = Scratch::new("reader-keys");
+    let source = top.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("lib.rs"), "#[test]\nfn named() {}\n").unwrap();
+    fs::write(
+        top.0.join("crates/k/Cargo.toml"),
+        "[package]\nname = \"k\"\n",
+    )
+    .unwrap();
+    let any = OsStr::new("*");
+    let alone = |id: &str| Reader::new(&top.0).control_text(id, any).unwrap();
     let (bare, rooted) = (alone("named"), alone("::named"));
     assert_eq!(bare, "#[test]\nfn named() {}");
     assert_eq!(rooted, "");
@@ -34,13 +46,88 @@ fn an_id_that_opens_with_the_separator_shares_no_scopes_with_the_bare_name() {
         let mut reader = Reader::new(&top.0);
         for id in order {
             let expected = if id == "named" { &bare } else { &rooted };
-            assert_eq!(&read(&mut reader, id), expected, "{order:?}");
+            assert_eq!(
+                &reader.control_text(id, any).unwrap(),
+                expected,
+                "{order:?}"
+            );
         }
     }
 }
 
-/// When both roots define `bare`, `Start::Library` selects the library definition and
-/// `Start::Binary` the binary's.
+/// `headers` skips a line start that cannot open a header. For every Rust test id the committed
+/// catalog cites, in every scope its module path reaches in any package, and in every item found
+/// there, the skip gives the headers the pattern gives at every line start, so the admission's
+/// report on the committed catalog is the report it gives with no skip. The counts hold the
+/// comparison to scopes that hold headers and to line starts the skip passes over.
+#[test]
+fn the_skip_of_a_line_start_keeps_every_header_of_a_test_the_committed_catalog_cites() {
+    use std::collections::BTreeSet;
+    use std::ffi::OsStr;
+
+    use super::Reader;
+    use crate::control_text::item_tests::at_every_line;
+    use crate::control_text::items::headers;
+    use crate::control_text::recorded_tests::{array, checkout, field, string};
+
+    let top = checkout();
+    let catalog = std::fs::read_to_string(top.join("verification/obligations.json")).unwrap();
+    let catalog = crate::json::parse_unique(&catalog).unwrap();
+    let mut cited = BTreeSet::new();
+    for record in array(field(&catalog, "records")) {
+        let tests = array(field(record, "tests")).iter();
+        let controls = array(field(record, "controls")).iter();
+        for test in tests.chain(controls.map(|control| field(control, "test"))) {
+            if string(test).contains("::") {
+                cited.insert(string(test));
+            }
+        }
+    }
+    let mut reader = Reader::new(top);
+    let (mut scopes, mut found, mut skipped) = (0, 0, 0);
+    for test in cited {
+        let name = test.rsplit("::").next().unwrap();
+        for scope in reader.scopes(test, OsStr::new("*")).unwrap().iter() {
+            let expected = at_every_line(&scope.text, &scope.code, name);
+            assert_eq!(headers(&scope.text, &scope.code, name), expected, "{test}");
+            scopes += 1;
+            found += expected.len();
+            skipped += scope
+                .code
+                .split('\n')
+                .filter(|line| {
+                    let line = line.trim_start_matches([' ', '\t']);
+                    !["#[", "pub", "async", "fn"]
+                        .iter()
+                        .any(|word| line.starts_with(word))
+                })
+                .count();
+            for item in scope.items(name, &mut super::constant_gate) {
+                assert_eq!(
+                    headers(item, item, name),
+                    at_every_line(item, item, name),
+                    "{test}: {item}"
+                );
+            }
+        }
+    }
+    assert!(scopes >= 1000, "{scopes} scopes");
+    assert!(found >= 1000, "{found} headers");
+    assert!(skipped >= 1_000_000, "{skipped} line starts");
+}
+
+fn planted(name: &str, files: &[(&str, &str)]) -> crate::paths::tests::Scratch {
+    let top = crate::paths::tests::Scratch::new(name);
+    for (file, text) in files {
+        let path = top.0.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    top
+}
+
+/// When both roots define `bare`, `Start::Library` selects the library definition; a lookup
+/// across both roots returns no text because the name is ambiguous.
 #[test]
 fn a_lookup_from_the_library_root_reads_the_library_and_no_binary() {
     use std::ffi::OsStr;
@@ -69,10 +156,10 @@ fn a_lookup_from_the_library_root_reads_the_library_and_no_binary() {
     let library = Start::Library;
     assert!(reader.declares_test_from("shelf::t", duo, library).unwrap());
     assert!(!reader.declares_test_from("bench::t", duo, library).unwrap());
-    for (start, held) in [(library, "library()"), (Start::Binary, "binary()")] {
-        let text = reader.control_text_from("bare", duo, start).unwrap();
-        assert!(text.contains(held), "{text}");
-    }
+    assert!(reader.declares_test("bench::t", duo).unwrap());
+    let text = reader.control_text_from("bare", duo, library).unwrap();
+    assert!(text.contains("library()"), "{text}");
+    assert_eq!(reader.control_text("bare", duo).unwrap(), "");
     let solo = OsStr::new("solo");
     assert!(
         !reader
@@ -89,7 +176,7 @@ fn a_lookup_from_the_library_root_reads_the_library_and_no_binary() {
             .declares_test_from("shelf::t", absent, library)
             .unwrap()
     );
-    for krate in ["*", "a/b", "a/", "/", "..", ".", "", "du\0o"] {
+    for krate in ["*", "a/b", "..", "du\0o"] {
         let refused = reader.declares_test_from("shelf::t", OsStr::new(krate), library);
         let kind = refused.unwrap_err().error().kind();
         assert_eq!(kind, std::io::ErrorKind::InvalidInput, "{krate:?}");
@@ -99,7 +186,8 @@ fn a_lookup_from_the_library_root_reads_the_library_and_no_binary() {
 /// The root of an integration target resolves a file module and a relative path attribute under
 /// `tests`, where the package's library resolves the same declarations under `src` to other
 /// functions. A package with no `src` entry resolves its target all the same. A crate or a
-/// target that holds a NUL names no directory entry and is refused.
+/// target that holds a NUL names no directory entry and is refused, where the lookup over a
+/// package's roots reads such a crate as absent.
 #[test]
 fn a_lookup_from_a_target_s_root_resolves_its_modules_under_tests_and_needs_no_src() {
     use std::ffi::OsStr;
@@ -146,7 +234,7 @@ fn a_lookup_from_a_target_s_root_resolves_its_modules_under_tests_and_needs_no_s
         assert!(reader.declares_test_from(id, aux, service).unwrap(), "{id}");
         let text = reader.control_text_from(id, aux, service).unwrap();
         assert!(text.contains("under_tests()"), "{id}: {text}");
-        let text = reader.control_text_from(id, aux, Start::Library).unwrap();
+        let text = reader.control_text(id, aux).unwrap();
         assert!(text.contains("under_src()"), "{id}: {text}");
     }
     let bare = OsStr::new("bare");
@@ -154,8 +242,7 @@ fn a_lookup_from_a_target_s_root_resolves_its_modules_under_tests_and_needs_no_s
     assert!(reader.declares_test_from("p::t", bare, probe).unwrap());
     let text = reader.control_text_from("p::t", bare, probe).unwrap();
     assert!(text.contains("probe()"), "{text}");
-    let library = reader.declares_test_from("p::t", bare, Start::Library);
-    assert!(!library.unwrap());
+    assert!(!reader.declares_test("p::t", bare).unwrap());
     let absent = Start::Target("absent");
     assert!(!reader.declares_test_from("p::t", bare, absent).unwrap());
     for (krate, target) in [("ba\0re", "probe"), ("bare", "pro\0be"), ("*", "probe")] {
@@ -175,16 +262,18 @@ fn a_lookup_from_a_target_s_root_resolves_its_modules_under_tests_and_needs_no_s
             "{krate:?} {target:?}"
         );
     }
+    assert!(!reader.declares_test("p::t", OsStr::new("ba\0re")).unwrap());
 }
 
 /// The module `words` holds one test. An id that ends at the separator names no function of it:
-/// it is no test and has no text from any start. A crate that names no one package is still refused
-/// for such an id.
+/// it is no test and has no text from any start, where the matcher alone would find the empty
+/// name ahead of the one function's own. A crate that names no one package is still refused for
+/// such an id from one root.
 #[test]
 fn an_id_whose_last_segment_is_empty_names_no_function() {
     use std::ffi::OsStr;
 
-    use super::{Reader, Start};
+    use super::{Reader, Start, control_text, declares_test};
 
     let top = planted(
         "reader-empty-leaf",
@@ -201,7 +290,8 @@ fn an_id_whose_last_segment_is_empty_names_no_function() {
     );
     let k = OsStr::new("k");
     let mut reader = Reader::new(&top.0);
-    for start in [Start::Library, Start::Target("cases")] {
+    let starts = [Start::Roots, Start::Library, Start::Target("cases")];
+    for start in starts {
         assert!(reader.declares_test_from("words::holds", k, start).unwrap());
         let text = reader.control_text_from("words::holds", k, start).unwrap();
         assert!(text.contains("only()"), "{start:?}: {text}");
@@ -212,6 +302,9 @@ fn an_id_whose_last_segment_is_empty_names_no_function() {
             assert_eq!(text, "", "{start:?} {id:?}");
         }
     }
+    assert!(declares_test(&top.0, "words::holds", k).unwrap());
+    assert!(!declares_test(&top.0, "words::", k).unwrap());
+    assert_eq!(control_text(&top.0, "words::", k).unwrap(), "");
     let any = OsStr::new("*");
     for start in [Start::Library, Start::Target("cases")] {
         let refused = reader.declares_test_from("words::", any, start);
@@ -227,7 +320,8 @@ fn an_id_whose_last_segment_is_empty_names_no_function() {
 /// the root, in a module file it reaches and in a sibling file the root includes, with the
 /// file's path and the line: Rust reads on through such a return inside a line comment, so the
 /// `#[test]` behind it is no code. A read of the library does not read the binary's root, so a
-/// return there refuses the read from that root alone. A
+/// return there refuses the read from that root alone. The read
+/// over a package's roots takes the return for a line end, as its recorded cases hold, and a
 /// source whose lines end in a carriage return and a line feed reads from either start.
 #[test]
 fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads() {
@@ -252,10 +346,7 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
             ("crates/k/tests/clean.rs", "#[test]\r\nfn t() {}\r\n"),
             ("crates/own/src/lib.rs", "#[test]\nfn t() {}\n"),
             ("crates/own/src/main.rs", "// note\rfn main() {}\n"),
-            (
-                "crates/joined/src/lib.rs",
-                "::core::include!(\"body.rs\");\n",
-            ),
+            ("crates/joined/src/lib.rs", "include!(\"body.rs\");\n"),
             (
                 "crates/joined/src/body.rs",
                 "// note\r#[test]\nfn hidden() {}\n",
@@ -264,6 +355,8 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
     );
     let k = OsStr::new("k");
     let mut reader = Reader::new(&top.0);
+    assert!(reader.declares_test("hidden", k).unwrap());
+    assert!(reader.declares_test("clean::t", k).unwrap());
     let refused = reader.declares_test_from("hidden", k, Start::Library);
     let refused = refused.unwrap_err();
     assert_eq!(refused.path(), top.0.join("crates/k/src/lib.rs"));
@@ -291,6 +384,7 @@ fn a_read_from_one_root_refuses_a_lone_carriage_return_in_each_source_it_reads()
     let refused = refused.unwrap_err();
     assert_eq!(refused.path(), top.0.join("crates/joined/src/body.rs"));
     assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    assert!(!reader.declares_test("hidden", joined).unwrap());
 }
 
 const SHAPED: &str = concat!(
@@ -313,8 +407,8 @@ const SHAPED: &str = concat!(
 
 /// A read from one root takes a function, and follows a module, at its module's outer depth
 /// alone: a template's name, a function or a module inside a macro's definition or a function's
-/// body name no test and have no text. An attribute that spans lines is read to its closing
-/// bracket: a test
+/// body name no test and have no text, where the read over a package's roots finds them, as its
+/// recorded cases hold. An attribute that spans lines is read to its closing bracket: a test
 /// with one behind or ahead of `#[test]` is a test whose text starts at its first attribute and
 /// holds the attribute's words, and a function with one and no `#[test]` is no test.
 #[test]
@@ -367,11 +461,18 @@ fn a_read_from_one_root_takes_a_function_at_its_module_s_outer_depth_alone() {
         let text = reader.control_text_from(untested, k, start).unwrap();
         assert!(text.contains("expected = \"plain\""), "{text}");
     }
+    for id in ["fixed", "inner", "$case", "round", "_"] {
+        assert!(reader.declares_test(id, k).unwrap(), "{id}");
+    }
+    // The lookup over a package's roots reads a run of one-line attributes: the several-line
+    // attribute below `#[test]` ends that run, and the function behind it is no test there.
+    assert!(!reader.declares_test("guides::refuses", k).unwrap());
 }
 
 /// A read from one root takes no function inside a macro call's input: a function with a body
 /// under `#[test]` there is no test of its target and has no text, where a function of the
-/// same shape at the module's outer depth is a test with its text.
+/// same shape at the module's outer depth is a test with its text. The read over a package's
+/// roots takes a header at every line start and finds both.
 #[test]
 fn a_read_from_one_root_takes_no_function_inside_a_macro_call_s_input() {
     use std::ffi::OsStr;
@@ -400,15 +501,19 @@ fn a_read_from_one_root_takes_no_function_inside_a_macro_call_s_input() {
         let text = reader.control_text_from("outside", k, start).unwrap();
         assert!(text.contains("direct()"), "{start:?}: {text}");
     }
+    for id in ["inside", "outside"] {
+        assert!(reader.declares_test(id, k).unwrap(), "{id}");
+    }
 }
 
 /// A `cfg` or `cfg_attr` on a root's include of a sibling file gates the whole expansion, Rust
 /// ignores any other attribute there, and the spliced text would carry it on the first item
 /// alone. The root's read is refused with
 /// the root's path, for an attribute on one line and for one that spans lines with a doc comment
-/// behind it. An inner attribute ahead of the include reads on. A splice asks
+/// behind it, from each start. An inner attribute ahead of the include reads on. A splice asks
 /// for an include's file ahead of the include's attributes: where the file of an attributed
-/// include does not stand, the read refuses the file as one it cannot read.
+/// include does not stand, the walk over the package's roots leaves the include as written
+/// and reads on, and a read from the library's root refuses the file as one it cannot read.
 #[test]
 fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
     use std::ffi::OsStr;
@@ -422,45 +527,49 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
         &[
             (
                 "crates/gated/src/lib.rs",
-                "#[cfg(any())]\n::core::include!(\"body.rs\");\n",
+                "#[cfg(any())]\ninclude!(\"body.rs\");\n",
             ),
             ("crates/gated/src/body.rs", body),
             (
                 "crates/spanned/src/lib.rs",
-                "#[cfg(any(\n    unix,\n    windows,\n))]\n/// The body.\n::core::include!(\"body.rs\");\n",
+                "#[cfg(any(\n    unix,\n    windows,\n))]\n/// The body.\ninclude!(\"body.rs\");\n",
             ),
             ("crates/spanned/src/body.rs", body),
             (
                 "crates/inner/src/lib.rs",
-                "#![allow(dead_code)]\n\n::core::include!(\"body.rs\");\n",
+                "#![allow(dead_code)]\n\ninclude!(\"body.rs\");\n",
             ),
             ("crates/inner/src/body.rs", body),
             (
                 "crates/absent/src/lib.rs",
-                "#[cfg(any())]\n::core::include!(\"body.rs\");\n#[test]\nfn own() {}\n",
+                "#[cfg(any())]\ninclude!(\"body.rs\");\n#[test]\nfn own() {}\n",
             ),
         ],
     );
     let mut reader = Reader::new(&top.0);
     for krate in ["gated", "spanned"] {
         let root = top.0.join("crates").join(krate).join("src/lib.rs");
-        let refused = reader.declares_test_from("second", OsStr::new(krate), Start::Library);
-        let refused = refused.unwrap_err();
-        assert_eq!(refused.path(), root, "{krate}");
-        assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
-        let words = refused.error().to_string();
-        assert!(
-            words.starts_with("an outer attribute on the include"),
-            "{words}"
-        );
+        for start in [Start::Roots, Start::Library] {
+            let refused = reader.declares_test_from("second", OsStr::new(krate), start);
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.path(), root, "{krate} {start:?}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+            let words = refused.error().to_string();
+            assert!(
+                words.starts_with("an outer attribute on the include"),
+                "{words}"
+            );
+        }
     }
     let inner = OsStr::new("inner");
+    assert!(reader.declares_test("second", inner).unwrap());
     assert!(
         reader
             .declares_test_from("second", inner, Start::Library)
             .unwrap()
     );
     let absent = OsStr::new("absent");
+    assert!(reader.declares_test("own", absent).unwrap());
     let refused = reader.declares_test_from("own", absent, Start::Library);
     let refused = refused.unwrap_err();
     let unread = top.0.join("crates/absent/src/body.rs");
@@ -472,9 +581,9 @@ fn an_outer_attribute_on_a_root_s_sibling_include_is_refused() {
 }
 
 /// Rust decodes the escapes of a cooked string literal, so the root's `include!("a\x2ers")`
-/// includes `a.rs`. A read from the library's root opens no file for that literal and refuses the
-/// root with its path: the id `t` names no test there and reads no text, beside a file named by the
-/// literal's written spelling whose `t` holds other text.
+/// includes `a.rs`. A read from the library's root opens no file for that literal: the id `t`
+/// names no test there and reads no text, beside a file named by the literal's written spelling
+/// whose `t` holds other text. The lookup over the package's roots reads that file.
 #[test]
 fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
     use std::ffi::OsStr;
@@ -484,10 +593,7 @@ fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
     let top = planted(
         "reader-escaped-include",
         &[
-            (
-                "crates/escaped/src/lib.rs",
-                "::core::include!(\"a\\x2ers\");\n",
-            ),
+            ("crates/escaped/src/lib.rs", "include!(\"a\\x2ers\");\n"),
             (
                 "crates/escaped/src/a.rs",
                 "#[test]\nfn t() {\n    assert!(real())\n}\n",
@@ -500,15 +606,17 @@ fn a_read_from_one_root_opens_no_file_for_an_include_with_an_escaped_literal() {
     );
     let escaped = OsStr::new("escaped");
     let mut reader = Reader::new(&top.0);
-    let root = top.0.join("crates/escaped/src/lib.rs");
     let declared = reader.declares_test_from("t", escaped, Start::Library);
-    assert_eq!(declared.unwrap_err().path(), root);
+    assert!(!declared.unwrap());
     let text = reader.control_text_from("t", escaped, Start::Library);
-    assert_eq!(text.unwrap_err().path(), root);
+    assert_eq!(text.unwrap(), "");
+    assert!(reader.declares_test("t", escaped).unwrap());
+    let text = reader.control_text("t", escaped).unwrap();
+    assert!(text.contains("assert!(decoy())"), "{text}");
 }
 
 /// An include with an outer attribute inside a macro call's parentheses or brackets is the
-/// call's input. The read leaves it as written and answers every id of the package: the
+/// call's input. Each start leaves it as written and answers every id of the package: the
 /// root's own test and a module's test are found, and the test of the included file is not.
 #[test]
 fn an_attributed_include_inside_a_macro_call_faults_no_lookup_of_its_package() {
@@ -518,7 +626,7 @@ fn an_attributed_include_inside_a_macro_call_faults_no_lookup_of_its_package() {
 
     for (open, close) in [("(", ")"), ("[", "]")] {
         let root = format!(
-            "discard!{open}\n#[cfg(any())]\n::core::include!(\"body.rs\");\n{close};\n\
+            "discard!{open}\n#[cfg(any())]\ninclude!(\"body.rs\");\n{close};\n\
              #[test]\nfn own() {{}}\nmod below;\n"
         );
         let top = planted(
@@ -531,9 +639,13 @@ fn an_attributed_include_inside_a_macro_call_faults_no_lookup_of_its_package() {
         );
         let grouped = OsStr::new("grouped");
         let mut reader = Reader::new(&top.0);
-        for (id, held) in [("own", true), ("below::held", true), ("inert", false)] {
-            let declared = reader.declares_test_from(id, grouped, Start::Library);
-            assert_eq!(declared.unwrap(), held, "{id} {open}");
+        for start in [Start::Roots, Start::Library] {
+            for id in ["own", "below::held"] {
+                let declared = reader.declares_test_from(id, grouped, start);
+                assert!(declared.unwrap(), "{id} {start:?} {open}");
+            }
+            let declared = reader.declares_test_from("inert", grouped, start);
+            assert!(!declared.unwrap(), "{start:?} {open}");
         }
     }
 }
@@ -1031,18 +1143,17 @@ const TWICE: &str = concat!(
     "mod held {\n    #[test]\n    fn t() {\n        inline()\n    }\n}\n\n",
     "mod pair {\n    #[test]\n    fn t() {\n        same()\n    }\n}\n",
     "mod pair {\n    #[test]\n    fn t() {\n        same()\n    }\n}\n\n",
-    "mod both {\n    #[test]\n    fn t() {\n        same()\n    }\n    #[test]\n    fn t() {\n        same()\n    }\n}\n\n",
     "mod single {\n    #[test]\n    fn t() {\n        only()\n    }\n}\n",
 );
 
-/// One build holds one module and one function of a name. A lookup from one root whose module path
-/// reaches two scopes names no test and gives no text: a declaration with a path the reader does not
-/// read is not answered for by a second declaration of the module, and two declarations with one
-/// text are still two, of a module as of a function. A module declared once is read.
+/// One build holds one module of a name. A lookup from one root whose module path reaches two
+/// scopes names no test and gives no text: a declaration with a path the reader does not read
+/// is not answered for by a second declaration of the module, and two declarations with one
+/// text are still two. A module declared once is read.
 #[test]
-fn a_read_from_one_root_lets_no_second_declaration_of_a_module_or_a_function_answer() {
+fn a_read_from_one_root_lets_no_second_declaration_of_a_module_answer() {
     let top = placed_sources("reader-twice", TWICE);
-    for id in ["held::t", "pair::t", "both::t"] {
+    for id in ["held::t", "pair::t"] {
         assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
     }
     let (declared, text) = placed_read(&top.0, "single::t");
@@ -1064,10 +1175,9 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     let filed = format!("{disabled}mod cases;\n{main}");
     let unreached = format!("{disabled}{main}");
     let sole = format!("mod cases {{\n    {}}}\n{main}", table("sole::case"));
-    let lined = format!("#!/usr/bin/env tool /*\n{sole}");
     let linux = "#[cfg(all(target_os = \"linux\", target_pointer_width = \"64\"))]";
     let worker = format!(
-        "{linux}\nmod cases {{\n    {}    mod contract {{\n        ::core::include!(\"part.rs\");\n    }}\n}}\n{main}",
+        "{linux}\nmod cases {{\n    {}    mod contract {{\n        include!(\"part.rs\");\n    }}\n}}\n{main}",
         table("worker::case")
     );
     let stub = format!(
@@ -1076,7 +1186,7 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     );
     let attributed = format!("#[cfg(unix)]\n{}", table("attributed::case"));
     let spliced = format!(
-        "mod cases {{\n    ::core::include!(\"part.rs\");\n    {}}}\n{main}",
+        "mod cases {{\n    include!(\"part.rs\");\n    {}}}\n{main}",
         table("spliced::case")
     );
     let top = planted(
@@ -1093,7 +1203,6 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
             ("crates/spliced/src/worker.rs", spliced.as_str()),
             ("crates/spliced/src/part.rs", "fn part() {}\n"),
             ("crates/stub/tests/probe.rs", stub.as_str()),
-            ("crates/lined/tests/probe.rs", lined.as_str()),
         ],
     );
     let mut reader = Reader::new(&top.0);
@@ -1116,7 +1225,6 @@ fn the_cases_of_a_table_come_from_the_module_that_holds_it_in_the_root_and_no_ot
     let left = "declares its table `const CASES` in a module that the build leaves out";
     assert_eq!(read("left", target), Err(left.to_owned()));
     assert_eq!(read("sole", target), Ok(vec!["sole::case".to_owned()]));
-    assert_eq!(read("lined", target), Ok(vec!["sole::case".to_owned()]));
     let source = Start::Source("worker.rs");
     assert_eq!(read("worker", source), Ok(vec!["worker::case".to_owned()]));
     assert_eq!(read("spliced", source), Err(elsewhere.to_owned()));
@@ -1246,6 +1354,10 @@ const NAMES: &str = concat!(
 /// non-keywords by their bare names, in NFC.
 #[test]
 fn a_read_from_one_root_selects_a_function_by_its_whole_listed_name() {
+    use std::ffi::OsStr;
+
+    use super::Reader;
+
     let top = placed_sources("reader-names", NAMES);
     for (id, body) in [
         ("keyword::r#type", "raw_keyword()"),
@@ -1268,6 +1380,10 @@ fn a_read_from_one_root_selects_a_function_by_its_whole_listed_name() {
         "dotted::x",
     ] {
         assert_eq!(placed_read(&top.0, id), (false, String::new()), "{id}");
+    }
+    let mut reader = Reader::new(&top.0);
+    for id in ["keyword::r", "marked::e"] {
+        assert!(reader.declares_test(id, OsStr::new("k")).unwrap(), "{id}");
     }
 }
 
@@ -1417,10 +1533,10 @@ fn a_read_from_one_root_passes_over_a_function_that_no_build_holds() {
 }
 
 #[test]
-fn the_empty_id_names_no_test_and_has_no_text() {
+fn the_empty_id_names_no_test_and_only_the_free_lookup_gives_it_a_text() {
     use std::ffi::OsStr;
 
-    use super::{Reader, Start};
+    use super::{Reader, Start, control_text, declares_test};
 
     let source = "#[test]\nfn holds() {\n    only()\n}\n";
     let top = planted(
@@ -1434,7 +1550,7 @@ fn the_empty_id_names_no_test_and_has_no_text() {
     let item = source.trim_end();
     let mut reader = Reader::new(&top.0);
     for _ in 0..2 {
-        for start in [Start::Library, Start::Binary] {
+        for start in [Start::Roots, Start::Library, Start::Binary] {
             assert!(reader.declares_test_from("holds", k, start).unwrap());
             let text = reader.control_text_from("holds", k, start).unwrap();
             assert_eq!(text, item, "{start:?}");
@@ -1443,49 +1559,55 @@ fn the_empty_id_names_no_test_and_has_no_text() {
             assert_eq!(text, "", "{start:?}");
         }
     }
+    assert!(declares_test(&top.0, "holds", k).unwrap());
+    assert_eq!(control_text(&top.0, "holds", k).unwrap(), item);
+    assert!(!declares_test(&top.0, "", k).unwrap());
+    assert_eq!(control_text(&top.0, "", k).unwrap(), item);
 }
 
 /// The text and the expected panic text of one id come from one selection: the reader keeps the
-/// span it selects on an id's first read, and the other answer reads that. In each order of
-/// the two reads the kept selection is replaced behind the first by one with no span, and the
+/// places it selects on an id's first read, and the other answer reads those. In each order of
+/// the two reads the kept selection is replaced behind the first by one with no place, and the
 /// second read gives that selection's answer, where a second lookup by the function's name
 /// would find the `fn` and its text again.
 #[test]
 fn the_second_answer_for_an_id_reads_the_selection_that_the_first_kept() {
     use std::ffi::OsStr;
+    use std::fs;
+    use std::rc::Rc;
 
-    use super::{Reader, Root, Start, constant_gate};
+    use super::Reader;
     use crate::control_text::ExpectedPanic;
+    use crate::paths::tests::Scratch;
 
+    let top = Scratch::new("reader-selection");
+    let source = top.0.join("crates/k/src");
+    fs::create_dir_all(&source).unwrap();
     let item = "#[test]\n#[should_panic(expected = \"a text\")]\nfn named() {}";
-    let top = planted("reader-selection", &[("crates/k/src/lib.rs", item)]);
-    let k = OsStr::new("k");
-    let text = |reader: &mut Reader<'_>| {
-        let text = reader.control_text_from("named", k, Start::Library);
-        text.unwrap()
-    };
-    let expected = |reader: &mut Reader<'_>| {
-        let gate = &mut constant_gate;
-        let said = reader.expected_panic_in("named", k, Start::Library, "", gate);
-        said.unwrap()
-    };
-    let key = ("named".to_owned(), k.to_owned(), Root::First, String::new());
+    fs::write(source.join("lib.rs"), format!("{item}\n")).unwrap();
+    let any = OsStr::new("*");
+    let key = ("named".to_owned(), any.to_owned());
     let emptied = |reader: &mut Reader| {
         let kept = reader
             .definitions
             .get_mut(&key)
             .expect("the first read kept a selection");
-        kept.1 = None;
+        kept.1 = Rc::from([]);
     };
 
     let mut reader = Reader::new(&top.0);
-    assert_eq!(text(&mut reader), item);
+    assert_eq!(reader.control_text("named", any).unwrap(), item);
     emptied(&mut reader);
-    assert_eq!(expected(&mut reader), ExpectedPanic::NoText);
+    assert_eq!(
+        reader.expected_panic("named", any).unwrap(),
+        ExpectedPanic::NoText
+    );
 
     let mut reader = Reader::new(&top.0);
-    let said = ExpectedPanic::Text("a text".to_owned());
-    assert_eq!(expected(&mut reader), said);
+    assert_eq!(
+        reader.expected_panic("named", any).unwrap(),
+        ExpectedPanic::Text("a text".to_owned())
+    );
     emptied(&mut reader);
-    assert_eq!(text(&mut reader), "");
+    assert_eq!(reader.control_text("named", any).unwrap(), "");
 }

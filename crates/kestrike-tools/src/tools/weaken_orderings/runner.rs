@@ -566,13 +566,7 @@ impl Runner<'_> {
                 let shown: Vec<Text> = words.iter().map(|word| Text::from(*word)).collect();
                 Halt::stop(
                     2,
-                    text!(
-                        join(&shown),
-                        " in ",
-                        text_of(&directory),
-                        " ",
-                        String::from(ended)
-                    ),
+                    text!(join(&shown), " in ", text_of(&directory), " ", ended),
                 )
             })?;
             let shapes = |refusal: &dyn std::fmt::Display| {

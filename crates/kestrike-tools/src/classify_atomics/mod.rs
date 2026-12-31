@@ -13,7 +13,7 @@ mod spans;
 mod store;
 mod words;
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod judge_tests;
 #[cfg(test)]
 mod recorded_tests;
@@ -22,7 +22,7 @@ mod store_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use command::{Cited, command, run};
+pub use command::{command, run};
 pub use judge::{Census, Judgment, SURFACES, UNREAD_JOBS, Witness};
 pub use serialized::Refusals;
 pub use sites::{Caller, PRODUCTION, Site};

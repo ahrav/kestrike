@@ -43,9 +43,9 @@ mod either;
 #[cfg(not(a, b))]
 mod torn;
 mod torn;
-::core::include!(\"parts.rs\");
+include!(\"parts.rs\");
 #[cfg(any())]
-::core::include!(\"gated.rs\");
+include!(\"gated.rs\");
 mod twice {}
 #[path = \"missing.rs\"]
 mod twice;

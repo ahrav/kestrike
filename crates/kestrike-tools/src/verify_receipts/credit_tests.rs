@@ -205,8 +205,7 @@ type Refusals = Vec<(String, String, String)>;
 
 /// `judge` credits `receipt` as the lane `job` and `module` of `world`, and returns the ids of
 /// the records judged and each refusal's code, record as JSON and reason as text. `unheld` is
-/// the gap the lane's unheld rule returns, its lab rule returns none, and `asked` counts the calls
-/// of the two rules.
+/// the gap the lane's unheld rule returns, and `asked` counts that rule's calls.
 fn judge(
     world: &World,
     lane: (&str, Option<&str>),
@@ -214,20 +213,20 @@ fn judge(
     unheld: Option<&str>,
     asked: &Cell<usize>,
 ) -> Result<(Vec<String>, Refusals), Fault> {
-    judge_under(world, lane, receipt, (unheld, None), asked, true)
+    judge_under(world, lane, receipt, unheld, asked, true)
 }
 
 /// `judge_under` is [`judge`] for a lane that holds the workspace lane's bounds under
-/// `bounded` and none without it, and whose unheld rule and lab rule return the two of `gaps`.
+/// `bounded` and none without it.
 fn judge_under(
     world: &World,
     lane: (&str, Option<&str>),
     receipt: &Value,
-    gaps: (Option<&str>, Option<&str>),
+    unheld: Option<&str>,
     asked: &Cell<usize>,
     bounded: bool,
 ) -> Result<(Vec<String>, Refusals), Fault> {
-    let (records, refusals) = credited(world, lane, receipt, gaps, asked, bounded)?;
+    let (records, refusals) = credited(world, lane, receipt, unheld, asked, bounded)?;
     let id = |record: &Value| match record {
         Value::Object(record) => python::str_of(record.get("id").unwrap()).to_string(),
         _ => panic!("a record is an object"),
@@ -244,26 +243,22 @@ fn judge_under(
 
 /// `credited` is what `credit` returns for `receipt` as the lane `job` and `module` of
 /// `world`: the records judged and the refusals, as the command's judgment reads them. The
-/// lane holds the workspace lane's bounds under `bounded` and none without it. Its unheld rule
-/// returns the first gap of `gaps` and its lab rule the second, and `asked` counts the calls of
-/// the two.
+/// lane holds the workspace lane's bounds under `bounded` and none without it.
 pub(super) fn credited(
     world: &World,
     (job, module): (&str, Option<&str>),
     receipt: &Value,
-    (unheld, lab): (Option<&str>, Option<&str>),
+    unheld: Option<&str>,
     asked: &Cell<usize>,
     bounded: bool,
 ) -> Result<(Vec<Value>, Vec<super::credit::Refused>), Fault> {
     let texts = |names: &[&str]| -> Vec<Text> { names.iter().map(|name| (*name).into()).collect() };
     let (job_text, revision) = (Text::from(job), Text::from(REVISION));
     let module = module.map(Text::from);
-    let answer = |gap: Option<&str>| -> Result<Option<Text>, Fault> {
+    let unheld_gap = |_: &Path, _: &Value| {
         asked.set(asked.get() + 1);
-        Ok(gap.map(Text::from))
+        Ok(unheld.map(Text::from))
     };
-    let unheld_gap = |_: &Path, _: &Value| answer(unheld);
-    let lab_gap = |_: &Path, _: &Value| answer(lab);
     let mut lane = Lane {
         job: &job_text,
         module: module.as_ref(),
@@ -289,7 +284,6 @@ pub(super) fn credited(
             peak_mib: &Integer::from(4096u64),
             tree_mib: Some(&Integer::from(11264u64)),
             unheld_gap: &unheld_gap,
-            lab_gap: &lab_gap,
         }),
     };
     if !bounded {
@@ -1062,46 +1056,32 @@ fn a_quint_lane_is_a_fault_where_the_blocked_mapping_names_an_undeclared_case() 
 }
 
 #[test]
-fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_its_unheld_run_and_its_lab_run() {
+fn a_completed_workspace_receipt_needs_its_contract_line_its_peak_and_its_unheld_run() {
     let world = World::new("credit-workspace");
     let asked = Cell::new(0);
     let ran = "     Running unittests src/lib.rs (target/debug/deps/lib-0a)\n";
     fs::write(world.evidence().join("run.txt"), ran).unwrap();
     let log = format!(r#""{}""#, python::hexdigest(ran.as_bytes()));
-    let listed = |edits: Edits<'_>, gaps: (Option<&str>, Option<&str>)| {
+    let workspace = |edits: Edits<'_>, unheld: Option<&str>| {
         let edits = [&[("inputs:run.txt", log.as_str())], edits].concat();
         let receipt = planted(honest("workspace", "null", r#""ordinary""#), &edits);
-        judge_under(&world, ("workspace", None), &receipt, gaps, &asked, true)
+        judge(&world, ("workspace", None), &receipt, unheld, &asked)
             .unwrap()
             .1
     };
-    let workspace = |edits: Edits<'_>, unheld: Option<&str>| listed(edits, (unheld, None));
     assert_eq!(workspace(&[], None), []);
     assert_eq!(
         workspace(&[], Some("unheld.txt holds no passing run")),
         one("missing-result", "unheld.txt holds no passing run")
     );
-    assert_eq!(asked.get(), 4, "a completed receipt asks both rules");
-    let lab = "lab-test.txt holds no passing run";
-    assert_eq!(listed(&[], (None, Some(lab))), one("missing-result", lab));
-    let mut both = one("missing-result", "unheld.txt holds no passing run");
-    both.extend(one("missing-result", lab));
+    assert_eq!(asked.get(), 2);
     assert_eq!(
-        listed(&[], (Some("unheld.txt holds no passing run"), Some(lab))),
-        both,
-        "the gap of the unheld run stands ahead of the lab run's"
-    );
-    assert_eq!(asked.get(), 8);
-    assert_eq!(
-        listed(
-            &[("completion", r#""timeout""#)],
-            (Some("unasked"), Some("unasked"))
-        ),
+        workspace(&[("completion", r#""timeout""#)], Some("unasked")),
         one("timeout", "completion 'timeout'")
     );
     assert_eq!(
         asked.get(),
-        8,
+        2,
         "a receipt short of completion asks no workspace rule"
     );
 
@@ -1168,7 +1148,7 @@ fn a_completed_workspace_receipt_judged_with_no_bounds_is_a_fault() {
     let world = World::new("credit-no-bounds");
     let receipt = honest("workspace", "null", r#""ordinary""#);
     let lane = ("workspace", None);
-    let judged = judge_under(&world, lane, &receipt, (None, None), &Cell::new(0), false);
+    let judged = judge_under(&world, lane, &receipt, None, &Cell::new(0), false);
     assert_eq!(
         judged.expect_err("credit has no bounds").to_string(),
         "AttributeError: the workspace lane is credited with no bounds of scripts/rust-lane.sh"

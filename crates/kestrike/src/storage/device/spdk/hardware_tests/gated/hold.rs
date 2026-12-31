@@ -35,7 +35,7 @@
 //!   reading replays it. The record's writer is the cycle's first tenure, and the cell's tenure records are
 //!   the evidence of which tenure that is: a command begins the record only where no earlier start of the
 //!   run and cycle entered a tenure ([`preceded`]). The cell's owner writes its other records of a start, the
-//!   open, ready, took and end records, an armed gated owner's endings record, its recording disk's five, a
+//!   open, ready, took and end records, an armed gated owner's endings record, its recording disk's four, a
 //!   gated owner's instant, loaded, successor, returned, gated and status records and the fixture owner's hold record
 //!   ([`OWNED`]), only behind that start's tenure record, so one of them that stands with no tenure record is
 //!   of a tenure whose record is gone, and counts as an entered tenure too ([`ran`]). With no record behind an

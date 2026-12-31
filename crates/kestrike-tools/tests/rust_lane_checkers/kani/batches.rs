@@ -438,11 +438,6 @@ fn a_kani_lane_holds_its_target_directory_s_lock_and_refuses_a_directory_another
             "the lane went on without the lock: {compare}"
         );
     }
-    // The unlock ends the lock for every holder of the open file. A child that a sibling case
-    // starts holds every open file of this process until it executes, so behind the drop alone
-    // the lock could stand on, and the lane's next run takes it.
-    held.unlock()
-        .expect("the premise: the case gives the lock back");
     drop(held);
     let locks = fixture.lane.path("locks.txt");
     let logged = [("STUB_LOCKS", locks.to_str().expect("the path is UTF-8"))];

@@ -2035,6 +2035,7 @@ fn a_unit_of_another_executable_than_the_merge_s_is_refused_ahead_of_the_build_s
 
 #[test]
 fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image() {
+    let _memory = crate::host::plan::tests::holding_mib(790);
     use std::os::fd::AsRawFd;
     const CASE: &str = "storage::device::spdk::hardware_tests::cell::merge_tests::the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_running_image";
     const DIGEST: &str = "KESTRIKE_CELL_CASE_DIGEST";
@@ -2050,15 +2051,11 @@ fn the_digest_of_an_executable_whose_path_is_removed_is_the_sha_256_of_the_runni
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let scratch = Scratch::new();
+    let bytes = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+    let expected = sha256_of(&bytes);
     let mut image = super::tools::memory_file(super::tools::anonymous).unwrap();
-    let mut digest = <sha2::Sha256 as sha2::Digest>::new();
-    crate::exact_child::executable_blocks(|block| {
-        sha2::Digest::update(&mut digest, block);
-        image.write_all(block).unwrap();
-    })
-    .unwrap();
-    let digest = sha2::Digest::finalize(digest);
-    let expected: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    image.write_all(&bytes).unwrap();
+    drop(bytes);
     let mut command = std::process::Command::new(format!("/proc/self/fd/{}", image.as_raw_fd()));
     command
         .args(["--exact", CASE, "--test-threads=1"])

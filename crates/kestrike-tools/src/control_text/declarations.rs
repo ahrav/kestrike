@@ -1,5 +1,4 @@
-//! The declarations of a scope's text: the headers at the text's outer depth alone, so none inside
-//! an inline module, a function's body or a macro's input.
+//! Direct declarations exclude headers inside the span of a closed inline module.
 
 use std::cell::OnceCell;
 use std::ops::Range;
@@ -10,8 +9,9 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled, word_edges};
 use crate::{rust_text, text};
 
-use super::generated::starts_item;
+use super::generated::item_starts_at;
 use super::items::{identifier, lists};
+use super::walk::Walk;
 
 /// A blank between two tokens, for a pattern: a character of [`SPACE`], or U+200E or U+200F,
 /// which the Rust lexer reads as white space and [`SPACE`] does not hold, as [`blanks`] has
@@ -58,15 +58,26 @@ static HEADER: LazyLock<Regex> = LazyLock::new(|| {
         header_prefix()
     ))
 });
-
-#[cfg(test)]
+static NEVER: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"#\[{SPACE}*cfg{SPACE}*\({SPACE}*any{SPACE}*\({SPACE}*\){SPACE}*\){SPACE}*\]"
+    ))
+});
 static DISABLED: LazyLock<Regex> = LazyLock::new(|| {
     let never = format!(r"(?:any{SPACE}*\({SPACE}*\)|false)");
     compiled(&format!(
         r"#{SPACE}*!?{SPACE}*\[{SPACE}*cfg{SPACE}*\({SPACE}*{never}{SPACE}*\){SPACE}*\]"
     ))
 });
-
+/// A `#[path]` attribute whose value is one string literal, with the path between its quotes
+/// as the one group. The walk follows a module's path where this matches in the code of its
+/// attributes, and gives an empty scope for a module none of whose attributes matches while one
+/// holds the word.
+pub(super) static PATH: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r##"#\[{SPACE}*path{SPACE}*={SPACE}*(?:r#*)?"([^"]+)"#*{SPACE}*\]"##
+    ))
+});
 /// `DIRECT` matches each direct attribute in the run that [`HEADER`] captures in masked code.
 static DIRECT: LazyLock<Regex> = LazyLock::new(|| compiled(ATTRIBUTE));
 /// A whole direct `path` attribute in masked code, where its one literal is blank.
@@ -77,6 +88,13 @@ static MASKED_PATH: LazyLock<Regex> =
 static WHOLE_PATH: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r##"\A#\[{SPACE}*path{SPACE}*={SPACE}*(?:r(#*))?"([^"]+)"(#*){SPACE}*\]\z"##
+    ))
+});
+/// The head of a `macro_rules!` definition whose rules stand in braces, through the opening
+/// brace.
+static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
+    compiled(&format!(
+        r"\bmacro_rules{SPACE}*!{SPACE}*(?:r#)?{WORD}+{SPACE}*\{{"
     ))
 });
 
@@ -107,7 +125,6 @@ pub(super) fn blanks(c: char) -> bool {
 
 /// Whether `attributes`, the masked code of an item's outer attributes or of a scope's inner
 /// attributes, holds `cfg(any())` or `cfg(false)`, which disable the item in every build.
-#[cfg(test)]
 pub(super) fn disabled(attributes: &str) -> bool {
     let groups = nested(attributes);
     let mut found = DISABLED.find_iter(attributes);
@@ -115,8 +132,9 @@ pub(super) fn disabled(attributes: &str) -> bool {
 }
 
 /// Whether the first tokens of `source`, a scope's text, are `#` and `!`, with blanks and
-/// comments ahead of them and between them: the head of an inner attribute. A text that fails this
-/// holds no inner attribute at its head, so its masked code need not be read for one.
+/// comments ahead of them and between them: the head of an inner attribute, or of an
+/// interpreter line. A text that fails this holds no inner attribute at its head, so its
+/// masked code need not be read for one.
 pub(super) fn opens_inner(source: &str) -> bool {
     let marked = behind_trivia(source).strip_prefix('#');
     marked.is_some_and(|rest| behind_trivia(rest).starts_with('!'))
@@ -179,15 +197,19 @@ fn block_comment_end(source: &str) -> Option<usize> {
 }
 
 /// The span of the inner attributes at the head of `code`, a scope text's masked code: each
-/// `#![...]` up to its matching `]`. Blanks may stand ahead of the first, between the
-/// tokens of each and between two of them. The interpreter line of a file is blank in its text.
+/// `#![...]` up to its matching `]`, after any leading shebang. Blanks may stand between the
+/// tokens of each and between two of them.
 fn inner_attributes(code: &str) -> Range<usize> {
-    let mut rest = code;
+    let opens = |rest: &str| rest.trim_start_matches(blanks).starts_with('[');
+    let head = match code.strip_prefix("#!") {
+        Some(rest) if !opens(rest) => rest.split_once('\n').map_or("", |(_, below)| below),
+        _ => code,
+    };
+    let mut rest = head;
     loop {
         let inner = rest.trim_start_matches(blanks).strip_prefix('#');
         let inner = inner.and_then(|at| at.trim_start_matches(blanks).strip_prefix('!'));
-        let listed = |at: &&str| at.trim_start_matches(blanks).starts_with('[');
-        let Some(inner) = inner.filter(listed) else {
+        let Some(inner) = inner.filter(|at| opens(at)) else {
             break;
         };
         let mut depth = 0_usize;
@@ -204,7 +226,40 @@ fn inner_attributes(code: &str) -> Range<usize> {
         };
         rest = &inner[close + 1..];
     }
-    0..code.len() - rest.len()
+    code.len() - head.len()..code.len() - rest.len()
+}
+
+/// A masked byte and its source byte have the same offset. A literal space in a name
+/// consumes one source character, even when its mask occupies several bytes.
+pub(super) fn masked_name_end(
+    code: &str,
+    source: &str,
+    mut pos: usize,
+    name: &str,
+) -> Option<usize> {
+    for expected in name.chars() {
+        if code[pos..].chars().next()? != expected {
+            return None;
+        }
+        pos += source.get(pos..)?.chars().next()?.len_utf8();
+    }
+    Some(pos)
+}
+
+fn after_name<'a>(tail: &'a str, source: &str, name: &str) -> Option<&'a str> {
+    let matched = |start: &'a str| {
+        let pos = masked_name_end(tail, source, tail.len() - start.len(), name)?;
+        let rest = tail[pos..].trim_start_matches(spaces);
+        rest.starts_with([';', '{']).then_some(rest)
+    };
+    let trimmed = tail.trim_start_matches(spaces);
+    if name.starts_with(spaces) {
+        return tail[..tail.len() - trimmed.len()]
+            .char_indices()
+            .rev()
+            .find_map(|(i, _)| matched(&tail[i..]));
+    }
+    matched(trimmed)
 }
 
 /// The code behind the module name at the head of `tail`, the masked code behind a header's
@@ -251,10 +306,33 @@ fn header_spans(code: &str, inline: &Regex) -> Vec<Range<usize>> {
 /// where it never closes. The body of a function, of a macro's definition or call and of an
 /// inline module each stand inside one.
 pub(crate) fn nested(code: &str) -> Vec<Range<usize>> {
+    groups(code, true)
+}
+
+/// The outermost parenthesis and bracket groups of `code`, a text's masked code, by the rule of
+/// [`nested`], and the braces of each `macro_rules!` definition that opens outside them, inside
+/// which every delimiter counts toward depth. No other brace counts. Parenthesized or bracketed
+/// macro input and the rules of a macro's definition fall within a group. An inline module's
+/// braces preserve the surrounding depth.
+pub(super) fn enclosed(code: &str) -> Vec<Range<usize>> {
+    groups(code, false)
+}
+
+fn groups(code: &str, braces: bool) -> Vec<Range<usize>> {
     let mut groups = Vec::new();
     let (mut depth, mut opened) = (0_usize, 0);
+    // Braces count for `braces` and, without it, from the brace that opens a macro definition's
+    // rules at depth 0 to the delimiter that closes that group.
+    let mut counted = braces;
+    let unread = if braces { "" } else { code };
+    let mut rules = DEFINITION.find_iter(unread).map(|m| m.end() - 1).peekable();
     for (at, byte) in code.bytes().enumerate() {
+        if !counted && depth == 0 && byte == b'{' {
+            while rules.next_if(|&open| open < at).is_some() {}
+            counted = rules.next_if_eq(&at).is_some();
+        }
         match byte {
+            b'{' | b'}' if !counted => (),
             b'{' | b'(' | b'[' => {
                 if depth == 0 {
                     opened = at;
@@ -265,6 +343,7 @@ pub(crate) fn nested(code: &str) -> Vec<Range<usize>> {
                 depth -= 1;
                 if depth == 0 {
                     groups.push(opened + 1..at);
+                    counted = braces;
                 }
             }
             _ => (),
@@ -301,7 +380,7 @@ pub(super) fn balanced(code: &str) -> bool {
     depth == 0
 }
 
-/// Each inline module of `code`, a text's masked code, in source order, as a walk
+/// Each inline module of `code`, a text's masked code, in source order, as a strict walk
 /// reads its header: the offset of the brace that opens the module and the span of its
 /// name. The name is the one identifier behind `mod`, with its `r#` where it is raw and
 /// whatever characters continue it, and the brace follows it behind blanks alone.
@@ -402,17 +481,36 @@ impl<'c> Depths<'c> {
     }
 }
 
-/// The masked code of one scope text with its outermost delimiter groups, which every name's
-/// lookup in that text shares. The first lookup that needs the groups computes them.
+/// The masked code of one scope text with the spans of its closed inline modules and its
+/// outermost delimiter groups, which every name's lookup in that text shares. The first lookup
+/// that needs the groups computes them.
 pub(super) struct Scan {
     code: String,
+    spans: Vec<Range<usize>>,
     groups: OnceCell<Vec<Range<usize>>>,
+}
+
+/// `spans` without each span that ends at or ahead of the end of one before it: an enclosing
+/// lookup partitions by end offset, so only increasing ends belong in its index.
+fn increasing(mut spans: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    let mut end = 0;
+    spans.retain(|s| {
+        if s.end <= end {
+            return false;
+        }
+        end = s.end;
+        true
+    });
+    spans
 }
 
 impl Scan {
     pub(super) fn new(source: &str) -> Self {
+        let code = rust_text::code(source);
+        let spans = increasing(inline_spans(&code));
         Self {
-            code: rust_text::code(source),
+            code,
+            spans,
             groups: OnceCell::new(),
         }
     }
@@ -437,7 +535,7 @@ impl Scan {
     }
 }
 
-/// The file a walk takes from the run of attributes that a module's header owns.
+/// The file a strict walk takes from the run of attributes that a module's header owns.
 enum Override<'a> {
     /// No attribute of the run names `path`: the module's file is its default one.
     Default,
@@ -456,10 +554,10 @@ enum Override<'a> {
 /// names `path` is [`Override::Unread`]: the word
 /// inside another attribute's arguments, a second `path` attribute, and a literal the pattern
 /// does not read to the closing bracket. So is a header that starts where no item may
-/// ([`starts_item`]): behind an attribute ahead of `start`, which heads the run, or behind
+/// ([`item_starts_at`]): behind an attribute ahead of `start`, which heads the run, or behind
 /// a qualifier, which carries the run above it to the header and leaves this one with none.
 fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) -> Override<'a> {
-    if !starts_item(&code[..start]) {
+    if !item_starts_at(code, start) {
         return Override::Unread;
     }
     let mut found = Override::Default;
@@ -490,22 +588,42 @@ fn owned_path<'a>(source: &'a str, code: &str, run: Range<usize>, start: usize) 
     found
 }
 
-/// `scan` is the [`Scan`] of `source`. The walk follows the declaration whose name libtest
+/// `scan` is the [`Scan`] of `source`. A strict walk follows the declaration whose name libtest
 /// lists as `name`: its NFC form, with `r#` kept ahead of a word every edition reserves alone,
 /// so `mod r#probe` is `probe`, and another spelling of the segment names no module. It reads
-/// an inline module's header with the `r#` of a raw identifier. Only declarations at the text's
+/// an inline module's header with the `r#` of a raw identifier. The walk over a package's
+/// roots compares the name as written. For [`Walk::Placed`], only declarations at the text's
 /// outer depth contribute modules to the scope, and each declaration stands with the run of
-/// attributes its header owns, which the walk's gate weighs. A module's path override is the one of
-/// [`owned_path`], and a run that
-/// names `path` in a form that function does not read is [`Declaration::Unknown`], never another
-/// attribute's argument and never the default file.
-pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<Gated<'a>> {
+/// attributes its header owns, which the walk's gate weighs; every other walk passes over a
+/// declaration under `cfg(any())`. A strict walk takes a module's path override by [`owned_path`], and a run that
+/// names `path` in a form it does not read is [`Declaration::Unknown`], never another
+/// attribute's argument and never the default file. The walk over a package's roots takes the
+/// first `path` attribute its pattern finds in the run, with a cooked literal as written.
+pub(super) fn declarations<'a>(
+    source: &'a str,
+    scan: &Scan,
+    name: &str,
+    walk: Walk,
+) -> Vec<Gated<'a>> {
     let code = &scan.code;
+    let placed = walk.strict();
+    let spans = &scan.spans;
+    let enclosing = |offset| {
+        spans
+            .get(spans.partition_point(|s| s.end <= offset))
+            .filter(|s| s.contains(&offset))
+    };
     let mut result = Vec::new();
     let mut at = 0;
     while let Some(c) = HEADER.captures_at(code, at) {
         let header = c.get_match();
-        let Some(rest) = after_listed(&code[header.end()..], name) else {
+        let tail = &code[header.end()..];
+        let rest = if placed {
+            after_listed(tail, name)
+        } else {
+            after_name(tail, &source[header.end()..], name)
+        };
+        let Some(rest) = rest else {
             let Some(line) = code[header.start()..].find('\n') else {
                 break;
             };
@@ -514,23 +632,42 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
         };
         let delimiter = code.len() - rest.len();
         at = delimiter + 1;
-        if !outermost(scan.groups(), header.start()) {
+        let attrs = c.get(1).expect("the header captures its attributes");
+        // `cfg(any())` applies to the header when the match starts outside every delimiter
+        // group in the run.
+        let never = || {
+            let groups = nested(attrs.as_str());
+            let mut found = NEVER.find_iter(attrs.as_str());
+            found.any(|attribute| outermost(&groups, attribute.start()))
+        };
+        let skipped = if placed {
+            !outermost(scan.groups(), header.start())
+        } else {
+            enclosing(header.start()).is_some_and(|r| r.start < header.start()) || never()
+        };
+        if skipped {
             continue;
         }
-        let attrs = c.get(1).expect("the header captures its attributes");
         let run = &source[attrs.range()];
-        let path = match owned_path(source, code, attrs.range(), header.start()) {
-            Override::Default => None,
-            Override::File(path) => Some(path),
-            Override::Unread => {
-                let unread = if starts_item(&code[..header.start()]) {
-                    Declaration::Unknown
-                } else {
-                    Declaration::Unowned
-                };
-                result.push((run, header.start(), unread));
-                continue;
+        let path = if placed {
+            match owned_path(source, code, attrs.range(), header.start()) {
+                Override::Default => None,
+                Override::File(path) => Some(path),
+                Override::Unread => {
+                    let unread = if item_starts_at(code, header.start()) {
+                        Declaration::Unknown
+                    } else {
+                        Declaration::Unowned
+                    };
+                    result.push((run, header.start(), unread));
+                    continue;
+                }
             }
+        } else {
+            PATH.captures_iter(&source[attrs.range()])
+                .find(|p| code.as_bytes()[attrs.start() + p.get_match().start()] == b'#')
+                .and_then(|p| p.get(1))
+                .map(|m| m.as_str())
         };
         if path.is_none()
             && attrs
@@ -541,13 +678,21 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
             result.push((run, header.start(), Declaration::Unknown));
         } else if rest.starts_with(';') {
             result.push((run, header.start(), Declaration::File(path)));
-        } else if let Some(body) = scan.braced(delimiter) {
-            // The pattern of an inline module's span takes no decomposed name, so the module's
-            // text is the group its brace opens.
+        } else if placed {
+            // The pattern of an inline module's span takes no decomposed name, so a placed
+            // walk takes the module's text from the group its brace opens.
+            if let Some(body) = scan.braced(delimiter) {
+                result.push((
+                    run,
+                    header.start(),
+                    Declaration::Inline(&source[body], path),
+                ));
+            }
+        } else if let Some(r) = enclosing(delimiter) {
             result.push((
                 run,
                 header.start(),
-                Declaration::Inline(&source[body], path),
+                Declaration::Inline(&source[at..r.end - 1], path),
             ));
         }
     }
@@ -558,7 +703,7 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
 mod tests {
     use crate::rust_text::code;
 
-    use super::{COMMENT_READ, Depths, Scan, declarations, opens_inner};
+    use super::{COMMENT_READ, Depths, Scan, Walk, declarations, opens_inner};
 
     /// The read of a scope's head steps from each comment mark to the next of either kind,
     /// so the bytes it looks at for a head of nested block comments stay within twice the
@@ -627,14 +772,18 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_computes_its_delimiter_groups_on_the_first_lookup_of_a_declared_name() {
+    fn a_scan_computes_its_delimiter_groups_on_its_first_strict_lookup() {
         let source = "fn outer() {\n    mod local;\n}\nmod direct;\n";
-        let scan = Scan::new(source);
-        let found = |name: &str| declarations(source, &scan, name).len();
-        assert_eq!(found("absent"), 0);
-        assert!(scan.groups.get().is_none());
-        assert_eq!(found("local"), 0);
-        assert!(scan.groups.get().is_some());
-        assert_eq!(found("direct"), 1);
+        let found = |scan: &Scan, name: &str, walk| declarations(source, scan, name, walk).len();
+        for strict in [Walk::Placed, Walk::Listing] {
+            let scan = Scan::new(source);
+            assert_eq!(found(&scan, "local", Walk::Roots), 1);
+            assert_eq!(found(&scan, "direct", Walk::Roots), 1);
+            assert!(scan.groups.get().is_none(), "{strict:?}");
+            assert_eq!(found(&scan, "local", strict), 0);
+            assert!(scan.groups.get().is_some(), "{strict:?}");
+            assert_eq!(found(&scan, "direct", strict), 1);
+            assert_eq!(found(&scan, "local", Walk::Roots), 1);
+        }
     }
 }

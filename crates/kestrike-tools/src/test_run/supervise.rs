@@ -263,19 +263,6 @@ pub(crate) fn start_leader(
 ) -> Result<io::Result<Child>, Stop> {
     let out = truncated(stdout)?;
     let err = truncated(stderr)?;
-    start_leader_on(argv, out, err, cwd, environ)
-}
-
-/// [`start_leader`] behind its two truncations: `out` and `err` are the files [`truncated`] made
-/// of the two paths, in that order. A caller that keeps a duplicate of each holds the files the
-/// child writes, whatever stands at their names later.
-pub(crate) fn start_leader_on(
-    argv: &[OsString],
-    out: File,
-    err: File,
-    cwd: Option<&Path>,
-    environ: &Environ,
-) -> Result<io::Result<Child>, Stop> {
     start_session(argv, out, err, cwd, environ, |_| ())
 }
 
@@ -334,13 +321,7 @@ fn start_session(
     Ok(command.spawn())
 }
 
-/// `truncated` makes the file at `path`, or truncates the one that stands there, and opens it for
-/// writing.
-///
-/// # Errors
-///
-/// `the artifact directory refused <path>: <error>` with code [`REJECTED`] where the open fails.
-pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
+fn truncated(path: &Path) -> Result<File, Stop> {
     File::create(path).map_err(|error| {
         Stop::refused(
             REJECTED,

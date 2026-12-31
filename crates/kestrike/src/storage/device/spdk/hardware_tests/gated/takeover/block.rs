@@ -19,24 +19,21 @@ pub(super) fn ranges(bound: u64) -> Option<Ranges> {
     extents(bound).map(|starts| starts.map(|start| [start, start + UNIT as u64]))
 }
 
-/// What a block written to a named extent is for: a write of the stream, the bytes an overwrite verifies, or the write of
-/// an owner that lost its registration.
+/// What a block written to a named extent is for: a write of the stream, or the bytes an overwrite verifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Tag {
     Pending,
     Verified,
-    Late,
 }
 
 impl Tag {
-    const ALL: [Self; 3] = [Self::Pending, Self::Verified, Self::Late];
+    const ALL: [Self; 2] = [Self::Pending, Self::Verified];
 
     fn bytes(self) -> [u8; 8] {
         match self {
             Self::Pending => *b"pending\0",
             Self::Verified => *b"verified",
-            Self::Late => *b"late\0\0\0\0",
         }
     }
 }

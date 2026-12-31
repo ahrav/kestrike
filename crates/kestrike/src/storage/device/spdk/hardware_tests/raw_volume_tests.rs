@@ -3958,9 +3958,8 @@ fn outer_uses(text: &str) -> Vec<String> {
 
 /// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
 /// name the SHA-256 that digests the plan's and the tape's text, the driver's stop path, the parent's attach
-/// and patience, the private-directory check, the arena's registration, the seeded generator, the driver's
-/// own types and the writers of a reading's lines with their bound, which stand in the driver's module of the
-/// page's reading: no type of the cache's volume,
+/// and patience, the private-directory check, the arena's registration, the seeded generator and the driver's
+/// own types: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
 /// the file names `libc` in place, for the effective user and the open flag that follows no link, and the binding
 /// crate's two constants of a patch set, which the header states; the case reads
@@ -3970,12 +3969,11 @@ fn the_case_s_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_volume.rs");
     let named = "use sha2::{Digest, Sha256};
 use super::super::connect;
-use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
+use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.

@@ -52,17 +52,7 @@ const COMMON: [&str; 12] = [
     "live",
     "len",
 ];
-/// The text of a witness by its test and, where its check names a record, that record's job and
-/// module.
-pub type WitnessSource<'a> = dyn FnMut(&Value, Option<Lane<'_>>) -> Result<Witness, End> + 'a;
-
-/// The members of a witness's record that say where its lane builds the test: `module` is `None`
-/// for a record that names none.
-#[derive(Clone, Copy, Debug)]
-pub struct Lane<'r> {
-    pub job: &'r Value,
-    pub module: Option<&'r Value>,
-}
+pub type WitnessSource<'a> = dyn FnMut(&Value, Option<&Value>) -> Result<Witness, End> + 'a;
 
 pub const UNREAD_JOBS: [&str; 4] = ["tlc", "quint", "tag-compare-x86-64", "tag-compare-aarch64"];
 
@@ -104,15 +94,8 @@ impl Values {
     }
 }
 
-struct Record {
-    id: Value,
-    job: Value,
-    module: Option<Value>,
-    runs: Values,
-}
-
 pub struct Census {
-    records: Vec<Record>,
+    records: Vec<(Value, Value, Values)>,
     by_text: HashMap<Text, usize>,
     tests: Values,
 }
@@ -165,7 +148,6 @@ impl Census {
         for record in records.iter() {
             let id = member(record, "id")?;
             let job = member(record, "job")?.clone();
-            let module = member(record, "module").ok().cloned();
             if matches!(id, Value::Array(_) | Value::Object(_)) {
                 return Err(End::Catalog);
             }
@@ -184,31 +166,20 @@ impl Census {
             }
             match census.position(id) {
                 Some(at) => {
-                    let id = id.clone();
-                    census.records[at] = Record {
-                        id,
-                        job,
-                        module,
-                        runs,
-                    };
+                    census.records[at].1 = job;
+                    census.records[at].2 = runs;
                 }
                 None => {
                     if let Value::String(text) = id {
                         census.by_text.insert(text.clone(), census.records.len());
                     }
-                    let id = id.clone();
-                    census.records.push(Record {
-                        id,
-                        job,
-                        module,
-                        runs,
-                    });
+                    census.records.push((id.clone(), job, runs));
                 }
             }
         }
         inventory_tests(inventory, &mut census.tests)?;
         let mut joined = Vec::new();
-        for Record { runs, .. } in &census.records {
+        for (_, _, runs) in &census.records {
             joined.extend(runs.texts.iter().cloned().map(Value::String));
             joined.extend(runs.others.iter().cloned());
         }
@@ -221,11 +192,11 @@ impl Census {
     fn position(&self, id: &Value) -> Option<usize> {
         match id {
             Value::String(text) => self.by_text.get(text).copied(),
-            _ => self.records.iter().position(|record| same(&record.id, id)),
+            _ => self.records.iter().position(|(i, _, _)| same(i, id)),
         }
     }
 
-    fn record(&self, check: &Value) -> Result<Option<&Record>, End> {
+    fn record(&self, check: &Value) -> Result<Option<&(Value, Value, Values)>, End> {
         if matches!(check, Value::Array(_) | Value::Object(_)) {
             return Err(End::Unhashable);
         }
@@ -550,10 +521,7 @@ impl Census {
         }
         let record = self.record(&check)?;
         let body = match record {
-            Some(record) if record.runs.contains(&test)? => {
-                let (job, module) = (&record.job, record.module.as_ref());
-                Some(witness(&test, Some(Lane { job, module }))?)
-            }
+            Some((_, job, runs)) if runs.contains(&test)? => Some(witness(&test, Some(job))?),
             Some(_) => None,
             None if same(&test, &check) => Some(witness(&test, None)?),
             None => None,
@@ -568,7 +536,7 @@ impl Census {
                 return Ok(());
             }
             Some(Witness::Unread) => {
-                let job = record.map_or(Value::Null, |record| record.job.clone());
+                let job = record.map_or(Value::Null, |r| r.1.clone());
                 out.push((
                     "irrelevant-witness",
                     text!(

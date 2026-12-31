@@ -4,7 +4,6 @@ use std::io::{self, Write};
 use super::command;
 use crate::classify_atomics::test_support::{member, top};
 use crate::json::{self, Value};
-use crate::text::Text;
 
 struct Broken;
 
@@ -28,13 +27,9 @@ fn ran(args: &[&str]) -> (u8, String, String) {
     )
 }
 
-/// The committed inventory is named in its option here, and the replay's rows take it by default:
-/// the check declares it either way, so no witness of a record's own list is left unplaced.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_check_command_reports_needs_kernel_surfaces_without_credit() {
-    let inventory = top().join("scripts/test-inventory.json");
-    let (code, out, err) = ran(&["check", "--inventory", inventory.to_str().unwrap()]);
+    let (code, out, err) = ran(&["check"]);
     assert_eq!((code, err.as_str()), (0, ""));
     let document = json::parse(&out).unwrap();
     assert_eq!(member(&document, "refusals"), &Value::Array(Vec::new()));
@@ -106,69 +101,21 @@ fn an_input_that_cannot_be_read_writes_the_error_line_and_returns_2() {
 }
 
 /// A record's job that is a list ends the witness reader with an end that names the job, ahead of any
-/// read of the sources. The control arm gives the same test a job that is a text: the reader is asked
-/// for that test and job with no module, since the record names none.
+/// read of the sources. The control arm gives the same test a job that is a text: the reader reads the
+/// sources and finds no item of that name.
 #[test]
 fn a_record_s_job_that_is_a_list_ends_the_witness_reader() {
-    use crate::classify_atomics::judge::Lane;
     use crate::classify_atomics::{End, Witness};
 
     let test = Value::String("no_such_witness_test".into());
     let listed = Value::Array(vec![Value::String("workspace".into())]);
-    let mut asked = Vec::new();
-    let mut cited = |test: &Text, job: &Text, module: Option<&Text>| {
-        asked.push((test.clone(), job.clone(), module.cloned()));
-        Ok(String::new())
-    };
-    let lane = |job| Some(Lane { job, module: None });
-    let ended = super::witness(&mut cited, &test, lane(&listed));
+    let ended = super::witness(&top(), &test, Some(&listed));
     assert!(
         matches!(&ended, Err(End::Witness(reason)) if reason == "the record's job ['workspace'] is a list or an object")
     );
     let named = Value::String("workspace".into());
-    let read = super::witness(&mut cited, &test, lane(&named));
+    let read = super::witness(&top(), &test, Some(&named));
     assert!(matches!(read, Ok(Witness::Text(text)) if text.is_empty()));
-    let once = (
-        Text::from("no_such_witness_test"),
-        Text::from("workspace"),
-        None,
-    );
-    assert_eq!(asked, [once]);
-}
-
-/// A declaration takes an inventory that the selector's schema admits. One in which targets of two
-/// crates hold one job ends the check with the schema's reason, where the last holder read would
-/// otherwise give the witness its text.
-#[test]
-fn an_inventory_with_two_holders_of_a_job_ends_the_check() {
-    let held = |name: &str| {
-        format!(
-            r#""{name}": {{"targets": ["{name}"], "required": {{"{name}":
-                {{"catalog": "workspace", "modules": ["m"], "tests": ["{name}::t"]}}}}}}"#
-        )
-    };
-    let scoped = r#"{"crate": "one", "target": "one", "tests": ["m::t"]}"#;
-    let baseline = "0".repeat(40);
-    let inventory = |ordinary: &str| {
-        let text = format!(
-            r#"{{"baseline": "{baseline}", "loom": {{}}, "miri": {scoped}, "qemu": {scoped},
-                "miri_sweep": {{"seeds": 1, "tests": ["m::t"]}}, "ordinary": {{{ordinary}}}}}"#
-        );
-        json::parse(&text).unwrap()
-    };
-    let catalog = json::parse(r#"{"records": []}"#).unwrap();
-    let ended = |ordinary: &str| {
-        let declared = super::declared(&top(), &catalog, &inventory(ordinary));
-        declared.unwrap_err().to_string()
-    };
-    let twice = ended(&format!("{}, {}", held("one"), held("two")));
-    let words = "targets one and two both hold the catalog's workspace tests";
-    assert!(twice.contains(words), "{twice}");
-    let once = ended(&held("one"));
-    assert!(
-        once.contains("the qualified entry needs a map of lanes"),
-        "{once}"
-    );
 }
 
 #[test]
@@ -187,7 +134,7 @@ fn an_end_of_the_judgment_writes_one_line_and_returns_1() {
 
 #[test]
 fn a_failed_write_returns_120() {
-    let args = [OsString::from("--help")];
+    let args = [OsString::from("check")];
     let mut err = Vec::new();
     assert_eq!(command(&top(), &args, &mut Broken, &mut err), 120);
     assert!(
@@ -200,8 +147,6 @@ fn a_failed_write_returns_120() {
     assert!(out.is_empty());
 }
 
-/// The committed census passes where its witnesses are read, which the check does on Linux alone.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_path_option_reads_as_its_pure_form_and_reports_the_census_obligations() {
     let census = top().join("verification/atomics/census.json");

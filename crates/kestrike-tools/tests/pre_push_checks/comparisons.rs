@@ -210,7 +210,10 @@ fn a_new_ref_names_its_origin_main_merge_base() {
     let targets = fx.targets();
     assert_eq!(targets.len(), 2);
     assert_ne!(targets[0], targets[1]);
-    assert_eq!(fx.lines(".profile"), ["1 line-tables-only false unset"; 2]);
+    assert_eq!(
+        fx.lines(".judge-profile"),
+        ["1 line-tables-only false unset"; 2]
+    );
     assert_eq!(fx.worktrees(), 1);
 }
 

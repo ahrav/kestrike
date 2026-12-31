@@ -1,7 +1,6 @@
 //! These tests exercise the catalog's record checks with small inventory, workflow, and crate
 //! fixtures.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 
@@ -12,8 +11,6 @@ use super::lane::Mode;
 use super::placement::{Place, Resolved};
 use super::quint_cases_tests::{case, listing};
 use super::quint_declaration::QuintDeclaration;
-use crate::control_text::Start;
-use crate::control_text::built_tests::{Strict, rows};
 use crate::json::{self, Integer, Text, Value};
 use crate::paths::tests::Scratch;
 
@@ -61,22 +58,6 @@ const RUNNERS: &str = concat!(
     "  nightly:\n    runs-on: [self-hosted, linux, x64, ",
     "\"${{ github.event_name == 'push' && 'build' || 'heavy' }}\"]\n",
 );
-
-/// A job's architecture is that of its runner's labels. A comment behind them on the line is no
-/// label, and a line whose labels name no architecture establishes none.
-#[test]
-fn a_comment_behind_a_job_s_runner_names_no_architecture() {
-    use super::lane::Arch;
-
-    let arch = |runner: &str| {
-        let script = format!("name: checks\njobs:\n  one:\n    runs-on: {runner}\n");
-        workflow_jobs(&script).unwrap()[0].1.arch
-    };
-    assert_eq!(arch("[self-hosted, arm64] # was x64"), Some(Arch::Aarch64));
-    assert_eq!(arch("ubuntu-24.04\t# was arm64"), None);
-    assert_eq!(arch("[x64#2, \"a # b\", arm64]"), Some(Arch::Aarch64));
-    assert_eq!(arch("[x64, \"a # b\", arm64]"), None);
-}
 
 /// The jobs of [`WORKFLOW`] with the lanes' jobs of [`RUNNERS`].
 fn lane_jobs() -> Vec<(Text, super::catalog::WorkflowJob)> {
@@ -669,8 +650,9 @@ fn a_violation_in_the_item_behind_a_declaration_with_no_body_is_refused() {
 }
 
 /// The attribute of `m::several` runs over several lines below `#[test]`, so it stands above the
-/// item that the read of the expected text takes. The catalog's lookup reads the
-/// whole run, so the test is one of its target `k`. Its expected text is read there:
+/// item that the read of the expected text takes. The catalog's lookup from one root reads the
+/// whole run, so the test is one of its target `k`, while the reader over a package's roots
+/// reads it as no `#[test]` fn. Its expected text is read there:
 /// the text and a part of it are admitted, where the item's text lacks both, and the message of
 /// the guard in the body is refused.
 #[test]
@@ -695,7 +677,7 @@ fn a_should_panic_of_an_unread_form_refuses_its_control_whatever_the_violation()
     let reason = "missing-violation: the expected panic text of m::conditional is unreadable: \
                   should_panic stands in another form than one #[should_panic] or one \
                   #[should_panic(expected = \"<text>\")], or differs between the places of the \
-                  function, or macro syntax hides where the function's body opens";
+                  function";
     for violation in ["a text under a condition", "never"] {
         assert_eq!(
             violations(&[("m::conditional", violation)]),
@@ -1025,7 +1007,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
     ),
     (
         "crates/kestrike-tools/Cargo.toml",
-        "[package]\nname = \"kestrike-tools\"\nedition = \"2024\"\n",
+        "[package]\nname = \"kestrike-tools\"\n",
     ),
     ("crates/aux/Cargo.toml", "[package]\nname = \"aux\"\n"),
     ("crates/kestrike-tools/src/lib.rs", "pub mod tools;\n"),
@@ -1039,7 +1021,7 @@ const PLACED_SOURCES: [(&str, &str); 12] = [
     ),
     (
         "crates/kestrike-tools/tests/tools.rs",
-        "::core::include!(::core::concat!(::core::env!(\"OUT_DIR\"), \"/cases.rs\"));\n",
+        "include!(concat!(env!(\"OUT_DIR\"), \"/cases.rs\"));\n",
     ),
     (
         "crates/kestrike-tools/tests/words.rs",
@@ -1932,197 +1914,6 @@ fn a_target_at_another_file_of_src_is_read_from_its_own_file() {
     assert_eq!(far("unit", &files, "unit"), lacking("unit"));
 }
 
-/// The catalog's admission judges a control by the function that the compiler builds, or refuses
-/// it, in each source form of the rows that the strict read is held to. A control on the text that
-/// the compiler does not apply is admitted in none of the crates. A control on the compiler's
-/// text draws no refusal where the read gives the function, and is refused with its citation where
-/// it takes none. A read that ends in a fault ends the judgment with the fault's words and its
-/// file, whatever the control says.
-#[test]
-fn a_control_on_a_text_the_compiler_does_not_apply_is_admitted_in_no_source_form() {
-    for row in rows() {
-        let (target, table) = match row.start {
-            Start::Binary => ("tool", String::new()),
-            Start::Target(target) => (target, String::new()),
-            Start::Source(file) => {
-                let name = file.trim_end_matches(".rs");
-                let table = format!("\n[[test]]\nname = \"{name}\"\npath = \"src/{file}\"\n");
-                (name, table)
-            }
-            Start::Library => ("far", String::new()),
-        };
-        // The binary has a name of its own: Cargo gives an inferred one the library's.
-        let binary = if row.files.iter().any(|(file, _)| *file == "src/main.rs") {
-            "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n"
-        } else {
-            ""
-        };
-        let manifest = format!("[package]\nname = \"far\"\nedition = \"2024\"\n{binary}{table}");
-        let named: Vec<(String, &str)> = row
-            .files
-            .iter()
-            .map(|(file, text)| (format!("crates/far/{file}"), text.as_str()))
-            .chain([("crates/far/Cargo.toml".to_owned(), manifest.as_str())])
-            .collect();
-        let mut sources = ROOTED_SOURCES[..2].to_vec();
-        sources.extend(named.iter().map(|(file, text)| (file.as_str(), *text)));
-        let inventory = FAR.replace("TARGET", target).replace("c::t", row.id);
-        let inventory = json::parse(&inventory).unwrap();
-        let form = &row.form;
-        for violation in ["decoy", "built"] {
-            let records = [cites("a", &[row.id], &[control(row.id, violation)])];
-            match (judging(&sources, &inventory, &records), row.strict) {
-                (Err(fault), Strict::Fault(file, words)) => {
-                    let fault = fault.to_string();
-                    let named = fault.contains(&format!("/crates/far/{file}"));
-                    assert!(named && fault.contains(words), "{form}: {fault}");
-                }
-                (Ok(found), Strict::Built | Strict::Absent) => {
-                    let found = of_record(&found, "a");
-                    let codes: BTreeSet<&str> = found.iter().map(|(code, _)| &**code).collect();
-                    let expected: &[&str] = match (row.strict, violation) {
-                        (Strict::Built, "built") => &[],
-                        (Strict::Built, _) => &["missing-violation"],
-                        _ => &["missing-violation", "nonexistent-test"],
-                    };
-                    assert!(codes.iter().eq(expected), "{form}, {violation}: {found:?}");
-                }
-                (found, strict) => panic!("{form}: {strict:?} is stated, and it is {found:?}"),
-            }
-        }
-    }
-}
-
-/// A test has one definition for each architecture, and one of the two stands behind an include
-/// whose name the crate can give to another macro. No answer on the other definition stands for
-/// the test: the read of the build that holds the include ends in a fault with the root's path. A
-/// build that no definition reaches is passed over, and the control is judged on the other's text.
-#[test]
-fn a_definition_behind_an_include_of_an_unclear_name_refuses_the_control_of_every_build() {
-    let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n";
-    let behind = "#[cfg(target_arch = \"aarch64\")]\nmod m {\n    include!(\"cases.rs\");\n}\n";
-    let cases = "#[should_panic(expected = \"two\")]\n#[test]\nfn t() {\n    panic!(\"two\")\n}\n";
-    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
-    let inventory = json::parse(&inventory).unwrap();
-    let judged = |root: &str| {
-        let mut sources = ROOTED_SOURCES[..2].to_vec();
-        sources.extend([
-            (
-                "crates/far/Cargo.toml",
-                "[package]\nname = \"far\"\nedition = \"2024\"\n",
-            ),
-            ("crates/far/src/lib.rs", root),
-            ("crates/far/src/cases.rs", cases),
-        ]);
-        let records = [cites("a", &["m::t"], &[control("m::t", "one")])];
-        judging(&sources, &inventory, &records).map(|found| of_record(&found, "a"))
-    };
-    let fault = judged(&format!("{held}{behind}")).unwrap_err().to_string();
-    let words = "the root includes a file by another call than `::core::include!`";
-    assert!(
-        fault.contains(words) && fault.contains("/crates/far/src/lib.rs"),
-        "{fault}"
-    );
-    assert_eq!(judged(held).unwrap(), []);
-}
-
-/// A test has one definition for each architecture, each with a text of its own. The second stands in
-/// the file of a cooked path with an escape or under attributes whose `#` stands apart from the `[`,
-/// where the lookup does not read it, in a file that a call of another form than the splice's
-/// includes, as the function alone or with its module, or under a raw name, which libtest lists
-/// without its `r#`. Or it is a test by another attribute than `#[test]`, or its header or its
-/// module's stands where the lookup sees none. The compiler builds each as the test `m::t` that
-/// holds to `two`. The
-/// build that holds it is no build that lacks the test, so the first definition's text stands for no
-/// control. A module that the second build holds with no such test leaves the first text standing, and
-/// so does a function of the name there with no attribute but a `cfg`.
-#[test]
-fn a_definition_that_the_lookup_does_not_read_refuses_the_control_on_another_build_s_text() {
-    let held = "#[cfg(target_arch = \"x86_64\")]\nmod m {\n    #[should_panic(expected = \"one\")]\n    #[test]\n    fn t() {\n        panic!(\"one\")\n    }\n}\n#[cfg(target_arch = \"aarch64\")]\n";
-    let cases = "#[should_panic(expected = \"two\")]\n#[test]\nfn t() {\n    panic!(\"two\")\n}\n";
-    let raw = cases.replace("fn t()", "fn r#t()");
-    let apart = cases.replace("#[", "# [");
-    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
-    let inventory = json::parse(&inventory).unwrap();
-    let within = format!("mod m {{\n{cases}}}\n");
-    let by = |attribute: &str| format!("mod m {{\n{}}}\n", cases.replace("#[test]", attribute));
-    let line = cases.replace('\n', " ");
-    let judged = |second: &str| {
-        let root = format!("{held}{second}");
-        let mut sources = ROOTED_SOURCES[..2].to_vec();
-        sources.extend([
-            (
-                "crates/far/Cargo.toml",
-                "[package]\nname = \"far\"\nedition = \"2024\"\n",
-            ),
-            ("crates/far/src/lib.rs", root.as_str()),
-            ("crates/far/src/cases.rs", cases),
-            ("crates/far/src/held.rs", within.as_str()),
-        ]);
-        let records = [cites("a", &["m::t"], &[control("m::t", "one")])];
-        of_record(&judging(&sources, &inventory, &records).unwrap(), "a")
-    };
-    for second in [
-        "#[path = \"c\\x61ses.rs\"]\nmod m;\n".to_owned(),
-        "mod m {\n    ::core::include! (\"cases.rs\");\n}\n".to_owned(),
-        "::core::include! (\"held.rs\");\n".to_owned(),
-        format!("mod m {{\n{apart}}}\n"),
-        format!("mod m {{\n{raw}}}\n"),
-        by("#[cfg_attr(all(), test)]"),
-        by("#[cfg(all())]\n#[cfg_attr(target_arch = \"aarch64\", test)]"),
-        by("#[::core::prelude::v1::test]"),
-        by("#[r#test]"),
-        by("#[ test ]"),
-        by("#[check]").replace("mod m {", "mod m {\nuse core::prelude::v1::test as check;"),
-        within.replace("fn t()", "extern \"Rust\" fn t()"),
-        format!("mod m {{\nfn u() {{}} {line}\n}}\n"),
-        format!("mod n {{}} #[cfg(target_arch = \"aarch64\")] {within}"),
-    ] {
-        let codes: Vec<String> = judged(&second).into_iter().map(|(code, _)| code).collect();
-        assert_eq!(codes, ["missing-violation"], "{second}");
-    }
-    assert_eq!(judged("mod m {}\n"), []);
-    assert_eq!(judged("mod m {\n#[cfg(all())]\nfn t() {}\n}\n"), []);
-}
-
-/// A test has one definition for each architecture, and the two have one own text and two readable
-/// expected texts: each `should_panic` stands ahead of a blank line, which parts it from the item's
-/// own run. No one text is the test's in the lane, so a control on either is refused for that
-/// reason, though the own text of both holds each. Two definitions that expect one text admit it.
-#[test]
-fn two_builds_that_expect_two_panic_texts_over_one_own_text_leave_the_control_unreadable() {
-    let definition = |arch: &str, text: &str| {
-        format!(
-            "#[cfg(target_arch = \"{arch}\")]\nmod m {{\n#[should_panic(expected = \"{text}\")]\n\n#[test]\nfn t() {{\n    panic!(\"one two\")\n}}\n}}\n"
-        )
-    };
-    let inventory = FAR.replace("TARGET", "far").replace("c::t", "m::t");
-    let inventory = json::parse(&inventory).unwrap();
-    let judged = |second: &str, violation: &str| {
-        let root = definition("x86_64", "one") + &definition("aarch64", second);
-        let mut sources = ROOTED_SOURCES[..2].to_vec();
-        sources.extend([
-            (
-                "crates/far/Cargo.toml",
-                "[package]\nname = \"far\"\nedition = \"2024\"\n",
-            ),
-            ("crates/far/src/lib.rs", root.as_str()),
-        ]);
-        let records = [cites("a", &["m::t"], &[control("m::t", violation)])];
-        of_record(&judging(&sources, &inventory, &records).unwrap(), "a")
-    };
-    assert_eq!(judged("one", "one"), []);
-    for violation in ["one", "two"] {
-        let found = judged("two", violation);
-        let [(code, reason)] = &found[..] else {
-            panic!("{found:?}")
-        };
-        assert_eq!(code, "missing-violation");
-        let words = "or differs between the places of the function";
-        assert!(reason.contains(words), "{reason}");
-    }
-}
-
 fn held(files: &[(&str, &str)], call: &str) -> Result<Vec<(String, String)>, Fault> {
     let named: Vec<(String, &str)> = files
         .iter()
@@ -2224,14 +2015,14 @@ fn a_holder_s_target_that_is_no_library_is_read_from_its_one_root() {
     assert_eq!(held(&files, "library"), lacking("library"));
 }
 
-/// The source reader refuses the crate name `*`, and a required target's crate is one named
-/// directory. An ordinary crate of that name that requires tests ends the judgment with a fault, so
-/// its list places no test: the cited test is a test of the library of `duo` with the control's
-/// text, and no other list names it. An entry of that name that requires nothing places
+/// The source reader takes the crate name `*` for every crate. An ordinary crate of that name
+/// that requires tests ends the judgment with a fault, so its list places no test: the cited
+/// test is a test of the library of `duo` with the control's text, no other list names it, and a
+/// lookup in every crate would admit it. An entry of that name that requires nothing places
 /// nothing and is passed over, whether it holds no `required` member or a map that names no
 /// target. A `required` member that is no map is the fault it is for any crate.
 #[test]
-fn a_crate_named_by_a_star_places_no_test() {
+fn a_crate_named_by_the_reader_s_wildcard_places_no_test() {
     let starred = ROOTED.replace(
         r#""bare": {"required": {"probe": {"tests": ["p::t"]}}"#,
         r#""*": {"required": {"*": {"tests": ["solo::t"]}}"#,
@@ -3160,23 +2951,14 @@ const KERNEL_SOURCES: [(&str, &str); 9] = [
             "[[test]]\nname = \"storage_unit\"\npath = \"src/storage_unit.rs\"\n",
         ),
     ),
-    ("crates/k/src/lib.rs", "::core::include!(\"mod.rs\");\n"),
-    (
-        "crates/k/src/net_unit.rs",
-        "::core::include!(\"mod.rs\");\n",
-    ),
-    (
-        "crates/k/src/failover_unit.rs",
-        "::core::include!(\"mod.rs\");\n",
-    ),
-    (
-        "crates/k/src/storage_unit.rs",
-        "::core::include!(\"mod.rs\");\n",
-    ),
+    ("crates/k/src/lib.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/net_unit.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/failover_unit.rs", "include!(\"mod.rs\");\n"),
+    ("crates/k/src/storage_unit.rs", "include!(\"mod.rs\");\n"),
     (
         "crates/k/src/worker.rs",
         concat!(
-            "::core::include!(\"mod.rs\");\n",
+            "include!(\"mod.rs\");\n",
             "// (\"bundle::in_a_comment\", agree),\n",
             "const NAMED: &str = \"bundle::by_a_constant\";\n",
             "const CASES: [(&str, fn()); 2] = [\n",
@@ -5412,7 +5194,7 @@ fn split_sources(keeper: &str) -> Vec<(&'static str, String)> {
             "#[cfg(test)]\nmacro_rules! unit_test {{\n    ($($test:tt)*) => {{ $crate::{to}! {{ $($test)* }} }};\n}}\n"
         )
     };
-    let manifest = "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
+    let manifest = "[package]\nname = \"kestrike\"\n\n[[test]]\nname = \"net_unit\"\npath = \"src/net_unit.rs\"\n\n[[test]]\nname = \"cli\"\npath = \"tests/cli.rs\"\n";
     let net = format!(
         "#[cfg(test)]\nmod above_tests;\n\n{}\npub mod client;\n#[cfg(test)]\nmod moved_tests;\n",
         hands("net_unit_test")
@@ -5496,63 +5278,6 @@ fn unproved(test: &str, target: &str, problem: &str) -> (String, String) {
          that decide for it: {problem}"
     );
     ("nonexistent-test".to_owned(), reason)
-}
-
-/// The keeper reads a root as the compiler does, without its interpreter line. A comment that the
-/// line opens hides no import of the unit-test attribute below it, so a test placed in the target
-/// that drops it is refused, and the same test is admitted in the target that keeps it. The import's
-/// text on the line alone brings no attribute in: a test of such a root is a test of its own target.
-#[test]
-fn an_interpreter_line_hides_no_unit_test_attribute_of_a_root_and_brings_none_in() {
-    let moved = "net::moved_tests::moved";
-    let mut sources = split_sources("library_unit_test");
-    for (name, text) in &mut sources {
-        match *name {
-            "crates/kestrike/src/lib.rs" | "crates/kestrike/src/net_unit.rs" => {
-                *text = format!("#!/bin/tool /*\n{text}// */\n");
-            }
-            "crates/kestrike/tests/cli.rs" => {
-                *text = format!("#!/bin/tool extern crate unit_test_attribute;\n{text}");
-            }
-            _ => {}
-        }
-    }
-    let judged =
-        |library: &[&str], target, unit: &[&str]| split_judged(&sources, library, (target, unit));
-    let refused = [dropped(moved, "kestrike", "net_unit")];
-    assert_eq!(judged(&[moved], "net_unit", &[]), refused);
-    assert_eq!(judged(&[], "net_unit", &[moved]), []);
-    assert_eq!(judged(&[], "cli", &["words::t"]), []);
-}
-
-/// The census reads a witness where the admission admits its citation: a unit test placed in the
-/// target whose build keeps it gives its text, and one placed in a target whose build drops it gives
-/// none, though the function stands in the text of that target's root as well.
-#[test]
-fn a_witness_that_its_target_s_build_drops_has_no_text() {
-    let top = Scratch::new("catalog-dropped-witness");
-    for (name, text) in split_sources("library_unit_test") {
-        let path = top.0.join(name);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-    let quint = listing(&top, "[]");
-    let declaration = QuintDeclaration::new(&top.0);
-    let mut judge = Catalog::new(&top.0, &quint, &declaration, &Value::Null, &[], &[]);
-    let (krate, moved) = (
-        Text::from("kestrike"),
-        Text::from("net::moved_tests::moved"),
-    );
-    let mut read = |target: &str| {
-        let target = &Text::from(target);
-        let place = Resolved::Target(Place {
-            krate: &krate,
-            target,
-        });
-        judge.cited_text(&moved, "workspace", place, None).unwrap()
-    };
-    assert_eq!(read("net_unit"), "#[test]\nfn moved() {}");
-    assert_eq!(read("kestrike"), "");
 }
 
 /// A root that brings in the unit-test attribute hands each test function to the
@@ -5837,7 +5562,7 @@ fn a_test_of_a_tree_whose_keeper_stands_below_a_wrapped_declaration_is_unproved(
     let source = top.0.join("crates/kestrike/src");
     let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/src/storage");
     copied(&storage, &source.join("storage"));
-    let manifest = "[package]\nname = \"kestrike\"\nedition = \"2024\"\n\n[[test]]\nname = \"storage_unit\"\n\
+    let manifest = "[package]\nname = \"kestrike\"\n\n[[test]]\nname = \"storage_unit\"\n\
                     path = \"src/storage_unit.rs\"\n";
     fs::write(top.0.join("crates/kestrike/Cargo.toml"), manifest).unwrap();
     for root in ["lib.rs", "storage_unit.rs"] {

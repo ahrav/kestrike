@@ -1,18 +1,20 @@
+//! Package discovery distinguishes directory enumeration order from returned scope order.
+
 use std::ffi::OsStr;
 use std::fs::{self, File, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::ownership::PathError;
 use crate::paths::tests::Scratch;
 
-use super::recorded_tests::below;
+use super::recorded_tests::padded;
 use super::walk::{
     Declared, Input, STATE_LIMIT, constant_gate, gated_listing_walk, listing_walk, scopes_from,
     walk, walk_with,
 };
-use super::{Gate, Reader, Start};
+use super::{Gate, Reader, Start, module_scopes};
 
 /// The walk applies the byte limit to source text below its root.
 const TOTAL_WORDS: &str =
@@ -29,7 +31,7 @@ fn over_limit<T: std::fmt::Debug>(walked: Result<T, PathError>, path: &Path) {
 pub(super) fn planted(name: &str, files: &[(&str, &str)]) -> Scratch {
     let top = Scratch::new(name);
     for (file, text) in files {
-        let path = top.0.join(below(file));
+        let path = top.0.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
@@ -106,11 +108,121 @@ fn a_module_file_over_the_source_limit_is_a_fault_that_names_it() {
     over(&nested, Input::Override(nested.clone()));
 }
 
-/// The scopes that `test` reaches from the library's root of the package `krate`.
-fn library(top: &Path, test: &str, krate: &str) -> Result<Vec<String>, PathError> {
-    let (declared, gate) = (&mut Declared::default(), &mut constant_gate);
-    let found = scopes_from(top, test, krate.as_ref(), Start::Library, declared, gate)?;
-    Ok(found.into_iter().map(Option::unwrap_or_default).collect())
+#[test]
+fn selectors_distinguish_invalid_names_from_absent_packages() {
+    let scratch = Scratch::new("selectors");
+    let top = &scratch.0;
+    let crates = top.join("crates");
+    let lookup = |name: &str| module_scopes(top, "test", name.as_ref());
+    assert!(lookup("*").unwrap().is_empty());
+    let nested = crates.join("parent/child/src");
+    fs::create_dir_all(&nested).unwrap();
+    File::create_new(nested.join("main.rs")).unwrap();
+    for name in ["", ".", "..", "/", "parent/child", "parent/"] {
+        let error = lookup(name).unwrap_err();
+        assert_eq!(error.path(), crates);
+        assert_eq!(error.error().kind(), ErrorKind::InvalidInput);
+    }
+    for name in ["parent", "missing", "none\0"] {
+        assert!(lookup(name).unwrap().is_empty());
+    }
+    let src = crates.join("parent/src");
+    fs::create_dir(&src).unwrap();
+    File::create_new(src.join("lib.rs")).unwrap();
+    assert_eq!(lookup("parent").unwrap().len(), 1);
+    let missing = top.join("absent-top");
+    assert!(
+        module_scopes(&missing, "test", "parent/child".as_ref())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn discovery_classifies_before_sorting_and_stops_at_a_denied_package() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    use super::walk::select_packages;
+
+    let scratch = Scratch::new("discovery-order");
+    let crates = scratch.0.join("crates");
+    fs::create_dir(&crates).unwrap();
+    let ordered = [
+        OsStr::new("😀"),
+        OsStr::new("b"),
+        OsStr::from_bytes(b"\xff"),
+        OsStr::new("a"),
+    ];
+    for name in ordered {
+        let package = scratch.0.join(name).join("pkg");
+        fs::create_dir_all(package.join("src")).unwrap();
+        symlink(package, crates.join(name)).unwrap();
+    }
+    let select = || select_packages(&crates, ordered.map(|name| (name.to_owned(), None))).unwrap();
+    let full = [ordered[3], ordered[1], ordered[2], ordered[0]].map(|name| crates.join(name));
+    assert_eq!(select(), full);
+    let parent = scratch.0.join("b");
+    let denied = |path: &Path| match fs::metadata(path) {
+        Ok(_) => false,
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+            true
+        }
+    };
+    for (restricted, probe, expected) in [
+        (
+            parent.clone(),
+            crates.join("b"),
+            vec![crates.join(ordered[0])],
+        ),
+        (
+            parent.join("pkg"),
+            crates.join("b/src"),
+            vec![full[0].clone(), full[2].clone(), full[3].clone()],
+        ),
+    ] {
+        fs::set_permissions(&restricted, Permissions::from_mode(0o000)).unwrap();
+        let inaccessible = denied(&probe);
+        let found = select();
+        fs::set_permissions(&restricted, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            found,
+            if inaccessible {
+                expected
+            } else {
+                full.to_vec()
+            }
+        );
+        assert_eq!(select(), full);
+    }
+}
+
+#[test]
+fn a_denied_package_listing_contributes_no_scopes() {
+    let scratch = Scratch::new("denied-listing");
+    let top = &scratch.0;
+    let crates = top.join("crates");
+    let src = crates.join("ok/src");
+    fs::create_dir_all(&src).unwrap();
+    File::create_new(src.join("lib.rs")).unwrap();
+    let all = || module_scopes(top, "test", "*".as_ref()).unwrap();
+    let full = all();
+    assert_eq!(full.len(), 1);
+    fs::set_permissions(&crates, Permissions::from_mode(0o000)).unwrap();
+    let probe = fs::read_dir(&crates);
+    let seen = all();
+    fs::set_permissions(&crates, Permissions::from_mode(0o700)).unwrap();
+    match probe {
+        Err(e) => {
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+            assert!(seen.is_empty());
+        }
+        Ok(_) => assert_eq!(seen, full),
+    }
+    assert_eq!(all(), full);
 }
 
 #[test]
@@ -120,7 +232,7 @@ fn a_literal_package_under_an_unsearchable_top_contributes_no_scopes() {
     let src = top.join("crates/ok/src");
     fs::create_dir_all(&src).unwrap();
     File::create_new(src.join("lib.rs")).unwrap();
-    let named = || library(&top, "test", "ok");
+    let named = || module_scopes(&top, "test", "ok".as_ref());
     let full = named().unwrap();
     assert_eq!(full.len(), 1);
     fs::set_permissions(&top, Permissions::from_mode(0o000)).unwrap();
@@ -134,6 +246,28 @@ fn a_literal_package_under_an_unsearchable_top_contributes_no_scopes() {
         }
         Ok(_) => assert_eq!(seen.unwrap(), full),
     }
+}
+
+#[test]
+fn a_listed_entry_is_asked_by_name_once_its_joined_path_passes_the_longest_path() {
+    let scratch = Scratch::new("entry-kind");
+    let long = "z".repeat(240);
+    let joined = |top: &Path| top.join("crates").join(&long);
+    let limit = libc::PATH_MAX as usize - 1;
+    let (real, at) = padded(&scratch.0, limit - "/crates/".len() - long.len());
+    let valid = real.join("crates/ok/src");
+    fs::create_dir_all(&valid).unwrap();
+    File::create_new(valid.join("lib.rs")).unwrap();
+    File::create_new(joined(&real)).unwrap();
+    assert_eq!(joined(&at).as_os_str().len(), limit);
+    let scopes = module_scopes(&at, "test", "*".as_ref()).unwrap();
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].crate_name, "ok");
+    let past = PathBuf::from(at.to_str().unwrap().replacen("/./", "//./", 1));
+    assert_eq!(joined(&past).as_os_str().len(), limit + 1);
+    let error = module_scopes(&past, "test", "*".as_ref()).unwrap_err();
+    assert_eq!(error.path().as_os_str(), joined(&past).as_os_str());
+    assert_eq!(error.error().raw_os_error(), Some(libc::ENAMETOOLONG));
 }
 
 #[cfg(target_os = "linux")]
@@ -184,12 +318,12 @@ fn a_nested_file_this_process_may_not_read_is_a_fault_ahead_of_the_flat_file_s_t
         flat: flat.clone(),
         directory: directory.clone(),
     };
-    let fault = walk(conventional, &[], &mut Declared::default()).unwrap_err();
+    let found = walk(conventional, &[], &mut Declared::default());
     if File::open(&nested).is_ok() {
-        // Both files read, so the module is one that Rust refuses.
-        assert_eq!(fault.path(), flat);
+        assert_eq!(found.unwrap(), ["flat"]);
         return;
     }
+    let fault = found.unwrap_err();
     assert_eq!(fault.path(), nested);
     assert_eq!(fault.error().kind(), ErrorKind::PermissionDenied);
     let fault = walk(
@@ -207,7 +341,7 @@ fn a_nested_file_this_process_may_not_read_is_a_fault_ahead_of_the_flat_file_s_t
 /// library's root and a module file, so `#[path]` selects `actual.rs` over `cases.rs`. A second
 /// mark stays as text, which Rust refuses: the attribute behind it stands ahead of the header's
 /// line in no run the header owns, so a placed read gives the module an empty scope and takes
-/// neither file.
+/// neither file. The read over a package's roots keeps the mark and takes the default file.
 #[test]
 fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
     let marked = "\u{feff}#[path = \"actual.rs\"]\nmod cases;\n";
@@ -247,6 +381,10 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
     assert!(!reader.declares_test_from("cases::t", k, twice).unwrap());
     let text = reader.control_text_from("cases::t", k, twice).unwrap();
     assert_eq!(text, "");
+    let text = reader
+        .control_text_from("cases::t", k, Start::Roots)
+        .unwrap();
+    assert!(text.contains("decoy()"), "{text}");
     let scopes = scopes_from(
         &top.0,
         "t",
@@ -255,11 +393,11 @@ fn a_placed_read_drops_one_byte_order_mark_at_a_file_s_start() {
         &mut Declared::default(),
         &mut constant_gate,
     );
-    assert_eq!(scopes.unwrap(), [Some(marked.to_owned())]);
+    assert_eq!(scopes.unwrap()[0].text, marked);
 }
 
 /// Rust decodes the escapes of a cooked `#[path]` literal, so `"leaf\x2ers"` names `leaf.rs`,
-/// while a raw `#[path]` literal preserves the backslash. A walk gives the escaped
+/// while a raw `#[path]` literal preserves the backslash. A strict walk gives the escaped
 /// cooked literal an empty scope.
 #[test]
 fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
@@ -299,6 +437,8 @@ fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
             assert!(text.contains(body), "{start:?} {id}: {text}");
         }
     }
+    let text = reader.control_text("leaf::t", k).unwrap();
+    assert!(text.contains("spelled()"), "{text}");
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
     let refused = listing_walk(first(), &["leaf"], &mut Declared::default()).unwrap_err();
@@ -308,11 +448,12 @@ fn a_strict_walk_opens_no_file_for_a_cooked_path_literal_with_an_escape() {
                   the reader does not read: ";
     assert!(words.starts_with(unread), "{words}");
     let read = walk(first(), &["leaf"], &mut Declared::default());
-    assert_eq!(read.unwrap(), [""]);
+    assert_eq!(read.unwrap(), [spelled]);
 }
 
 /// Rust strips `r#` when it resolves a module's file: it loads `mod r#type;` from `type.rs`
-/// or `type/mod.rs`. A walk reads those files for an id whose segment keeps the `r#`.
+/// or `type/mod.rs`. A strict walk reads those files for an id whose segment keeps the `r#`.
+/// The walk over a package's roots reads `r#type.rs`.
 #[test]
 fn a_strict_walk_reads_a_raw_named_module_from_the_file_of_its_bare_name() {
     let bare = "#[test]\nfn t() {\n    bare()\n}\n";
@@ -348,18 +489,23 @@ fn a_strict_walk_reads_a_raw_named_module_from_the_file_of_its_bare_name() {
             assert!(text.contains(body), "{start:?} {id}: {text}");
         }
     }
+    let text = reader.control_text("r#type::t", k).unwrap();
+    assert!(text.contains("spelled()"), "{text}");
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
     let listed = listing_walk(first(), &["r#type"], &mut Declared::default());
     assert_eq!(listed.unwrap(), [bare]);
     let listed = listing_walk(first(), &["r#match", "inner"], &mut Declared::default());
     assert_eq!(listed.unwrap(), [below]);
+    let read = walk(first(), &["r#type"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [spelled]);
 }
 
 /// libtest lists a module by its identifier's NFC form, with `r#` kept ahead of a keyword alone:
 /// `mod r#held` is `held`, `mod r#type` is `r#type`, and a name written decomposed is listed
 /// composed. A placed walk follows the module whose name libtest spells as the id's segment,
 /// inline or in the file of its bare name, and no module for another spelling of the segment.
+/// The walk over a package's roots compares the name as written.
 #[test]
 fn a_placed_walk_follows_the_module_that_libtest_lists_under_the_segment() {
     let body = |call: &str| format!("#[test]\nfn t() {{\n    {call}()\n}}\n");
@@ -405,6 +551,9 @@ fn a_placed_walk_follows_the_module_that_libtest_lists_under_the_segment() {
             assert_eq!(text, "", "{start:?} {id}");
         }
     }
+    assert!(!reader.declares_test("outer::t", k).unwrap());
+    let text = reader.control_text("r#outer::t", k).unwrap();
+    assert!(text.contains("spelled()"), "{text}");
 }
 
 /// The listing walk follows the module whose name libtest lists as the segment, as the placed
@@ -450,6 +599,8 @@ fn a_listing_walk_follows_the_module_that_libtest_lists_under_the_segment() {
     ] {
         assert!(listed(names).is_empty(), "{names:?}");
     }
+    let read = walk(first(), &["r#outer"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [spelled]);
 }
 
 /// `cfg(any())` and `cfg(false)` evaluate to false in every build. The placed walk skips a module
@@ -512,6 +663,9 @@ fn a_placed_walk_skips_a_module_that_cfg_disables_in_every_build() {
     }
     let dead = Start::Target("dead");
     assert!(!reader.declares_test_from("t", k, dead).unwrap());
+    for id in disabled.into_iter().chain(enabled) {
+        assert!(reader.declares_test(id, k).unwrap(), "{id}");
+    }
     let tests = top.0.join("crates/k/tests");
     let first = || Input::Body(root.to_owned(), tests.clone(), tests.join("probe.rs"));
     for (module, scopes) in [("gated", 1), ("inline", 1), ("off", 1), ("falsy", 1)] {
@@ -641,8 +795,9 @@ fn a_lookup_from_one_root_reads_an_absent_or_closed_ancestor_as_no_scope() {
 }
 
 /// Rust refuses `mod named;` where both `named.rs` and `named/mod.rs` stand, so neither file
-/// proves a test there. A walk refuses the module with both paths. A path attribute
-/// names one file, and a directory with no `mod.rs` beside the flat file is no second file.
+/// proves a test there. A strict walk refuses the module with both paths. A path attribute
+/// names one file, a directory with no `mod.rs` beside the flat file is no second file, and
+/// the walk over a package's roots takes the flat file.
 #[test]
 fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
     let flat = "#[test]\nfn t() {\n    flat()\n}\n";
@@ -687,6 +842,8 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
             assert!(text.contains(call), "{start:?} {id}: {text}");
         }
     }
+    let text = reader.control_text("named::t", k).unwrap();
+    assert!(text.contains("flat()"), "{text}");
     // The listing walk, which the lane's reader takes, refuses the same module at the same
     // file and follows the module that one file stands for.
     let tests = top.0.join("crates/k/tests");
@@ -702,6 +859,8 @@ fn a_strict_walk_refuses_a_module_that_two_files_stand_for() {
     assert_eq!(listed.unwrap_err().path(), tests.join("named.rs"));
     let listed = listing_walk(first(), &["alone"], &mut Declared::default());
     assert_eq!(listed.unwrap(), [nested]);
+    let read = walk(first(), &["named"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [flat]);
 }
 
 /// A text's declarations are parsed once, and each route to a scope is still one state of the
@@ -742,12 +901,13 @@ fn a_walk_is_refused_at_the_state_that_passes_its_bound() {
     assert_eq!(found, ["\n    first();\n", "\n    second();\n"]);
 }
 
-/// A walk takes a module's path from one whole direct `path` attribute of the run its
+/// A strict walk takes a module's path from one whole direct `path` attribute of the run its
 /// header owns. A `path` inside another attribute's arguments, a raw literal that holds a
 /// quote and a bracket ahead of its own end, and a second `path` attribute select no file:
 /// the module's scope is empty, and neither the file a part of the run names nor the default
 /// file answers. A direct attribute, alone or behind another attribute, and a raw literal
-/// that names a plain file are read.
+/// that names a plain file are read. The walk over a package's roots takes the first `path`
+/// its pattern finds.
 #[test]
 fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
     let body = |call: &str| format!("#[test]\nfn t() {{\n    {call}()\n}}\n");
@@ -810,7 +970,9 @@ fn a_strict_walk_takes_a_path_from_one_whole_direct_attribute_alone() {
         assert!(words.starts_with(&unread), "{name}: {words}");
     }
     let listed = listing_walk(first(), &["direct"], &mut Declared::default());
-    assert_eq!(listed.unwrap(), [other]);
+    assert_eq!(listed.unwrap(), std::slice::from_ref(&other));
+    let read = walk(first(), &["nested"], &mut Declared::default());
+    assert_eq!(read.unwrap(), [other]);
 }
 
 /// The walk counts the target's bytes once per declaration, including repeated declarations of
@@ -868,6 +1030,7 @@ fn a_walk_whose_module_files_pass_the_source_limit_together_is_a_fault_that_name
 #[test]
 fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the_root() {
     use super::roots::spliced_with;
+    use super::walk::Walk;
 
     let scratch = Scratch::new("walk-spliced-sum");
     let package = scratch.0.join("package");
@@ -880,11 +1043,11 @@ fn a_walk_whose_splices_pass_the_source_limit_together_is_a_fault_that_names_the
     );
     let limit: usize = 8 << 20;
     let eighth = limit / 8;
-    let call = "::core::include!(\"part.rs\");";
+    let call = "include!(\"part.rs\");";
     let held = format!("mod named {{\n{call}\n}}\n");
     let pathed = "#[path = \"file.rs\"]\nmod named;\n";
     let lengths = |text: String, names: &[&str]| {
-        let read = spliced_with(&text, &source, &package, &root, &mut |_| {});
+        let read = spliced_with(&text, &source, &package, &root, Walk::Placed, &mut |_| {});
         let first = Input::Root(read.unwrap(), source.clone(), root.clone());
         listing_walk(first, names, &mut Declared::default())
             .map(|found| found.iter().map(String::len).collect::<Vec<_>>())
@@ -968,13 +1131,16 @@ fn the_constant_gate_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
 }
 
 #[test]
-fn a_walk_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
+fn a_walk_over_a_package_s_roots_reads_a_cfg_as_the_head_of_a_direct_attribute_alone() {
     let body = "\n    #[test]\n    fn t() {}\n";
     let root = format!(
         "#[doc = stringify!(#[cfg(any())])]\nmod kept {{{body}}}\n#[cfg(any())]\nmod never {{{body}}}\n#[doc = \"a\"] #[cfg( any ( ) )]\nmod beside {{{body}}}\n"
     );
     let top = planted("walk-roots-nested-cfg", &[("crates/k/src/lib.rs", &root)]);
-    let texts = |id: &str| library(&top.0, id, "k").unwrap();
+    let texts = |id: &str| -> Vec<String> {
+        let scopes = module_scopes(&top.0, id, OsStr::new("k")).unwrap();
+        scopes.into_iter().map(|scope| scope.text).collect()
+    };
     assert_eq!(texts("kept::t"), [body]);
     assert!(texts("never::t").is_empty());
     assert!(texts("beside::t").is_empty());
@@ -1030,9 +1196,34 @@ fn a_placed_walk_counts_an_inline_module_once_its_gate_selects_the_module() {
             declared,
             gate,
         )
-        .map(|found| found.iter().flatten().map(String::len).collect::<Vec<_>>())
+        .map(|found| {
+            found
+                .iter()
+                .map(|scope| scope.text.len())
+                .collect::<Vec<_>>()
+        })
     };
     assert_eq!(lengths(&mut constant_gate).unwrap(), [held.len()]);
     let file = top.0.join("crates/k/src/platform.rs");
     over_limit(lengths(&mut |_| Some(true)), &file);
+}
+
+#[test]
+fn each_root_of_one_lookup_counts_its_module_files_apart() {
+    let limit: usize = 8 << 20;
+    let part = "/".repeat(5 * limit / 8);
+    let top = planted(
+        "walk-roots-sum",
+        &[
+            ("crates/k/src/lib.rs", "mod part;\n"),
+            ("crates/k/src/main.rs", "mod part;\n"),
+            ("crates/k/src/part.rs", &part),
+        ],
+    );
+    let scopes = module_scopes(&top.0, "part::t", OsStr::new("k")).unwrap();
+    let found: Vec<_> = scopes
+        .iter()
+        .map(|scope| (scope.root, scope.text.len()))
+        .collect();
+    assert_eq!(found, [("lib.rs", part.len()), ("main.rs", part.len())]);
 }

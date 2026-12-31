@@ -587,8 +587,7 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 /// behind the start's accepted open and behind the publication of the open record. The endings record: a gated
 /// owner creates it at the first fill or invalidation it ends, behind its open record's publication, and no
 /// other command writes one. The recording disk's records, the kinds of [`DISK`]: the disk leaves each for what
-/// an ask began, the closing record of a stream among them, or, as its late record, at the hand-back of a tenure in
-/// which it took an ask, and its worker hands it an ask only where it reads
+/// an ask began, the closing record of a stream among them, and its worker hands it an ask only where it reads
 /// the start's accepted open record in the directory (`due` of `takeover/worker.rs`). The hold record: the
 /// fixture owner alone writes it, at a state of a fill that it serves, and it serves only behind its
 /// announcement, which publishes the open record (`tended` of `cell/commands.rs`). So the lookup lists these
@@ -605,9 +604,8 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 /// instant record can stand ahead of the open record: a turn of the gated owner runs the instant's hook ahead of
 /// handing the accepted open to its record's writer. A gated owner writes a ready record behind its accepted open
 /// alone, and the crash cases' fixture lays one ahead of any open, so the lookup passes it. Where the open record
-/// and every counted record of a start are gone, an older start or none answers, and the callers act on that answer:
-/// the stream check admits the start, the watch arms and the crash commands see no interruption. A result from
-/// such a directory is no evidence of a predecessor, a stream or a hold.
+/// and every counted record of a start are gone, an older start or none answers; no verdict on a predecessor, a
+/// stream or a hold rests on that answer.
 ///
 /// The lookup lists the counted records first and the open records second, and runs the thread's [`BETWEEN`]
 /// hook behind the last listing of a counted kind and ahead of the open records' listing. A `start` reads the
@@ -1232,7 +1230,7 @@ pub(super) struct Turn<'t> {
 
 thread_local! {
     /// The watch of the tenure that runs on this thread. It holds nothing unless [`watching`] installed one.
-    pub(super) static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+    static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
     /// Whether the thread's watch is that of a tenure that was given `late`. [`watching`] sets it with the watch
     /// and the drop of [`Watching`] clears it behind the watch it took, so a reader takes no borrow of the watch
     /// and may run inside a turn, and a drop that unwinds with the watch still installed leaves it standing.

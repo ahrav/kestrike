@@ -56,7 +56,7 @@ impl Place<'_> {
 }
 
 /// Where a record of one job resolves a test it cites.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resolved<'a> {
     /// No holder, no committed list and no entry of the citing lane places the test in a
     /// crate's sources: no source answers for it, and the admission refuses the citation. No
@@ -250,7 +250,7 @@ impl<'a> Required<'a> {
     /// fault for one without `ordinary`, an `AttributeError` fault for an `ordinary`, a crate, a
     /// `required` map or a target's witnesses that are no object, the faults of [`holder`], and
     /// a `ValueError` fault for a crate named `*` whose `required` map names a target: the
-    /// source reader refuses that name, and a place names one crate directory. A `required` map
+    /// source reader takes that name for every crate, and a place names one. A `required` map
     /// of that crate that names no target places nothing and is passed over.
     ///
     /// `command` is the crate whose library the commands of the lanes `miri`, `sweep` and

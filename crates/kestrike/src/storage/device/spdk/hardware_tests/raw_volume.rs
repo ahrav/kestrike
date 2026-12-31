@@ -173,11 +173,7 @@
 //! reading, and the driver's sequence number of the reading, and behind it
 //! `{"page_read_latency":[[LOWER_US,UPPER_US,COUNT],...]}` and `{"page_write_latency":[...]}`, the bins of the
 //! page's two histograms in the page's order. The page's queue length is written nowhere. A page of 64 bins of
-//! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. The lines
-//! of a reading, the three of a page and the one of a state, and the sentences of a reading that did not
-//! return and of one out of sequence are written by the functions of the driver's module `page_reading`,
-//! which states the bound as well: a lab build's page ask, which answers a measuring program through the
-//! word `page`, writes its answers by those functions, so the case and that ask write one form. A reading
+//! the longest figures gives no line above 4,096 bytes, the longest line the tool's reader takes. A reading
 //! that gave no page is the one line `{"page":AT,"state":STATE,"failed":REASON}`: its state, one word of a
 //! closed set, and its reason in words. The states are `unanswered`, a reading that did not return inside
 //! [`PAGE_BOUND_US`]; `out-of-sequence`, one the driver published under another number than the next;
@@ -202,16 +198,15 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 use super::super::connect;
-use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion,
-    CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, Native,
-    NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsHandle,
-    StatisticsReceipt, SubmitRefusal, completion_is_durable,
+    CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize,
+    Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError,
+    StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable,
 };
 
 /// The unit every command starts at, in bytes.
@@ -248,9 +243,6 @@ const PATIENCE_US: u64 = 60_000_000;
 /// the driver and does not cut a call short. It stands far below the driver's own threshold for a slow admin
 /// command.
 const PAGE_BOUND_US: u64 = 1_000_000;
-/// PAGE: the case's bound is the bound the lines of a reading are written under, which the sentence of a
-/// reading that did not return states.
-const _: () = assert!(PAGE_BOUND_US == BOUND_US);
 /// PAGE: the reason of a reading the case did not ask.
 const UNASKED: &str =
     "no page is asked behind a reading that did not return or came out of sequence";
@@ -895,6 +887,77 @@ struct Pages {
     silent: Option<StatisticsReceipt>,
 }
 
+/// PAGE: the one line of a reading that gave no page, `at` a part's `open` or `close`, with its `state`, one
+/// word of the closed set the module's text gives, and its reason in words. A reason holds no character a
+/// JSON text escapes.
+fn pageless(at: &str, state: &str, reason: &str) -> String {
+    format!("{{\"page\":\"{at}\",\"state\":\"{state}\",\"failed\":\"{reason}\"}}\n")
+}
+
+/// PAGE: the state of a reading the driver published with no page, and why it holds none, in words: `lost`
+/// where the driver's reason is its lost device, and `failed` for every other failure.
+fn unread(failure: StatisticsFailure) -> (&'static str, String) {
+    let reason = match failure {
+        StatisticsFailure::Refused(code) => {
+            format!("the driver's submit of the page command was refused with the code {code}")
+        }
+        StatisticsFailure::Status(word) => {
+            format!("the page command completed with the status word {word:#06x}")
+        }
+        StatisticsFailure::Parse(StatisticsError::Magic(magic)) => {
+            format!("the page opens with {magic:#010x} and not with the statistics page's magic")
+        }
+        StatisticsFailure::Parse(StatisticsError::Bins(bins)) => {
+            format!("a histogram of the page names {bins} bins, more than a page holds")
+        }
+        StatisticsFailure::DeviceGone(None) => "the driver's device is gone".to_owned(),
+        StatisticsFailure::DeviceGone(Some(code)) => {
+            format!("the driver's device is gone with the code {code}")
+        }
+    };
+    let state = match failure {
+        StatisticsFailure::DeviceGone(_) => "lost",
+        _ => "failed",
+    };
+    (state, reason)
+}
+
+/// PAGE: the three lines of a reading that returned `page`, `at` a part's `open` or `close`: the counters with
+/// the clock at the request and at the return and the reading's sequence number, reads and writes apart, then
+/// the bins of the read histogram and of the write histogram. The page's queue length is a state of the
+/// moment and is written nowhere.
+fn paged(
+    at: &str,
+    (asked_us, returned_us, sequence): (u64, u64, u64),
+    page: &EbsStatistics,
+) -> String {
+    let mut lines = format!(
+        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":{},\"bytes\":{},\"time_us\":{}}},\"write\":{{\"ops\":{},\"bytes\":{},\"time_us\":{}}},\"exceeded\":{{\"volume_iops_us\":{},\"volume_throughput_us\":{},\"instance_iops_us\":{},\"instance_throughput_us\":{}}}}}\n",
+        page.read_ops,
+        page.read_bytes,
+        page.read_time_us,
+        page.write_ops,
+        page.write_bytes,
+        page.write_time_us,
+        page.volume_exceeded_iops_us,
+        page.volume_exceeded_throughput_us,
+        page.instance_exceeded_iops_us,
+        page.instance_exceeded_throughput_us,
+    );
+    let histograms = [
+        ("page_read_latency", page.read_latency.bins()),
+        ("page_write_latency", page.write_latency.bins()),
+    ];
+    for (name, bins) in histograms {
+        let bins: Vec<String> = bins
+            .iter()
+            .map(|bin| format!("[{},{},{}]", bin.lower_us, bin.upper_us, bin.count))
+            .collect();
+        lines.push_str(&format!("{{\"{name}\":[{}]}}\n", bins.join(",")));
+    }
+    lines
+}
+
 /// The driver, one buffer for each command its queue holds, and the storage of one part's rows.
 struct Rig<'d, 'a, D: Disk> {
     disk: &'d mut D,
@@ -1501,7 +1564,9 @@ impl<D: Disk> Rig<'_, '_, D> {
                 return pageless(
                     at,
                     "unanswered",
-                    &format!("{}{failed}", unanswered(asked_us)),
+                    &format!(
+                        "the reading asked at {asked_us} did not return inside {PAGE_BOUND_US} microseconds{failed}"
+                    ),
                 );
             }
             // A reading under another number than the next shows a publication the case did not ask and
@@ -1519,7 +1584,13 @@ impl<D: Disk> Rig<'_, '_, D> {
             // The number seen says that a publication the case did not ask came, and says nothing of the
             // case's own command: the look reads the receipt of the case's request.
             pages.silent = Some(own);
-            return pageless(at, "out-of-sequence", &out_of_sequence(sequence, before));
+            return pageless(
+                at,
+                "out-of-sequence",
+                &format!(
+                    "the reading came out of sequence, as number {sequence} behind number {before}"
+                ),
+            );
         }
         match reading.outcome {
             Ok(page) => paged(at, (asked_us, returned_us, sequence), &page),

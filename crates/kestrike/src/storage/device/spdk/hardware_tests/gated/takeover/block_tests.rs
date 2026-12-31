@@ -35,8 +35,7 @@ fn a_block_repeats_its_word_of_tag_session_extent_and_sequence() {
 }
 
 /// The first differing byte names the word it stands in: the sequence of another block, whose own bytes start at
-/// 24, a write of the stream or a late one that landed there by its tag, no block at all, and a word whose tag is
-/// damaged.
+/// 24, no block at all, and a word whose tag is damaged.
 #[test]
 fn a_unit_differs_at_its_first_other_byte_and_names_the_block_that_word_carries() {
     let block = |sequence| Block {
@@ -54,12 +53,6 @@ fn a_unit_differs_at_its_first_other_byte_and_names_the_block_that_word_carries(
     assert_eq!(read(&|_| ()), None);
     let other = |unit: &mut [u8; UNIT]| unit.copy_from_slice(&block(8).bytes());
     assert_eq!(read(&other), Some((24, Some(Tag::Verified), Some(8))));
-    for (tag, word) in [(Tag::Pending, b"pending\0"), (Tag::Late, b"late\0\0\0\0")] {
-        let landed = Block { tag, ..block(8) }.bytes();
-        assert_eq!(&landed[..8], word);
-        let landed = |unit: &mut [u8; UNIT]| unit.copy_from_slice(&landed);
-        assert_eq!(read(&landed), Some((0, Some(tag), Some(8))));
-    }
     assert_eq!(read(&|unit| unit.fill(0)), Some((0, None, None)));
     assert_eq!(read(&|unit| unit[67] ^= 1), Some((67, None, None)));
 }

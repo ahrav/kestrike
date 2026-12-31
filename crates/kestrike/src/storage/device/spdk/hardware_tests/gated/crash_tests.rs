@@ -39,11 +39,8 @@ use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refi
 use super::owner::{SERVICING, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
 use super::reading_tests::By;
-use super::successor::Taking;
-use super::successor_tests::local;
 use super::takeover;
 use crate::bind::authority_tests::{Setup, owner_setup};
-use crate::failover::record::LocalRecord;
 use crate::storage::device::sim::{SimControl, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 
@@ -195,42 +192,9 @@ fn tenure<T: Send>(
 /// terminal at its hand-back, since nothing services the simulated device there.
 pub(super) fn tenure_over<T: Send>(
     cycle: &Cycle,
-    rigs: (&mut Sim<'_>, &mut Doubled),
-    start: (u64, &Given),
-    device: Device,
-    commands: impl FnOnce(&AtomicBool) -> T + Send,
-) -> (Tenured, T, u32) {
-    tenure_as(cycle, rigs, start, device, &Hosting::OWN, commands)
-}
-
-/// Whose tenure [`tenure_as`] runs. `taking` is the second host's takeover with that host's own record, and `None` for
-/// the cycle's first host. `turn` runs on the owner's thread ahead of each reading of its turn clock, where the owner
-/// holds none of the thread's hooks. `clock` is the clock of an armed tenure's disk, with the microseconds that the disk
-/// waits for its terminals at the hand-back. `ended` is raised once the tenure returned, while the case's commands still
-/// run.
-pub(super) struct Hosting<'h> {
-    pub(super) taking: Option<(&'h Taking, &'h LocalRecord)>,
-    pub(super) turn: &'h dyn Fn(),
-    pub(super) clock: (fn() -> Option<u64>, u64),
-    pub(super) ended: Option<&'h AtomicBool>,
-}
-
-impl Hosting<'_> {
-    pub(super) const OWN: Self = Self {
-        taking: None,
-        turn: &|| {},
-        clock: (clock_us, 0),
-        ended: None,
-    };
-}
-
-/// `tenure_as` is [`tenure_over`] for the host of `hosting`.
-pub(super) fn tenure_as<T: Send>(
-    cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
     (ordinal, given): (u64, &Given),
     device: Device,
-    hosting: &Hosting<'_>,
     commands: impl FnOnce(&AtomicBool) -> T + Send,
 ) -> (Tenured, T, u32) {
     cycle.started(ordinal, given);
@@ -272,50 +236,34 @@ pub(super) fn tenure_as<T: Send>(
             done
         });
         let turns = PacedTicks::default();
-        let (first, plain) = (ordinal == 1 && hosting.taking.is_none(), Run::of(ordinal));
         let run = Run {
             pattern: counted(&cycle.acts).refilling(refills).unwrap(),
             keys: KEYS,
             stop: Some(&stop),
             requested: Some(&requested),
             stops_at_open: false,
-            patience_us: if first { 200_000 } else { 10_000_000 },
+            patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             ceiling_ns: super::commands::ceiling(
                 super::hold::Armed::Nothing,
                 given.ceiling_ns,
                 cycle.base().limit_s,
             ),
             serving_clock: &Paced::open,
-            ticks_ns: &|| {
-                (hosting.turn)();
-                turns.read()
-            },
+            ticks_ns: &|| turns.read(),
             shape: takeover::shortened(shape(), given.takeover).unwrap(),
-            local: hosting
-                .taking
-                .map(|(_, record)| local(&cycle.setup, record)),
-            successor: hosting.taking.map(|(taking, _)| taking),
-            pair: hosting
-                .taking
-                .map_or(plain.pair, |(_, record)| record.pair()),
-            ..plain
+            ..Run::of(ordinal)
         };
         let inside = doubled.again();
-        let armed = given.takeover.map(|form| takeover::Armed {
-            former: hosting.taking.is_none(),
-            form,
+        let armed = given.takeover.map(|_| takeover::Armed {
             dir: cycle.dir().to_path_buf(),
             base: cycle.base().clone(),
             ordinal,
             ends: takeover::shortened(shape(), given.takeover).unwrap().bytes,
-            clock: hosting.clock.0,
-            patience_us: hosting.clock.1,
+            clock: clock_us,
+            patience_us: 0,
         });
         let by = By(&cycle.setup, run);
         let (tenured, _) = takeover::tenured(rig, inside, Arming::Plain, by, armed);
-        if let Some(ended) = hosting.ended {
-            ended.store(true, Ordering::Release);
-        }
         (tenured, client.join().unwrap())
     });
     drop(watching);

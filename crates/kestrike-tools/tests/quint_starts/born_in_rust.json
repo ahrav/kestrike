@@ -9,7 +9,6 @@
     {"family": "tail", "cases": 118, "models": ["tail.qnt"]},
     {"family": "displaced", "cases": 104, "models": ["displaced.qnt"]},
     {"family": "shell", "cases": 19, "models": ["shell.qnt"]},
-    {"family": "following", "cases": 37, "models": ["following.qnt"]},
-    {"family": "tails", "cases": 17, "models": ["tails.qnt"]}
+    {"family": "following", "cases": 37, "models": ["following.qnt"]}
   ]
 }

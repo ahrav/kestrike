@@ -83,24 +83,20 @@ pub struct Unit<'u> {
     pub compiled: bool,
 }
 
-/// Hands `take` each artifact message of `text` for the target `name`, in the messages' order. A
-/// message counts where its reason is `compiler-artifact`, its target has that name and `kind`
-/// among its kinds, its profile is no test's and, where `compiled` is set, its `fresh` is the
-/// boolean false, which is Cargo's word that the compiler ran for the unit in this build. A line
-/// that opens with `{` and is no JSON is passed over.
+/// The dependency file beside the one artifact of `unit` that the messages of `text` name: the
+/// artifact's path with its last name cut of `lib` and the ending and given `.d`. A message
+/// counts where its reason is `compiler-artifact`, its target has the unit's name and the
+/// unit's kind among its kinds, its profile is no test's and, for a unit that asks a compiled
+/// artifact, its `fresh` is false. A line that opens with `{` and is no JSON is passed over.
 ///
 /// # Errors
 ///
-/// `artifacts` refuses a message nested past the reader's depth, a counted message's target
-/// that is no object and one without a profile's `test`, and returns what `take` refuses, each
-/// behind the messages ahead of it.
-fn artifacts(
-    text: String,
-    name: &str,
-    kind: &str,
-    compiled: bool,
-    mut take: impl FnMut(&Value) -> Result<(), Stop>,
-) -> Result<(), Stop> {
+/// `unit_record` returns `Err` with the count of artifacts where the messages name another
+/// count than one, for the caller to word. It refuses a message
+/// nested past the reader's depth, a counted message's target that is no object, and one
+/// without a profile's `test` or without `filenames` of strings.
+pub fn unit_record(text: String, unit: &Unit<'_>) -> Result<Result<String, usize>, Stop> {
+    let mut found = Vec::new();
     let empty = Value::Object(Object::new());
     for line in lines(text) {
         if !line.starts_with('{') {
@@ -118,49 +114,30 @@ fn artifacts(
             _ => &empty,
         };
         if !equals(get(&message, "reason")?, "compiler-artifact")
-            || !equals(get(target, "name")?, name)
+            || !equals(get(target, "name")?, unit.name)
         {
             continue;
         }
-        let wanted = Value::String(Text::from(kind));
+        let kind = Value::String(Text::from(unit.kind));
         let of_kind = match get(target, "kind")? {
-            Some(kinds) => contains(kinds, "the target's kinds", &wanted, kind)
+            Some(kinds) => contains(kinds, "the target's kinds", &kind, unit.kind)
                 .map_err(|error| Stop::refused(error.to_string()))?,
             None => false,
         };
         if !of_kind || truthy(members(&message, &["profile", "test"])?) {
             continue;
         }
-        if compiled && !matches!(get(&message, "fresh")?, Some(Value::Bool(false))) {
+        if unit.compiled && !matches!(get(&message, "fresh")?, Some(Value::Bool(false))) {
             continue;
         }
-        take(&message)?;
-    }
-    Ok(())
-}
-
-/// The dependency file beside the one artifact of `unit` that the messages of `text` name: the
-/// artifact's path with its last name cut of `lib` and the ending and given `.d`. A message
-/// counts as [`artifacts`] counts it for the unit's name, its kind and whether it asks a
-/// compiled artifact.
-///
-/// # Errors
-///
-/// `unit_record` returns `Err` with the count of artifacts where the messages name another
-/// count than one, for the caller to word. It refuses what [`artifacts`] refuses and a counted
-/// message without `filenames` of strings.
-pub fn unit_record(text: String, unit: &Unit<'_>) -> Result<Result<String, usize>, Stop> {
-    let mut found = Vec::new();
-    artifacts(text, unit.name, unit.kind, unit.compiled, |message| {
-        let names = members(message, &["filenames"])?;
+        let names = members(&message, &["filenames"])?;
         for name in iterate(names, "the artifact's file names")?.iter() {
             let name = string(name, "an artifact's file name")?;
             if name.ends_with(&Text::from(unit.ending)) {
                 found.push(name.clone());
             }
         }
-        Ok(())
-    })?;
+    }
     let [artifact] = found.as_slice() else {
         return Ok(Err(found.len()));
     };
@@ -172,28 +149,6 @@ pub fn unit_record(text: String, unit: &Unit<'_>) -> Result<Result<String, usize
     let mut name = Text::from_code_points(stem.iter().copied()).expect("code points of a text");
     name.push_str(".d");
     Ok(Ok(format!("{}\n", utf8(&with_name(artifact, &name))?)))
-}
-
-/// The executable of each artifact message of the bin target `name` that the messages of `text`
-/// hold for a build's own compile, in the messages' order: a message counts as [`artifacts`]
-/// counts it for a compiled artifact, so one of a test profile, one of another kind and one that
-/// reads `fresh` other than false give none, and neither does a counted message whose
-/// executable is null or absent.
-///
-/// # Errors
-///
-/// `compiled_executables` refuses what [`artifacts`] refuses, a counted message's executable
-/// that is neither a string nor null, and one that holds a lone surrogate.
-pub fn compiled_executables(text: String, name: &str) -> Result<Vec<String>, Stop> {
-    let mut found = Vec::new();
-    artifacts(text, name, "bin", true, |message| {
-        match get(message, "executable")? {
-            None | Some(Value::Null) => {}
-            Some(executable) => found.push(utf8(string(executable, "an executable")?)?),
-        }
-        Ok(())
-    })?;
-    Ok(found)
 }
 
 /// The messages of the file at `file`, read as UTF-8: each line that opens with `{`, as JSON.
@@ -276,7 +231,3 @@ pub fn target_executables(file: &OsStr, name: &str) -> Result<String, Stop> {
         Ok(())
     })
 }
-
-#[cfg(test)]
-#[path = "built_tests.rs"]
-mod tests;

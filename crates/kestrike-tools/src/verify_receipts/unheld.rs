@@ -1,29 +1,25 @@
-//! `lane-read unheld` and the workspace receipt's credit read a list of cases of the lane script
-//! and the output of the cases' run through these functions: one parse of a list by its name, one
-//! reading of a case's line and one count of a passing line serve `MOUNT_CASE` with `unheld.txt`
-//! and `LAB_CASES` with `lab-test.txt`.
+//! `lane-read unheld` and the workspace receipt's credit read `MOUNT_CASE` and `unheld.txt`
+//! through these functions: one parse of the list, one reading of a case's line and one count of
+//! a passing line serve both.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::classes::compiled;
 
 /// The lane script's path from the checkout's top.
 pub const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
 
-/// The lane script's list of the cases that mount, which the lane runs outside the hold.
-pub const MOUNT_CASE: &str = "MOUNT_CASE";
+static MOUNT_CASE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?m)^MOUNT_CASE=(?:([^\s()]+)|\(\n((?:  [^\s()]+\n)+)\))$"));
 
-/// The lane script's list of the owner binary's lab cases, which the lane runs in its lab step.
-pub const LAB_CASES: &str = "LAB_CASES";
-
-/// `listed_cases` preserves the declaration order of the list `name`. It accepts `<name>=<case>`
-/// and the lines between `<name>=(` and `)`, each two spaces and a case. It returns `None` where
+/// `mount_cases` preserves `MOUNT_CASE` declaration order. It accepts `MOUNT_CASE=<case>` and
+/// the lines between `MOUNT_CASE=(` and `)`, each two spaces and a case. It returns `None` where
 /// `script` holds neither form.
 #[must_use]
-pub fn listed_cases<'s>(script: &'s str, name: &str) -> Option<Vec<&'s str>> {
-    let form = format!(
-        r"(?m)^{}=(?:([^\s()]+)|\(\n((?:  [^\s()]+\n)+)\))$",
-        regex::escape(name)
-    );
-    let declared = compiled(&form).captures(script)?;
+pub fn mount_cases(script: &str) -> Option<Vec<&str>> {
+    let declared = MOUNT_CASE.captures(script)?;
     match (declared.get(1), declared.get(2)) {
         (Some(word), _) => Some(vec![word.as_str()]),
         (None, Some(lines)) => Some(lines.as_str().lines().map(str::trim_start).collect()),
