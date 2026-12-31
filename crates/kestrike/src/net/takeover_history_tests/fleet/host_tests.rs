@@ -6989,6 +6989,43 @@ fn a_held_activation_whose_shard_leaves_its_host_restarts_in_the_round_its_retry
     });
 }
 
+/// A held restart that followed no loss is queued as one, and its recovery counts from the round it would have
+/// counted from, as the rerun arm's field states ([`Fleet::held_rerun_rounds`]). On a seeded fleet a serving tenure
+/// of s3 ended at an exit that names a rerun two rounds ago, and the volume's device stalled since: the rerun
+/// ([`Fleet::rerun`]) holds. Its entry reads that no loss came ahead of it and keeps the round the tenure ended
+/// ([`Fleet::rerun_starts`]), and so does the entry of the next hold, inside the turn the queue gives the first. An
+/// arm that queued every hold as after a loss would read `true` and no such round at both.
+#[test]
+fn a_held_rerun_that_followed_no_loss_is_queued_as_one_with_the_round_its_tenure_ended() {
+    use super::volumes::Device;
+    let config = Config::stall(1);
+    let (mut fleet, _draws) = hosted(&config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    fleet.hosts[member].up = hosts::Up::Running;
+    fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+    fleet.round += 3 * HELD_RERUN_ROUNDS;
+    let ended = fleet.round - 2;
+    let target = crate::failover::retire::Target::of(&fleet.record_now(at));
+    let tenure = super::owners::tenure_at(target);
+    on_one_slot(&mut fleet, member, |fleet, live, slots| {
+        fleet.cells[at].device = Device::Stalled;
+        let queued = |fleet: &Fleet<'_>| {
+            let entry = fleet.refused.get(&(at, member)).copied();
+            (entry, fleet.rerun_starts.get(&(at, member)).copied())
+        };
+        let expected = |round| (Some((round + HELD_RERUN_ROUNDS - 1, false)), Some(ended));
+        let ran = fleet.rerun(live, slots, (at, member, tenure, ended));
+        assert_eq!(ran, Ok(()));
+        assert_eq!(queued(fleet), expected(fleet.round), "the rerun's hold");
+        fleet.round += HELD_RERUN_ROUNDS;
+        assert_eq!(fleet.refused_due(), Some((at, member, false)));
+        let ran = fleet.rerun_refused(live, slots, (at, member, false));
+        assert_eq!(ran, Ok(()));
+        assert_eq!(queued(fleet), expected(fleet.round), "the next hold");
+    });
+}
+
 /// The host-loss layout on root 1 under the rerun arm with no episode scripted, driven by `then` once every shard has
 /// served [`hosts::TAIL_ROUNDS`] rounds.
 fn driven_under_the_arm(

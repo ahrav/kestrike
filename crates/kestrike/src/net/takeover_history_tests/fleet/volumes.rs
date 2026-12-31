@@ -212,6 +212,12 @@ pub(crate) struct Held {
     pub(crate) target: Option<Target>,
     /// The round since the hosts started in which [`Fleet::held`] recorded the hold, and zero until then.
     pub(crate) since: u64,
+    /// Whether the held incarnation followed a loss of its shard's tenure, and the round its recovery counted from
+    /// ([`Fleet::rerun_starts`]), none for one that counts from its own start. The rerun arm hands both to the entry
+    /// of the process's next incarnation ([`Fleet::queue_held`]), as an exit that names a rerun hands them on
+    /// ([`Fleet::queue_rerun`]).
+    pub(crate) after_loss: bool,
+    pub(crate) rerun_from: Option<u64>,
 }
 
 impl Held {
@@ -226,6 +232,8 @@ impl Held {
             activation: false,
             target: None,
             since: 0,
+            after_loss: true,
+            rerun_from: None,
         }
     }
 
@@ -858,6 +866,7 @@ impl Fleet<'_> {
             attempts,
             target: Some(target),
             since: self.round - self.host_start,
+            rerun_from: cell.rerun_from,
             ..recovery
         };
         cell.held.push((member, recovery));
@@ -1299,7 +1308,11 @@ impl Fleet<'_> {
                 self.cells[at].refuse(super::owners::blocker(&exit, refusal), flip);
                 if let crate::host::Exit::Held { recovery } = exit {
                     let role = role.expect("the role an ended incarnation read");
-                    self.held_as_marked(at, member, Held::of_role(role, refusal), recovery);
+                    let held = Held {
+                        after_loss,
+                        ..Held::of_role(role, refusal)
+                    };
+                    self.held_as_marked(at, member, held, recovery);
                 }
                 return Ok(Restarted::Held);
             }

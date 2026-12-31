@@ -6476,12 +6476,15 @@ impl<'c> Fleet<'c> {
     /// entry ([`Fleet::rerun_starts`]); the next incarnation of an activation's hold (`Held::activation`),
     /// whichever kind it reports, is the activation's retry ([`Fleet::fresh_due`]) while the record names the
     /// installed replacement active and the member's host owner, as every version committed since the hold's
-    /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. The process and device holds belong to
-    /// the incarnation that returned `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and
-    /// [`Fleet::activate_fresh`] for a retry).
+    /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. Under the rerun arm
+    /// ([`Fleet::held_rerun_rounds`]) the restart's entry carries what the held incarnation did: whether it followed a
+    /// loss, and the round its recovery counts from. With the arm off a script's event queues it, as after a loss and
+    /// with no such round. The process and device holds belong to the incarnation that returned `Exit::Held` and
+    /// stand until the next one starts ([`Fleet::restart_by`], and [`Fleet::activate_fresh`] for a retry).
     pub(super) fn queue_held(&mut self, at: usize, member: usize, ended: u64) {
-        let held = &self.cells[at].held;
-        let activation = (held.iter()).any(|(of, held)| *of == member && held.activation);
+        let mut held = self.cells[at].held.iter();
+        let held = held.find(|(of, _)| *of == member).map(|(_, held)| *held);
+        let activation = held.is_some_and(|held| held.activation);
         let record = self.record_now(at);
         // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
         // record names that replacement active and the member's host owner and no version since the hold's
@@ -6498,9 +6501,13 @@ impl<'c> Fleet<'c> {
             self.mark_fresh(at, (ended, volume, member));
             return;
         }
-        // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
-        // left behind.
-        self.refuse_first((at, member), (ended, true));
+        // The rerun is a first refusal, whatever marks an earlier entry of the process left behind.
+        let armed = held.filter(|_| self.held_rerun_rounds.is_some());
+        let after_loss = armed.is_none_or(|held| held.after_loss);
+        self.refuse_first((at, member), (ended, after_loss));
+        if let Some(from) = armed.and_then(|held| held.rerun_from) {
+            self.rerun_starts.insert((at, member), from);
+        }
         // A returned host's held restart completes its return at this rerun.
         if self.held_returns.remove(&(at, member)) {
             self.returning.insert((at, member));
