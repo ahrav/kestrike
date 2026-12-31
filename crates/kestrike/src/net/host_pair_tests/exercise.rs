@@ -6575,15 +6575,20 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
     assert_eq!((serving(&waits), serving(bind)), (None, None));
 }
 
-/// The owner's hold covers a standby's case that starts inside the start margin, and the owner's own
-/// case fits its deadline. The numbers are the manifest's, read from the two cases' lines of
+/// The owner's hold covers a standby's case that starts inside the start margin, and the two cases that
+/// kill an owner fit their deadlines where the minute of their signal begins no later than 2,100 s
+/// behind the case's start. The numbers are the manifest's, read from the cases' lines of
 /// `scripts/hardware-profiles.json`: the standby's case may run its deadline of 2,400 s and its grace of
 /// 300 s from its own start, which may stand [`START_MARGIN_SECONDS`] behind the owner's readiness line,
-/// where the hold starts; and the owner's case serves 600 s, the serve time's value where its word is
-/// unset, waits up to [`UNIT_STATE_SECONDS`] for its unit's state behind the kill and holds, inside its
-/// deadline of 3,600 s, which leaves 120 s for its start, its mask, its kill and its release. A hold of
-/// 2,700 s, which a standby's case that started a second behind the readiness line could outlast, fails
-/// the first comparison, and one of an hour the second.
+/// where the hold starts. The owner's case of a takeover has a deadline of 5,100 s: behind a minute
+/// that begins 2,100 s behind its start it sends its signal by the minute's last second, waits up to
+/// [`UNIT_STATE_SECONDS`] for its unit's state and holds, which leaves 61 s for its mask, its kill and
+/// its release. The second owner-side case has a deadline of 3,300 s: behind such a minute it serves
+/// half its serve time behind its restart, 300 s where its word is unset, which leaves 841 s for the
+/// restart, its stop and its release. The read of the whole volume, whose bound is
+/// [`CLEARED_SECONDS`], stands ahead of the minute and inside those 2,100 s. A hold of 2,700 s, which
+/// a standby's case that started a second behind the readiness line could outlast, fails the first
+/// comparison, and the takeover's deadline of 3,600 s, as it stood ahead of the read, the second.
 #[test]
 fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
@@ -6606,7 +6611,11 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     let owner = budget(
         "the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume",
     );
-    assert_eq!((standby, owner), ((2_400, 300), (3_600, 300)));
+    let killed = budget("the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume");
+    assert_eq!(
+        (standby, owner, killed),
+        ((2_400, 300), (5_100, 300), (3_300, 300))
+    );
     assert_eq!((START_MARGIN_SECONDS, UNIT_STATE_SECONDS), (120, 60));
     assert!(
         HOLD_SECONDS >= START_MARGIN_SECONDS + standby.0 + standby.1,
@@ -6617,9 +6626,22 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     if std::env::var_os("KESTRIKE_SERVE_SECONDS").is_none() {
         assert_eq!(serve_seconds(), serve);
     }
+    // The latest second behind a kill form's start at which its minute may begin, as each row's
+    // text states it, and the minute's last second behind that.
+    let latest = 2_100;
     assert!(
-        serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
-        "the serve time, the wait for the unit's state and the hold fit the deadline"
+        CLEARED_SECONDS < latest,
+        "the read of the volume ends ahead of the latest minute"
+    );
+    assert_eq!(
+        owner.0 - (latest + 59 + UNIT_STATE_SECONDS + HOLD_SECONDS),
+        61,
+        "what the takeover's owner keeps for its mask, its kill and its release"
+    );
+    assert_eq!(
+        killed.0 - (latest + 59 + serve / 2),
+        841,
+        "what the supervised form keeps for its restart, its stop and its release"
     );
 }
 
