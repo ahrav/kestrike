@@ -167,13 +167,9 @@ impl App {
                 variant,
             } => Some(
                 d.populations
-                    .jobs(&snapshot.jobs, |job| {
-                        job.campaign == *campaign
-                            && job.profile == *profile
-                            && job.build == *build
-                            && job.variant == *variant
-                    })
-                    .map(|index| snapshot.jobs[index].id.clone())
+                    .members(&snapshot.jobs, (profile, campaign, build, variant))
+                    .iter()
+                    .map(|&index| snapshot.jobs[index as usize].id.clone())
                     .collect(),
             ),
             Target::Signal { key, .. } => {

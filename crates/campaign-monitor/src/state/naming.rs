@@ -78,14 +78,8 @@ pub(crate) fn signal_jobs(
                 clean(name);
             }
             let [campaign, profile, build, variant] = names;
-            let workload = populations.jobs(jobs, |job| {
-                job.campaign == campaign
-                    && job.profile == profile
-                    && job.build == build
-                    && job.variant == variant
-            });
-            for index in workload {
-                named.extend(ids.find(jobs, &jobs[index].id));
+            for &index in populations.members(jobs, (&profile, &campaign, &build, &variant)) {
+                named.extend(ids.find(jobs, &jobs[index as usize].id));
             }
         }
     }

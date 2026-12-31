@@ -18,13 +18,15 @@ fn names(job: &Job) -> Names<'_> {
     (&job.profile, &job.campaign, &job.build, &job.variant)
 }
 
-/// `of` holds each job's population number; `first` the index of each
-/// population's first job, which carries its names; `rank` each
-/// population's (profile, campaign) rank.
+/// `of` maps each job to its population. In the other direction, `starts`
+/// gives the offset in `members` of each population's ascending job indices.
+/// Every population has a first member that carries its names. `rank` holds
+/// each population's (profile, campaign) rank.
 #[derive(Debug, Default)]
 pub(crate) struct Populations {
     of: Vec<u32>,
-    first: Vec<usize>,
+    starts: Vec<usize>,
+    members: Vec<u32>,
     rank: Vec<u32>,
 }
 
@@ -60,13 +62,7 @@ impl Populations {
                 .collect();
             of.extend(local.iter().map(|&local| global[local as usize]));
         }
-        let mut first = vec![usize::MAX; all.len()];
-        for (index, &population) in of.iter().enumerate() {
-            let first = &mut first[population as usize];
-            if *first == usize::MAX {
-                *first = index;
-            }
-        }
+        let (starts, members) = group_members(&of, all.len());
         let mut rank = Vec::with_capacity(all.len());
         let mut current = 0;
         for (index, key) in all.iter().enumerate() {
@@ -75,7 +71,12 @@ impl Populations {
             }
             rank.push(current);
         }
-        Self { of, first, rank }
+        Self {
+            of,
+            starts,
+            members,
+            rank,
+        }
     }
 
     /// The (profile, campaign) rank of the job at `job`: jobs compare by
@@ -93,28 +94,53 @@ impl Populations {
     /// carried by the population's first job in `jobs`, the slice these
     /// populations were numbered from.
     pub(crate) fn tested(&self, jobs: &[Job], test: impl Fn(&Job) -> bool) -> Vec<bool> {
-        self.first.iter().map(|&first| test(&jobs[first])).collect()
+        self.starts
+            .iter()
+            .map(|&start| test(&jobs[self.members[start] as usize]))
+            .collect()
     }
 
-    /// The indices in `jobs`, ascending, of the jobs whose names satisfy
-    /// `wanted`, which is asked once per population. `jobs` is the slice
-    /// these populations were numbered from.
-    pub(crate) fn jobs<'a>(
-        &'a self,
-        jobs: &[Job],
-        wanted: impl Fn(&Job) -> bool,
-    ) -> impl Iterator<Item = usize> + 'a {
-        let chosen = self.tested(jobs, wanted);
-        self.of
-            .iter()
-            .enumerate()
-            .filter(move |&(_, &population)| chosen[population as usize])
-            .map(|(index, _)| index)
+    /// Members of the exact (profile, campaign, build, variant) population,
+    /// in job order. `jobs` is the slice these populations were numbered from.
+    pub(crate) fn members(&self, jobs: &[Job], wanted: Names<'_>) -> &[u32] {
+        let Ok(row) = self
+            .starts
+            .binary_search_by(|&start| names(&jobs[self.members[start] as usize]).cmp(&wanted))
+        else {
+            return &[];
+        };
+        let end = self
+            .starts
+            .get(row + 1)
+            .copied()
+            .unwrap_or(self.members.len());
+        &self.members[self.starts[row]..end]
     }
 }
 
+/// Prefix sums give the end of each population's row. Filling from the
+/// last job back turns those ends into starts and leaves each row in job order.
+fn group_members(of: &[u32], populations: usize) -> (Vec<usize>, Vec<u32>) {
+    let mut offsets = vec![0; populations];
+    for &population in of {
+        offsets[population as usize] += 1;
+    }
+    let mut end = 0;
+    for offset in &mut offsets {
+        end += *offset;
+        *offset = end;
+    }
+    let mut members = vec![0; of.len()];
+    for (index, &population) in of.iter().enumerate().rev() {
+        let offset = &mut offsets[population as usize];
+        *offset -= 1;
+        members[*offset] = number(index);
+    }
+    (offsets, members)
+}
+
 fn number(index: usize) -> u32 {
-    u32::try_from(index).expect("populations fit in u32")
+    u32::try_from(index).expect("job and population indices fit in u32")
 }
 
 #[cfg(test)]
@@ -131,17 +157,17 @@ mod tests {
         }
     }
 
-    /// Ranks order jobs as (profile, campaign) does and tie on build and
-    /// variant, for jobs in the same and in different runs of those that
-    /// number populations on separate threads.
+    /// Ranks tie on build and variant; membership distinguishes all four names
+    /// and keeps the original job order across thread partitions.
     #[test]
-    fn ranks_order_jobs_by_profile_then_campaign_and_tie_on_build_and_variant() {
+    fn ranks_and_population_members_match_the_job_rows_across_partitions() {
         let names = [
             ("b", "c1", "", "v"),
             ("a", "c2", "", "v"),
             ("a", "c1", "x", "v"),
             ("a", "c1", "", "w"),
             ("b", "c0", "", "v"),
+            ("a", "c1", "", "v"),
         ];
         let jobs: Vec<Job> = (0..4 * JOBS_PER_THREAD)
             .map(|n| {
@@ -164,12 +190,23 @@ mod tests {
                 );
             }
         }
-        let wanted: Vec<usize> = populations
-            .jobs(&jobs, |job| job.profile == "a" && job.campaign == "c1")
-            .collect();
-        let expected: Vec<usize> = (0..jobs.len())
-            .filter(|&n| jobs[n].profile == "a" && jobs[n].campaign == "c1")
-            .collect();
-        assert_eq!(wanted, expected);
+        let chosen = populations.tested(&jobs, |job| job.profile == "a" && job.campaign == "c1");
+        for (n, job) in jobs.iter().enumerate() {
+            assert_eq!(
+                chosen[populations.of(n)],
+                job.profile == "a" && job.campaign == "c1"
+            );
+        }
+        for (p, c, b, v) in names.into_iter().chain([("a", "c1", "absent", "v")]) {
+            let expected: Vec<u32> = jobs
+                .iter()
+                .enumerate()
+                .filter(|(_, job)| {
+                    job.campaign == c && job.profile == p && job.build == b && job.variant == v
+                })
+                .map(|(index, _)| index as u32)
+                .collect();
+            assert_eq!(populations.members(&jobs, (p, c, b, v)), expected);
+        }
     }
 }
