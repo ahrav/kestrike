@@ -79,7 +79,7 @@
 //! outcome, where the client saturates the page in memory and the model does not. [`Fencing::fence_all`], which reads
 //! the pages still unfenced, unless already withdrawn, in whole admitted groups until a result check withdraws, ahead
 //! of its first write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a
-//! `repeat`.
+//! `repeat` or an `answer`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -140,8 +140,9 @@ static RUNS: [(&str, &str, usize, &str); 17] = runs![
     "heldEntriesShareOneWrite": 20, "f5795133613bf4cdb99c908c9dbb358471c546db753ebb08ece0fba9dcc11ecc";
     "heldBesideAWriteLeavesWithTheNext": 14, "30db15573d8084677a026ba0d91b2c22f323cd4f7ef645db4018d22afa01787a";
 ];
-/// The steps of the committed traces that take each action but `repeat`, counting the step alternatives plus `submit`
-/// and `withdraw`: nine of the ten alternatives of the model's `step`, and those two, which run inside others.
+/// The steps of the committed traces that take each action but `repeat` and `answer`, counting the step alternatives
+/// plus `submit` and `withdraw`: eleven of the thirteen alternatives of the model's `step`, and those two, which run
+/// inside others.
 const TAKEN: [(&str, usize); 13] = [
     ("applyId", 74),
     ("cover", 3),
@@ -157,8 +158,8 @@ const TAKEN: [(&str, usize); 13] = [
     ("timeoutId", 3),
     ("withdraw", 3),
 ];
-/// The model's `step`. It has ten alternatives, and [`TAKEN`] counts nine of them: all but `repeat`, which no committed
-/// trace takes.
+/// The model's `step`. It has thirteen alternatives, and [`TAKEN`] counts eleven of them: all but `repeat` and
+/// `answer`, which no committed trace takes.
 const STEP: &str = "  action step = any {
     nondet t = tenures.oneOf()
     nondet p = PAGES.oneOf()
@@ -1216,7 +1217,7 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
 
 /// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 215
 /// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
-/// the model as [`TAKEN`] counts them, nine of the ten alternatives of its `step` among them, and the model's text
+/// the model as [`TAKEN`] counts them, eleven of the thirteen alternatives of its `step` among them, and the model's text
 /// holds each definition of [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
