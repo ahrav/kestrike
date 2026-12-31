@@ -7058,6 +7058,12 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
         let mut outputs = binder.kernel.outputs.borrow_mut();
         outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
     }
+    processes_of_the_release(&binder)
+}
+
+/// Releases the record of `binder` and returns the commands each `ip`
+/// process of the release read, processes and commands in order.
+fn processes_of_the_release(binder: &Binder<FakeKernel>) -> Vec<Vec<String>> {
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
     binder.release(&[]).expect("the release");
@@ -7118,11 +7124,13 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
             hexadecimal,
         )
     };
-    // A type of service of hexadecimal digits that opens with a letter is a number where the host's
-    // table holds no such name and a name where it holds one, as `AF11` and `EF` are in the stock table.
+    // In the slot of the type of service a word is a name unless it is decimal digits, or `0x` and
+    // hexadecimal digits, the two forms the names check lets no table name. Other hexadecimal
+    // digits, whatever opens them, are a number where the host's table holds no such name and a
+    // name where it holds one: `AF11` and `EF` in the stock table, `1a` beside the entry `16 1a`.
     let named = |slot: usize, word: &str| {
         !numbered(slot, word)
-            || (slot == TOS && word.starts_with(|c: char| c.is_ascii_alphabetic()))
+            || (slot == TOS && !word.starts_with("0x") && word.parse::<u32>().is_err())
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
@@ -7310,6 +7318,44 @@ fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_nu
     }
 }
 
+/// A host's table can name a type of service in hexadecimal digits that
+/// open with a digit: the names check takes the entry `16 1a`, and `ip`
+/// then reads `tos 1a` as the name of 16 where it reads the number 26 on a
+/// host without the entry. The record holds a route at `tos 1a`, a route
+/// at the number `0x0c` and a third at `tos 1a`. While the host's table
+/// holds no such entry the word is a number in another form than `0x` and
+/// its digits, and the release refuses the record, which stays for the
+/// release that follows. Beside the entry the three routes are a name, a
+/// number and the name read again, and one `ip` process would write the
+/// third at 12. So the third route's command opens a process, which the
+/// case reads from the first command of each process, ahead of what the
+/// name judge says of them.
+#[test]
+fn a_type_of_service_named_in_hexadecimal_digits_replayed_after_a_number_opens_a_process() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let (fixture, binder) = bound_beside_a_second_address(&format!(
+        "{first}\n10.0.2.0/24 tos 1a scope link\n10.0.4.0/24 tos 0x0c scope link\n\
+         10.0.5.0/24 tos 1a scope link\n{second}\n"
+    ));
+    let unnamed = binder.release(&[]).map_err(|error| error.to_string());
+    assert_eq!(unnamed, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
+    fixture.file("etc/iproute2/rt_dsfield", "16\t1a\n");
+    let processes = processes_of_the_release(&binder);
+    let opened: Vec<&str> = (processes.iter())
+        .filter_map(|commands| commands.first())
+        .map(String::as_str)
+        .collect();
+    assert!(
+        opened.contains(&"ip route replace 10.0.5.0/24 tos 1a scope link dev if6"),
+        "the second `tos 1a` opens a process: {processes:#?}"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
+}
+
 /// The same hazard through the scope: a link route at a scope number the
 /// host does not name, listed between two `scope link` routes, makes one
 /// `ip` process write the later prefix route at that number. The kernel then
@@ -7426,6 +7472,7 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         ("scope link", "scope 100"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
+        ("tos 1a scope link", "tos 0x0c scope link"),
         ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
         ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
