@@ -7189,25 +7189,33 @@ each of `witnessAckedExcludedRetained` (18 steps),
 `preserve.qnt`. `joins_fixtures --coverage-preserve` writes them, and the
 `join-replay-coverage-preserve` case makes them again and replays them, as
 above. `witnessFallbackKeepsAcked` has no trace: the model enables `fallback`
-at every fenced successor of a named record, where the code drops a checkpoint
-only behind a refused load.
+at every successor of a named record that fenced the reservation and both
+coverage pages, where the code drops a checkpoint only behind a refused load.
 
 `crates/kestrike/src/net/takeover_history_tests/join_replay.rs` drives the
 takeover histories' world through them by the drivers of the coverage and the
 preservation replay together: a first tenure over fresh media, its page writes
-and its loss, one `Takeover::run` that fences both pages, and the successor's
-warm attach. The recipes read both pages ahead of the two page writes, the
+and its loss, one `Takeover::run` that fences both pages, behind a vet that
+admits every record, and the successor's warm attach, whose bootstrap and
+activation the fixture calls. In `witnessFailedCasRetained` the first tenure
+prepares its page write ahead of its loss, and its client sends the write
+inside that run. The recipes read both pages ahead of the two page writes, the
 code's order; the model admits either.
 
-The code and the model differ at four places, which the replay holds to one
-value each. At an `ack` the storage journals a REMOVE, and the model writes no
-record. At the `timeout` the model marks the page for a re-read, where the
-client keeps the page as it knows it. At a `recover` that leaves an entry out,
-the storage holds that entry's unit, which the model frees, until
-`Owner::replaced` is called. Ahead of that call the storage refuses every fill,
-and behind it the `refusedFill` alone. The driver makes the call, which the
-duties make behind a committed Publish: the replay shows what the call does
-and nothing on when it is right.
+Among what the replay compares, the code and the model differ at four places,
+which it holds to one value each. At an `ack` the storage journals a REMOVE,
+and the model writes no record. From the `timeout` on the model marks the page
+for a re-read, where the client keeps the page as it knows it. At a `recover`
+that leaves an entry out, the storage holds that entry's unit, which the model
+frees, until `Owner::replaced` is called. At every `recover` the storage
+refuses a reservation of either key until that call, since a warm load holds
+every fill until its tenure's suffix log opens, which no step here does. Behind
+the call the storage admits a reservation, and at the `refusedFill`
+`Owner::receive_fill` refuses the covered key's bytes. The driver makes the
+call, which the duties make behind a committed Publish, or behind a committed
+Confirm that names the checkpoint of a Publish with an unknown outcome: the
+replay shows what the call does and nothing on when it is right. The coverage
+model's resident set is read at a fill alone.
 
 ### What the joins establish
 
@@ -7290,8 +7298,9 @@ write, leaves out an entry that no fenced page covers and breaks `ExclusionCover
 load omits an entry its tenure's fenced coverage covers
 (`storage::volume::warm`, RETAINED-OR-REFUSED), and `oracle::preserved` judges
 an entry that only an unknown outcome removes Inconclusive where no fact row settles it. The model thus
-follows the Rust load's rule at that entry. No case of this section runs the
-Rust load against the model.
+follows the Rust load's rule at that entry. The `join-replay-coverage-preserve`
+case runs the Rust load against the model on its four traces and on no other
+schedule.
 
 The coverage-replacement projection derives recovery's exclusions from the
 recovering tenure's fenced coverage, as the Rust warm load does, so a covered

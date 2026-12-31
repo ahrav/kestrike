@@ -75,6 +75,12 @@ pub(crate) struct Trace {
     pub(crate) meta: Value,
 }
 
+/// The lowercase hexadecimal SHA-256 of `bytes`.
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// `opened` parses the trace `json` of the model family `family` and requires
 /// `#meta.<family>.model_sha256` to be the lowercase hexadecimal SHA-256 of `model`. It then uses
 /// [`plain`] to convert `#bigint` objects and check JSON numbers for representability by `N`, and
@@ -91,11 +97,7 @@ pub(crate) struct Trace {
 /// For a duplicate member named `<name>`, the parser error includes `fixture member <name> repeated`.
 pub(crate) fn opened<N: Number>(json: &str, model: &[u8], family: &str) -> Result<Trace, String> {
     let mut trace = parsed(json)?;
-    let digest: String = Sha256::digest(model)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"][family]["model_sha256"] != digest {
+    if trace["#meta"][family]["model_sha256"] != digest(model) {
         return Err("fixture model digest".into());
     }
     plain::<N>(&mut trace)?;

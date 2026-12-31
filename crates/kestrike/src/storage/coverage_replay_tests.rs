@@ -85,7 +85,10 @@
 //!
 //! [`Replay::joined`] gives this driver to the replay of a join with the preservation model. Tenure 2 is then the
 //! successor of a takeover, whose own [`Fencing::fenced`] fences the pages, and its fencing is read once that call
-//! has returned. Tenure 1's memory is compared up to the loss of its host.
+//! has returned. Ahead of the first reply a fencing that fenced no page stands for it, and at that reply the part of the
+//! returned one that belongs to the page of the reply. Behind the loss of its host tenure 1 is compared on, by the
+//! fencing that the driver keeps, since the model keeps that tenure's variables. A write that it prepared ahead of the
+//! loss is then sent by the client that the driver keeps.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -206,7 +209,7 @@ type Ruled = (
 );
 /// The two differences that show on these traces, and where the first shows on a trace of the joins.
 const RULED: [Ruled; 8] = [
-    ("witnessLostReplyExcluded", 8..=8, REREADS, (1, 0)),
+    ("witnessLostReplyExcluded", 8..=18, REREADS, (1, 0)),
     ("rereadAfterCondition", 9..=11, REREADS, (1, 0)),
     ("saturateAfterReject", 10..=12, ENTRIES, (1, 1)),
     ("saturationCoveredInFlight", 10..=10, ENTRIES, (1, 1)),
@@ -433,6 +436,17 @@ impl State {
                 return Err(format!("keys of {variable}"));
             }
         }
+        // The comparisons list a request by its id, without the version it conditions on and its value.
+        for (variable, requests) in [
+            ("inflight", &read.inflight),
+            ("pending", &read.pending),
+            ("oversized", &read.oversized),
+        ] {
+            let ids: BTreeSet<i64> = requests.iter().map(|request| request.id).collect();
+            if ids.len() != requests.len() {
+                return Err(format!("{variable} holds a request twice"));
+            }
+        }
         Ok(read)
     }
 }
@@ -593,6 +607,21 @@ impl Tenure {
 }
 
 impl Seen {
+    /// This tenure's memory as it stands with `pages` alone fenced.
+    fn part(mut self, pages: &BTreeSet<i64>) -> Self {
+        for (p, known) in (0..).zip(&mut self.known) {
+            known.take_if(|_| !pages.contains(&p));
+        }
+        let fenced = |(k, _): &(i64, i64)| pages.contains(&page_of(*k));
+        self.covered.retain(fenced);
+        self.entries.retain(fenced);
+        self.saturated.retain(|p| pages.contains(p));
+        if pages.len() < usize::from(PAGES) {
+            self.admits.clear();
+        }
+        self
+    }
+
     fn of(fencing: &Fencing, latched: Withdraw, (driver, names): (Driver, &Names)) -> Self {
         let coverage = fencing.partial();
         let covers = |key: [u8; 32]| coverage.covers(&key, CacheVersion(1));
@@ -690,7 +719,8 @@ pub(crate) struct Replay {
     store: Shared,
     /// The requests that the two tenures' clients sent since the driver last took them.
     requests: Recorder,
-    /// The tenures, without the one whose fence call is on its way.
+    /// The tenures, without the one whose fence call is on its way and without the successor of a joint trace, whose
+    /// takeover holds its fencing.
     tenures: [Option<Tenure>; 2],
     /// Each tenure as the last comparison ahead of its fence call read it, and as the present one reads it otherwise.
     seen: [Seen; 2],
@@ -709,18 +739,16 @@ pub(crate) struct Replay {
     /// The first failure inside the fence call on its way.
     failed: Option<String>,
     names: Names,
-    /// Tenure 2 stands inside its takeover's call, whose fencing no one outside the call can read. That tenure's own
-    /// memory is compared again behind the call.
+    /// Tenure 2 stands inside its takeover's call, which fences the pages in the place of a fence call of its own.
     unread: bool,
-    /// Tenure 1's host is gone, and with it that tenure's memory. The model keeps its variables.
+    /// Tenure 1's host is gone. The model keeps its variables, and the driver its fencing and its client.
     lost: bool,
 }
 
 impl Replay {
     /// The driver of `trace` over `store`, which holds the shard of `record` as it was created. The sessions, the pages
     /// and the keys here are those of [`world`], so another record is refused ahead of any request. Both fencings are
-    /// new: a driver that takes over one that stands is left to the replay that first needs it. The store of a replay
-    /// that fails is dropped: it stands, with its arms, where the replay stopped.
+    /// new. The store of a replay that fails is dropped: it stands, with its arms, where the replay stopped.
     fn new(
         name: &str,
         trace: &Value,
@@ -837,7 +865,7 @@ impl Replay {
 
     fn tenure(&mut self, t: i64) -> Result<&mut Tenure, String> {
         let tenure = self.tenures[t as usize - 1].as_mut();
-        tenure.ok_or_else(|| "a step of a tenure inside its own fence call".into())
+        tenure.ok_or_else(|| "a step of a tenure that the driver does not hold".into())
     }
 
     /// Whether the next step gives a request an id.
@@ -974,23 +1002,15 @@ impl Replay {
             return Err(format!("no request {id} waits for the store"));
         };
         self.arm(id);
+        if self.driver == Driver::StaleTaken && self.lost {
+            self.store.schedule(Arm::DoubleWin);
+        }
         let standing = self.store.0.borrow().limit;
         self.store.0.borrow_mut().limit = limit.unwrap_or(standing);
         let reply = request.run(&mut self.tenure(t)?.client);
         self.store.0.borrow_mut().limit = standing;
         let call = Call::CoverDecided(entry, reply);
         self.held.insert(id, Held { t, page, call });
-        if self.driver == Driver::StaleTaken && self.lost {
-            let sent = self.sent();
-            let Some(Request::Write(key, Write::Exact { value, .. })) = sent.last() else {
-                return Err("no late write".into());
-            };
-            let value = value.clone();
-            let stands = self.store.0.borrow().current(key).map(|item| item.version);
-            let expect = stands.ok_or("no page")?;
-            let _ = self.store.write(key, &Write::Exact { expect, value });
-            return Ok(());
-        }
         self.wrote(id)
     }
 
@@ -1143,7 +1163,7 @@ impl Replay {
     }
 
     /// Compares the world with the model state reached and names the first component that differs.
-    fn agree(&mut self) -> Result<(), String> {
+    pub(crate) fn agree(&mut self) -> Result<(), String> {
         for (tenure, seen) in self.tenures.iter_mut().zip(&mut self.seen) {
             if let Some(tenure) = tenure {
                 *seen = tenure.seen(self.driver, &self.names);
@@ -1201,9 +1221,6 @@ impl Replay {
         let st = &self.states[self.at];
         let mut compared = Vec::new();
         for ((t, seen), latched) in (1..).zip(&self.seen).zip(&self.latched) {
-            if (self.lost && t == 1) || (self.unread && t == 2) {
-                continue;
-            }
             let known = (0..).zip(&seen.known);
             let fenced = known.clone().filter(|(_, page)| page.is_some());
             let fenced: BTreeSet<i64> = fenced.map(|(p, _)| p).collect();
@@ -1257,8 +1274,7 @@ impl Replay {
             .map(|(id, again)| (*id, again.t, page(again), Some(again.entry)))
             .collect();
         let withdrawn = |(t, _): &(i64, i64)| st.withdrawn.contains(t);
-        let kept = st.stale.iter().filter(|(t, _)| !(self.lost && *t == 1));
-        let (behind, live): (BTreeSet<_>, _) = kept.copied().partition(withdrawn);
+        let (behind, live): (BTreeSet<_>, _) = st.stale.iter().copied().partition(withdrawn);
         let live = self.less_ruled(REREADS, live) == Some(marks.collect());
         let mut left = LEFT.iter();
         let left = left.any(|(name, states)| *name == self.name && states.contains(&self.at));
@@ -1336,8 +1352,8 @@ impl Replay {
         self.take(step)
     }
 
-    /// Takes the next step, the loss of tenure 1's host, and compares. The driver keeps that tenure's client alone, for a
-    /// write that was sent ahead of the loss and reaches the store behind it.
+    /// Takes the next step, the loss of tenure 1's host, and compares. A write that the tenure prepared ahead of the loss
+    /// is sent behind it, by the client that the driver keeps.
     pub(crate) fn lose(&mut self) -> Result<(), String> {
         self.lost = true;
         self.take(Step::Keep)
@@ -1416,8 +1432,9 @@ impl Replay {
     }
 
     /// Takes the replies to the takeover's page writes, which its call has brought. `fencing` is what the call returned:
-    /// tenure 2's memory is compared behind the last reply, and stays unread behind an earlier one.
+    /// behind each reply tenure 2 is compared by its part that belongs to the pages replied to so far.
     pub(crate) fn fenced(&mut self, fencing: &Fencing) -> Result<(), String> {
+        let mut pages = BTreeSet::new();
         while let Some(Step::Reply(id)) = self.next() {
             let Some(Call::FenceDecided) = self.held.get(&id).map(|held| &held.call) else {
                 break;
@@ -1425,10 +1442,11 @@ impl Replay {
             let held = self.held.remove(&id).expect("found above");
             let (t, p) = (held.t, i64::from(held.page));
             self.adoptions.insert(Adoption { t, p, basis: id });
+            pages.insert(p);
+            let live = Withdraw::NoPage { page: PAGES };
+            self.seen[1] = Seen::of(fencing, live, (self.driver, &self.names)).part(&pages);
             let decided = |held: &Held| matches!(held.call, Call::FenceDecided);
             if !self.held.values().any(decided) {
-                let live = Withdraw::NoPage { page: PAGES };
-                self.seen[1] = Seen::of(fencing, live, (self.driver, &self.names));
                 self.sent();
                 self.unread = false;
             }
@@ -1447,7 +1465,7 @@ impl Replay {
         let item = item.expect("the shard's page");
         let page = CoveragePage::decode(&item.value).expect("a coverage page");
         let page = Page::of(&self.names, &page, item.version);
-        page.entries.contains(&(k, 1))
+        page.sat || page.entries.contains(&(k, 1))
     }
 
     /// The count of the INVALIDATEs that the tenures acknowledged.
@@ -1458,11 +1476,6 @@ impl Replay {
     /// The index of the state reached.
     pub(crate) fn reached(&self) -> usize {
         self.at
-    }
-
-    /// Whether every step was taken, and the action of each.
-    pub(crate) fn ended(self) -> Option<Vec<String>> {
-        (self.at == self.steps.len()).then_some(self.taken)
     }
 }
 

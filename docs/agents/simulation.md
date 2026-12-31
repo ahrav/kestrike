@@ -643,8 +643,8 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client`,
-`owner`, `takeover_history_tests::preserve_replay` and its sibling
+`net/mod.rs` declares above its `unit_test!` and those of `body_check`,
+`client`, `owner`, `takeover_history_tests::preserve_replay` and its sibling
 `join_replay`, which define
 their own and keep their tests in the library's
 target. The library's executable does

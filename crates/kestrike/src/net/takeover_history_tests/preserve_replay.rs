@@ -236,6 +236,9 @@ pub(super) enum Driver {
     /// The unit of an acknowledged INVALIDATE comes back at once: its REMOVE's block is durable and below the volume's
     /// certified end.
     InvalidatedReturned,
+    /// `Owner::replaced` runs ahead of the comparison of a load's holds, or never.
+    ReplacedEarly,
+    ReplacedDropped,
     /// The storage's part of each step of this action does not run: the ticks of a `tombDone`, the flip of a `corrupt`
     /// or the preempt of a `fence`. An `unseen` drop compares no state from its step up to the `recover`, and of a
     /// `fence` from the `takeover` ahead of it, whose call would issue the preempt.
@@ -356,7 +359,8 @@ pub(super) struct Names {
     /// The object of each of the model's keys, and the cache version of its fill.
     pub(super) object: fn(i64) -> u8,
     pub(super) version: CacheVersion,
-    /// Another driver fences the coverage pages, writes them and compares them with its own model.
+    /// Another driver fences the coverage pages, writes them and compares them with its own model. At each `recover` this
+    /// replay then also reads the holds of the load, calls `Owner::replaced` and compares once more behind it.
     pub(super) paged: bool,
 }
 
@@ -536,7 +540,7 @@ impl<'s> Replay<'s> {
                 self.covered.insert(*live.ok_or("cover of no live entry")?);
                 Ok(())
             }
-            Step::Invalidate(k) => self.invalidate(scene.first()?, k),
+            Step::Invalidate(k) => self.invalidate(scene.first()?, (k, before.lsn)),
             Step::Fill(k) => {
                 let write = after.meta.get(&id);
                 let write = write.filter(|write| (0..PAYLOADS).contains(&write.unit));
@@ -586,7 +590,7 @@ impl<'s> Replay<'s> {
                 self.invalidated = None;
                 scene.lose()
             }
-            Step::Takeover => self.take_over(scene, after, fenced, Shared::clone),
+            Step::Takeover => self.take_over(scene, after, fenced, |world| world.records.clone()),
             // The takeover's call issued its preempt once the state ahead of it was compared.
             Step::Fence => Ok(()),
             Step::Recover => self.recover(scene, after, |_| ()),
@@ -676,7 +680,8 @@ impl<'s> Replay<'s> {
             units,
             proof,
         };
-        self.captures.insert(id + 2, captured);
+        let id = id.checked_add(2).ok_or("capture row")?;
+        self.captures.insert(id, captured);
         Ok(())
     }
 
@@ -773,9 +778,13 @@ impl<'s> Replay<'s> {
     }
 
     /// Invalidates the object of model key `k`, which must remove its live entry and record a REMOVE of it in a block of
-    /// its own. Slot service then runs, and the slot waits for that block. The block is sealed for the read of its record,
-    /// which moves no compared value.
-    fn invalidate(&mut self, tenure: &mut Tenure<'_, '_>, k: i64) -> Result<(), String> {
+    /// its own, at the model's next position `at`. Slot service then runs, and the slot waits for that block. The block is
+    /// sealed for the read of its record, which moves no compared value.
+    fn invalidate(
+        &mut self,
+        tenure: &mut Tenure<'_, '_>,
+        (k, at): (i64, i64),
+    ) -> Result<(), String> {
         let key = object_key((self.names.object)(k));
         let ended = tenure.storage.invalidate(&key, 2, &mut budget());
         let ended = ended.map_err(|error| format!("invalidate {error:?}"))?;
@@ -794,6 +803,8 @@ impl<'s> Replay<'s> {
         });
         let lsn = read.map_err(|error| format!("suffix {error:?}"))?;
         let lsn = lsn.ok_or("invalidate: no block waits")?;
+        let labelled = i64::try_from(lsn) == Ok(at);
+        holds("invalidate: the REMOVE's position", labelled)?;
         let records = whole_block_records(&unit, self.session, lsn);
         let removal = invalidation_of(&self.named(filled));
         holds("invalidate: the REMOVE", records == Some(vec![removal]))?;
@@ -864,8 +875,7 @@ impl<'s> Replay<'s> {
         }
         // The model counts an entry lost at a `recover` alone, whose state this function does not compare.
         holds("lost entries", st.lost.is_empty())?;
-        let ruled = self.invalidated.is_some() == self.ruled;
-        holds("the REMOVE of an acknowledged INVALIDATE", ruled)?;
+        self.compared += 1;
         let tenure = scene.tenure.as_ref();
         if let Some(tenure) = tenure {
             let certified = tenure.dev.volume.certified_to();
@@ -875,7 +885,10 @@ impl<'s> Replay<'s> {
         if let Some(tenure) = tenure {
             self.removals_agree(tenure, st)?;
         }
-        self.world_agrees(scene.world.as_ref(), scene.stands(), st)
+        self.world_agrees(scene.world.as_ref(), scene.stands(), st)?;
+        // Behind the others, so that a storage which differs is named by what differs in it.
+        let ruled = self.invalidated.is_some() == self.ruled;
+        holds("the REMOVE of an acknowledged INVALIDATE", ruled)
     }
 
     /// A serving tenure's `storage`, whose volume's certified end is `certified`, and the possibly named set of its
@@ -904,19 +917,20 @@ impl<'s> Replay<'s> {
     }
 
     /// The store's records and the media's bytes against the model's. `known` is the version of the record that a
-    /// serving tenure holds as its read. Each comparison of a state calls it once.
+    /// serving tenure holds as its read.
     fn kept_agrees(&mut self, known: Option<Version>, st: &State) -> Result<(), String> {
-        self.compared += 1;
         self.writes_agree(st)?;
         self.record_agrees(known, st)?;
         self.bytes_agree(st)?;
-        let empty = (0..stored(&self.records).1.pages.get()).all(|at| {
+        let empty = |at: u16| {
             let page = page(&self.records, at);
             !page.saturated && page.entries.is_empty()
-        });
+        };
+        let mut pages = 0..stored(&self.records).1.pages.get();
+        holds("coverage pages", self.names.paged || pages.all(empty))?;
         holds(
-            "coverage pages",
-            (self.names.paged || empty) && st.acked == self.acked && st.covered == self.covered,
+            "acknowledged and covered entries",
+            st.acked == self.acked && st.covered == self.covered,
         )?;
         self.tombs_agree(st)
     }
@@ -932,7 +946,7 @@ impl<'s> Replay<'s> {
         let rises = st.ver > ver || wrote;
         self.versions = (st.ver, version);
         holds("named slot", slot == st.named)?;
-        holds("tenure", i64::from(record.attempts) == st.ten + ATTEMPTS)?;
+        holds("tenure", i64::from(record.attempts) - ATTEMPTS == st.ten)?;
         holds("cut", cut == i64::try_from(record.cut).ok())?;
         let moved = version.cmp(&before) == rises.cmp(&false);
         holds("record version", st.ver >= ver && moved)?;
@@ -1025,18 +1039,16 @@ impl<'s> Replay<'s> {
             apart && payloads(&st.free) == &unowned | &lost,
         )?;
         // The model quarantines the unit of an acknowledged INVALIDATE, whose slot here waits for its REMOVE's block.
-        let unit = self.invalidated.map(|(removed, unit)| {
+        let mut quarantined = waiting.clone();
+        if let Some((removed, unit)) = self.invalidated {
             let state = storage.slot_state(SlotIndex(removed.slot_index()));
             let retired = state.is_some_and(|(state, _)| state == SlotState::Retired);
-            retired.then_some(unit)
-        });
-        let quarantined = match unit {
-            Some(unit) => unit.is_some_and(|unit| payloads(&st.quar) == &waiting | &[unit].into()),
-            None => payloads(&st.quar) == waiting,
-        };
+            holds("quarantined payload units", retired)?;
+            quarantined.insert(unit);
+        }
         holds(
             "quarantined payload units",
-            waiting.is_subset(&owned) && quarantined,
+            waiting.is_subset(&owned) && payloads(&st.quar) == quarantined,
         )
     }
 
@@ -1103,7 +1115,7 @@ impl<'s> Replay<'s> {
         if ids == [0, 0] {
             return (first..first + width).all(|unit| self.blank(unit));
         }
-        let captured = self.captures.get(&(ids[0] + 2));
+        let captured = ids[0].checked_add(2).and_then(|id| self.captures.get(&id));
         let captured = captured.filter(|captured| captured.stage.slot() == slot);
         let Some(captured) = captured.filter(|_| ids[1] == ids[0] + 1) else {
             return false;
@@ -1197,7 +1209,7 @@ impl<'s> Replay<'s> {
         let (next, durable, queued) = read.map_err(|error| format!("suffix {error:?}"))?;
         // The REMOVE of an acknowledged INVALIDATE takes the position that the model leaves where it was.
         let beside = usize::from(self.invalidated.is_some());
-        let position = i64::try_from(next) == Ok(st.lsn + beside as i64);
+        let position = i64::try_from(next).map(|next| next - beside as i64) == Ok(st.lsn);
         holds("journal position", position)?;
         let recorded = self.removals.keys().eq(st.tombs.union(&st.pend_tomb));
         holds("removal records", recorded)?;
@@ -1261,6 +1273,11 @@ impl<'s, 'a> Joined<'s, 'a> {
         &self.replay.records
     }
 
+    /// The count of the states that this replay compared with the world.
+    pub(super) fn compared(&self) -> usize {
+        self.replay.compared
+    }
+
     /// Compares the initial state, or a state that no step of this model reached.
     pub(super) fn agree(&mut self, st: &State) -> Result<(), String> {
         self.replay.agree(&self.scene, st)
@@ -1292,7 +1309,7 @@ impl<'s, 'a> Joined<'s, 'a> {
     pub(super) fn take_over<S: Store>(
         &mut self,
         after: &State,
-        open: impl FnOnce(&Shared) -> S,
+        open: impl FnOnce(&World) -> S,
     ) -> Result<(), String> {
         self.replay.take_over(&mut self.scene, after, true, open)
     }
@@ -1336,7 +1353,7 @@ fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> 
         holds("recipe", states[i]["mbt::actionTaken"] == action(entry)).map_err(at(i))?;
     }
     let (storage, buffers) = (tenure_storage(1), arena_with(4, 9));
-    let mut scene = Scene::new(Tenure::new(&storage, &buffers), false);
+    let mut scene = Scene::new(Tenure::new(&storage, &buffers), NAMES.paged);
     let mut replay = Replay::new(driver, NAMES, scene.first()?);
     let mut before = State::read(&states[0], &NAMES).map_err(at(0))?;
     replay.agree(&scene, &before).map_err(at(0))?;
@@ -1401,7 +1418,7 @@ pub(super) fn int(value: i64) -> Value {
     serde_json::json!({ "#bigint": value.to_string() })
 }
 
-fn set(members: &[i64]) -> Value {
+pub(super) fn set(members: &[i64]) -> Value {
     let members: Vec<Value> = members.iter().copied().map(int).collect();
     serde_json::json!({ "#set": members })
 }
@@ -1697,12 +1714,20 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         ("tombCompleted", "state 7: removal record 6", |trace| {
             *st(trace, 7, "pendTomb") = set(&[6]);
         }),
-        ("warmTakeover", "state 1: coverage pages", |trace| {
-            *st(trace, 1, "acked") = set(&[1]);
-        }),
-        ("warmTakeover", "state 1: coverage pages", |trace| {
-            *st(trace, 1, "covered") = set(&[1]);
-        }),
+        (
+            "warmTakeover",
+            "state 1: acknowledged and covered entries",
+            |trace| {
+                *st(trace, 1, "acked") = set(&[1]);
+            },
+        ),
+        (
+            "warmTakeover",
+            "state 1: acknowledged and covered entries",
+            |trace| {
+                *st(trace, 1, "covered") = set(&[1]);
+            },
+        ),
         ("faultLocal", "state 6: unit 1", |trace| {
             *at(trace, 6, ("img", 1)) = int(2);
         }),
@@ -1739,9 +1764,13 @@ fn an_altered_preserve_trace_fails_at_the_state_it_changes() {
         ("tombLost", "state 9: unit 9", |trace| {
             *at(trace, 9, ("img", 9)) = int(6);
         }),
-        ("warmTakeover", "state 8: coverage pages", |trace| {
-            *st(trace, 8, "acked") = set(&[1]);
-        }),
+        (
+            "warmTakeover",
+            "state 8: acknowledged and covered entries",
+            |trace| {
+                *st(trace, 8, "acked") = set(&[1]);
+            },
+        ),
         (
             "faultLocal",
             "state 10: recovered entries, {0} read",

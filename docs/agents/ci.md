@@ -257,7 +257,7 @@ Pull requests and pushes to `main` run, in dependency order:
    Kestrike's unit tests build as five test targets from one module
    tree: the library's; `net_unit`, which holds the tests of `net` but
    those of the test modules `crates/kestrike/src/net/mod.rs` declares
-   above its `unit_test!` and those of `client`, `owner`,
+   above its `unit_test!` and those of `body_check`, `client`, `owner`,
    `takeover_history_tests::preserve_replay` and its sibling `join_replay`,
    which define their own; and `failover_unit`, which holds the
    tests of `failover` but

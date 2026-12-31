@@ -20,7 +20,7 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Store, Version};
 use crate::storage::store_tests::{page, shard, stored};
 use crate::storage::warm_sim::{TenureA, block_unit, checkpoint_entries, layout, object_key};
-use crate::storage::{FillReserveError, MetadataOutcome};
+use crate::storage::{FillReserveError, HeldCause, MetadataOutcome};
 
 use super::tenure_tests::Tenure;
 
@@ -162,7 +162,7 @@ impl Replay<'_> {
         scene: &mut Scene<'_, '_>,
         after: &State,
         fenced: bool,
-        open: impl FnOnce(&Shared) -> S,
+        open: impl FnOnce(&World) -> S,
     ) -> Result<(), String> {
         let stopped = !fenced || self.drops("fence");
         let world = scene.world.as_mut().ok_or("a takeover ahead of a loss")?;
@@ -198,7 +198,7 @@ impl Replay<'_> {
             window: &mut window,
         };
         let path = takeover_of(&world.records, host);
-        let mut client = Client::open(open(&world.records), MemLog::default());
+        let mut client = Client::open(open(world), MemLog::default());
         let client = client
             .as_mut()
             .map_err(|error| format!("store client {error:?}"))?;
@@ -250,8 +250,9 @@ impl Replay<'_> {
             if outcome != MetadataOutcome::Open {
                 return Err(format!("recover {outcome:?}"));
             }
-            // The load omits an entry that the fenced coverage covers. It holds that entry's unit, and every fill,
-            // until a Publish of its tenure replaces the checkpoint that names the entry.
+            // The load leaves out an entry that the fenced coverage covers and holds its unit until a Publish of its tenure
+            // replaces the checkpoint that names the entry. Apart from that, each warm load holds every fill until its
+            // tenure's suffix log opens, which no step here does.
             let omitted = after.covered.difference(&after.recovered);
             let omitted: Option<Vec<&Filled>> = omitted.map(|w| self.fills.get(w)).collect();
             let omitted = omitted.ok_or("recover: an omitted entry of no fill")?;
@@ -259,12 +260,13 @@ impl Replay<'_> {
                 .iter()
                 .map(|filled| filled.fact.device_unit)
                 .collect();
+            self.compared += 1;
+            if self.driver == Driver::ReplacedEarly {
+                serving.owner.replaced();
+            }
             self.recovered_agree(world, serving, (&possible, known), after)?;
             if self.names.paged {
-                holds(
-                    "recover: the hold on fills",
-                    serving.owner.fills_held().is_some(),
-                )?;
+                self.held_agrees(serving, after)?;
                 let (metadata, body) = (METADATA as usize, BODY as usize);
                 for k in KEYS {
                     let (key, version) = (object_key((self.names.object)(k)), self.names.version);
@@ -275,8 +277,12 @@ impl Replay<'_> {
                     let served = serving.storage.service_fills_of(&key, 8, &mut budget());
                     served.map_err(|error| format!("recover: fill service {error:?}"))?;
                 }
+                // The reads and the fill service above ended neither hold, so the call below does.
+                self.held_agrees(serving, after)?;
                 // The driver gives the word that the duties give behind a committed Publish. The trace holds none.
-                serving.owner.replaced();
+                if self.driver != Driver::ReplacedDropped {
+                    serving.owner.replaced();
+                }
                 holds(
                     "recover: a standing hold",
                     serving.owner.fills_held().is_none(),
@@ -287,6 +293,16 @@ impl Replay<'_> {
             }
             Ok(behind(serving))
         })
+    }
+
+    /// The holds of a load ahead of the word of a Publish: every fill's, whose cause is the suffix log that has yet to
+    /// open, and that of the units of the entries it left out, which waits for the word where the load left one out.
+    fn held_agrees(&self, serving: &Serving<'_>, after: &State) -> Result<(), String> {
+        let cause = serving.owner.fills_held().map(|held| held.cause);
+        holds("recover: the hold on fills", cause == Some(HeldCause::Tail))?;
+        let waits = serving.owner.awaits_publish() == !self.left.is_empty();
+        holds("recover: the units that wait for a Publish", waits)?;
+        self.extents_agree((serving.storage, serving.owner.certified_to()), after)
     }
 
     /// The successor's loaded state, its reads and the shared store against the model's state behind `recover`.

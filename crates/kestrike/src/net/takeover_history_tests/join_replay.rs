@@ -17,64 +17,77 @@
 //! | `apply(i)`, recorded as `commit` where the page then covers the entry | the request's run |
 //! | `reply(i)`, recorded as `ack` where the tenure acknowledges | the cover's end, then `Storage::invalidate` and slot service |
 //! | `timeout(i)` | the cover's end of a lost reply |
-//! | `lose` | the first tenure dropped; its client stays for a write that was sent ahead of the loss |
-//! | `takeover` up to the last `reply` of a page fence | one `Takeover::run`, with the first tenure's late write inside it |
-//! | `recover` | the successor's warm attach, its bootstrap and activation, and a client's GET of each key |
+//! | `lose` | the first tenure dropped; its client stays, to send the late write that the tenure prepared ahead of the loss |
+//! | `takeover` up to the last `reply` of a page fence | one `Takeover::run` behind a vet that admits every record, with the first tenure's late write inside it |
+//! | `recover` | the successor's warm attach, its bootstrap and activation, which the fixture calls in the place of a host's bring-up, and a client's GET of each key |
 //! | `fill(k)` behind the `recover`, recorded as `refusedFill` | the storage's reservation, then `Owner::receive_fill` |
 //!
-//! The store double hands each state inside the takeover's call to the comparison: behind each page's read and behind
-//! each page's write. The two replies come with the writes, so those states are compared behind the call.
+//! The store double hands each state inside the takeover's call to the coverage half's comparison: behind each page's
+//! read, which must find the preempt made, and behind each page's write. The two replies come with the writes, so
+//! those states are compared behind the call. Ahead of the first reply a fencing that fenced no page stands for the
+//! successor's, and at that reply the returned one's part of the page that the recipe names. No order of adoption is
+//! observed. The preservation half is compared with the world ahead of the preempt and once behind the call, and its
+//! states up to the last reply are held to the one of the `fence`.
 //!
-//! Each driver compares its own model's variables, as its module doc says. This module compares `turn` and `act`.
+//! Each driver compares its own model's variables, as its module doc says. This module compares `turn` and `act`. At the
+//! `refusedFill` the preservation model's state is held to the `recover`'s, and of the storage the fingerprint and the
+//! first unit of each resident slot alone to what they were ahead of the fill.
+//! `witnessFailedCasRetained` and `witnessLostReplyExcluded` read the failed or timed-out request from the trace, and
+//! `witnessSuccessorRefusesAcked` reads `srv`: no comparison holds those values.
 //!
 //! # Where the code and the model differ
+//!
+//! Among what is compared:
 //!
 //! - At the `ack`, `Storage::invalidate` appends a REMOVE where the model appends no record. The log's position is then
 //!   one past the model's, that record alone waits for its block, and the retired slot holds the entry's unit, which the
 //!   model has among its quarantined ones. [`JOURNALED`] names the two states.
-//! - At the `timeout` of `witnessLostReplyExcluded`, the model marks the page for a re-read, where the client answers
-//!   that the cover is unresolved. The coverage replay names the state.
+//! - From the `timeout` of `witnessLostReplyExcluded` on, the model marks the page for a re-read, where the client answers
+//!   that the cover is unresolved. The coverage replay names the states.
 //! - At the `recover` of the three witnesses whose load leaves an entry out, the model frees that entry's unit, where the
-//!   storage holds it with no slot over it. The owner refuses every fill meanwhile. Once `Owner::replaced` is called, the
-//!   unit is free and the whole state agrees.
-//! - At the `refusedFill`, the storage refuses a fill of either key ahead of that call, and behind it the covered key's
-//!   alone.
+//!   storage holds it with no slot over it until `Owner::replaced` is called.
+//! - At every `recover` the storage refuses a reservation of either key as `Bootstrapping` until that call. In production
+//!   the open of the tenure's suffix log ends this hold, and no step here opens it. Behind the call the storage admits a
+//!   reservation, and at the `refusedFill` `Owner::receive_fill` refuses the covered key's bytes.
 //!
-//! The duties call `Owner::replaced` behind a Publish that committed, or behind a read that settles an unknown one. The
-//! traces hold no such Publish, and the driver makes the call. So the replay shows what the call does and nothing on
-//! when it is right.
+//! The coverage model's resident set is read at a fill alone. It drops the entry as the INVALIDATE is submitted, where the
+//! storage, like the preservation model, holds it until the `ack`.
+//!
+//! The duties call `Owner::replaced` behind a Publish that committed, or behind a committed Confirm whose record names the
+//! checkpoint of a Publish with an unknown outcome. The traces hold neither, and the driver makes the call. So the replay
+//! shows what the call does and nothing on when it is right.
 //!
 //! # What is not reached
 //!
-//! The code leaves an entry out by the fenced pages and by the journal's removal records, the model of these joins by
-//! the pages alone. The first tenure is lost ahead of its REMOVE's block, so the traces show the exclusion by the page
-//! only. The model admits the page fences ahead of the `fence` and in either order, and the traces take the code's: the
-//! preempt, both reads, then both writes. No owner serves the first tenure. No trace takes a `fallback`, a second
-//! successor or a second INVALIDATE.
+//! The load leaves an entry out by the fenced pages and by the journal's removal records. The model of these joins
+//! leaves it out by its own sets of acknowledged and committed invalidations and asks of the pages that both are
+//! fenced. The first tenure is lost ahead of its REMOVE's block, so the load leaves out by the pages alone here. The
+//! model admits the page fences ahead of the `fence` and in either order, and the traces take the code's: the
+//! preempt, both reads, then both writes. No owner serves the first tenure. No trace takes a `fallback`, a `reread`,
+//! a second successor or a second INVALIDATE.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
 }
 
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
-use super::preserve_replay::{self, Joined, Names, State, Step, int};
-use super::{BODY, METADATA, Serving, World, content, first};
+use super::preserve_replay::{self, Joined, Names, State, Step, int, set};
+use super::{BODY, METADATA, Reservation, Serving, content, first};
+use crate::failover::evidence::Pair;
 use crate::failover::records::{CoveragePage, Namespace, Record, ShardRecord};
 use crate::net::ownership::session_of;
-use crate::replay_trace::{self, Trace};
-use crate::storage::owner_fixture::reserve_at;
+use crate::replay_trace::{self, Trace, digest};
+use crate::storage::owner_fixture::{CoverageNames, CoverageReplay, CoverageStep, reserve_at};
 use crate::storage::store::{Item, Key, Outcome, Store, Unavailable, Write};
 use crate::storage::store_tests::stored;
 use crate::storage::volume_fixture::arena_with;
-use crate::storage::warm_sim::{
-    CoverageNames, CoverageReplay, CoverageStep, object_key, predecessor_session,
-    storage as tenure_storage,
-};
-use crate::storage::{CacheVersion, ReceiveError, WorkBudget};
+use crate::storage::warm_sim::{object_key, storage as tenure_storage};
+use crate::storage::{CacheVersion, ReceiveError, WorkBudget, session_at};
 
 /// One witness of the projection: its committed trace, the steps the trace records and the SHA-256 of its recipe, the
 /// compact JSON text of the array under `#meta`.
@@ -146,37 +159,66 @@ enum Driver {
     UnitReturned,
     /// The store takes the first tenure's late coverage write over the successor's fence.
     StaleTaken,
-    /// The takeover reads each page with no entry, so the recovery stands under a fencing that knows no cover. The
-    /// coverage half ends at the fencing, which it refuses.
+    /// The takeover reads each page with no cover, so the recovery stands under a fencing that knows none. The coverage
+    /// half refuses that fencing at its first reply.
     CoverUnread,
+    /// The takeover reads page 0 behind its first read of the shard's record, ahead of its preempt.
+    PagesAhead,
+    /// `Owner::replaced` is called ahead of the comparison of the load's holds.
+    ReplacedEarly,
+    /// `Owner::replaced` is not called.
+    ReplacedDropped,
 }
 
-/// The takeover's store. Where it `forgets`, a page reads with no entry and is written with those it held.
+/// The pair that holds the shared reservation.
+fn holder(reservation: &RefCell<Reservation>) -> Option<Pair> {
+    let reservation = reservation.borrow();
+    let holder = reservation.entries.iter().find(|entry| entry.holder);
+    holder.map(|entry| entry.pair)
+}
+
+/// The takeover's store, which notes a page read `early`, while the reservation still stands with the `holder` ahead of
+/// the call. Under [`Driver::CoverUnread`] a page reads with no cover and is written with the one it held.
 struct Reading<S> {
     store: S,
-    forgets: bool,
-    held: BTreeMap<Key, Vec<u8>>,
+    driver: Driver,
+    held: BTreeMap<Key, (Vec<u8>, bool)>,
+    holder: Option<Pair>,
+    reservation: Rc<RefCell<Reservation>>,
+    early: Rc<Cell<bool>>,
 }
 
 impl<S: Store> Store for Reading<S> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if let (Driver::PagesAhead, Key::Shard(shard)) = (self.driver, key) {
+            self.read(&Key::Page(*shard, 0))?;
+        }
+        if matches!(key, Key::Page(..)) && holder(&self.reservation) == self.holder {
+            self.early.set(true);
+            return Err(Unavailable);
+        }
         let mut item = self.store.read(key)?;
-        if self.forgets
+        if self.driver == Driver::CoverUnread
             && let (Key::Page(..), Some(item)) = (key, &mut item)
         {
             let mut page = CoveragePage::decode(&item.value).expect("a coverage page");
-            self.held.insert(*key, std::mem::take(&mut page.entries));
+            let cover = (std::mem::take(&mut page.entries), page.saturated);
+            self.held.insert(*key, cover);
+            page.saturated = false;
             item.value = page.encode();
         }
         Ok(item)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
-        let (Some(entries), Write::Exact { expect, value }) = (self.held.get(key), write) else {
+        let (Some((entries, saturated)), Write::Exact { expect, value }) =
+            (self.held.get(key), write)
+        else {
             return self.store.write(key, write);
         };
         let mut page = CoveragePage::decode(value).expect("a coverage page");
         page.entries.clone_from(entries);
+        page.saturated = *saturated;
         let (expect, value) = (*expect, page.encode());
         self.store.write(key, &Write::Exact { expect, value })
     }
@@ -226,19 +268,18 @@ fn halves(entry: &str, t: i64) -> Option<(CoverageStep, Step)> {
     }
 }
 
-/// The lowercase hexadecimal SHA-256 of `bytes`.
-fn digest(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+/// The action that a recipe entry names.
+fn action(entry: &str) -> &str {
+    entry.split('(').next().unwrap_or_default()
 }
 
-/// Replays `json`, the trace of `witness` or an altered copy of it, and returns the action of each step.
+/// Replays `json`, the trace of `run` or an altered copy of it, and returns the action of each step.
 ///
 /// # Errors
 ///
-/// `fixture` and what is refused, for a trace whose text, record or models do not stand; else the first disagreement,
-/// behind the index of its state.
-fn replay(witness: &str, json: &str, driver: Driver) -> Result<Vec<String>, String> {
+/// `fixture` and what is refused, for a trace whose text, record or models do not stand or whose recipe is not the run's;
+/// else the first disagreement, behind the index of its state.
+fn replay(run: &Run, json: &str, driver: Driver) -> Result<Vec<String>, String> {
     let (_, joins) = MODELS[0];
     let Trace { states, meta } = replay_trace::opened::<i64>(json, joins, "joins")?;
     for (member, model) in &MODELS[1..] {
@@ -261,18 +302,29 @@ fn replay(witness: &str, json: &str, driver: Driver) -> Result<Vec<String>, Stri
         }
         steps.push((entry, coverage, own));
     }
+    let own = digest(meta["recipe"].to_string().as_bytes()) == run.recipe;
+    if steps.len() != run.steps || !own {
+        return Err("fixture recipe of another run".into());
+    }
     let models = states.iter().enumerate();
     let models = models.map(|(i, state)| State::read(state, &PRESERVE).map_err(at(i)));
     let models: Vec<State> = models.collect::<Result<_, _>>()?;
+    // The preservation model stands still at a step that it does not take.
+    let still = |j: usize| match states[j][PRESERVE.st] == states[j - 1][PRESERVE.st] {
+        true => Ok(()),
+        false => Err(at(j)("a step of the preservation model".into())),
+    };
 
     let (storage, buffers) = (tenure_storage(1), arena_with(4, 9));
     let half = match driver {
         Driver::UnitReturned => preserve_replay::Driver::InvalidatedReturned,
+        Driver::ReplacedEarly => preserve_replay::Driver::ReplacedEarly,
+        Driver::ReplacedDropped => preserve_replay::Driver::ReplacedDropped,
         _ => preserve_replay::Driver::Faithful,
     };
     let mut preserve = Joined::new(&storage, &buffers, (half, PRESERVE));
-    let first = predecessor_session();
     let record: ShardRecord = stored(preserve.records()).1;
+    let first = session_at(record.generation.get(), record.attempts - 1);
     let generation = record.generation.get() as u32;
     let names = CoverageNames {
         fences: [
@@ -285,7 +337,7 @@ fn replay(witness: &str, json: &str, driver: Driver) -> Result<Vec<String>, Stri
     let own = steps
         .iter()
         .map(|(entry, coverage, _)| ((*entry).to_owned(), *coverage));
-    let trace = (witness, &states[..], COVERAGE);
+    let trace = (run.witness, &states[..], COVERAGE);
     let store = (preserve.records(), &record);
     let mut coverage = CoverageReplay::joined(trace, own.collect(), store, &first, names)?;
     if driver == Driver::StaleTaken {
@@ -294,89 +346,97 @@ fn replay(witness: &str, json: &str, driver: Driver) -> Result<Vec<String>, Stri
     preserve.agree(&models[0]).map_err(at(0))?;
     stepped(&states[0], 0, "init").map_err(at(0))?;
 
-    let mut taken = Vec::new();
+    let mut taken: Vec<String> = Vec::new();
     let mut target = None;
-    let mut i = 1;
-    while let Some(&(entry, half, own)) = steps.get(i - 1) {
-        let name = entry.split('(').next().unwrap_or_default();
+    // The states that the preservation half holds to the one ahead of each, and not to the world.
+    let mut still_alone = 0;
+    while let Some(&(entry, half, own)) = steps.get(taken.len()) {
+        let i = taken.len() + 1;
+        let name = action(entry);
         let (before, after) = (&models[i - 1], &models[i]);
-        let ruled = JOURNALED.contains(&(witness, i));
+        let ruled = JOURNALED.contains(&(run.witness, i));
         if let CoverageStep::Invalidate { k, .. } = half {
             target = Some(k);
         }
-        let act = match own {
+        // Each arm drives both halves and gives the action of each step that it took.
+        let acts: Vec<String> = match own {
             Step::Takeover => {
                 coverage.advance()?;
-                let forgets = driver == Driver::CoverUnread;
+                let early = Rc::new(Cell::new(false));
                 let (ended, within) = coverage.within(|store| {
-                    let held = BTreeMap::new();
-                    let store = Reading {
+                    preserve.take_over(after, |world| Reading {
                         store,
-                        forgets,
-                        held,
-                    };
-                    preserve.take_over(after, |_| store)
+                        driver,
+                        held: BTreeMap::new(),
+                        holder: holder(&world.reservation),
+                        reservation: Rc::clone(&world.reservation),
+                        early: Rc::clone(&early),
+                    })
                 });
+                if early.get() {
+                    return Err(at(i + 1)("a page read ahead of the preempt".into()));
+                }
                 // A disagreement inside the call comes ahead of what the call then returned.
                 coverage = within?;
                 ended.map_err(at(i))?;
                 let fenced = coverage.fenced(preserve.fencing().map_err(at(i))?);
-                if !forgets {
-                    fenced?;
-                }
-                // The preservation model stands still from its `fence` on, so one comparison behind the call holds for
-                // each state inside it.
-                let last = coverage.reached();
-                for j in i + 2..=last {
-                    let st = |j: usize| &states[j][PRESERVE.st];
-                    if st(j) != st(i + 1) {
-                        return Err(at(j)("a step of the preservation model".into()));
+                let last = if driver == Driver::CoverUnread {
+                    // The coverage half refuses that fencing at the first reply and goes no further.
+                    if fenced != Err(at(coverage.reached())("known pages of tenure 2".into())) {
+                        return Err(format!("a fencing that knows no cover: {fenced:?}"));
                     }
-                }
-                preserve.agree(&models[last]).map_err(at(last))?;
-                for (j, (entry, ..)) in (i..).zip(&steps[i - 1..last]) {
-                    let name = entry.split('(').next().unwrap_or_default();
-                    stepped(&states[j], j, name).map_err(at(j))?;
-                    taken.push(name.to_owned());
-                }
-                i = last + 1;
-                continue;
+                    let mut steps = steps.iter();
+                    steps.position(|step| step.2 == Step::Recover).unwrap_or(i)
+                } else {
+                    fenced?;
+                    coverage.reached()
+                };
+                // The world is compared once behind the call, with the state of the preempt. The preservation model
+                // stands still from there on.
+                preserve.agree(&models[i + 1]).map_err(at(i + 1))?;
+                (i + 2..=last).try_for_each(still)?;
+                still_alone += last - i - 1;
+                let taken = steps[i - 1..last].iter();
+                taken.map(|(entry, ..)| action(entry).to_owned()).collect()
             }
             Step::Recover => {
-                let mut refused = None;
                 let behind = |serving: &mut Serving<'_>| {
                     coverage.advance()?;
-                    let Some(&(_, CoverageStep::Fill { k, .. }, _)) = steps.get(i) else {
-                        return Ok(());
-                    };
-                    let resident = serving.resident();
-                    let admitted = !revoked(serving, OBJECT(k - 1)).map_err(at(i + 1))?;
-                    refused = Some(!admitted);
-                    let kept = resident == serving.resident();
-                    kept.then_some(())
-                        .ok_or_else(|| at(i + 1)("resident slots".into()))?;
-                    coverage.answered(admitted)?;
-                    // No page covers this key, so its fill shows that the refusal above is the coverage's. Its
-                    // publication would wait for the tenure's suffix log, which no step here opens.
-                    match revoked(serving, OBJECT(k + 1)).map_err(at(i + 1))? {
-                        false => Ok(()),
-                        true => Err(at(i + 1)("the fill of an uncovered key is refused".into())),
+                    let mut refused = false;
+                    if let Some(&(_, CoverageStep::Fill { k, .. }, _)) = steps.get(i) {
+                        let resident = serving.resident();
+                        refused = revoked(serving, OBJECT(k - 1)).map_err(at(i + 1))?;
+                        if resident != serving.resident() {
+                            return Err(at(i + 1)("resident slots".into()));
+                        }
+                        coverage.answered(!refused)?;
+                        if !refused {
+                            return Err(at(i + 1)("a fill that the successor admits".into()));
+                        }
+                    }
+                    // No page covers this key, so its fill shows that no hold stands behind the call and that a refusal
+                    // above is the coverage's. Its publication would wait for the tenure's suffix log, which no step here
+                    // opens.
+                    match revoked(serving, OBJECT(2)).map_err(at(coverage.reached()))? {
+                        false => Ok(refused),
+                        true => Err(at(coverage.reached())(
+                            "the fill of an uncovered key is refused".into(),
+                        )),
                     }
                 };
-                preserve.recover(after, behind).map_err(at(i))??;
-                if refused == Some(true) {
-                    stepped(&states[i], i, name).map_err(at(i))?;
-                    taken.push(name.to_owned());
-                    i += 1;
-                    "refusedFill".to_owned()
-                } else {
-                    name.to_owned()
+                let refused = preserve.recover(after, behind).map_err(at(i))??;
+                let mut acts = vec![name.to_owned()];
+                if refused {
+                    still(i + 1)?;
+                    still_alone += 1;
+                    acts.push("refusedFill".into());
                 }
+                acts
             }
             Step::Lose => {
                 coverage.lose()?;
                 preserve.take(own, (before, after), ruled).map_err(at(i))?;
-                name.to_owned()
+                vec![name.to_owned()]
             }
             _ => {
                 let stood = target.is_some_and(|k| coverage.stands(k));
@@ -396,15 +456,26 @@ fn replay(witness: &str, json: &str, driver: Driver) -> Result<Vec<String>, Stri
                     _ => own,
                 };
                 preserve.take(own, (before, after), ruled).map_err(at(i))?;
-                name.to_owned()
+                vec![name.to_owned()]
             }
         };
-        stepped(&states[i], i, &act).map_err(at(i))?;
-        taken.push(act);
-        i += 1;
+        if driver != Driver::CoverUnread {
+            // The other half acted on the same store behind this one's comparison.
+            coverage.agree()?;
+            if coverage.reached() != taken.len() + acts.len() {
+                return Err(at(i)("the two drivers stand at different steps".into()));
+            }
+        }
+        for act in acts {
+            let i = taken.len() + 1;
+            stepped(&states[i], i, &act).map_err(at(i))?;
+            taken.push(act);
+        }
     }
-    coverage.ended().ok_or("a step is left")?;
-    Ok(taken)
+    match preserve.compared() + still_alone == states.len() {
+        true => Ok(taken),
+        false => Err("compared states".into()),
+    }
 }
 
 fn stepped(st: &Value, turn: usize, act: &str) -> Result<(), String> {
@@ -416,7 +487,7 @@ fn stepped(st: &Value, turn: usize, act: &str) -> Result<(), String> {
 }
 
 /// Whether the serving tenure refuses the bytes of a fill of object `n` as revoked, behind a reservation that it
-/// admits. The fill ends here either way.
+/// admits, and takes none of them. The fill ends here either way.
 fn revoked(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     let (metadata, body) = (METADATA as usize, BODY as usize);
     let fill = reserve_at(
@@ -429,12 +500,13 @@ fn revoked(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     let mut fill = fill.map_err(|error| format!("reservation {error:?}"))?;
     let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
     let received = (serving.owner).receive_fill(&mut fill, &content(n, first(n)), &mut budget);
+    let bytes = fill.received();
     fill.abort();
     match received {
         Ok(0) => Err("a fill that takes no byte".into()),
-        Ok(_) => Ok(false),
-        Err(ReceiveError::Revoked) => Ok(true),
-        Err(error) => Err(format!("fill {error:?}")),
+        Ok(count) if count as u64 == bytes => Ok(false),
+        Err(ReceiveError::Revoked) if bytes == 0 => Ok(true),
+        ended => Err(format!("fill {ended:?} behind {bytes} bytes")),
     }
 }
 
@@ -529,18 +601,16 @@ const TAKEN: [(&str, usize); 16] = [
     ("timeout", 1),
 ];
 
-/// Each committed trace agrees with the world at its initial state and after each step, 72 together, but for the values
-/// that the module doc names, and its witness holds at its last state and at no earlier one.
+/// Each committed trace agrees with the world at its initial state and after each step, 72 together, but for the values and
+/// the states that the module doc names, and its witness holds at its last state and at no earlier one.
 #[test]
 fn committed_join_traces_replay() {
     let mut counts = BTreeMap::new();
     for run in &RUNS {
-        let taken = replay(run.witness, run.json, Driver::Faithful);
+        let taken = replay(run, run.json, Driver::Faithful);
         let taken = taken.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
         assert_eq!(taken.len(), run.steps, "{}", run.witness);
         let trace = replay_trace::opened::<i64>(run.json, MODELS[0].1, "joins").unwrap();
-        let recipe = digest(trace.meta["recipe"].to_string().as_bytes());
-        assert_eq!(recipe, run.recipe, "{}", run.witness);
         let first = trace
             .states
             .iter()
@@ -552,11 +622,6 @@ fn committed_join_traces_replay() {
     }
     let taken: Vec<(&str, usize)> = counts.iter().map(|(act, count)| (&**act, *count)).collect();
     assert_eq!(taken, TAKEN);
-    println!(
-        "core replay: traces={} actions={} agreement=all",
-        RUNS.len(),
-        taken.iter().map(|(_, count)| count).sum::<usize>()
-    );
 }
 
 /// A driver that departs from the table at one step disagrees at the state of that step, and a recovery under a
@@ -564,31 +629,36 @@ fn committed_join_traces_replay() {
 #[test]
 fn a_driver_that_departs_at_one_step_fails_at_a_named_state() {
     const ACKED: &str = "witnessAckedExcludedRetained";
+    const FAILED: &str = "witnessFailedCasRetained";
     let mut failed = Vec::new();
     for (witness, driver, error) in [
-        (
-            ACKED,
-            Driver::RemovedAtCommit,
-            "state 7: the REMOVE of an acknowledged INVALIDATE",
-        ),
-        (
-            ACKED,
-            Driver::RemovalDropped,
-            "state 8: the REMOVE of an acknowledged INVALIDATE",
-        ),
+        (ACKED, Driver::RemovedAtCommit, "state 7: resident slots"),
+        (ACKED, Driver::RemovalDropped, "state 8: resident slots"),
         (ACKED, Driver::UnitReturned, "state 8: free payload units"),
         (
             ACKED,
             Driver::CoverUnread,
             "state 18: recovered entries, {0, 1} read",
         ),
+        (FAILED, Driver::StaleTaken, "state 13: page 0"),
         (
-            "witnessFailedCasRetained",
-            Driver::StaleTaken,
-            "state 13: page 0",
+            ACKED,
+            Driver::PagesAhead,
+            "state 11: a page read ahead of the preempt",
+        ),
+        (ACKED, Driver::ReplacedEarly, "state 18: free bytes"),
+        (
+            FAILED,
+            Driver::ReplacedEarly,
+            "state 17: recover: the hold on fills",
+        ),
+        (
+            FAILED,
+            Driver::ReplacedDropped,
+            "state 17: recover: a standing hold",
         ),
     ] {
-        let ended = replay(witness, run(witness).json, driver);
+        let ended = replay(run(witness), run(witness).json, driver);
         if ended.as_ref().err().map(String::as_str) != Some(error) {
             failed.push(format!("{driver:?}: {ended:?}"));
         }
@@ -607,12 +677,12 @@ fn first_of(map: &mut Value) -> &mut Value {
 }
 
 fn empty() -> Value {
-    serde_json::json!({ "#set": [] })
+    set(&[])
 }
 
 /// Each edit of one recorded variable, made alone, fails its trace at the state it changes, on the component that the
-/// variable is compared by: each compared variable of either model, the projection's own two, and what stands at the
-/// load.
+/// variable is compared by. The rows edit the variables of the coverage model, the projection's own two and, of the
+/// preservation model, those that this projection moves or excepts. That model's own replay edits the others.
 #[test]
 fn an_altered_joint_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
@@ -673,10 +743,10 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
         (REFUSES, 19, "refused fills", |st| {
             *of(st, "C::refused") = empty()
         }),
-        (ACKED, 7, "coverage pages", |st| {
+        (ACKED, 7, "acknowledged and covered entries", |st| {
             of(st, "P::st")["covered"] = empty()
         }),
-        (ACKED, 8, "coverage pages", |st| {
+        (ACKED, 8, "acknowledged and covered entries", |st| {
             of(st, "P::st")["acked"] = empty()
         }),
         (ACKED, 8, "quarantined payload units", |st| {
@@ -691,12 +761,54 @@ fn an_altered_joint_trace_fails_at_the_state_it_changes() {
         (REFUSES, 18, "free row slots", |st| {
             of(st, "P::st")["free"] = empty()
         }),
+        (ACKED, 8, "journal position", |st| {
+            of(st, "P::st")["lsn"] = int(1)
+        }),
+        (ACKED, 8, "journal position", |st| {
+            of(st, "P::st")["lsn"] = int(i64::MAX)
+        }),
+        // The model then leaves no entry out, and the storage still holds the unit of the one it left out.
+        (ACKED, 18, "free bytes", |st| {
+            of(st, "P::st")["covered"] = empty()
+        }),
+        (ACKED, 14, "a step of the preservation model", |st| {
+            of(st, "P::st")["free"] = empty()
+        }),
+        (REFUSES, 19, "a step of the preservation model", |st| {
+            *first_of(&mut of(st, "P::st")["live"]) = int(1);
+        }),
+        (ACKED, 12, "fenced pages of tenure 2", |st| {
+            of(st, "C::fenced")["#map"][1][1] = set(&[0]);
+        }),
+        (ACKED, 16, "fenced pages of tenure 2", |st| {
+            of(st, "C::fenced")["#map"][1][1] = empty();
+        }),
+        (ACKED, 17, "covered set of tenure 2", |st| {
+            of(st, "C::cov")["#map"][1][1]["entries"] = empty();
+        }),
+        (ACKED, 12, "covered set of tenure 1", |st| {
+            first_of(of(st, "C::cov"))["entries"] = empty();
+        }),
+        (
+            "witnessLostReplyExcluded",
+            12,
+            "re-reads behind a failed condition",
+            |st| {
+                *of(st, "C::stale") = empty();
+            },
+        ),
+        (ACKED, 6, "inflight holds a request twice", |st| {
+            let requests = &mut of(st, "C::inflight")["#set"];
+            let mut other = requests[0].clone();
+            other["at"] = int(9);
+            requests.as_array_mut().unwrap().push(other);
+        }),
     ];
     let mut failed = Vec::new();
     for (witness, i, component, edit) in rows {
         let edited =
             replay_trace::edited(run(witness).json, |trace| edit(&mut trace["states"][*i]));
-        let ended = replay(witness, &edited, Driver::Faithful);
+        let ended = replay(run(witness), &edited, Driver::Faithful);
         let error = format!("state {i}: {component}");
         if ended.as_ref().err() != Some(&error) {
             failed.push(format!("{error} beside {:?}", ended.err()));
@@ -711,7 +823,7 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     let run = run("witnessFailedCasRetained");
     let refused = |edit: &dyn Fn(&mut Value)| {
         let altered = replay_trace::edited(run.json, |trace| edit(&mut trace["#meta"]["joins"]));
-        replay(run.witness, &altered, Driver::Faithful).unwrap_err()
+        replay(run, &altered, Driver::Faithful).unwrap_err()
     };
     for (member, error) in [
         ("model_sha256", "fixture model digest"),
@@ -729,6 +841,22 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
         let failed = refused(&|record| record["recipe"][2] = entry.into());
         assert_eq!(failed, "state 3: recipe", "{entry}");
     }
+    // A recipe that reads whole, with as many states: another run's, this one's without its last step, and one entry of
+    // it in another form.
+    let other = "fixture recipe of another run";
+    let acked = self::run("witnessAckedExcludedRetained").json;
+    assert_eq!(replay(run, acked, Driver::Faithful).unwrap_err(), other);
+    let cut = replay_trace::edited(run.json, |trace| {
+        trace["states"].as_array_mut().unwrap().pop();
+        let record = &mut trace["#meta"]["joins"];
+        record["recipe"].as_array_mut().unwrap().pop();
+        record["steps"] = 16.into();
+    });
+    assert_eq!(replay(run, &cut, Driver::Faithful).unwrap_err(), other);
+    assert_eq!(
+        refused(&|record| record["recipe"][2] = "capture()".into()),
+        other
+    );
 }
 
 /// Quint makes each witness's trace again; the committed fixture must equal it byte for byte, so the workspace replay of
@@ -751,7 +879,7 @@ fn generated_join_traces_replay() {
             "{}: the committed trace differs from the model's",
             run.witness
         );
-        let taken = replay(run.witness, &generated, Driver::Faithful);
+        let taken = replay(run, &generated, Driver::Faithful);
         let taken = taken.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
         steps += taken.len();
     }

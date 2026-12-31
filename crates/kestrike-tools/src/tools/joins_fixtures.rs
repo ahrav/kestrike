@@ -1,5 +1,6 @@
-//! The `joins_fixtures` command writes the joins' directed traces for the replay of the capture and the suffix model
-//! against one storage.
+//! The `joins_fixtures` command writes the directed traces of one replayed projection of the joins: those of capture with
+//! suffix, for the replay against one storage, or, with `--coverage-preserve` as its first argument, those of coverage
+//! with preservation, for the replay against the takeover histories' world.
 //!
 //! Each trace follows the recipe of one witness of the projection, under a case text that holds the projection's module
 //! of `joins.qnt` with its bound set to the recipe's length. It records under `#meta.joins` its recipe, its seed, its
@@ -17,7 +18,7 @@ pub const NAME: &str = "joins_fixtures";
 
 const MODEL: Model = Model {
     tool: NAME,
-    about: "Joint traces of a projection of the joins: capture with suffix, or coverage with preservation behind `--coverage-preserve`.",
+    about: "Joint traces of a projection of the joins: capture with suffix, or coverage with preservation behind `--coverage-preserve` as the first argument.",
     name: join::MODEL,
     style: Style::Format,
     limit: Some(Duration::from_secs(60)),
