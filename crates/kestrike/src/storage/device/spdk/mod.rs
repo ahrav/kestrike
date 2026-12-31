@@ -197,8 +197,9 @@ pub use disk::{DeviceClaim, HostIdFailure, SpdkAttachError, SpdkConfig, SpdkDisk
 #[cfg(test)]
 pub(crate) use disk_tests::{
     Call, Medium, Scripted, ScriptedAdmin, calls, pause, refuse_submit_as_gone, scripted_answers,
-    scripted_drive, scripted_freed, scripted_loss, scripted_medium, scripted_range,
-    scripted_registrants, scripted_reservations, scripted_writes, scripted_written,
+    scripted_drive, scripted_finished, scripted_finishes_by_address, scripted_freed, scripted_loss,
+    scripted_medium, scripted_range, scripted_registrants, scripted_reservations, scripted_writes,
+    scripted_written,
 };
 #[cfg(all(feature = "measure", not(test)))]
 #[doc(hidden)]
@@ -217,7 +218,7 @@ pub use marked_start::{Ahead as MarkAhead, marked_ahead, quiet_boot};
 pub(crate) use native::{Native, Spdk};
 #[cfg(test)]
 pub(crate) use outstanding_tests::{
-    scripted_attached, scripted_connect_host_id, scripted_device_commanded,
+    scripted_attached, scripted_connect_host_id, scripted_device_commanded, scripted_hdd_over,
     scripted_qpair_requests, scripted_registers, scripted_silent, scripted_silent_over,
     scripted_table,
 };
