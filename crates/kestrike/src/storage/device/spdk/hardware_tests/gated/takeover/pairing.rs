@@ -219,7 +219,12 @@ impl Pairing {
             open.ok_or_else(|| format!("{} does not stand", record_name("open", ordinal)))
         });
         let overtaken = open.and_then(|(open, _)| {
-            let held = overtaking::Record::held_beside;
+            // The check judges a cold open in these two forms alone. Every other form is held to a warm one.
+            let held = if matches!(form, Form::Foreign | Form::Refused) {
+                overtaking::Record::held_beside
+            } else {
+                overtaking::Record::held_to
+            };
             overtaken((&base.state, ordinal, &open), held, form, own).map_err(|(_, why)| why)
         });
         Self {

@@ -374,7 +374,7 @@ fn unprinted(error: &std::io::Error) -> Cut {
 /// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
 /// record: the start's successor record states it behind an accepted takeover on a made mark by `own`, this host's pair.
 /// `open` is that start's open, which `held` holds the record to: the line of `successor` asks for a warm one, and the
-/// check, which judges a cold one, for either.
+/// check, which judges a cold one in the forms `foreign` and `refused`, for either there.
 ///
 /// # Errors
 ///
