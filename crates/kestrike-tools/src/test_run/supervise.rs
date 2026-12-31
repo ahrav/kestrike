@@ -1,6 +1,8 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -334,14 +336,16 @@ fn start_session(
     Ok(command.spawn())
 }
 
-/// `truncated` makes the file at `path`, or truncates the one that stands there, and opens it for
-/// writing.
+/// `truncated` makes the file at `path`, or truncates the regular file that stands there, and
+/// opens it for writing, through [`output`]: the open waits for no reader of a FIFO, follows no
+/// link at the name and gives a regular file alone.
 ///
 /// # Errors
 ///
-/// `the artifact directory refused <path>: <error>` with code [`REJECTED`] where the open fails.
+/// `the artifact directory refused <path>: <error>` with code [`REJECTED`] where the open fails
+/// or the entry at `path` is no regular file.
 pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
-    File::create(path).map_err(|error| {
+    output(path).map_err(|error| {
         Stop::refused(
             REJECTED,
             text!(
@@ -352,6 +356,69 @@ pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
             ),
         )
     })
+}
+
+/// The open of a file that a run writes under a name it composes, in a directory the run or its
+/// caller made for it: an output of a step, a transcript of a case, the run's record. The file
+/// is made with mode 0666 under the umask where no entry stands at `path`, and a regular file
+/// that stands there is truncated, as `File::create` does both.
+///
+/// The open holds the rule of the crate's opener for an open that writes. `O_NONBLOCK`: a FIFO
+/// with no reader at the name fails the open at once with `ENXIO`, where a plain open waits for
+/// a reader. `O_NOFOLLOW`: a link at the name fails it with `ELOOP`, where a plain open
+/// truncates the file the link names; the function takes its caller's path, and each command of
+/// the crate that reaches it hands in a name it composed in a directory the run made, or, as
+/// the row judge does, the path of its own descriptor of a file it made, so in such a run a
+/// link at a name was put there behind the directory's making. The public `supervise` and a
+/// `Start` of the lane's supervision pass on the paths they were given.
+///
+/// One path is opened with no `O_NOFOLLOW`: `/proc/self/fd/<number>`, the path of one of this
+/// process's own descriptors, by [`own_descriptor`]. It is the kernel's link to the file that
+/// descriptor names, and a caller that made a file itself hands it in so that no name can be
+/// put in the file's place. The open follows that one link and holds what it opens to a regular
+/// file, as for every path. The rule gives up the refusal of a link for that spelling alone: it
+/// takes `/proc` for the kernel's own, whose listing of this process's descriptors holds what
+/// this process opened and nothing a case can put there, and the caller answers for what its
+/// descriptor names. Every other spelling of a descriptor's path, `/dev/fd/<number>` among
+/// them, is a link at a name and refused as one.
+///
+/// `O_NOCTTY`: a terminal at the name does not become the controlling terminal. The opened
+/// descriptor decides what stands at the name: a FIFO with a reader and a device are refused.
+/// A socket at the name fails the open itself, with or without the flags.
+/// `O_NONBLOCK` stays set on the open file description, which a child that gets the file as its
+/// standard output or error inherits; the descriptor names a regular file then, which reads and
+/// writes the same with the flag. An open with `O_NONBLOCK` fails at once with `EWOULDBLOCK`
+/// where another process holds a lease on the file, where a plain open waits for the lease's
+/// holder.
+///
+/// # Errors
+///
+/// The open's error, the error of the opened descriptor's status, and an error whose text is
+/// `the entry is no regular file` for a descriptor that names none.
+pub(super) fn output(path: &Path) -> io::Result<File> {
+    let links = if own_descriptor(path) {
+        0
+    } else {
+        libc::O_NOFOLLOW
+    };
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(links | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("the entry is no regular file"))
+    }
+}
+
+/// Whether `path` is `/proc/self/fd/<number>` with a number of decimal digits alone: the path
+/// of one of this process's own descriptors, as the kernel's listing of them spells it.
+fn own_descriptor(path: &Path) -> bool {
+    let number = path.as_os_str().as_bytes().strip_prefix(b"/proc/self/fd/");
+    number.is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))
 }
 
 #[cfg(test)]
