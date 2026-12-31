@@ -586,7 +586,14 @@ fn a_second_attachment_that_writes_while_nobody_holds_parks_the_start_with_no_wr
     let own = fresh_tests::holder().volume;
     let second = crate::failover::sim::FOREIGN.to_owned();
     listed.listed.get_mut(&own).unwrap().push(second);
+    let received = || volume.store.0.borrow().received();
+    let ahead = received();
     let ran = later_start_by(&volume, &mut listed, Vec::new());
+    assert_eq!(
+        received(),
+        ahead,
+        "the start sent the store no write, one that the store refused among them"
+    );
     let unheld = restart::Check::Unheld;
     assert_eq!(ran.exit, Exit::Refused(Refusal::Restart(unheld.clone())));
     assert_eq!(ran.open, Opening::Refused(Cause::Restart(unheld)));
