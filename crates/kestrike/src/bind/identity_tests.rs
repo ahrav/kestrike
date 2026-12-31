@@ -19,8 +19,8 @@ use std::time::Duration;
 use super::binder::BindError;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_NETDEV, Fixture, INSTANCE, RELEASE, TRACER, VOLUME, held_at_opens,
-    hold_readers, hold_ring, inotify_premise, listened_behind_opens, make_fifo, mountinfo, release,
-    ring_info, temp_base, tmpfs_or_temp_dir,
+    hold_readers, hold_ring, inotify_premise, listened_behind_opens, make_fifo, mountinfo, not_run,
+    release, ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError, TABLE_READ, Try, walk_label};
@@ -7077,8 +7077,8 @@ fn export_bases() -> Vec<PathBuf> {
     }
 }
 
-/// What a case of the export fixture reports where no base holds the fixture.
-const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+/// The reason a case of the export fixture gives [`not_run`] where no base holds the fixture.
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
 
 /// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
 ///
@@ -7141,7 +7141,7 @@ fn an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_
         |check| check.moved_inside && check.namespace_at.is_some_and(|at| at < 100),
         "premise: in five tries each change to the namespace fell inside a reading, the namespace's export before its position, and the change back fell between the walk's start and the next reading",
     ) else {
-        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        not_run(NO_BASE_HOLDS_THE_EXPORT_FIXTURE);
         return;
     };
     assert_eq!(
@@ -7160,7 +7160,7 @@ fn an_rnbd_export_of_a_partition_that_stays_during_the_check_is_in_use() {
         |check| check.moved_inside,
         "premise: in five tries the marks fell where the changes fall",
     ) else {
-        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        not_run(NO_BASE_HOLDS_THE_EXPORT_FIXTURE);
         return;
     };
     assert_eq!(check.checked, Err(IdentityError::InUse(check.partition)),);
@@ -11386,6 +11386,9 @@ fn a_listing_that_reads_and_denies_a_search_inside_it_answers_by_its_entries() {
     // Root can bypass the directory search permission that the test relies on.
     // SAFETY: `geteuid` has no caller-side preconditions.
     if unsafe { libc::geteuid() } == 0 {
+        not_run(
+            "root searches a directory whatever its mode, so no lookup inside the listing is denied",
+        );
         return;
     }
     let fixture = Fixture::new(4096);

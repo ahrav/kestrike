@@ -18,8 +18,8 @@ use super::fake_routes::READ6;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
-    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, owner_dir, record_at,
-    release,
+    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, not_run, owner_dir,
+    record_at, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -2623,11 +2623,6 @@ fn a_bind_refuses_a_link_at_its_own_record_s_name_and_a_lookup_of_it_that_fails(
         "a directory without search permission",
     ] {
         if root && row == "a directory without search permission" {
-            use std::io::Write;
-            let _written = writeln!(
-                io::stderr(),
-                "not run: root looks an entry up in a directory of mode 0o600"
-            );
             continue;
         }
         let fixture = Fixture::new(4096);
@@ -2689,6 +2684,9 @@ fn a_bind_refuses_a_link_at_its_own_record_s_name_and_a_lookup_of_it_that_fails(
         shown, expected,
         "(row, (planted, the directory reopened), the mappings refusal's errno, a link at the record's name, no driver write): {seen:?}"
     );
+    if root {
+        not_run("root looks an entry up in a directory of mode 0o600");
+    }
 }
 
 #[test]
@@ -3082,11 +3080,7 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     // Root searches a directory of mode 0o000, so the case needs another user.
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        use std::io::Write;
-        let _written = writeln!(
-            io::stderr(),
-            "not run: root searches a directory of mode 0o000, so no first lookup fails"
-        );
+        not_run("root searches a directory of mode 0o000, so no first lookup fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -3170,11 +3164,7 @@ fn a_confirming_lookup_that_fails_otherwise_refuses_where_the_reader_found_no_re
     // Root searches a directory of mode 0o000, so the case needs another user.
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        use std::io::Write;
-        let _written = writeln!(
-            io::stderr(),
-            "not run: root searches a directory of mode 0o000, so no confirming lookup fails"
-        );
+        not_run("root searches a directory of mode 0o000, so no confirming lookup fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -3807,6 +3797,7 @@ fn release_fails_when_the_restored_override_cannot_be_read_back() {
     // The readback failure below is a mode bit, which root reads through.
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } == 0 {
+        not_run("root reads a file whatever its mode, so no readback of the override fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -4299,6 +4290,7 @@ fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     // The read failure below is a mode bit, which root reads through.
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } == 0 {
+        not_run("root reads a file whatever its mode, so no read of the override fails");
         return;
     }
     let fixture = Fixture::new(4096);

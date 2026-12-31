@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use super::aside::{ESCALATE, Unmoved, move_kept};
 use super::cut_tests::{DEADLINE, LIFETIME, STRAY, handed, reached, rendezvous};
-use super::fixture::{acquired_once_free, kept_moved_once_free};
+use super::fixture::{acquired_once_free, kept_moved_once_free, not_run};
 use super::held_directory::HeldDirectory;
 use super::lock::{LOCK_NAME, OwnerLock};
 use super::mappings::STAGING_SUFFIX;
@@ -469,10 +469,7 @@ fn an_entry_of_another_user_moves_with_its_user_read_where_the_host_can_make_one
     };
     let (ended, lines) = match made {
         true => run(&state),
-        false => {
-            println!("not run: this user may give no file to user {other}");
-            (Ok(1), Vec::new())
-        }
+        false => (Ok(1), Vec::new()),
     };
     let user = fs::symlink_metadata(state.join("mappings.tmp.legacy")).map(|at| at.uid());
     fs::remove_dir_all(root).unwrap();
@@ -483,6 +480,8 @@ fn an_entry_of_another_user_moves_with_its_user_read_where_the_host_can_make_one
             "a run that takes its own user's files alone leaves the entry every later start refuses over"
         );
         assert!(lines[0].contains(&format!(", user {other}, ")), "{lines:?}");
+    } else {
+        not_run(&format!("this user may give no file to user {other}"));
     }
 }
 

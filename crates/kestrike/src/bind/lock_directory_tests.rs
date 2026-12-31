@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use super::behind_open_tests::StandIn;
-use super::fixture::{BDF, Live};
+use super::fixture::{BDF, Live, not_run};
 use super::lock::{DeviceLock, ROUTE_STEP_LOCK, RouteStepLock, overflow_uid_at};
 
 fn scratch(prefix: &str) -> PathBuf {
@@ -1210,6 +1210,11 @@ fn acquire_refuses_a_directory_another_user_owns_where_the_host_shows_one() {
         (Err((io::ErrorKind::PermissionDenied, message)), false)
     });
     assert_eq!(observed, expected);
+    if foreign.is_none() {
+        not_run(
+            "this host shows no directory at `/proc/1/fd` that another user owns and keeps to itself",
+        );
+    }
 }
 
 /// `overflow_uid_held` requires the opened file to reside on procfs (`0x9fa0`). For a scratch file outside procfs,

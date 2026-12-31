@@ -30,7 +30,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::entering_task_tests::{HOLDER, Step, played};
-use super::fixture::{Fixture, hold_ring, ring_info};
+use super::fixture::{Fixture, hold_ring, not_run, ring_info};
 use super::host::CHUNK;
 use super::identity::ring_label;
 use super::reading_label_tests::printed;
@@ -111,6 +111,9 @@ fn a_process_table_that_cannot_be_listed_behind_the_rounds_fails_the_ring_pass()
     // The refusal below is a mode bit, which root reads through.
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } == 0 {
+        not_run(
+            "root lists a directory whatever its mode, so the process table refuses no listing",
+        );
         return;
     }
     let fixture = Fixture::new(4096);

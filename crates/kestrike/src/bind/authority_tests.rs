@@ -7007,11 +7007,7 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     let own = elsewhere.parent.file_name().unwrap();
     let base = PathBuf::from(format!("/run/user/{owner}")).join(own);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
-        use std::io::Write;
-        let _written = writeln!(
-            std::io::stderr(),
-            "not run: this user makes no directory under /run: {error}"
-        );
+        super::fixture::not_run(&format!("this user makes no directory under /run: {error}"));
         return;
     }
     let (parent, aside) = (base.join("parent"), base.join("parent-aside"));

@@ -88,7 +88,7 @@ fn the_running_host_s_ids_read_as_the_plain_read_where_the_mount_table_passes_th
     if passed {
         assert_eq!(host.shown_instance_and_boot(), host.instance_and_boot());
     } else {
-        eprintln!("not run: a mount covers an ID file of this host, or the file is absent");
+        not_run("a mount covers an ID file of this host, or the file is absent");
     }
 }
 
@@ -267,7 +267,7 @@ fn the_running_host_s_sysfs_reads_as_by_name_through_a_held_object() {
         .iter()
         .any(|entry| host.kernel(entry).is_err())
     {
-        eprintln!("not run: a mount covers sysfs on this host");
+        not_run("a mount covers sysfs on this host");
         return;
     }
     let sorted = |mut names: Vec<std::ffi::OsString>| {

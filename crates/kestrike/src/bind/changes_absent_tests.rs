@@ -15,7 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::{Changes, Pass};
-use crate::bind::fixture::inotify_premise;
+use crate::bind::fixture::{inotify_premise, not_run};
 
 /// A scratch directory of this test, removed with its search permission restored when the test ends.
 /// This `Scratch` stays apart from the tools crate's checked helper: that helper is test-build code
@@ -79,6 +79,7 @@ fn a_listing_that_appeared_and_cannot_be_examined_is_not_still_absent() {
     // The `lstat` failure below is a search permission, which root passes.
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } == 0 {
+        not_run("root searches a directory whatever its mode, so no `lstat` of the listing fails");
         return;
     }
     let scratch = Scratch::new("denied");

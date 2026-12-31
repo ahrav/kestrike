@@ -8,6 +8,11 @@
 //! ahead of the writer's child, and the module's copy of the writer has the
 //! text of the measurement cell's. The writer opens no file of the stand-in's
 //! directory in this process, and the step runs ahead of the child's write.
+//!
+//! The `not run` road of the fixture module: a case whose premise the host
+//! does not give hands its reason to [`not_run`], which fails the case where
+//! [`REQUIRE_BODY`] requires its body, and no source of the binder writes
+//! that function's line itself.
 
 use std::any::Any;
 use std::ffi::OsStr;
@@ -29,8 +34,10 @@ use super::fixture::{
     inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
     status_quiet, tools_from, written_by_a_child,
 };
+use super::lock_directory_tests::body;
 use super::lock_state_path_tests::Sleeper;
 use crate::exact_child::{self, ExactChild, Outcome};
+use crate::oracle::guard_tests::{literal_tokens, sources};
 
 /// How long a test holds its state before it reads what the other thread
 /// did. A child started at once makes its directory, and a membership let in
@@ -1376,5 +1383,100 @@ fn a_not_run_path_fails_the_case_s_child_where_the_body_is_required() {
             if *reports == [exact_child::entered(ID), body_ran(ID)]),
         "control: a body that returns with no `not run` path reports its end under \
          {REQUIRE_BODY}: {outcome:?}"
+    );
+}
+
+/// The words that open the line [`not_run`] prints. In two parts, so that no literal of this file opens with
+/// them but the two the fixture's own case expects.
+const NOT_RUN: &str = concat!("not ", "run");
+
+/// The string literals among `tokens` that open with [`NOT_RUN`]. A literal that holds the words behind others
+/// is not among them.
+fn not_run_literals<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
+    let opens = |token: &&str| {
+        token
+            .split_once('"')
+            .is_some_and(|(_, text)| text.starts_with(NOT_RUN))
+    };
+    tokens.iter().copied().filter(opens).collect()
+}
+
+/// Each source of `sources` that holds such a literal, with its literals. A comment holds no literal.
+fn not_run_lines(sources: &[(String, String)]) -> Vec<(&str, Vec<&str>)> {
+    sources
+        .iter()
+        .map(|(path, text)| (path.as_str(), not_run_literals(&literal_tokens(text))))
+        .filter(|(_, literals)| !literals.is_empty())
+        .collect()
+}
+
+/// A case whose premise the host does not give says so through [`not_run`], which fails the case where
+/// [`REQUIRE_BODY`] requires its body. A line that a case writes itself passes under the variable with the body
+/// not run, so no source under `bind/` holds a literal that opens with the line's words, but for the places this
+/// case counts: the two of `not_run`'s own body; the two that
+/// [`a_not_run_path_fails_the_case_s_child_where_the_body_is_required`] expects of it; an outcome of
+/// `release_record_states_tests.rs` that no stream is given, whose case fails on the premises the text names;
+/// and the one place that owes the fixture its road, `refuses` of `walk/refused_attributes_tests.rs`, which
+/// writes the line itself and returns `false`, so that its two cases pass under the variable with no body run.
+/// The failure names each file whose count is another, with its literals.
+#[test]
+fn the_binder_s_cases_say_not_run_through_the_fixture_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut scanned = Vec::new();
+    sources(&root, &root.join("bind"), &mut scanned);
+    scanned.sort();
+    let standing = [
+        ("bind/fixture.rs", 2),
+        ("bind/fixture_tests.rs", 2),
+        ("bind/release_record_states_tests.rs", 1),
+        ("bind/walk/refused_attributes_tests.rs", 1),
+    ];
+    let found = not_run_lines(&scanned);
+    let counted: Vec<_> = (found.iter())
+        .map(|(path, literals)| (*path, literals.len()))
+        .collect();
+    let beside: Vec<_> = (found.iter().zip(&counted))
+        .filter(|(_, count)| !standing.contains(count))
+        .map(|(lines, _)| lines)
+        .collect();
+    assert_eq!(
+        counted, standing,
+        "a case whose premise the host does not give hands its reason to `not_run`, and these write the line \
+         themselves: {beside:#?}"
+    );
+    let (_, fixture) = scanned
+        .iter()
+        .find(|(path, _)| path == "bind/fixture.rs")
+        .expect("the scanned source");
+    let own = body(&literal_tokens(fixture), "not_run").expect("the body of not_run");
+    assert_eq!(
+        not_run_literals(&own).len(),
+        2,
+        "the fixture's two stand in the body of `not_run`"
+    );
+    for (path, text) in [
+        (
+            "bind/planted_print_tests.rs",
+            "fn skips() { println!(\"not run: no premise\"); }",
+        ),
+        (
+            "bind/planted_constant_tests.rs",
+            "const NO_PREMISE: &str = \"not run: no premise\";",
+        ),
+        (
+            "bind/planted_words_tests.rs",
+            "// \"not run: a comment\"\nconst WORDS: &str = \"the child did not run\";",
+        ),
+    ] {
+        scanned.push((path.to_owned(), text.to_owned()));
+    }
+    let literal = format!("\"{NOT_RUN}: no premise\"");
+    assert_eq!(
+        not_run_lines(&scanned)[standing.len()..],
+        [
+            ("bind/planted_print_tests.rs", vec![literal.as_str()]),
+            ("bind/planted_constant_tests.rs", vec![literal.as_str()]),
+        ],
+        "a planted print and a planted constant, each with its literal, and no planted comment or sentence"
     );
 }

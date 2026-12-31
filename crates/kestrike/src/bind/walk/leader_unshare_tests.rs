@@ -37,7 +37,7 @@ use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use super::super::fixture::Fixture;
+use super::super::fixture::{Fixture, not_run};
 use super::super::host::Host;
 use super::super::joined_threads::joined;
 use super::{
@@ -272,7 +272,7 @@ fn a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again() {
         || {
             let proc = Path::new("/proc");
             if !numbers_tasks_as_kcmp(proc) {
-                eprintln!("not run: `/proc` numbers tasks as another PID namespace does");
+                not_run("`/proc` numbers tasks as another PID namespace does");
                 return;
             }
             let fixture = Fixture::new(4096);
@@ -285,7 +285,7 @@ fn a_table_a_leader_unshares_behind_the_reading_of_its_table_is_read_again() {
                 .reported()
                 .expect("premise: the leader started a thread");
             if !shares_leader_table(pid, earlier) {
-                eprintln!("not run: this kernel compares no descriptor tables");
+                not_run("this kernel compares no descriptor tables");
                 return;
             }
             // The walk begins in a later clock tick than the thread started in.
