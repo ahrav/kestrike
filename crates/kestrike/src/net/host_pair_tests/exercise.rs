@@ -453,7 +453,7 @@
 //!    same inside the cut and behind the restore is the reader's comparison of the two checks' lines.
 //!
 //! Reading 3 alone adds that the standby becomes the volume's one holder while the former owner is cut off
-//! from the network and nothing is done on its host. It shows no command of the live former owner that the
+//! from the store and nothing is done on its host. It shows no command of the live former owner that the
 //! volume turned back, so by itself it is not the witness that the limit of S3 asks. S3 is the supply of
 //! `docs/storage-assumptions.md` under which the device enforces exclusive ownership.
 //!
