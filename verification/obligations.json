@@ -7521,10 +7521,10 @@
       "controls": [
         {
           "test": "native::burst_tests::replay::negative_control_a_wrong_driver_fails_the_replay_at_that_step",
-          "violation": "held at 3: 2, model 0"
+          "violation": "reclaim at 3: Recovered, recorded Lost"
         }
       ],
-      "reference": "the mock port's held chains against the header pool's census, the owner's blockers and the extent ledger, read outside the owner; the lost link's Closed sends and receives are the burst test's, and the close blocker the composed schedule observes is the GET whose chains the lost device holds"
+      "reference": "the mock port's held chains against the header pool's census, the owner's blockers and the extent ledger, read outside the owner; the lost link's Closed sends and receives are the burst test's, and the close blocker the composed schedule observes is the GET whose chains the lost device holds; the control is a device that proves the stop which the trace leaves unproven, and the replay refuses the recovery that follows; no control returns an accepted or an uncertain chain to a free stack ahead of its port return"
     },
     {
       "id": "burst-custody-follows-accept-and-stop-proof",
@@ -23529,12 +23529,8 @@
       "tests": [
         "native::mempool_tests::a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference"
       ],
-      "controls": [
-        {
-          "test": "native::mempool_tests::a_payload_token_tagged_as_another_kind_is_disarmed_and_returns_no_reference",
-          "violation": "the read-response buffer keeps its device reference"
-        }
-      ],
+      "controls": [],
+      "no_control": "One source patch on aarch64 removed the check in disarm that the token names the pool's own kind. The case failed 'the read-response buffer keeps its device reference' in its first header-tagged run: the return gave the read-response buffer's reference back, so none was held and every buffer was free, where the case expects one held. No patch is kept: the case enqueues through the pool's real operations, and a twin would need a second disarm.",
       "reference": "the read-response and header reports read before the enqueue, the descriptor stack read before the first dequeue, the token read back from the descriptor's private area, and the pool's available count"
     },
     {
