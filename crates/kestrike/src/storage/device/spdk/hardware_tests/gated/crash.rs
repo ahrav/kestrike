@@ -113,7 +113,10 @@
 //!   invalidation of its key covers, was read ahead of
 //!   that end, or a reuse record of the cycle names a hit with other bytes, [`unfinished`] prints a failing
 //!   `RESULT` of the gated check's own and a report that says the
-//!   scan did not finish. One standing exit of 1 stays that exit, with no `RESULT` and no further
+//!   scan did not finish. Behind a refused open of the judged start a scan that finished reads `check:open`
+//!   from the standing check, which names the open ahead of its rules on a hit's bytes: [`judged`] holds the
+//!   hits that the tap kept of such a scan to the same two rules, so such a hit fails the cycle with `check:1`
+//!   or `check:2` and the report names its key. One standing exit of 1 stays that exit, with no `RESULT` and no further
 //!   write: the one behind a scan that finished, where that check could not hand its report on. A
 //!   standing check that exits 2 refused the state directory or an input ahead of every read: the gated check
 //!   then prints no `RESULT`, writes no report and exits 2, whatever a reuse record names.
@@ -1772,7 +1775,8 @@ pub(crate) fn reusing<C: Call>(
 /// The keys the standing check read, those of them whose first answer was a miss, the session of its first
 /// reply, whether the open it connected behind was refused, so that the owner it reads is an adopted one, and
 /// each refill that its owner acknowledged: the key, the version and the reply's session;
-/// and, for a cycle behind `late` whose scan does not finish, the keys whose hit the owner's integrity check
+/// and, for a cycle behind `late` whose scan does not finish, or finishes behind a refused open, the keys whose
+/// hit the owner's integrity check
 /// refused or whose bytes are the pattern's at no version the pattern fills the key with, for each other hit
 /// the version whose bytes it holds, each of the two under the session that the standing check holds its
 /// answers to, which is the open record's behind an accepted open and none behind a refused one, and the key
@@ -2442,6 +2446,70 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
     Ok(None)
 }
 
+/// Whether start `last` stands behind a start that was armed with `late`: the latest earlier start with an
+/// accepted open, as [`instants::earlier`] finds it, whose end record reads no clean stop, by its armed record
+/// alone. It reads no owner's record of that start and no other record of the start history, so a refusal of
+/// one of those hides no hit that the standing check read.
+///
+/// # Errors
+///
+/// `behind_late` returns the refusal of a record it reads.
+fn behind_late(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
+    match instants::earlier(dir, base, last)? {
+        Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
+            let armed = Armed::read(dir, base, earlier)?;
+            Ok(armed.is_some_and(|armed| armed.instant == Instant::Late))
+        }
+        _ => Ok(false),
+    }
+}
+
+/// The hits that `tapped` kept of a standing scan and that fail the standing check's first two rules against
+/// `ledger`: the keys of the hits with other bytes, and the keys of the hits at an invalidated version. Rule 1:
+/// the ledger holds a fill of the key at the hit's version, or lacks that fill as the first act of the pattern
+/// it does not hold, and holds no later fill of the key; a hit that fails it, the intact bytes of a version
+/// that a later fill superseded among them, is a hit with other bytes, as one that the tap kept with no
+/// version is. Rule 2, by the standing check's own predicate: the ledger's last invalidation of the key does
+/// not cover the version. Behind a peer the standing rule on a hit's bytes also credits a version that the
+/// former's ledger issued, which is not read here: `lone` is false for such an exercise, and no hit of its
+/// cycle is held to rule 1. [`unfinished`] reads the hits of a scan that did not finish so, and [`judged`]
+/// those of a scan that finished behind a refused open.
+fn misserved(
+    tapped: &Reads,
+    pattern: &Pattern,
+    ledger: &Ledger,
+    lone: bool,
+) -> (BTreeSet<u64>, Vec<u64>) {
+    let next = unwritten(pattern, ledger);
+    let superseded = |key: u64, version: u64| {
+        let filled = |line: &&Line| line.key == key && line.op == Op::Fill;
+        let fills = || ledger.lines.iter().filter(filled);
+        let last = fills().next_back().map_or(0, |line| line.version);
+        let owed = Act {
+            op: Op::Fill,
+            key,
+            version,
+        };
+        let issued = fills().any(|line| line.version == version) || next == Some(owed);
+        !(issued && version >= last)
+    };
+    let invalidated = |key: u64, version: u64| {
+        let own: Vec<&Line> = ledger.lines.iter().filter(|line| line.key == key).collect();
+        invalidation_covers(&own, version)
+    };
+    let hits = || {
+        tapped
+            .versions
+            .iter()
+            .map(|(&key, &version)| (key, version))
+    };
+    let first = hits().filter(|&(key, version)| lone && superseded(key, version));
+    let second = hits().filter(|&(key, version)| invalidated(key, version));
+    let mut other = tapped.other.clone();
+    other.extend(first.map(|(key, _)| key));
+    (other, second.map(|(key, _)| key).collect())
+}
+
 /// `unfinished` judges a cycle behind `late` whose standing check ended ahead of its report, whatever end it
 /// took, a read with no answer and a refill of its own with no acknowledgment among them, so
 /// that it exited 1, printed no `RESULT` and wrote no report: a hit with other bytes that was read ahead of
@@ -2450,7 +2518,8 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 /// read through its [`Tap`], the version of each other hit it read, each under the session that the standing
 /// check held its answers to, which is none behind a refused open, and the
 /// key of the read its scan ended at. `unfinished` holds each of those other hits to the standing check's
-/// rule on a hit's bytes, against the ledger as it reopens it in the pinned directory, once, under the ledger's
+/// rule on a hit's bytes, as [`misserved`] reads both rules, against the ledger as it reopens it in the pinned
+/// directory, once, under the ledger's
 /// lock, which it holds through its reads and its one publication: the ledger holds a fill
 /// of the key at the hit's version, or lacks that fill as the first act of the pattern it does not hold, and it
 /// holds no later fill of the key. A hit that fails it, the intact bytes of a version that a later fill
@@ -2523,14 +2592,7 @@ fn unfinished(
     // The cycle is one behind `late` by the start that the last start stands behind and that start's armed
     // record alone: no refusal of its owner's record, and none of another record of the start history, hides a
     // hit that the tap read.
-    let late = match instants::earlier(dir, base, last)? {
-        Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
-            let armed = Armed::read(dir, base, earlier)?;
-            armed.is_some_and(|armed| armed.instant == Instant::Late)
-        }
-        _ => false,
-    };
-    if !late {
+    if !behind_late(dir, base, last)? {
         return Ok(None);
     }
     // The ledger's lock is taken once here and held through the reads below and the one publication, as
@@ -2551,41 +2613,7 @@ fn unfinished(
             false
         }
     };
-    // The standing check's first two rules over each hit the tap read with the bytes of a version. Rule 1: the
-    // ledger holds a fill of the key at that version, or lacks that fill as the first act of the pattern it
-    // does not hold, and holds no later fill of the key. Rule 2, by the standing check's own predicate: the
-    // ledger's last invalidation of the key does not cover the version.
-    let next = unwritten(&pattern, &ledger);
-    let superseded = |key: u64, version: u64| {
-        let filled = |line: &&Line| line.key == key && line.op == Op::Fill;
-        let fills = || ledger.lines.iter().filter(filled);
-        let last = fills().next_back().map_or(0, |line| line.version);
-        let owed = Act {
-            op: Op::Fill,
-            key,
-            version,
-        };
-        let issued = fills().any(|line| line.version == version) || next == Some(owed);
-        !(issued && version >= last)
-    };
-    let invalidated = |key: u64, version: u64| {
-        let own: Vec<&Line> = ledger.lines.iter().filter(|line| line.key == key).collect();
-        invalidation_covers(&own, version)
-    };
-    // Behind a peer the standing rule on a hit's bytes also credits a version that the former's ledger
-    // issued, which is not read here: no hit of such a cycle is held to that rule.
-    let lone = exercise.peer.is_none();
-    let hits = || {
-        tapped
-            .versions
-            .iter()
-            .map(|(&key, &version)| (key, version))
-    };
-    let first = hits().filter(|&(key, version)| lone && superseded(key, version));
-    let second = hits().filter(|&(key, version)| invalidated(key, version));
-    let mut other = tapped.other.clone();
-    other.extend(first.map(|(key, _)| key));
-    let removed: Vec<u64> = second.map(|(key, _)| key).collect();
+    let (other, removed) = misserved(tapped, &pattern, &ledger, exercise.peer.is_none());
     let failed_bytes = !other.is_empty() || recorded;
     if !failed_bytes && removed.is_empty() {
         return Ok(None);
@@ -3429,6 +3457,18 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// handed on, so a hit that a record behind a failed listing or an unread record names is not passed through
 /// unread.
 ///
+/// Behind a refused open of the judged start the standing check reads through the owner that still listens,
+/// and its verdict names the open ahead of its rules on a hit's bytes, for every event but `return`, so a scan
+/// that finished there fails on no hit. Behind `late`, as [`behind_late`] reads it, `judged` holds the hits
+/// that the [`Tap`] kept of that scan to those two rules, as [`misserved`] reads them: it takes the standing
+/// verdict as a failure of rule 1 where a hit holds other bytes, the intact bytes of a superseded version
+/// among them, and as a failure of rule 2 where no hit fails on its bytes and one came at a version that the
+/// ledger's last invalidation of its key covers. The failure stands wherever a standing `check:1` or `check:2`
+/// stands, and the report names the keys in `other` and `invalidated`, as the report of [`unfinished`] does.
+/// Behind a refused open with no such hit the verdict stays as the standing check printed it and the report
+/// states neither member, and behind an accepted open `judged` reads none of those hits: the standing check's
+/// own rules judged them.
+///
 /// A miss that the reuse record of an earlier recovery names is carried to this judgment, as [`changed`] counts
 /// the carried misses that fail at the recovery that read them. Where that count is above 0 and the standing
 /// verdict holds, `judged` takes the verdict as `check:missed-fill`, and the report states the count in a
@@ -3481,7 +3521,8 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// ahead of it: a hold's record that counts more acknowledged acts than its session's rows, with no act in
 /// flight, beside a reuse record or a check report of its tenure and a ledger that lacks an act of the
 /// pattern. Behind no interrupted start a
-/// carried miss that fails a verdict that holds stands ahead of those refusals too.
+/// carried miss that fails a verdict that holds stands ahead of those refusals too. Behind a refused open it
+/// returns the refusal of a record that [`behind_late`] reads, where no refusal above stands ahead of it.
 pub(super) fn judged(
     exercise: &Exercise,
     read: u64,
@@ -3577,14 +3618,27 @@ pub(super) fn judged(
         },
         history => history.and_then(|all| armed.map(|_| all)),
     };
+    // Behind a refused open the standing verdict names the open ahead of its rules on a hit's bytes, so a scan
+    // that finished there fails on no hit that the tap kept. Behind `late` those hits are held to the two
+    // rules here, as `unfinished` holds the hits of a scan that did not finish.
+    let served = match opening.open {
+        Opened::Refused => behind_late(dir, base, last)
+            .map(|late| late.then(|| misserved(reads, &pattern, ledger, exercise.peer.is_none()))),
+        Opened::Warm | Opened::Cold => Ok(None),
+    };
     // The standing verdict of the attributed start: the printed `RESULT` and `CLOCK`, and the start's own report.
-    // Beside a hit with other bytes in a reuse record of the cycle the verdict is taken as a failure of rule 1.
+    // Beside a hit with other bytes in a reuse record of the cycle the verdict is taken as a failure of rule 1,
+    // and so it is beside such a hit that the tap kept behind a refused open; a hit at an invalidated version
+    // that the tap kept there makes it a failure of rule 2 where no hit fails on its bytes.
     // Beside a miss that an earlier recovery's reuse record carries and that fails there, a verdict that holds is
     // taken as a missed fill.
     let standing = || -> Result<(Value, String, Value), String> {
         let (mut result, clock, report) = left(exercise, last, (handed, printed))?;
+        let (other, removed) = served.clone()?.unwrap_or_default();
         let rule = match &met {
             Ok(Carried::Hit) => Some("check:1"),
+            _ if !other.is_empty() => Some("check:1"),
+            _ if !removed.is_empty() => Some("check:2"),
             _ if carried > 0 => Some("check:missed-fill"),
             _ => None,
         };
@@ -3665,6 +3719,13 @@ pub(super) fn judged(
     let by_miss = |result: &Value| result["reason_code"].as_str() == Some("check:missed-fill");
     if carried > 0 && verdict.as_ref().is_ok_and(by_miss) {
         report["missed_carried"] = carried.into();
+    }
+    // The report names the keys of the hits that the tap kept behind a refused open and that fail a rule, as
+    // the report of a scan that did not finish names them.
+    if let Ok(Some((other, removed))) = &served
+        && (!other.is_empty() || !removed.is_empty())
+    {
+        (report["other"], report["invalidated"]) = (json!(other), json!(removed));
     }
     Ok(Some((report, verdict.map(|result| (result, clock)))))
 }
@@ -4295,8 +4356,9 @@ thread_local! {
 /// exits 1 and prints no `RESULT` for a cycle that is no result. It exits 1 too where a line cannot be written,
 /// behind the publication of the report where it publishes one, and lines written ahead of that failure,
 /// `RESULT` among them, can stand on the output. Else it exits 0
-/// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, or a hit with other bytes
-/// in a reuse record of the cycle, that [`judged`] kept ahead of a refusal, and behind a carried miss that
+/// behind `RESULT` and `CLOCK`, also behind a standing failure of rule 1 or of rule 2, a hit with other bytes
+/// in a reuse record of the cycle, or a hit that the tap kept behind a refused open and that fails one of the
+/// two rules, that [`judged`] kept ahead of a refusal, and behind a carried miss that
 /// [`judged`] kept as `check:missed-fill` at a start that stands behind no interrupted start. The `Err` of [`judged`]'s
 /// [`Verdict`] carries [`ruled`]'s reason, which the published report holds, and `checking` returns
 /// `failed(&why)` for it.

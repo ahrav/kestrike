@@ -7394,6 +7394,164 @@ fn an_unfinished_scan_fails_a_hit_at_the_version_that_its_key_s_last_invalidatio
     );
 }
 
+/// The rows of a scan that finishes behind a refused open, beside the two cases above, whose scans there end at
+/// a read. Start 3's open is refused and names no session, so the standing check reads through the owner of
+/// start 2, which still listens, and its verdict names the open ahead of its rules on a hit's bytes. Starts 1
+/// and 2 were armed with `late`, and each holds its owner's record with the settle record over it, so no rule
+/// on the records cuts and the verdict that the scan leaves is read.
+#[test]
+fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_other_bytes_or_at_an_invalidated_version()
+ {
+    use super::super::cell::pattern::Fate;
+    use super::crash_tests::{Changing, Stale, later as opened_behind, refuse, second_session};
+    let given = late(SCALED_TIMEOUT_US);
+    let cycle = Cycle::new();
+    let (exercise, acts) = (&cycle.exercise, &cycle.acts);
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+    let mut kept = keeping(&counts);
+    let delay = Delay::of(SCALED_LATENCY);
+    let started = |ordinal, boot| Started {
+        ordinal,
+        given: &given,
+        boot,
+        counts: Some(Rc::clone(&counts)),
+    };
+    // The records of a start as a settled cycle holds them: the delay's record, whose end has passed, the
+    // owner's record that answers the settle's ask, and the settle record over it.
+    let settle = || {
+        let start_us = wall_us();
+        delayed(dir, &Delayed::name(base), (start_us, wall_us()), 30);
+        waited(|waiting, out| settling(base, own_euid(), Form::Settled, waiting, out))
+    };
+    // Start 1 writes the pattern under its own session, is settled and is killed.
+    let first = started(1, None);
+    let (first, (sent, settled)) = tenure(&cycle, (&mut rig, &mut kept), first, &delay, |kill| {
+        let sent = fill(exercise, &given);
+        let settled = settle();
+        kill.store(true, Ordering::Release);
+        (sent.0, settled)
+    });
+    assert_eq!(
+        (first.open, sent, settled.0),
+        (Opened::Cold, 0, 0),
+        "premise: start 1 opened cold, its fill sent the pattern and its settle took the owner's record: \
+         {first:?} {}",
+        settled.1
+    );
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let second = started(2, Some(NEXT_BOOT));
+    let (second, (settled, keys, rows)) =
+        tenure(&cycle, (&mut rig, &mut kept), second, &delay, |_| {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let (key, _) = filled(&held.expect("the fill's ledger").0)[0];
+            // A key that the pattern fills twice, with the version that its second fill superseded, and a key
+            // whose one fill the pattern invalidates, with that version.
+            let fated = |fate: Fate| (0..exercise.keys).find(|&key| acts.fate(key) == fate);
+            let twice = fated(Fate::Twice).expect("a key that the pattern fills twice");
+            let gone = fated(Fate::Invalidated).expect("a key that the pattern invalidates");
+            let (first, covered) = (acts.issued(twice) - 1, acts.issued(gone));
+            // A check with its report: its exit, its `RESULT`, and the keys that the report names as hit with
+            // other bytes and as hit at an invalidated version.
+            let left = |checked: Checked, ordinal: u64| {
+                let report = check_report(dir, ordinal);
+                (
+                    checked,
+                    report["other"].clone(),
+                    report["invalidated"].clone(),
+                )
+            };
+            // Behind the accepted open of start 2: the hit of `key` with other bytes.
+            let accepted = left(check_changed(exercise, (None, Some(key))), 2);
+            let settled = settle();
+            let planted = opened_behind(exercise, (3, second_session(dir)), false);
+            refuse(dir, 3);
+            // One scan that finishes behind the refused open: other bytes in each hit of `other`, and the hit
+            // of `hit`'s key with the stated bytes.
+            let behind_refused = |other: Option<u64>, hit: Option<(u64, Vec<u8>)>| {
+                let checked = check_through(exercise, |exercise, acts, opening| {
+                    let call = Stale {
+                        call: commands::remote(exercise, acts, opening)?,
+                        hit,
+                    };
+                    Ok(Changing {
+                        call,
+                        miss: None,
+                        other,
+                        sent: None,
+                    })
+                });
+                left(checked, 3)
+            };
+            let rows = [
+                behind_refused(Some(key), None),
+                behind_refused(None, Some((twice, acts.content(twice, first)))),
+                behind_refused(None, Some((gone, acts.content(gone, covered)))),
+                behind_refused(None, None),
+                accepted,
+            ];
+            for name in planted.iter().chain([&record_name("check", 3)]) {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            (settled, (key, twice, gone), rows)
+        });
+    assert_eq!(
+        (second.open, settled.0),
+        (Opened::Warm, 0),
+        "premise: start 2 opened warm and its settle took the owner's record: {second:?} {}",
+        settled.1
+    );
+    let (key, twice, gone) = keys;
+    let [changed, superseded, removed, exact, accepted] = rows;
+    // A row as the ruling states it: exit 0 behind a `RESULT` that fails with the rule's code under the open's
+    // word, and the keys that the report names.
+    let failing = |open: &str, rule: &str, other: Value, invalidated: Value| {
+        let result = json!({"ok": false, "open": open, "reason_code": rule});
+        ((0, result), other, invalidated)
+    };
+    let stated = |((exit, result), other, invalidated): (Checked, Value, Value)| {
+        let members = ["ok", "open", "reason_code"].map(|member| result[member].clone());
+        let [ok, open, reason_code] = members;
+        let result = json!({"ok": ok, "open": open, "reason_code": reason_code});
+        ((exit, result), other, invalidated)
+    };
+    assert_eq!(
+        stated(changed),
+        failing("refused", "check:1", json!([key]), json!([])),
+        "a hit with other bytes in a scan that finishes behind a refused open fails the cycle with check:1, \
+         and the report names the key"
+    );
+    // The pattern invalidates the first version of key `twice` ahead of its second fill, so that hit stands at
+    // an invalidated version as well, and the report names the key under both.
+    assert_eq!(
+        stated(superseded),
+        failing("refused", "check:1", json!([twice]), json!([twice])),
+        "the intact bytes of the first version of key {twice}, which the ledger's second fill superseded, \
+         fail the cycle with check:1"
+    );
+    assert_eq!(
+        stated(removed),
+        failing("refused", "check:2", json!([]), json!([gone])),
+        "a hit of key {gone} at the version that the ledger's last invalidation of the key covers fails \
+         the cycle with check:2 where no hit fails on its bytes"
+    );
+    assert_eq!(
+        stated(exact),
+        failing("refused", "check:open", Value::Null, Value::Null),
+        "the same scan with the exact bytes of each key's current version reads the refused open, and its \
+         report names no key"
+    );
+    assert_eq!(
+        stated(accepted),
+        failing("warm", "check:1", Value::Null, Value::Null),
+        "behind the accepted open of start 2 the standing check's own rule fails the hit with other bytes, \
+         and the report is that check's: it names no key"
+    );
+}
+
 /// A check whose standing check refuses the state directory, which the case gives another mode than 0700 for
 /// the check's length, behind a last reuse record that names `key` as a hit with other bytes and with no check
 /// report in the directory. It returns the exit, the lines, and whether a report stands behind the check.
