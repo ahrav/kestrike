@@ -39,8 +39,8 @@ use crate::storage::store_tests::{client as store_client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{object_key, storage};
 use crate::storage::{
-    Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, MetadataOutcome, RecoveryPhase,
-    RecoveryReport, Storage,
+    AuthorityRefusal, Bomb, BufferArena, DeviceStatus, Dropped, EngineBudget, MetadataOutcome,
+    RecoveryPhase, RecoveryReport, Storage,
 };
 
 /// The microseconds one round lasts.
@@ -1481,11 +1481,13 @@ fn a_takeover_the_report_shows_first_ends_deposed_at_the_next_view_and_the_next_
     });
 }
 
-/// The rounds of a store cut of 600 seconds at a millisecond a round: the least time between a nomination's witness
-/// and its fence's mark.
+/// The rounds of a store cut of 600 seconds, the least time between a nomination's witness and its fence's mark.
+/// Two rounds of a cut count two milliseconds, the first of them [`ROUND_US`] and the second the rest.
 const CUT_ROUNDS: u64 = 600_000;
 /// The rounds of a cut of two seconds, for the runs that read the order of two completions and no length of a cut.
 const SHORT_CUT_ROUNDS: u64 = 2_000;
+/// The rounds ahead of a cut, in each of which the tenure's duty reads a view.
+const VIEWED: u64 = 20;
 
 /// What a cut-off tenure holds at the device when its standby preempts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1499,14 +1501,25 @@ enum Flight {
     Ahead,
 }
 
-/// One tenure whose store is cut off: its duty reads a view in its first twenty rounds and none behind them, and
-/// each of the cut's `cut` rounds counts a millisecond. Behind them the client sends a GET, unless
+/// One tenure whose store is cut off: its duty reads a view in its first [`VIEWED`] rounds and none behind them, and
+/// the cut's `cut` rounds follow the last view. Of each two rounds of the cut the first counts [`ROUND_US`] and the
+/// second the rest of two milliseconds, so the Report that the second round's poll sends is judged one round later,
+/// inside its deadline, and the window is held through the cut. Behind them the client sends a GET, unless
 /// `flight` holds nothing, and the device holds its read. C, the record's standby, then takes the volume over and
-/// preempts, and the device ends the held read with Reservation Conflict where `flight` places it. Two seconds
-/// behind the takeover the tenure is asked to stop. Returns the first cause the tenure's authority recorded,
-/// whether a GET's read was at the device behind the cut, the tenure's exit, and the lines of the GETs that
-/// completed.
-fn cut_off_from_its_store(flight: Flight, cut: u64) -> (Option<Cause>, bool, Exit, Vec<String>) {
+/// preempts, and the device ends the held read with Reservation Conflict where `flight` places it. 2,000 rounds
+/// behind the takeover, 200 ms, the tenure is asked to stop. Returns the first cause the tenure's authority recorded,
+/// whether a GET's read was at the device behind the cut, the tenure's exit, the lines of the GETs that
+/// completed, and the read gate's refusal at the cut's last round.
+fn cut_off_from_its_store(
+    flight: Flight,
+    cut: u64,
+) -> (
+    Option<Cause>,
+    bool,
+    Exit,
+    Vec<String>,
+    Option<Option<AuthorityRefusal>>,
+) {
     staged(|mut stage| {
         ROUND_CAP.set(cut + 20_000);
         let store = stage.store.clone();
@@ -1514,14 +1527,17 @@ fn cut_off_from_its_store(flight: Flight, cut: u64) -> (Option<Cause>, bool, Exi
         let start = stage.rounds.turn.get();
         let since = Cell::new(0);
         let (mut sent, mut ended, mut taken) = (None, false, None);
-        let (held, first) = (Cell::new(false), Cell::new(None));
+        let (held, first, gate) = (Cell::new(false), Cell::new(None), Cell::new(None));
         let served = stage.serve(
             |rounds, turn, stop| {
                 since.set(turn - start);
-                // The cut's rounds count a millisecond each. The rounds of the GET and of the takeover behind it
-                // count a round, so the Report that stands at the device's freeze still holds the window.
-                if since.get() < cut {
-                    return a_millisecond_a_round(rounds);
+                // The second round of each two of the cut carries the time the two skip. The rounds of the GET and
+                // of the takeover behind the cut count a round each.
+                if since.get() < VIEWED + cut {
+                    if since.get() >= VIEWED && since.get() % 2 == 1 {
+                        rounds.skip.set(rounds.skip.get() + 2 * (1_000 - ROUND_US));
+                    }
+                    return;
                 }
                 if let Some(at) = taken {
                     if turn >= at + 2_000 {
@@ -1549,8 +1565,11 @@ fn cut_off_from_its_store(flight: Flight, cut: u64) -> (Option<Cause>, bool, Exi
                 taken = Some(turn);
             },
             |owner, now| {
-                if since.get() < 20 {
+                if since.get() < VIEWED {
                     observe(&store, owner, now);
+                }
+                if since.get() + 1 == VIEWED + cut {
+                    gate.set(Some(owner.authority_report().refusal));
                 }
                 if first.get().is_none() {
                     first.set(owner.authority_report().withdrawal);
@@ -1558,38 +1577,48 @@ fn cut_off_from_its_store(flight: Flight, cut: u64) -> (Option<Cause>, bool, Exi
             },
         );
         ROUND_CAP.set(20_000);
-        (first.get(), held.get(), served.exit, stage.rounds.lines())
+        let lines = stage.rounds.lines();
+        (first.get(), held.get(), served.exit, lines, gate.get())
     })
 }
 
-/// A tenure that has read no store for 600 seconds still issues a medium command: its Reports renew its serving
-/// window, and a GET's read reaches the device. What it withdraws on when its recorded standby preempts follows
+/// A tenure that has read no store for 600 seconds still issues a medium command: one Report of each two of the cut
+/// is judged inside its deadline and holds its serving window, so the read gate admits at the cut's last round,
+/// and a GET's read reaches the device. What it withdraws on when its recorded standby preempts follows
 /// the order in which its poll reads two completions. A held read whose Reservation Conflict the poll reads ahead
 /// of every Report that shows the standby holding withdraws the tenure on the command's status, and the tenure
 /// ends as a rerun: the run behind the cut of 600 seconds. Where that status and the first such Report complete in
 /// one poll, and where no command is in flight, the first cause is the Report's: the recorded holder's hold,
 /// under which the tenure keeps polling and ends only at its stop; those two runs follow a cut of two seconds.
 /// No GET completes in any of the three. A tenure whose window needed a view would hold no
-/// read at the device behind the cut; one that applied a command's terminal ahead of the Report of its poll would
+/// read at the device behind the cut, and one whose window lapsed in the cut and opened again behind it would
+/// refuse a read at the cut's last round; one that applied a command's terminal ahead of the Report of its poll would
 /// record the status in the second run, and one that let a later status replace a recorded holder would too.
 #[test]
 fn a_tenure_cut_off_from_its_store_for_600_seconds_withdraws_on_a_held_read_s_status_or_on_its_report()
  {
-    let (cause, held, exit, lines) = cut_off_from_its_store(Flight::Ahead, CUT_ROUNDS);
+    let (cause, held, exit, lines, gate) = cut_off_from_its_store(Flight::Ahead, CUT_ROUNDS);
     assert!(
         held,
         "behind 600 seconds with no view a GET's read is at the device"
     );
+    assert_eq!(
+        gate,
+        Some(None),
+        "the read gate admits at the cut's last round"
+    );
     assert_eq!(cause, Some(Cause::Status(Deposing::Conflict)));
     assert!(matches!(exit, Exit::Rerun(_)), "{exit:?}");
     assert!(lines.is_empty(), "no GET completed: {lines:?}");
-    let (cause, held, exit, lines) = cut_off_from_its_store(Flight::Beside, SHORT_CUT_ROUNDS);
+    let (cause, held, exit, lines, gate) = cut_off_from_its_store(Flight::Beside, SHORT_CUT_ROUNDS);
     assert!(held);
+    assert_eq!(gate, Some(None));
     assert_eq!(cause, Some(Cause::RecordedHolder));
     assert_eq!(exit, Exit::Stopped);
     assert!(lines.is_empty(), "no GET completed: {lines:?}");
-    let (cause, held, exit, _) = cut_off_from_its_store(Flight::Nothing, SHORT_CUT_ROUNDS);
+    let (cause, held, exit, _, gate) = cut_off_from_its_store(Flight::Nothing, SHORT_CUT_ROUNDS);
     assert!(!held);
+    assert_eq!(gate, Some(None));
     assert_eq!(cause, Some(Cause::RecordedHolder));
     assert_eq!(exit, Exit::Stopped);
 }
