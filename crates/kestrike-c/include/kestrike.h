@@ -388,7 +388,9 @@ extern "C" {
 #define KESTRIKE_CAUSE_INVALID 2
 /*
  * Admission is closed: the runtime's stop began, or its polling thread
- * unwound outside a turn of its request driver with no stop called. The
+ * unwound outside a turn of its request driver with no stop called and
+ * did not park for a function in reach. A park for a function in reach
+ * contains the runtime, which then answers KESTRIKE_CAUSE_CONTAINED. The
  * cause says that this call was not admitted, and nothing of the port's
  * stop.
  */

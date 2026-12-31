@@ -858,7 +858,9 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// the stages' checked stop, once. An unwind out of the bring-up returns
 /// no release to read and tells nothing of where it began, so it is read
 /// as one behind the probe with no stop proven, and gets the stages'
-/// stop whether or not its release had asked one. Where the stop is not
+/// stop whether or not its release had asked one, through that same
+/// reading: a stop that unwinds there is caught and is a stop not shown.
+/// Where the stop is not
 /// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
 /// notice, and so keeps the process and what it holds: the device may
 /// still write memory that an exit would hand back. Where it is shown, the
@@ -962,7 +964,11 @@ where
         Err(_) => {
             let stopped = catch_unwind(AssertUnwindSafe(|| caller.stop()));
             let device = !stopped.is_ok_and(|stop| stop.is_ok());
-            (Stages::<P>::stop_function(stages).is_err(), device)
+            // An unwind names no refusal and shows no release, so the stop is asked through the one reading, as the polling thread asks it: a stop that unwinds is a stop not shown.
+            let function = in_reach(None::<&StartError<C::Error>>, None, || {
+                Stages::<P>::stop_function(stages)
+            });
+            (function, device)
         }
     };
     match (device, function) {

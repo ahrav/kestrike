@@ -20,6 +20,11 @@ repository's owner.
 - An unwind shows no release. So the thread asks also where a started
   port's own drop stopped the port, and where the unwind came out of the
   release's own asking.
+- The asking writes the clear only to a function that a port of the
+  start's own environment holds. Behind the port's close, and behind an
+  environment's finish that returned, the stages count the start as in
+  control of no function: an unwind there is asked by one read of the
+  command register, with nothing written.
 - An unwind behind which no stage of the bring-up completed is asked
   nothing. Every other unwind counts as entered, so an unwind between the
   arena's stage and the environment's is asked though it probed nothing, at

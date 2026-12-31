@@ -37,7 +37,7 @@ use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Tak
 use super::lock::Tell;
 use super::lock::probe::{self, Noted};
 use super::runtime::{
-    Failure, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
+    Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
     StartError, StopReport, Told, Wire, driver_charge, native, placed, reserved, returned,
     route_places, serve, source_slots, spawn,
 };
@@ -6200,9 +6200,11 @@ fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
 ///
 /// The arena's stage unwinds ahead of the environment's, whose probe turns bus mastering on: the stages are asked nothing, the register stands as it stood, and the starter gets the stage's panic. The registration's stage and the port's attach unwind behind the probe, with no port to stop and the environment holding the function: the stages are asked once, the clear reads back, and the starter gets the panic. The map's stage unwinds with a port attached, which the scripted stages give a receive pool from its attach on, so that its drop stops it: the stages are asked once all the same. Where the registration's stage unwinds and the clear then fails at its write, and where the environment's own stage unwinds over a register that reads bus mastering on, which no port of the start holds, the stages are asked once. Where a start refused at its environment's stage, behind its native initialization's call, has its function's stop unwind, they are asked once, by the thread, which catches that unwind behind a bring-up that returned. Where a start refused at its port's attach has its function's stop unwind, they are asked twice: by the release, whose asking's unwind leaves the bring-up's call, and then by the thread, which catches the second. In each of the four the polling thread tells the containment and parks for good with the notice of a function in reach, and the starter gets `Contained`, naming the stages the start completed, and no panic. In every row the lock of the mappings' directory stays held.
 ///
-/// The body runs in a child of its own under a bound of 120 seconds. Its last four rows each leave a polling thread parked for good, which ends with that child alone. A form of the rule that parks with no containment told leaves its start waiting, and the bound then ends the child.
+/// The body runs in a child of its own under a bound of 120 seconds. Its last four rows and the start behind them each leave a polling thread parked for good, which ends with that child alone. A form of the rule that parks with no containment told leaves its start waiting, and the bound then ends the child.
 ///
-/// The case rejects a start that resumes a panic of its bring-up with the function's register unread; an asking that is skipped where the stage of the port's attach was entered, or where a port stands; an asking of its own for an unwind, which asks, or parks, for a start that probed nothing; a lock given back with the unwound frames or ahead of the proof; a hold that is skipped where the clear does not read back; an unwind inside the environment's stage read as a start that probed nothing, as by a reading that counts that stage only once it completed; and a panic of the function's stop that reaches the starter, whether the thread asked behind a bring-up that returned or behind one that unwound.
+/// The last start unwinds behind the environment's finish: its port's attach refuses, the release shows the function stopped at its port's stop stage and finishes the environment, and the caller's place ahead of the arena's release then unwinds, as a count that panics there does. The scripted function reads bus mastering on again behind that finish, as under another holder. The thread asks, by a read alone, since the finished environment holds no port: the register stands as it stood, and the start is held in reach.
+///
+/// The case rejects a start that resumes a panic of its bring-up with the function's register unread; an asking that is skipped where the stage of the port's attach was entered, or where a port stands; an asking of its own for an unwind, which asks, or parks, for a start that probed nothing; a lock given back with the unwound frames or ahead of the proof; a hold that is skipped where the clear does not read back; an unwind inside the environment's stage read as a start that probed nothing, as by a reading that counts that stage only once it completed; and a panic of the function's stop that reaches the starter, whether the thread asked behind a bring-up that returned or behind one that unwound. Its last start rejects stages that count the start as in control of its function behind the environment's finish: the thread's asking then writes the clear to a function its environment holds no longer, and resumes the panic over a register it changed.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -6305,6 +6307,47 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
             assert_eq!(scene.steps().clears(), asked, "{what}: the askings");
             assert!(bound.held(), "{what}: the parked thread keeps the lock");
         }
+        // An unwind behind the environment's finish. The observer stands in the caller's place ahead of the arena's release, where a count that panics unwinds.
+        const PLACE: &str = "the place ahead of the arena's release unwinds";
+        struct Panics;
+        impl Observer for Panics {
+            fn ahead_of_arena_release(&mut self, _view: bool) {
+                panic!("{PLACE}");
+            }
+        }
+        let (bound, scene) = (Bound::new("unwound-behind-finish"), Scripted::new());
+        let (told, parked) = mpsc::channel();
+        let on_polling_thread = move || {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send(why.to_owned());
+            })));
+        };
+        let config = bound.config();
+        let scripted = scene.scripted(&config, Some(Up::PortAttach), None, on_polling_thread);
+        let prepare = move |script: &Script| {
+            script.reprobed.set(true);
+            scripted(script)
+        };
+        let start = || {
+            let observer = || -> Box<dyn Observer> { Box::new(Panics) };
+            bringup_tests::hosted_start_observed(config, scene.latch, prepare, observer).err()
+        };
+        let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+        let started = started.map_err(|panic| panic.downcast_ref::<String>().cloned());
+        let steps = scene.steps();
+        let held = bringup_tests::UP[..4].to_vec();
+        assert_eq!(
+            (started, steps.clears(), steps.behind_asking()),
+            (Ok(Some(StartError::Contained { held })), 2, Some(LIVE)),
+            "an unwind behind the environment's finish: the start is held in reach behind the \
+             release's asking and the thread's, and the thread's asking wrote nothing"
+        );
+        let notice = parked.recv_timeout(PROMPT);
+        let in_reach = Ok(HELD_IN_REACH.to_owned());
+        assert_eq!(
+            notice, in_reach,
+            "behind the finish: the polling thread parks"
+        );
     });
 }
 

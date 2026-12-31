@@ -343,9 +343,10 @@
 //!   that inside its release, ahead of everything the release gives
 //!   back, and where it is not shown its release is held at the port's
 //!   stop, which its end record then names as held; every other end is
-//!   asked where the bring-up's call returns. Where
+//!   asked where the bring-up's call returns or unwinds. Where
 //!   that is not shown the start makes its attempt at its end record, as
-//!   a start that returns writes it, and
+//!   a start that returns writes it, unless its bring-up's call unwound,
+//!   which makes no attempt at that record, and
 //!   then parks its starter for good in place of ending, whether or not
 //!   the publication succeeded: the device may still reach memory the
 //!   process hands back at its exit. It writes none

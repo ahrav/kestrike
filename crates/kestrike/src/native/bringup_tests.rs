@@ -276,6 +276,8 @@ pub(super) struct Steps {
     asked: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
+    /// The scripted function's command register behind the last asking of the stages that returned, beside [`LEFT`]; zero until then.
+    behind: AtomicU32,
     /// The platform log of a hosted start's arena.
     memory: OnceLock<Log>,
 }
@@ -314,6 +316,12 @@ impl Steps {
     pub(super) fn function(&self) -> Option<u16> {
         let left = self.left.load(Ordering::SeqCst);
         (left & LEFT != 0).then_some(left as u16)
+    }
+
+    /// The scripted function's command register as it read behind the last asking of the stages that returned, for a start whose stages never drop; `None` where no asking returned.
+    pub(super) fn behind_asking(&self) -> Option<u16> {
+        let behind = self.behind.load(Ordering::SeqCst);
+        (behind & LEFT != 0).then_some(behind as u16)
     }
 }
 
@@ -354,6 +362,8 @@ pub(super) struct Script {
     pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
+    /// Whether the scripted function's command register reads [`PROBED`] again behind the environment's finish, where a case sets it: the finished environment holds the function no longer, and another holder has it at work.
+    pub(super) reprobed: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
     /// The made kernel and library the start's pin runs over, where a case sets them. With none, the pin's step pins nothing and the scripted DMA port answers that every range is pinned.
@@ -1280,6 +1290,16 @@ impl Stages<TestPlatform> for Scripted {
         self.expire_ahead_of(ReleaseStage::EnvironmentFinish);
         let finished = env.finish_with(watchdog, |_| self.expire(Plant::ExpireInFinish));
         self.script.late_in(ReleaseStage::EnvironmentFinish);
+        if finished.is_ok() {
+            // SHOWN CONTROL: as the native stages' finish.
+            self.custody.closed();
+        }
+        if finished.is_ok() && self.script.reprobed.get() {
+            let config = OpenOptions::new()
+                .write(true)
+                .open(self.pci.0.join("config"));
+            (config.unwrap().write_all_at(&PROBED.to_le_bytes(), 4)).unwrap();
+        }
         finished
     }
 
@@ -1393,7 +1413,12 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::ClearUnwinds) {
             panic!("the scripted function's stop unwinds");
         }
-        self.custody.stop()
+        let stopped = self.custody.stop();
+        if let Some(command) = self.pci.command_read() {
+            let behind = LEFT | u32::from(command);
+            self.script.counted.behind.store(behind, Ordering::SeqCst);
+        }
+        stopped
     }
 }
 
