@@ -1324,12 +1324,13 @@ gate runs each known case that reads such a file from outside the file's
 own top directory: the [whole-tree scans](#whole-tree-scans) and the
 readers beside them. A reader in the file's own top directory may wait
 for the full gate, since the author runs that directory's tests on the
-reviewed head. Check that result as for any change. A landing needs no
-further search for readers. When a case is found that the table lacks,
-add it, and use the full gate first for the files it reads until then.
+reviewed head. Check that result as for any change. Check the class's
+readers at the reserved tree as above. Where a reader is missing,
+add it to the table. Until then, use the full gate first for files it reads.
 
 Always use the full gate first for
-[a file that a deferred test of another crate reads](#sources-read-from-another-crate).
+[a file that another crate reads or includes by path](#sources-read-from-another-crate)
+outside the short gate.
 The files that always take the full gate, listed first above, keep it.
 
 For each class record its exact paths, both profile digests,
@@ -1445,7 +1446,7 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
 | `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
 
-Add a case here when it starts to read sources outside its own module's
+Add a case here when it starts to read sources outside its own top
 directory, or to call `oracle::guard_tests::workspace`. Follow each
 helper to all the cases that call it.
 
@@ -1472,8 +1473,8 @@ first for those four files.
 
 ##### Sources read from another crate
 
-A deferred test of another crate reads the text of each file below. Use
-the full gate first for a change to one. Where such a test is in a
+Another crate reads or includes each file below by path. Use the full
+gate first for a change to one. Where such a test is in a
 program that the short gate builds, add it to the scans instead. Search
 the tests of the other crates again before listing a class, for
 `include_str!` and for paths that lead out of their crate. Follow the
@@ -1481,11 +1482,33 @@ input lists in data files too.
 
 | Files | Reader |
 | --- | --- |
-| `bind/local_fs.rs`, `host/config.rs`, `host/keys.rs`, `native/containment.rs`, `native/hosted.rs`, `native/hosted/words.rs`, `net/driver/mod.rs`, `net/geometry.rs`, `net/session.rs` and `soak/mod.rs` under `crates/kestrike/src/` | `kestrike-c`: values that the C programs state again |
+| `crates/kestrike/src/bind/local_fs.rs` | `kestrike-c`, `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
+| `host/config.rs`, `host/keys.rs`, `native/containment.rs`, `native/hosted.rs`, `native/hosted/words.rs`, `net/driver/mod.rs`, `net/geometry.rs`, `net/session.rs` and `soak/mod.rs` under `crates/kestrike/src/` | `kestrike-c`: values that the C programs state again |
 | `net/observe.rs`, `net/world_tests.rs`, `oracle/obligation.rs`, `sim/trace.rs`, and `bundle.rs`, `catalog.rs`, `cluster.rs`, `fleet.rs` and `narrate/rules.rs` under `net/world_tests/`, all under `crates/kestrike/src/` | `campaign-supervisor`: calibration controls |
 | `crates/kestrike/src/host/plan.rs` | `kestrike-aws`: the owner's service |
+| `crates/kestrike/src/scratch.rs` | `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
+| `version.rs`, `format_set_word.rs` and `format_set_refusal.rs` under `crates/kestrike/tests/support/` | The service tests of `kestrike-reconciler` |
+| `crates/kestrike/tests/support/file_size_limit.rs` | The service tests of `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
+| `crates/kestrike/tests/support/store_check.rs` | The store record tests of `kestrike-aws` |
+| `index/sequence.rs`, `storage/credit.rs`, `storage/credit_steps.rs`, `storage/grace.rs`, `storage/word.rs`, `storage/fill.rs` and `storage/row.rs` under `crates/kestrike/src/` | The GenMC kernels in `verification/genmc/packages/kernels/src/` |
+| `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`, `samples.rs`, `steady.rs` and `tape.rs` under `crates/kestrike-tools/src/tools/measure_drive/` | The cases of `kestrike-end-to-end` |
+| `crates/kept-threads/Cargo.toml` | The exact child tests of `kestrike` |
+| `crates/spdk-sys/native/cpu.c` | The command line tests of `kestrike-reconciler` |
+| `crates/spdk-sys/src/cpu_tests/hwcap.c` | The AArch64 load tests of `kestrike-c` |
+| `crates/campaign-supervisor/testdata/retire-dispose.args` | The retirement tests of `sim-host` |
+| The storage and failover files that `verification/verus/src/lib.rs` includes by path | The Verus package outside the workspace |
 | `tools/hardware_lane.rs` under `crates/kestrike-tools/src/` | `campaign-supervisor`: hardware usage |
-| `tools/native_install/cleared.rs` and `tools/native_install/prefix.rs` under `crates/kestrike-tools/src/` | `spdk-sys`: selection |
+| `tools/native_install/cleared.rs`, `tools/native_install/prefix.rs`, `tools/native_install/reader.rs` and `measure/sha256.rs` under `crates/kestrike-tools/src/` | `spdk-sys` build and selection |
+
+The Verus inputs already take the full gate as storage or failover files.
+Require `bash scripts/tool.sh judge-verus reconcile` at landing. It checks
+the trust inventory. The proofs stay in the [scheduled and manual tier](#scheduled-and-manual-tier).
+
+The workspace does not build the GenMC package. When a batch changes
+any file in the GenMC row, run `bash scripts/rust-lane.sh genmc pr` once
+on the reserved commit beside the full gate. Require both passes before
+publication. Naming individual cases skips the judge. A successful exit
+from such a run does not establish a pass.
 
 Keep the worker's other build settings and thread limits. Defer tests
 only under [the selection rules](#choosing-the-gate). Record each
@@ -1514,8 +1537,9 @@ campaign's tested pin. A change of profile or scope requires a fresh
 comparison before the affected batches can use the short gate. The 24
 hours of that comparison may lie before the change. A full record of
 that time supplies both verdicts when it ran every command of the new
-short profile on the same inputs, since the short gate is a part of the
-full one.
+short profile on the same inputs. Check the actual record, including
+workspace Clippy on all targets. A scheduled run on another commit
+cannot supply a missing command.
 
 #### Publishing and catching up
 
