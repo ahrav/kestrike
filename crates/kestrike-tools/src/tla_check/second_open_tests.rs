@@ -2,8 +2,11 @@
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{piece, put_all, second_open};
+use super::{Unwritten, piece, put_all, second_open};
+use crate::process_support::{answering, polls_refused, value};
 
 /// A short text goes behind the last byte of a pipe that reports no room. The pipe has one page, which
 /// holds one byte: its one slot is in use, so a `poll` reports no room, and the page takes the text all
@@ -45,9 +48,55 @@ fn a_text_longer_than_one_write_is_parted_between_two_characters() {
     let text = format!(".{}", "é".repeat(libc::PIPE_BUF / 2));
     let put = put_all(writer.as_fd(), Some(&second), text.as_bytes(), || Err(()));
     assert!(put.is_ok(), "the pipe has room for two packets");
+    // With no writer left, a read of a packet that was not written ends at once with 0 bytes.
+    drop((writer, second));
     let mut packet = vec![0; 2 * libc::PIPE_BUF];
     let mut taken = || reader.read(&mut packet).expect("a packet is read");
     assert_eq!([taken(), taken()], [libc::PIPE_BUF - 1, 2]);
+}
+
+/// A stop that is recorded in the pause behind a refused write ends the text ahead of the next try, which would
+/// find room. The kernel refuses each `poll` of the text's thread, so the second try meets the full pipe too and
+/// the pause stands behind it. The case takes the thread's sleep, records the stop there and reads a page. A
+/// loop that asks its check ahead of the pause writes the text.
+#[test]
+fn a_stop_that_is_recorded_in_the_pause_ends_the_text_ahead_of_the_next_try() {
+    let (mut reader, writer) = io::pipe().expect("the pipe is made");
+    let mut second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+    let mut fill = 0;
+    while let Ok(count) = second.write(&[b'x'; libc::PIPE_BUF]) {
+        fill += count;
+    }
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (stop, mut paused) = (Arc::clone(&stopped), reader.try_clone().expect("a copy"));
+    let put = std::thread::spawn(move || {
+        let _pauses = answering(libc::SYS_clock_nanosleep, move |_| {
+            stop.store(true, Ordering::Release);
+            let mut page = vec![0; libc::PIPE_BUF];
+            paused.read_exact(&mut page).expect("a page is read");
+            value(0)
+        });
+        polls_refused().expect("premise: the kernel refuses each poll");
+        let mut asked = 0;
+        put_all(writer.as_fd(), Some(&second), b"a line\n", || {
+            asked += 1;
+            let stop = stopped.load(Ordering::Acquire);
+            // A sleep that the case does not take would leave the text waiting for good.
+            if stop || asked == 500 {
+                Err(stop)
+            } else {
+                Ok(())
+            }
+        })
+    });
+    let put = put.join().expect("the text's thread returns");
+    assert!(
+        matches!(put, Err(Unwritten::Stopped(true))),
+        "no stop is seen"
+    );
+    let mut held = Vec::new();
+    reader.read_to_end(&mut held).expect("the pipe is read");
+    assert!(held == vec![b'x'; fill - libc::PIPE_BUF], "{}", held.len());
 }
 
 /// One write takes `PIPE_BUF` bytes, one to three fewer where the cut would part a character, and

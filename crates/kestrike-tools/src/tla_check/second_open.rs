@@ -42,7 +42,8 @@ pub(crate) enum Unwritten<E> {
 ///
 /// `check` runs while `put_all` waits for room and at no other time, so a stream with room takes the whole
 /// text whatever `check` answers. A write that is refused behind a `poll` is made again behind a pause of
-/// [`REFUSED_PAUSE`].
+/// [`REFUSED_PAUSE`]. `check` runs behind each refusal and its pause, so a stop that arrives in the pause
+/// ends the wait ahead of the next try.
 ///
 /// # Errors
 ///
@@ -69,10 +70,10 @@ pub(crate) fn put_all<E>(
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                check().map_err(Unwritten::Stopped)?;
                 if waits {
                     std::thread::sleep(REFUSED_PAUSE);
                 }
+                check().map_err(Unwritten::Stopped)?;
                 waits = true;
             }
             Err(error) => return Err(Unwritten::Failed(error)),

@@ -2,7 +2,9 @@
 //! cause exits 1, a plant left out of the count exits 3, and each refused input exits 2 with no
 //! stand-in call, no work directory and no score.
 
-use super::fixture::{CAUSE, Fixture, names_in, patch_of, shown, text_of, write_plant};
+use super::fixture::{
+    CAUSE, Fixture, PAUSED, RESUME, names_in, patch_of, shown, text_of, write_plant,
+};
 
 fn discard(path: &std::path::Path) {
     let _ = std::fs::remove_dir_all(path);
@@ -1268,15 +1270,8 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
 #[test]
 fn a_cleanup_line_that_waits_on_a_full_pipe_ends_on_a_signal() {
     let mut fx = Fixture::new();
-    let (arrived, gate) = (fx.scratch.join("arrived"), fx.scratch.join("gate"));
-    let (name, path) = fx.git_shim(
-        "remove",
-        &format!(
-            ": > '{}'; while [ ! -e '{}' ]; do sleep 0.02; done; exit 1",
-            arrived.display(),
-            gate.display()
-        ),
-    );
+    let (arrived, gate) = (fx.scratch.join(PAUSED), fx.scratch.join(RESUME));
+    let (name, path) = fx.git_shim("remove", "pause_for_signal; exit 1");
     let (pipe, mut held) = fifo(&fx);
     let mut run = fx.spawn_with(&["p-stale"], &[], false, |command| {
         command
@@ -1332,8 +1327,9 @@ fn a_run_that_cannot_catch_sigxfsz_exits_4_and_writes_no_line() {
     // kernel refuses its filter, the start returns that error.
     unsafe { command.pre_exec(refused) };
     let run = command.output().expect("the tool starts");
-    let said = String::from_utf8_lossy(&run.stderr);
-    assert_eq!((run.status.code(), said.as_ref()), (Some(4), ""));
+    let [out, err] = [&run.stdout, &run.stderr].map(|said| String::from_utf8_lossy(said));
+    let ended = (run.status.code(), out.as_ref(), err.as_ref());
+    assert_eq!(ended, (Some(4), "", ""));
     assert!(!fx.work.exists(), "the run made {}", fx.work.display());
 }
 

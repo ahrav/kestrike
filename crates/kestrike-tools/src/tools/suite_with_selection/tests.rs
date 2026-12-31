@@ -24,7 +24,8 @@ use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, send};
@@ -457,11 +458,12 @@ fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
 }
 
 /// The one line that a run writes on its way to a refusal waits for no reader of a full pipe, also
-/// where a `poll` reports room that another writer took by the write. The case answers each `poll`
+/// where a `poll` would report room that another writer took by the write. The case answers each `poll`
 /// of its thread with a report of room, the answer that such a race leaves the tool with, and gives the
 /// process a full pipe that nobody reads as its standard error, on a descriptor that blocks. A run
-/// whose `TMPDIR` resolves to nothing has its line to write: it returns 1 and the pipe holds the bytes
-/// that filled it alone. A run that writes on the descriptor it was given sleeps in that write.
+/// whose `TMPDIR` resolves to nothing has its line to write: it returns 1, asks for no `poll`, and the pipe
+/// holds the bytes that filled it alone. A run that writes on the descriptor it was given sleeps in that
+/// write.
 ///
 /// The pipe is the process's standard output as well, and a stop signal is recorded ahead of the run. A run
 /// that makes no second open in either state sleeps in its write.
@@ -496,15 +498,24 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     let absent = Scratch::new("suite-no-reader").0.join("absent");
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
-        let _polls = answering(POLL, |_| value(1));
+        let polled = Arc::new(AtomicUsize::new(0));
+        let polls = Arc::clone(&polled);
+        let _polls = answering(POLL, move |_| {
+            polls.fetch_add(1, Ordering::Relaxed);
+            value(1)
+        });
         let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
-        let _ = done.send(status);
+        let _ = done.send((status, polled.load(Ordering::Relaxed)));
     });
     let ended = ended.recv_timeout(Duration::from_secs(20));
     // SAFETY: `own` keeps the source descriptor open throughout `dup2`.
     let turned = unsafe { libc::dup2(own.as_raw_fd(), 1) };
     assert_eq!(turned, 1, "{}", io::Error::last_os_error());
-    assert_eq!(ended, Ok(1), "the run ends with no byte read");
+    assert_eq!(
+        ended,
+        Ok((1, 0)),
+        "the run ends with no byte read and no poll"
+    );
     let mut left = vec![0; held + 1];
     let read = reader.read(&mut left).expect("the pipe is read");
     assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");

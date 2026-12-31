@@ -8224,7 +8224,9 @@ standard error is written in pieces of at most `PIPE_BUF` bytes, 4096 on
 Linux, and a piece for which the stream has no room waits; a recorded signal
 ends that wait with `128 + n`. Where the stream is a pipe, the tool writes it
 through a second open that does not block: it writes first and waits behind a
-write that the full pipe refused, so no write holds it. Where no second open is
+write that the full pipe refused, so no write waits for the pipe's reader. A
+write can still wait for the kernel's lock of the pipe while another process
+holds it. Where no second open is
 made, as of a stream that is no pipe or a pipe that another user made, each
 piece waits until the stream reports room, and where another writer takes that
 room the write can wait until the stream's
