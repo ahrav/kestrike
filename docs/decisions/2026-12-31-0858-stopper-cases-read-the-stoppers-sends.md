@@ -12,8 +12,9 @@ case's own start. On a host that gave the case little processor time, the stand-
 outlasted the stop wait, the deadline passed ahead of the stand-in's readiness or of its first
 signal, and SIGKILL cut lines that were still owed.
 
-Each case now holds its limit to the failure it detects, and no limit to the host's pace but
-those named at the end. The cases read each SIGTERM and the command's SIGKILL where the
+Each case now holds its limit to the failure it detects. The list at the end names each
+place we know where a verdict still rests on the host's pace or on the shell. The cases read
+each SIGTERM and the command's SIGKILL where the
 stopper sends them. A seccomp listener reports each `pidfd_send_signal` of the thread that
 runs the stopper. `reporting` of `crates/kestrike-tools/tests/process_support/mod.rs` is
 `answering` with an answer that also takes the reported call's six argument words, and
@@ -40,9 +41,18 @@ What replaced the fixed pauses:
   stand-in's `ready` file and then lays down the case's further deliveries, which therefore
   stand before the stopper looks again: two or three in one look, and in the case of four
   deliveries the last one once three quarters of the stop wait have passed. At each later
-  SIGTERM it waits for the stand-in's line of the one before. The case that reads the stand-in's
+  SIGTERM it waits for the stand-in's answer to the one before, which is a line in a copy that
+  the stand-in's loop makes of its trap's file. The case that reads the stand-in's
   own stamp of the deadline's SIGTERM holds the stopper's `kill` of the command's group, by the
   same listener, until the stamp is written.
+- **The answer is read outside the trap.** The trap writes one line for each SIGTERM, and the
+  stand-in's loop copies the trap's file to a second file. The listener waits on the copy. A
+  wait on the trap's own file let the next SIGTERM go behind the last command of the trap and
+  ahead of the trap's end, and bash drops a SIGTERM that arrives there: it clears its count
+  of the pending signal once more behind the trap's action. The copy is safe because it is a
+  foreground command of the loop, and a shell runs no trap while a foreground command runs:
+  the copy never holds a line of a trap that has not ended. A reader of the copy can see
+  fewer lines than the trap's file holds, never more.
 - **A window opens at the event that sets it.** SIGKILL is read against the stopper's own due
   instant, which must lie no sooner than one stop wait behind the first SIGTERM's cause and no
   later than one stop wait behind the report of the first SIGTERM. A later SIGTERM that moved
@@ -68,25 +78,59 @@ What replaced the fixed pauses:
   command by one SIGTERM, no sooner than the deadline and less than five seconds behind it,
   or starts none where the deadline passed first. A second command that ends by itself fails
   the case.
+- **A run with a deadline of one second is held to its stop wherever it starts a command,
+  and to nothing else.** The stopper arms the deadline, creates the capture files and reads
+  the deadline again ahead of the start. A host that takes that second in between gets no
+  command from a correct stopper. Four cases give their run such a deadline. Each keeps the
+  run and its verdict wherever the run starts the command. Where it starts none, the case
+  first requires that the expiry is one: the deadline was armed inside the run, has passed
+  and fired, no signal and no instant of SIGKILL stand, the capture files stand, and the
+  stand-in wrote nothing and got no signal. The case then starts the command itself, arms a
+  stopper of the same deadline and stop wait behind that start, and holds its assertions on
+  that stop. A run that starts no command passes none of them, and no run is tried again.
 
-The stand-ins stay shells. A pause of a stand-in's own loop that fails now ends the script
-with exit 3, so a stand-in that cannot pause fails its case where it spun before.
+The stand-ins stay shells. A pause or a copy of a stand-in's own loop that fails now ends the
+script with exit 3, so a stand-in that cannot pause fails its case where it spun before.
 
-What the cases leave open:
+Where a verdict still rests on the host's pace. Each of these fails a correct stopper on a
+host that is slow enough:
 
-- Three bounds still hold the host, each to no more than it holds the stopper: SIGKILL goes
-  less than one stop wait behind its due instant; the first SIGTERM is reported less than
-  one stop wait behind its cause, in two cases that know the cause's instant; and the second
-  of two commands gets its SIGTERM less than five seconds behind the deadline both share. A
-  host that keeps the stopper's thread and the listener's off the processor for that long
-  fails the case. The bounds stay because a stopper that sends SIGKILL a stop wait late, or
-  that looks at its command too seldom, would pass without them.
+- SIGKILL goes less than one stop wait behind the later of its due instant and the last
+  SIGTERM's send. The stop waits are 0.4, 1.2 and 1.5 seconds. The bound stays because a
+  stopper that sends SIGKILL a stop wait late would pass without it.
+- The first SIGTERM is reported less than one stop wait behind its cause, in two cases that
+  know the cause's instant, with stop waits of 1.2 and 1.5 seconds. In the one whose cause is
+  the run's deadline, a start that outlasts the deadline and the stop wait together fails it.
+  The bound stays because a stopper that looks at its command too seldom would pass without
+  it.
 - The case of the deadline's SIGTERM to the command alone knows its first SIGTERM's cause as
-  well and does not bound it from above. Its stop wait is 0.4 seconds, and a loaded host took
-  longer than that to run the stopper's thread and the listener's under a correct stopper.
-  The two cases that hold the bound have stop waits of 1.2 and 1.5 seconds.
-- What still passes: a SIGKILL, and a first SIGTERM, late by less than one stop wait, and a
-  SIGTERM to the second of two commands late by less than five seconds.
-- A wait of the listener's thread ends after 20 seconds and the listener after 30, as the
-  cases' other waits end after 30. Behind either the case fails.
+  well and does not bound it from above. Its stop wait is 0.4 seconds. Under a load one loop
+  heavier than the one this change was run under, the report of that SIGTERM came later than
+  the stop wait behind the deadline, under a correct stopper, while SIGKILL went inside the
+  stop wait of its due instant in every run. Why the host delays the one and not the other
+  was not traced.
+- The second of two commands gets its SIGTERM less than five seconds behind the deadline
+  both share, and that deadline lies at most five seconds ahead while the command pauses a
+  minute: a host that holds the case for the rest of that minute lets the command end by
+  itself, and the case fails.
+- Bounds on a hang. Each wait of the listener's thread, and each wait for a delivery to be
+  counted, ends after 20 seconds; the send then goes on, and the case reads what the record
+  and the stand-in's files then hold. The listener answers for 30 seconds from its
+  installation; the kernel refuses a send behind that and the case fails at its exit. A
+  stand-in's `ready` is awaited for 30 seconds, and so is the end of the group's member. A
+  case's own process ends inside 300 seconds. The stand-in of the case of the stamp pauses a
+  counted two minutes and then ends by itself.
 - A host that refuses the filter fails the case where the listener is installed.
+
+Where a verdict still rests on the shell:
+
+- SIGKILL can cut the line of the last SIGTERM, so a line for each SIGTERM but the last is
+  accepted. A stopper whose last SIGTERM never reaches the command is read by the listener's
+  record alone.
+- The stand-ins run under `/bin/sh`, which differs by host; this change was run under bash
+  5.2 alone. The cases need of it: a trap action for each SIGTERM that arrives outside a
+  trap, no trap action while a foreground command runs, the status of a foreground command,
+  `kill -INT "$PPID"` and `$!`.
+
+What still passes: a SIGKILL, and a first SIGTERM, late by less than one stop wait, and a
+SIGTERM to the second of two commands late by less than five seconds.
