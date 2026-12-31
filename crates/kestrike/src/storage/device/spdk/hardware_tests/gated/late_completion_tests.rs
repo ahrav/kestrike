@@ -3882,6 +3882,74 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
 }
 
 #[test]
+fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and_counts_once() {
+    let reached = Some(asked_record(Some(2), 0, Some(counted_late(1, 1, false))));
+    let cycle = interrupted(reached, Some((Form::Settled, 2)));
+    // Five fills of the interrupted session, of the keys 0 to 4, of which its record owes the first four, and
+    // behind them the row of the one refill that the judged start's `reuse` had acknowledged, of `refilled`.
+    let rows = |refilled: u64| {
+        let mut ledger = refilled_rows(0, &[refilled]);
+        let fifth = super::super::cell::ledger::Line {
+            key: 4,
+            ..ledger.lines[0]
+        };
+        ledger.lines.insert(4, fifth);
+        for (seq, line) in (0..).zip(&mut ledger.lines) {
+            line.seq = seq;
+        }
+        ledger
+    };
+    // The round of the judged start: five exact hits, of which the owner acknowledged the refill of `key` alone,
+    // so the record credits that key and names each other one in `unacked`.
+    let crediting = |key: u64| {
+        let unacked: Vec<u64> = (0..5).filter(|other| *other != key).collect();
+        let record = reuse_record(0..5, &unacked);
+        assert_eq!((record.exact, record.acked), (5, Some(1)));
+        record
+    };
+    // What `ruled` returns over the rows with the refill of the credited key, where the first reads of the
+    // standing check missed `missed` and that check counts as many missed fills: the verdict, the report's
+    // counts of the misses it noted, of those that fail and of those that pass, and the keys it names.
+    let judged = |credited: u64, missed: &[u64]| {
+        let missed: std::collections::BTreeSet<u64> = missed.iter().copied().collect();
+        let result = json!({"ok": true, "reason_code": "opened warm"});
+        let report = json!({"missed_fills": missed.len(), "result": result});
+        let (record, ledger) = (crediting(credited), rows(credited));
+        let standing = (result, report);
+        let (report, verdict) = ruled_behind(&cycle, Some(&record), &ledger, &missed, standing);
+        let verdict = verdict.map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+        let counts = ["missed_noted", "missed_failing", "missed_passing"];
+        let counts = counts.map(|member| report[member].clone());
+        (verdict, counts, report.get("missed_refilled").cloned())
+    };
+    let passes = || Ok((json!(true), json!("opened warm")));
+    let fails = || Ok((json!(false), json!("check:missed-fill")));
+    assert_eq!(
+        judged(4, &[4]),
+        (fails(), [json!(1), json!(1), json!(0)], Some(json!([4]))),
+        "key 4, whose fill the interrupted session does not owe: the round had its refill acknowledged and \
+         the standing check missed it, so the cycle fails and the report names the key"
+    );
+    assert_eq!(
+        judged(3, &[4]),
+        (passes(), [json!(1), json!(0), json!(1)], None),
+        "the same miss where the round names key 4 in `unacked` and credits key 3: no recovery owes the \
+         fill of key 4 and no refill of it was acknowledged, so the miss passes and the report names no key"
+    );
+    assert_eq!(
+        judged(4, &[]),
+        (passes(), [json!(0), json!(0), json!(0)], None),
+        "the round that credits key 4 and a standing check that missed no key: the cycle passes"
+    );
+    assert_eq!(
+        judged(2, &[2]),
+        (fails(), [json!(1), json!(1), json!(0)], Some(json!([2]))),
+        "key 2, whose fill the interrupted session owes and whose refill the round had acknowledged: the \
+         miss fails the cycle and counts once"
+    );
+}
+
+#[test]
 fn a_mark_of_late_on_an_earlier_start_is_read_for_a_judged_start_with_no_instant_and_no_mark_reads_none()
  {
     // No start holds a mark: the judged start keeps what the read of its own armed record gives it.
