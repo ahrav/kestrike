@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-codec-replay-appender-witnesses-first-hole",
+  "kind": "contract-change",
+  "changed": "The invariant of the record suffix-codec-replay-appender-witnesses reads otherwise in 2 clauses: \"a REMOVE excludes whatever the holes\" reads \"a REMOVE in a record that decodes whole excludes its identity before its suffix's first hole and after it if it is damage, but not after it if it is the tail\"; \"a hole followed by a valid block of its suffix is damage\" reads \"a suffix's first hole is damage where it lies below the certified end, where its block passed its identity and crc checks, or where a later block of the suffix passed them and names a command that starts above the hole, and it is the tail otherwise\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The effect of a removal and the class of a hole are stated by the suffix's first hole, as the replay decides them. No test, control, judgment or test outcome changes."
+  }
+}

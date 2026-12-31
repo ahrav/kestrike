@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 94 |
+| Revision | 96 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -202,8 +202,9 @@
   write of a tenure holds the owner's store lane in pauses for up to 3/8 of the view period, so its next view of the
   record can come that much later.
 - Ownership writes wait: a restart bump that fails holds, a record read that fails ends the process
-  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump whose
-  reply is unknown pages `unknown-recovery-write`, and a bump that failed with another class pages `hold-store`
+  `Rerun::Records`, and the next incarnation runs once the supervisor reruns it (`host/exit.rs`). Behind an outage that holds a third or later such start more than one restart grace behind the first, the shards of a host whose owner process kept restarting can move to their standbys once the store answers again: that is the host health rule and no second fault, and the new owner's entry at the record's tenure shows it by `entries.recovery.kind` `takeover` ([RB-activation step 1](RB-activation.md#step-1-the-supervisor-backs-off-and-keeps-retrying)). A bump that
+  the store client returned as unknown pages `unknown-recovery-write`, and a bump that failed with another class pages
+  `hold-store`
   ([the store hold](RB-blocker.md#a-restart-held-on-a-store-error)): of the class `refused` only a bump that was
   not sent does (`Refusal::Unsent`), and its rerun bumps from the same `E`.
 - The reconciler's survey reads only. A tick that reads a shard's records in part leaves that shard `Unobserved`
@@ -401,8 +402,8 @@
   - `shard-unserved` opened this step, `complete.store` reads true and the provider's check of this step
     passes: the owner's host alone cannot read the store, since an owner withholds only beside a peer of its
     zone that read it inside the last 10 s. Escalate to `{escalation_owner}` with the shard, the owner's host
-    and its `entries.store` counters over several reports. The shard is served again once the entry reads
-    `entries.serving` `serving`, `entries.withheld` false and `entries.refusal` null.
+    and its `entries.store` counters over several reports. Take the shard as served again once the owner that
+    the shard record names passes [the serving check](README.md#the-serving-check).
   - `store-refused-rate` or `store-unavailable-rate` opened this step for one owner, `complete.store` reads true
     and the provider's check of this step passes: the store answers the reconciler, and the cause is that
     owner's own. Read its three `entries.store` counters over several reports of one tenure. A count that
@@ -525,8 +526,8 @@
   may have committed. A restart still holds on any other store class: open
   [RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error), whose section excludes `unknown`. A restart that
   holds again on such a class keeps its entry in the host's reports, where `entries.recovery.store`
-  reads the class, and `hold-store` pages on it. Three holds are apart: a bump that the store denied, rejected
-  or refused on its condition leaves the host's reports no entry, so neither that field
+  reads the class, and `hold-store` pages on it. Three holds are apart: a bump for which the store client returned a
+  denial, a rejection or a failed condition leaves the host's reports no entry, so neither that field
   nor this step's counters show it: its signals are `producer-missing` and `shard-silent` for its volume, or a
   denied write of its restart, as [the store hold](RB-blocker.md#a-restart-held-on-a-store-error) says. A gauge
   that stays at its limit while the store answers: escalate to `{escalation_store}`, and say where the owner's
@@ -1235,8 +1236,10 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   committed, so the record decides which tenure stands. `kestrike-record 'shard#<shard>'` prints that tenure in
   its `generation:`, `owner:` and `attempts:` lines; record the item's `ver` and its decode. Where the record
   cannot be read or decoded, record the lines its read printed, the `ver:` and `val:` lines among them where the
-  decoder refuses the value, read which tenure serves from the fresh reports'
-  entries of the shard (`entries.serving` and `entries.tenure`), and mark the record's tenure not read.
+  decoder refuses the value, record from the fresh reports'
+  entries of the shard each tenure with its `entries.serving`, `entries.phase`, `entries.withheld` and
+  `entries.refusal`, and mark the record's tenure as not read. With no record
+  [the serving check](README.md#the-serving-check) cannot be made, and these entries name no current owner.
 - **Expected invariant:** `entries.watermark` reads `log`, the first cause that withdrew the client, on the
   reports of the incarnation that raised the mark, and that client issues no store request. `log` sets no
   `entries.withdrawal`: the duties withdraw the tenure for a regression alone (`client_withdrawn` in
@@ -1251,9 +1254,9 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   `{escalation_store}` with the hosts. The entry reads `clear` on a later report: a new incarnation runs over the
   log as it stands, and the alarm's end shows no repair of the log. Record that entry's `entries.tenure` and the
   shard record's `ver`, or the lines its read printed where the record cannot be read or decoded, and escalate
-  as step L2 states. A later report holds no entry for the volume: the agent
-  seals an entry only from a status no older than `STALE_US`, 3 s (`Agent::seal` in `host/agent.rs`), so no
-  process reports for the volume: the incarnation ended and nothing reran it, or its rerun has not reported.
+  as step L2 states. A later report holds no entry for the volume: that is unknown, as
+  [an entry that a report leaves out](README.md#an-entry-that-a-report-leaves-out) is, since `Agent::seal` in
+  `host/agent.rs` can leave out the entry of a process that runs. It does not show that the incarnation ended.
   `store-regression` is quiet on a missing entry, and that end of the alarm shows no repair of the log either.
   Record the last report that held the entry and the shard record's `ver`, or the lines its read printed where
   the record cannot be read or decoded, and escalate as step L2 states. A later report's entry for the volume

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-placement-behind-a-close-writes-no-returned-unit-names-deployed-composition",
+  "kind": "contract-change",
+  "changed": "The invariant of the record placement-behind-a-close-writes-no-returned-unit reads otherwise in one clause: \"the deployment assumption, that a build under the lab cfg can construct\" reads \"the deployment assumption (DEPLOYED-COMPOSITION of docs/storage-assumptions.md), that a deployed composition equals the composition its evidence ran, which this record does not establish: a build under the lab cfg can construct\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The deployment assumption is named by its row in docs/storage-assumptions.md and stated as external; what the source says of a gate's constructors stays as it was. No test, control, judgment or test outcome changes."
+  }
+}

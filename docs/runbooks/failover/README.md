@@ -952,6 +952,72 @@ child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,
 and a stream that refuses the line drops it.
 
+### An entry that a report leaves out
+
+A report can lack the entry of a hold that stands or of a process that runs. For a running process the
+host's agent seals no entry once the last status that it took is more than 3 s old, as where it refuses
+each later one, nor for a first status that carries none. One case is excepted: for a role that the agent's
+last sync gives this host as owner, a `Starting` or `Recovering` status with no tenure and no entry seals a
+short entry with no tenure, also once it is stale, where the status is labelled `held` or the role has
+started twice or more with no service between. So a `starting` entry does not show that its process still
+publishes. Two more causes can displace an entry that would seal. A report holds 128 entries at most and
+leaves the rest out. And a last or final status that the agent kept of a process that ended takes its
+volume's one entry for one report, also in a report below 128 entries; where the agent kept both, they take
+two reports. A later report can lack the entry again.
+
+So a missing entry, or one of another tenure or volume, is unknown: it shows no end of a hold, no stopped
+process and no outage. Look the entry up once where the step says no other count, record it as not read, and
+go on as the step's Deviation says for such an entry; where the step has none, escalate to
+`{escalation_owner}` with the report and the shard record.
+
+The alarm rows `hold-store`, `hold-device` and `unknown-recovery-write` read one accepted report. The series
+of such a row is the writer host, the shard and the volume. Such a row
+fires once for each unbroken run of accepted reports that hold a match for its series. A report with no
+match ends the run though the hold stands, and the next match fires the row again; one matching entry in
+the place of another does not. A hold that no accepted report carries fires nothing. So a second page by
+itself shows neither a rerun nor a new refusal, and no page shows no recovery. Another row over a held entry can
+have a rule of its own: `retention-damage` fires once for a tenure, whatever reports leave the entry out.
+
+### The serving check
+
+A step that asks whether the owner of a shard serves asks it by this check:
+
+1. Read the shard record, strongly consistent ([reading a store record](#reading-a-store-record)): its
+   owner, its active volume, its `generation:` `g` and its `attempts:` `E`.
+2. Behind that read, read the report of that owner's host ([reading a host report](#reading-a-host-report))
+   twice, two sealing periods of its writer apart. Both reads show one `writer.boot`, which the report's
+   source establishes as the host's current writer, and the later read shows a higher `sequence`.
+   `report_period_us` of the reconciler's configuration is the writer's period only where the deployment's
+   evidence says so; a lab build's supervisor seals each second. Where the period or the current writer is
+   not established, the check is unproven.
+3. In each of the two reports take the owner entry of the shard and its active volume at the tenure
+   `(g, 2E)`: `entries.tenure.a` is twice the attempt counter. It passes where `entries.serving` reads
+   `serving`, `entries.phase` neither `held` nor `parked`, `entries.withheld` false and `entries.refusal`
+   null. An entry of phase `held` or `parked` can keep the serving state of the tenure that ended, so read
+   the phase first.
+4. Read the shard record again. It names the same owner, active volume, `g` and `E`. Where it names others,
+   begin again at 2 with the new record, inside the step's own time: a pair read ahead of the record that
+   selects a tenure says nothing of that tenure.
+
+The `sequence` orders the seals and dates none of them. Where a step needs a report issued behind an
+event, show that order apart, or leave the check unproven.
+
+One fresh report is not enough. Where a process ended and a later one of the volume published ahead of
+the next seal, the agent can keep the ended tenure's last status for one more report, with its serving
+state, and the record names that tenure until the later process commits its own.
+
+A pass shows that the process of that one tenure published service, in the status that each report sealed.
+It does not show the state at the seal, at the read or at the act: a status can be 3 s old when it is
+sealed, and where the owner ended between the two seals, the later report can carry such a kept status. A
+missing or mismatched entry, a second report that does not come and a pair that does not advance show
+neither service nor an outage. The check is then unproven: leave each hold and each block as it is, and
+take the step's Deviation.
+
+One entry that reads serving names a candidate, and the step's decision takes the check. A step that only
+holds an act back because an entry reads serving needs that one entry: the claim costs a wait, and it does
+not prove that the owner lives. Any other step that can have one report alone says so. Its reader then knows what the entry
+held when that report was sealed, and does not know whether the process that gave it still runs.
+
 ### Reading a store record
 
 The store is one DynamoDB table. An item's key `pk` is the text of its store key
@@ -1614,7 +1680,7 @@ step that needs one stops.
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
 | `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2, in step K2 of [RB-attach-slots](RB-attach-slots.md) and in step 5 of [RB-retirement](RB-retirement.md). | site |
-| `{store_poll}`, `{zone_hold_review}` | Two intervals: between the reads of RB-store-degraded's step 2, and between the reviews of a zone hold. | site |
+| `{store_poll}`, `{zone_hold_review}`, `{held_owner_review}` | Three intervals: between the reads of RB-store-degraded's step 2, between the reviews of a zone hold, and between the reads of a shard whose owner holds, in step H1 of [RB-blocker](RB-blocker.md) and in the row `load-refused` of [RB-route-recovery](RB-route-recovery.md). | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
 | `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). | site |
 | `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
@@ -1625,7 +1691,7 @@ step that needs one stops.
 | `{standby_wait}`, `{owner_wait}` | Two waits of RB-client-key: for a restarted standby to wait again, and for the shard of a restarted owner to serve again. | site |
 | `{limit_ms}` | The deadline of a `kestrike-client` request word's request, in milliseconds (`--limit-ms`). The word itself waits up to one minute longer. | site |
 | `{principal}`, `{seed}` | The number of the principal whose key is revoked, and the number that gives a `kestrike-client` request word its keys (`--seed`). | run |
-| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
+| `{origin_baseline}`, `{zone_baseline}` | Two readings from before an outage: the zone's origin request rate with its window, its coverage, its resolved selector and its scope, and the zone's shard records, with the instance id and the launch time of the owner's host for each record of `Instance` reach and the time of the provider listing that gave them. | record |
 
 `{hold_file}` stands on a local file system that survives a boot, outside
 every directory that a cleaner empties, in a directory that root alone can
