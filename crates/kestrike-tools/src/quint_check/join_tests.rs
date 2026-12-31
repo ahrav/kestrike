@@ -1004,7 +1004,7 @@ fn each_replay_declares_a_trace_for_each_witness_with_its_steps() {
             ("trace_bounds", names.len())
         );
         for (witness, steps) in row.witnessed {
-            let own = crate::json::line_sorted(stated.get(*witness).unwrap());
+            let own = crate::json::line_sorted(stated.get(witness).unwrap());
             assert_eq!(own, format!(r#"{{"BOUND": {steps}}}"#), "{witness}");
         }
         let of = PROJECTIONS.iter().find(|of| of.name == row.projection);
