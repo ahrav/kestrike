@@ -10698,9 +10698,11 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     );
     // The wait pauses 2,100 s in all at the most, what the word admits ahead of a minute: a first
     // reading further ahead, and a clock that stands still behind a pause, are turned down, and so
-    // are a reading of 0 and a reading behind the one ahead of it. A wait that paused at each
-    // reading ahead of the minute sleeps as long as a clock that does not read, or that stepped
-    // back, tells it.
+    // are a reading of 0 and a reading behind the one ahead of it. In both rows of the bound the
+    // clock reaches the minute behind the reading that is turned down, so a wait with no bound
+    // pauses on, runs its checks and sends: it fails the row by its acts. A wait that paused at
+    // each reading ahead of the minute sleeps as long as a clock that does not read, or that
+    // stepped back, tells it.
     assert_eq!(
         kill(&[minute - 2_100, minute, minute, minute, minute]),
         (
@@ -10709,9 +10711,12 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         )
     );
     let bound = "kill skipped: the wait for the minute would pass its bound of 2100 s";
-    assert_eq!(kill(&[minute - 2_101]), (skip(bound), String::new()));
     assert_eq!(
-        kill(&[minute - 1_500, minute - 1_500]),
+        kill(&[minute - 2_101, minute]),
+        (skip(bound), String::new())
+    );
+    assert_eq!(
+        kill(&[minute - 1_500, minute - 1_500, minute]),
         (skip(bound), "pause 1500".to_owned())
     );
     assert_eq!(
