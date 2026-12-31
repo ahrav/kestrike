@@ -512,8 +512,9 @@ pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
     recorded_within(dir, kind, ordinal, base, state::TEXT_LIMIT)
 }
 
-/// `recorded_within` is [`recorded`] with the bound of the record's text given: it reads at most `limit` bytes
-/// of the entry and holds the text to every check of [`recorded`]. [`recorded`] reads at
+/// `recorded_within` is [`recorded`] with the bound of the record's text given: it takes a text of at most
+/// `limit` bytes, which it holds to every check of [`recorded`], and refuses a longer entry, of which it reads
+/// no more than one byte above the bound. [`recorded`] reads at
 /// [`state::TEXT_LIMIT`], and the reader of a kind whose record can be longer gives that kind's bound.
 ///
 /// # Errors

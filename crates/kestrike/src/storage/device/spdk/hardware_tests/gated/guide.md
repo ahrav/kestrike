@@ -1795,15 +1795,23 @@ than the check's word, which a `start` under that word refuses with 2, is judged
 `check:reading`.
 
 Behind its read of the two words the case opens the state directory by the cell's own rule, under either
-arm and with an instant's word or none, and lists three kinds of records through that descriptor:
-`cell-armed.<ordinal>`, `cell-instant.<ordinal>` and `cell-reuse.<ordinal>`, which a crash exercise's
-commands and an owner that such a command asks leave. Where one stands, the case exits 2 ahead of the
-cell's check, so it refills no key, publishes no report and prints no line, and its refusal names the
+arm and with an instant's word or none, and lists four kinds of records through that descriptor:
+`cell-armed.<ordinal>`, `cell-instant.<ordinal>`, `cell-reuse.<ordinal>` and `cell-ask.<ordinal>`, which a
+crash exercise's commands and an owner that such a command asks leave; the ask stands alone where a start
+was cut ahead of its owner's answer. Where one stands, the case exits 2 ahead of the
+cell's check, so it opens no ledger, refills no key, publishes no report and prints no line, and its
+refusal names the
 record and `storage::device::spdk::hardware_tests::gated::crash::check`, the case that judges such a
 cycle: the rules here know no miss that a recovery owes, and a pass over such a cycle would state nothing
 of that recovery. A listing that does not read ends the case with 2 as well: an entry at such a name that
-is no regular file, and a name under such a prefix with no ordinal. A directory that the case cannot open
-is left to the cell's check, whose own admission refuses it. That no such record stands shows nothing of
+is no regular file, and a name under such a prefix with no ordinal. A word that the case refuses ends it
+ahead of this listing, with that word's own refusal, which names no record. A directory that the case
+cannot open is left to the cell's check, whose own admission refuses it. The cell's check opens the state
+directory itself, so the case lists the four kinds once more from inside that check, in the directory
+that the cell's check holds: behind that check's open of the ledger and ahead of its first request. A
+record that stands there, or a listing that does not read, ends the case with 2 and no line as well: no
+key is refilled and no report is published, also where the first look opened no directory. That no such
+record stands shows nothing of
 the cycle.
 
 Behind a status of 0 of the cell's check the case itself exits 1, with the reason told:
@@ -2035,8 +2043,12 @@ an instant of the capture pass it relays none, as "The instants of a capture pas
 A `fill` is not retried. A fill writes the cycle's pattern record behind its connection and ahead of its
 first act, and a ledger row only behind an acknowledgment, so where that record stands an earlier fill
 connected, and the owner may count one acknowledgment more than the ledger holds rows. A `fill` of such a
-cycle exits 2 and sends nothing, whichever fill wrote the record and whatever the kind of the cycle: the
-cell's standing `fill` and this exercise's `fill` refuse it with the same words. A fill that finds the
+cycle exits 2 and sends no act of the pattern, whichever fill wrote the record and whatever the kind of
+the cycle: the
+cell's standing `fill` and this exercise's `fill` refuse it with the same words. Where the ledger already
+holds an act, the standing `fill` refuses that ledger first, in the words of that refusal; this exercise's
+second `fill`, of a successor, refuses an empty ledger in its own words, that the ledger holds no act of
+the first pattern, ahead of its look at the pattern record. A fill that finds the
 pattern record of an earlier fill and no act in the ledger is refused also behind a generation change. The
 standing `fill` reads the
 record ahead of its connection and once more under the ledger's lock behind it, where it finds a record that
@@ -2065,8 +2077,9 @@ verdict under `control` and with no instant.
 `storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
 `cell-check.<ordinal>` anew with more members under the same name and form. `gated::commands::check`
-refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>` or
-`cell-reuse.<ordinal>`, it exits 2 and names `gated::crash::check`, as "The case check" states. A cycle
+refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
+`cell-reuse.<ordinal>` or `cell-ask.<ordinal>`, it exits 2 and names `gated::crash::check`, as "The case
+check" states. A cycle
 that it does not refuse is not shown to be a cycle of the exercise above by that: a crash exercise leaves
 those records only as far as it ran, so a verdict takes the right case's
 exit 0 and that invocation's `RESULT`. The rule of the instant's word is `gated::commands::check`'s
