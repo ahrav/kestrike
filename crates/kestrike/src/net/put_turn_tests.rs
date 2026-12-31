@@ -5082,10 +5082,11 @@ fn a_short_or_copied_body_s_early_fragments_go_to_the_checking_thread_in_the_tur
         },
         ..THIRTY_TWO
     };
-    for (len, premise, at_once) in [
-        (12_000, (2, false), true),
-        (20_000, (3, false), false),
-        (262_144, (32, true), true),
+    for (len, sends_ahead, premise, at_once) in [
+        (12_000, true, (2, false), true),
+        (20_000, true, (3, false), false),
+        (20_000, false, (3, false), true),
+        (262_144, true, (32, true), true),
     ] {
         scene_granting(config, (32, 1), |mut scene| {
             let (object, early) = (payload(253_888, 4619), payload(len, 4620));
@@ -5099,6 +5100,7 @@ fn a_short_or_copied_body_s_early_fragments_go_to_the_checking_thread_in_the_tur
                 let open = if turn == 2 { 0 } else { u32::MAX };
                 scene.owner.bound_open_writes(open);
                 if turn == 2 {
+                    scene.owner.lend_ahead(sends_ahead);
                     let (upload, count) = asked_ahead(scene, &early, 2);
                     let copied = upload.first == FRAGMENT_LEN as usize;
                     assert_eq!((count, copied), premise, "premise: {len} bytes");
@@ -5112,7 +5114,10 @@ fn a_short_or_copied_body_s_early_fragments_go_to_the_checking_thread_in_the_tur
             assert!((3..7).contains(&granted.0), "premise: {granted:?}");
             let expected =
                 Vec::from_iter(at_once.then_some(granted).into_iter().chain([(7, true)]));
-            assert_eq!(handed, expected, "{len} bytes");
+            assert_eq!(
+                handed, expected,
+                "{len} bytes on a volume that sends ahead of a check: {sends_ahead}"
+            );
         });
     }
 }
