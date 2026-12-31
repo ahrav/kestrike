@@ -36,6 +36,10 @@
 //! omits every object of the page, though no INVALIDATE named one. The history hands the oracle the saturated page as
 //! a cause of its own ([`World::note_saturated`]), and the oracle counts each of those objects as omitted. Where the
 //! page is stored saturated below its cap, the history hands no cause and fails as a loss.
+//!
+//! A used cut. Two scripted histories ([`acknowledged_beside_a_drop`]) hold that an acknowledged INVALIDATE shows its
+//! tenure's service whatever its key ([`World::note_acknowledged`]): the tenure's drop of its cut then releases it
+//! from no entry of the cut.
 
 use super::*;
 use crate::failover::records::{CoveragePage, PageFormat};
@@ -746,6 +750,64 @@ fn handed(world: &World) -> Vec<(u8, Tenure)> {
 
 const C: Tenure = Tenure { g: 3, a: 10 };
 const D: Tenure = Tenure { g: 3, a: 12 };
+
+/// Judges the history in which C activates A's cut, restores nothing from it and drops it, and acknowledges an
+/// INVALIDATE of each of `entries` ahead of the drop or, where `behind`, behind it. The acknowledgment shows that C
+/// served, so the drop releases C from no entry of the cut and the history fails as a loss. With the row of the
+/// acknowledgment taken out the same history passes, with each entry of the cut counted as dropped. No owner runs it:
+/// one that drops its cut never served.
+fn acknowledged_beside_a_drop(mut world: World, entries: &[CoverageEntry], behind: bool) {
+    let (tenure, cut) = (C, CUT);
+    let dropped = || Event::Dropped {
+        tenure,
+        cut,
+        cause: LoadCause::Saved,
+    };
+    let cut = Some(cut);
+    world.events.push(Event::Activate { tenure, cut });
+    if behind {
+        world.events.push(dropped());
+    }
+    world.note_acknowledged(tenure, entries);
+    if !behind {
+        world.events.push(dropped());
+    }
+    assert_eq!(handed(&world), [], "premise: no row names a page");
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(
+        violated(world.judged_history()),
+        (Obligation::Restart, lost)
+    );
+    let captured = world.objects.len() as u32;
+    (world.events).retain(|event| event.object() != Some(NO_OBJECT));
+    let released = account(world.judged_history());
+    assert_eq!((released.members, released.dropped), (0, captured));
+}
+
+/// An acknowledged INVALIDATE of a key that no object has is a use of the cut, on a coverage page that lists no object
+/// of the world: one entry, below what the page holds, and 85, past it.
+#[test]
+fn an_acknowledged_invalidate_of_a_key_with_no_object_keeps_the_cut_that_its_tenure_drops() {
+    for count in [1, 85] {
+        let world = World::new(2, false);
+        let pages = world.stored_record().pages;
+        let page = page_of(&object_key(1), pages);
+        let shared = page_of(&object_key(2), pages) == page;
+        assert!(shared, "premise: the other page lists no object");
+        let other = (page + 1) % pages.get();
+        let entry = |i| (other_key(i, pages, other), interval());
+        let entries: Vec<CoverageEntry> = (0..count).map(entry).collect();
+        acknowledged_beside_a_drop(world, &entries, false);
+    }
+}
+
+/// An acknowledged INVALIDATE of an object's own key at version 0, which the caller records no event for, is a use of
+/// the cut that the tenure dropped ahead of it.
+#[test]
+fn an_acknowledged_invalidate_of_an_object_keeps_the_cut_that_its_tenure_dropped_ahead_of_it() {
+    let entry = (object_key(1), interval());
+    acknowledged_beside_a_drop(World::new(4, false), &[entry], true);
+}
 
 /// The world hands a page as the cause only where the last version under the tenure's own fence reads saturated in a
 /// form that the next fence accepts, and only past the 84 distinct entries that the page holds. A later tenure's fence

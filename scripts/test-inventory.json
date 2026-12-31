@@ -7851,6 +7851,8 @@
             "net::takeover_history_tests::hold_order::a_removal_record_on_the_media_keeps_the_version_that_an_invalidate_above_it_removed_out",
             "net::takeover_history_tests::hold_order::a_successor_neither_serves_nor_admits_the_version_that_an_acknowledged_invalidate_named",
             "net::takeover_history_tests::hold_order::a_successor_serves_the_version_that_an_invalidate_above_it_removed_with_no_record_on_the_media",
+            "net::takeover_history_tests::hold_order::an_acknowledged_invalidate_of_a_key_with_no_object_keeps_the_cut_that_its_tenure_drops",
+            "net::takeover_history_tests::hold_order::an_acknowledged_invalidate_of_an_object_keeps_the_cut_that_its_tenure_dropped_ahead_of_it",
             "net::takeover_history_tests::hold_order::an_invalidate_of_another_version_takes_an_object_at_version_0_out_of_both_tenures",
             "net::takeover_history_tests::hold_order::control_a_page_stored_saturated_below_its_cap_fails_as_lost_on_host_loss",
             "net::takeover_history_tests::hold_order::control_a_page_write_that_drops_the_named_version_fails_as_a_restore_of_a_covered_one",

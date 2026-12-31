@@ -84,6 +84,10 @@ const STALE_CLIENT: ClientId = ClientId(2);
 const METADATA: u32 = 4;
 const BODY: u64 = 40;
 const ACK: Outcome = Outcome::Acknowledged;
+/// The object number of the event that shows a tenure's acknowledgment and names no object
+/// ([`World::note_acknowledged`]). Objects are numbered from 1, so no world lists it and no key group's history holds
+/// the event's row; [`World::used_drops`] and the client judgment read it in the whole history.
+const NO_OBJECT: u8 = 0;
 /// The microseconds one round of a tenure lasts: each round advances the tenure's true-time cell by this much, and
 /// the tenure's client and owner poll at its round number times this.
 const ROUND_US: u64 = 100;
@@ -233,7 +237,8 @@ enum Event {
     },
     /// The existence of cut `cut`: the history recorded its capture, whatever entries the cut holds.
     Cut { cut: CutId },
-    /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
+    /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure. Under
+    /// [`NO_OBJECT`] it is a tenure's acknowledgment alone, whatever its key.
     Invalidate { n: u8, tenure: Option<Tenure> },
     /// An acknowledged INVALIDATE of an object over the wire's `interval`, before the host loss or in a successor's
     /// tenure, with the object's `label` at `version`. The product judges version 0 by its key, so there the event
@@ -1549,8 +1554,17 @@ impl World {
     }
 
     /// Counts `entries`, which `tenure` acknowledged, and records each of their pages that they saturate
-    /// ([`World::note_saturated`]).
+    /// ([`World::note_saturated`]). An acknowledged INVALIDATE shows that its tenure served, whatever its key. So the
+    /// first one of a tenure also leaves the event of an INVALIDATE of [`NO_OBJECT`], by which [`World::used_drops`]
+    /// reads the tenure's cut as used where no other event of the tenure shows a use: for a key that no object has,
+    /// and for an object's entry that the caller records no event for.
     fn note_acknowledged(&mut self, tenure: Tenure, entries: &[CoverageEntry]) {
+        let noted = |event: &Event| matches!(event, Event::Invalidate { n: NO_OBJECT, tenure: Some(by) } if *by == tenure);
+        if !entries.is_empty() && !self.events.iter().any(noted) {
+            let tenure = Some(tenure);
+            let n = NO_OBJECT;
+            self.events.push(Event::Invalidate { n, tenure });
+        }
         let pages: BTreeSet<u16> = entries
             .iter()
             .map(|entry| self.count_entry(*entry))
@@ -1982,7 +1996,8 @@ impl World {
     /// and a read of it that found a label, which the history records as a hit whether the read was served bytes
     /// or none. A read of it that missed or was refused passes. No group's history holds that read's row, and two
     /// readers outside the groups still read it: the client judgment over the whole history, and
-    /// [`World::used_drops`], which takes a miss as a use by its tenure in every group.
+    /// [`World::used_drops`], which takes a miss as a use by its tenure in every group. The event of an
+    /// acknowledgment that names no object ([`NO_OBJECT`]) passes too, and the same two read its row.
     fn only_missed_or_refused_reads_name_unlisted_objects(&self) {
         let listed = |n: u8| self.objects.iter().any(|object| object.n == n);
         let mut unlisted: Vec<String> = Vec::new();
@@ -1990,6 +2005,7 @@ impl World {
             let (n, kind) = match event {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
+                Event::Invalidate { n: NO_OBJECT, .. } => continue,
                 Event::Invalidate { n, .. } => (*n, "an invalidation"),
                 Event::InvalidateInterval { n, .. } => (*n, "an invalidation by interval"),
                 Event::PageSaturated { n, .. } => (*n, "a saturated page"),
