@@ -2660,15 +2660,14 @@ region there. Each is the median of three runs. The plan knows no limit of the h
 file states no rate for `hdd`: a host that carries 125,000,000 bytes a second
 to its volume reads the 1,073,754,112 bytes of the region in 8.6 s.
 
-A start behind a crash reads at most the whole region. Of 262,147 blocks that
-is 1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 0.3 s where the
-device answers a command in 1 ms and 2.6 s where it takes 10 ms, sixteen at a
-time, and 1.0 s at the least on a volume of 1,048,576,000 bytes a second. A
-planned restart leaves the region less the blocks that one pass lets in, or
-less a quarter where a pass lets in more: 196,610 blocks in 3,073 commands
-then, 0.2 s and 1.9 s. A region of 1,048,576 blocks stands in no rule: at
-125,000,000 bytes a second a start would read it in 34.3 s of the 60 seconds
-that the agent gives a restart.
+A start behind a crash reads at most the whole region. Of 262,147 blocks that is
+1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 0.3 s where the device
+answers a command in 1 ms and 2.6 s where it takes 10 ms, sixteen at a time, and
+1.0 s at the least on a volume of 1,048,576,000 bytes a second. A planned
+restart leaves the region less the blocks that one pass lets in, or less a
+quarter where a pass lets in more: 196,610 blocks in 3,073 commands then, 0.2 s
+and 1.9 s. A region of 1,048,576 blocks stands in no rule: at 125,000,000 bytes
+a second a start would read it in 34.3 s.
 
 A second restart can find more than that, and at the worst all of the
 region. A checkpoint pass is what shortens the blocks a start reads. An owner
@@ -2723,11 +2722,10 @@ record, so a return to that build takes a new volume, which starts cold.
   region of 16,387 blocks. A start whose host reports less memory available
   than that sum ends ahead of its storage, with both counts in its line.
 - **What a restart reads.** A restart behind a tenure that filled the longer
-  region reads 268,447,744 bytes of delta blocks, in 1,025 commands of
-  262,144 bytes on `hdd` and 2,049 of 131,072 on `nvme`, sixteen
-  outstanding. With the 1,025 commands behind the checkpoint's, at 10 ms a
-  command the two reads pass the 60 seconds that the agent gives a restart
-  from 249,216,615 objects on.
+  region reads 268,447,744 bytes of delta blocks, in 1,025 commands of 262,144
+  bytes on `hdd` and 2,049 of 131,072 on `nvme`, sixteen outstanding. With the
+  1,025 commands behind the checkpoint's, at 10 ms a command the two reads take
+  60 seconds from 249,216,615 objects on.
 - **What a first open reads.** A first open reads the whole region twice ahead
   of its two roots: 2,050 commands on `hdd`, up to 9 at the device at once, and
   4,098 on `nvme`, up to 16. A start that finds a block of its shard at or above
@@ -3603,9 +3601,11 @@ span's start was published at a store call of 10 ms and at one of 20 ms
 (`host::plan::tests::a_put_behind_a_fresh_tenure_s_first_unit_write_waits_for_the_open_ahead_of_its_grant`).
 No device and no store ran for that case.
 
-A restart behind a tenure that filled 16,387 blocks reads them again, on an
-EBS volume in 257 reads of 262,144 bytes, sixteen outstanding. No device was
-read for this page. The agent gives a restart 60 seconds.
+A restart behind a tenure that filled 16,387 blocks reads them again, on an EBS
+volume in 257 reads of 262,144 bytes, sixteen outstanding. No device was read
+for this page. The agent reads a restart's host silent 60 seconds behind the
+owner's last status, and the start renews that status while its commands
+complete, for 600 s.
 
 An owner whose tenures take their blocks and slots again restarts for no
 load of its own, and one such write costs it one roll. The next sentence
@@ -3683,13 +3683,15 @@ time.
 For a larger owner the rule is the same. A slot is 4,096 bytes for each 41
 objects that rest and one unit more: one of 8,000,000 objects is 799,223,808
 bytes in 3,049 commands, 0.2 s where the device answers a command in 1 ms and
-1.9 s where it takes 10 ms, and one of 20,000,000 objects is 1,998,053,376
-bytes in 7,623 commands, 0.5 s and 4.8 s. A volume of 1,000,000,000 bytes a
-second takes 0.8 s and 2.0 s at the least. With the 4,097 commands of the
-longest delta region, full, behind it, at 10 ms a command the two reads pass the 60 seconds
-that the agent gives a restart from 241,155,687 objects on. Under a share that
-its host divides, the same bytes go over the part: 4.0 s and 10.0 s at a part of
-200,000,000 bytes a second, and past the 60 seconds from 109,369,100 objects on.
+1.9 s where it takes 10 ms, and one of 20,000,000 objects is 1,998,053,376 bytes
+in 7,623 commands, 0.5 s and 4.8 s. A volume of 1,000,000,000 bytes a second
+takes 0.8 s and 2.0 s at the least. With the 4,097 commands of the longest delta
+region, full, behind it, at 10 ms a command the two reads take 60 seconds from
+241,155,687 objects on. The start's host reads healthy through them: the owner
+renews its status while their commands complete, for 600 s from its start. Under
+a share that its host divides, the same bytes go over the part: 4.0 s and 10.0 s
+at a part of 200,000,000 bytes a second, and 60 seconds from 109,369,100 objects
+on.
 
 `host::plan::tests::a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_sixteen_at_a_time`
 holds the commands' count and the sixteen outstanding for 131,072 objects on a

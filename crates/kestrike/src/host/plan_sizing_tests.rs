@@ -3972,8 +3972,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(lab + 2_000)
     ));
     page.states(&format!(
-        "The agent gives a restart {} seconds.",
-        crate::host::agent::RESTART_GRACE_US / 1_000_000
+        "The agent reads a restart's host silent {} seconds behind the owner's last status, and the start renews that \
+         status while its commands complete, for {} s.",
+        crate::host::agent::RESTART_GRACE_US / 1_000_000,
+        crate::host::agent::PROGRESS_US / 1_000_000
     ));
     let (slots, ceiling) = (
         u64::from(example.layout.slots),
@@ -4977,8 +4979,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let slow = |objects: u64| sixteen_ms(read(objects).1 + longest_commands, 10) <= 60_000;
     page.states(&format!(
-        "With the {} commands of the longest delta region, full, behind it, at 10 ms a command the two reads pass \
-         the 60 seconds that the agent gives a restart from {} objects on.",
+        "With the {} commands of the longest delta region, full, behind it, at 10 ms a command the two reads take \
+         60 seconds from {} objects on.",
         grouped(longest_commands),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
@@ -5137,8 +5139,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let slow = |objects: u64| sixteen_ms(read(objects).1 + rotating, 10) <= 60_000;
     page.states(&format!(
-        "With the {} commands behind the checkpoint's, at 10 ms a command the two reads pass the 60 seconds that \
-         the agent gives a restart from {} objects on.",
+        "With the {} commands behind the checkpoint's, at 10 ms a command the two reads take 60 seconds from \
+         {} objects on.",
         grouped(rotating),
         grouped(largest(slow, most, 1 << 32) + 1)
     ));
@@ -5464,7 +5466,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          ms and 2.6 s where it takes 10 ms, sixteen at a time, and 1.0 s at the least on a volume of 1,048,576,000 \
          bytes a second. A planned restart leaves the region less the blocks that one pass lets in, or less a \
          quarter where a pass lets in more: {} blocks in {} commands then, 0.2 s and 1.9 s. A region of {} blocks \
-         stands in no rule: at 125,000,000 bytes a second a start would read it in 34.3 s of the 60 seconds",
+         stands in no rule: at 125,000,000 bytes a second a start would read it in 34.3 s.",
         grouped(longest),
         grouped(longest * unit),
         grouped(sent(longest)),
@@ -5499,7 +5501,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(&format!(
         "Under a share that its host divides, the same bytes go over the part: 4.0 s and 10.0 s at a part of {} \
-         bytes a second, and past the 60 seconds from {} objects on.",
+         bytes a second, and 60 seconds from {} objects on.",
         grouped(part.bytes),
         grouped(largest(parted, most, 1 << 32) + 1)
     ));
