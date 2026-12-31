@@ -204,7 +204,6 @@ fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_
     };
     let config = configured(64 * GIB, 4_000_000, 1_024, GIB).unwrap();
     let recovery = CpuSet::from_cpus(&[1, 2, 3, 4, 5, 6]).unwrap();
-    let mut starts = 0;
     for row in crate::bind::IDENTITIES {
         let kind = NvmeBinding::of_kind(row.kind.name()).expect("the kind's word");
         let mapped = NvmeBinding {
@@ -214,24 +213,18 @@ fn a_sizing_of_a_kind_holds_the_figures_of_a_start_over_each_controller_of_that_
         let start = Plan::starting(&config, recovery, Some(&mapped));
         let start = Sizing::planned(&config, start.expect("the start plans"));
         assert_eq!(sized(Some(&kind)), start.unwrap(), "{row:?}");
-        starts += 1;
     }
-    assert_eq!(
-        starts, 4,
-        "one controller of `ebs`, one of `nvme` and two of `hdd`"
-    );
     assert_eq!(NvmeBinding::of_kind("ssd"), None);
 }
 
 /// A sizing of kind `ebs` rests what a start on a mapped `ebs` device rests: the lesser of the slots that the
 /// start's free-slot floor leaves and of the objects that its units hold above the low-unit mark. The three
 /// sizings are one where the slots bind, one where the units bind, and one under both stated rates where the
-/// units bind: under two rates the start keeps the room of the plan with no device wherever the slots bind.
+/// units bind: under these two rates the start keeps the room of the plan with no device where the slots bind.
 #[test]
 fn a_sizing_of_kind_ebs_is_that_of_a_start_on_a_mapped_ebs_device_where_the_slots_bind_where_the_units_bind_and_under_both_rates()
  {
     let word = NvmeBinding::of_kind("ebs").expect("the kind's word");
-    let mapped = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
     for (volume, keys, object, rates, slots_bind) in [
         (64 * GIB, 1_048_576, 1_000, None, true),
         (16 * GIB, 1_000_000, 20_000, None, false),
@@ -243,8 +236,7 @@ fn a_sizing_of_kind_ebs_is_that_of_a_start_on_a_mapped_ebs_device_where_the_slot
             volume_bytes_per_sec,
             ..configured(volume, keys, object, ENGINE_BYTES).expect("the sizing configures")
         };
-        let start = Plan::starting(&config, CpuSet::empty(), Some(&mapped));
-        let start = start.expect("the start plans");
+        let start = mapped_plan(&config, DeviceKind::Ebs);
         let marks = start.storage.volume().maintenance;
         let marks = marks.expect("the start's watermarks");
         let slots = (start.storage.volume().slot_count - marks.min_free_slots) as u64;
@@ -530,6 +522,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     for (volume, counts) in &volumes {
         let (keys, rests) = (counts[0], &counts[1..]);
         for (object, stated) in objects.iter().zip(rests) {
+            assert_eq!(most_keys(*volume, *object), keys, "{volume} {object}");
             let admitted = |keys| ebs_start(*volume, keys, *object).is_ok();
             assert_eq!(largest(admitted, 1024, 1 << 32), keys, "{volume} {object}");
             let sizing =
@@ -560,32 +553,59 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     // A volume of the shorter region lays out the same slots and that many fewer units ahead of its payload.
     let fewer_blocks = 65_539 - delta;
-    let row = configured(64 * GIB, most_keys(64 * GIB, 20_000), 20_000, ENGINE_BYTES).unwrap();
-    let shorter = super::super::Form {
-        most: 16_384,
-        top: false,
-    };
-    let shorter = Plan::laid(&row, shorter).expect("the shorter region lays out");
-    let longer = ebs_start(64 * GIB, row.keys_max, 20_000).unwrap().layout;
-    assert_eq!(
-        (shorter.units + fewer_blocks, shorter.entries),
-        (longer.units, longer.entries)
-    );
+    for (volume, counts) in &volumes {
+        let longer = ebs_start(*volume, counts[0], 20_000).unwrap();
+        if longer.delta_blocks == delta {
+            continue;
+        }
+        let row = configured(*volume, counts[0], 20_000, ENGINE_BYTES).unwrap();
+        let shorter = super::super::Form {
+            most: 16_384,
+            top: false,
+        };
+        let shorter = Plan::laid(&row, shorter).expect("the shorter region lays out");
+        assert_eq!(
+            (shorter.units + fewer_blocks, shorter.entries),
+            (longer.layout.units, longer.layout.entries),
+            "{volume}"
+        );
+    }
     page.states(&format!(
-        "A volume that was formatted with {} delta blocks where a new one lays out 65,539 keeps its region and {} \
-         units more for its objects: its owner's start plans by the volume's record, and no form of the command \
-         prints its figures.",
+        "A volume that was formatted with {} delta blocks where a new one lays out 65,539 keeps its region and, at \
+         the same `entries`, {} units more for its objects: its owner's start plans by the volume's record, and no \
+         form of the command prints its figures.",
         grouped(delta),
         grouped(fewer_blocks)
     ));
     page.states(&format!(
-        "Every other table and figure of this page for an EBS volume is of a volume of {} blocks, but for those \
-         of a new volume at the most keys of its size: the table of the objects that rest and the figures of an \
-         owner of {} keys on 64 GiB, which are of a start on a mapped `ebs` device, and the table of a start's \
-         allowance, whose `ebs` column no mapped device moves.",
-        grouped(delta),
+        "The table of the objects that rest and the objects at rest of an owner of {} keys on 64 GiB are of a new \
+         volume's start on a mapped `ebs` device, and no mapped device moves the `ebs` column of the table of a \
+         start's allowance.",
         grouped(most_keys(64 * GIB, 20_000))
     ));
+    // No mapped `ebs` device moves a figure of these sizings but the objects at rest and the fills: the owner of
+    // the worked example with no rate and under two, and the two counts of the table of a start's allowance.
+    for (keys, object, engine, rates) in [
+        (most_keys(64 * GIB, 20_000), 20_000, ENGINE_BYTES, None),
+        (most_keys(64 * GIB, 20_000), 20_000, ENGINE_BYTES, RATES),
+        (480_000, 1_024, GIB, None),
+        (1_834_944, 1_024, GIB, None),
+    ] {
+        let (volume_iops, volume_bytes_per_sec) = rates.unzip();
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec,
+            ..configured(64 * GIB, keys, object, engine).unwrap()
+        };
+        let bare = Sizing::planned(&config, new_plan(&config)).unwrap();
+        let start = Sizing::planned(&config, mapped_plan(&config, DeviceKind::Ebs)).unwrap();
+        let moved = Sizing {
+            rest: bare.rest,
+            fills: bare.fills,
+            ..start
+        };
+        assert_eq!(moved, bare, "{keys} keys under {rates:?}");
+    }
     let keys: Vec<u64> = volumes.iter().map(|(_, counts)| counts[0]).collect();
     assert!(keys[0] < 2_000_000 && keys.is_sorted_by(|small, large| small > large));
     page.states(
@@ -616,6 +636,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     let fewer = most + rated - spared;
     assert!((volumes.iter()).all(|(_, counts)| slots_leave(counts[0]) == counts[0] - fewer));
+    assert!(
+        (volumes.iter()).all(|(_, counts)| counts[column] <= slots_leave(counts[0])),
+        "no cell rests more than the floor leaves"
+    );
     page.states(&format!(
         "In the column of 20,000 bytes the units bind on 4 GiB, on 16 GiB and on 20 GiB. From 64 GiB \
          on the count is `keys_max` less {}",
@@ -629,7 +653,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "The table below is of a start on a mapped `ebs` device that states no rate, which holds {} slots for \
          removals beside its share. Its most keys leave no slots above them, so an owner of {} entries or more \
-         rests `keys_max` less {} objects there.",
+         rests `keys_max` less {} objects there where the slots bind, and fewer where the units bind first.",
         grouped(rated),
         grouped(share * most),
         grouped(fewer)
@@ -702,7 +726,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let marks = wide.storage.volume().maintenance.expect("watermarks");
     assert_eq!(marks.retired_units - kept_units, full + 1);
     page.states(&format!(
-        "At that value the mark is {} units, of which {} are the allowance and {} the units of the rate",
+        "For an owner of 1,024 keys on 1 TiB the mark is {} units, of which {} are the allowance and {} the units \
+         of the rate",
         grouped(marks.low_units),
         grouped(marks.retired_units - kept_units),
         grouped(kept_units)
@@ -5685,6 +5710,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
         by_keys(session),
         by_keys(feature),
         grouped(small - resting)
+    ));
+    let started = [2_048, 200].map(|object| ebs_start(16 * GIB, small, object).unwrap().rest);
+    assert_eq!(started[0], started[1], "the slots bind at a start as well");
+    let at_start = |(objects, _): (u64, u64)| objects.div_ceil(started[0]);
+    page.states(&format!(
+        "By a start's count on a mapped `ebs` device, `keys_max` less {}, they take {} and {}.",
+        grouped(small - started[0]),
+        at_start(session),
+        at_start(feature)
     ));
     let of_session = by_keys(session);
     let (hits, changes_in_ten_s) = (

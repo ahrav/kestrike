@@ -84,7 +84,7 @@ costs a client a read of the source. The table below is of a start on a
 mapped `ebs` device that states no rate, which holds 10,058 slots for
 removals beside its share. Its most keys leave no slots above them, so an
 owner of 1,048,576 entries or more rests `keys_max` less 11,018 objects
-there.
+there where the slots bind, and fewer where the units bind first.
 
 Size `keys_max` for the smallest objects that the volume may come to hold.
 A count sized for larger objects leaves the units past the last slot empty
@@ -127,8 +127,8 @@ owner's word, `ebs`, `nvme` or `hdd`: the command then prints the figures of a
 start on a mapped device of that kind, and on `nvme` and `hdd` it refuses the
 volume's two rates, which such a start refuses as well. Without `--kind` its
 plan is of a volume of kind `ebs` with no mapped device, which no start lays
-out: its first line ends `device=none`, and its line `rest` counts more objects
-than an owner rests. For kind `hdd` a last line `queue` gives the most writes that the owner
+out: its first line ends `device=none`, and its line `rest` can count more
+objects than an owner rests. For kind `hdd` a last line `queue` gives the most writes that the owner
 holds open (`open_writes`), and that count on a host whose EBS controller gives
 a queue pair 64 entries (`open_writes_at_64_entries`). With `--config FILE` in the place of the
 values, the command reads an owner's configuration and the mappings file of its
@@ -178,9 +178,9 @@ are those of an owner on the device kind `ebs` with no stated rate, which
 holds 4 puts in all. Each row is of a new volume, whose delta region follows
 its keys: at these counts a volume of 16 GiB to 256 GiB lays out 65,539 delta
 blocks, and one of 4 GiB or of 1 TiB 16,387. A volume that was formatted with
-16,387 delta blocks where a new one lays out 65,539 keeps its region and
-49,152 units more for its objects: its owner's start plans by the volume's
-record, and no form of the command prints its figures.
+16,387 delta blocks where a new one lays out 65,539 keeps its region and, at
+the same `entries`, 49,152 units more for its objects: its owner's start plans
+by the volume's record, and no form of the command prints its figures.
 
 `object_bytes` is the largest body an owner takes, and no mean of the
 bodies. Each count of objects is for objects that are all of that size. An
@@ -441,13 +441,13 @@ and again stays below nine tenths of its objects.
   holds 167,968 units there, what 4,000,000,000 bytes a second fill in 172 ms,
   at most one part in 16 of the payload. The low-unit mark holds
   both free, so
-  the counts of the table where the units bind are lower by it. At that
-  value the mark is 175,152 units, of which 6,931 are the allowance and 167,968
-  the units of the rate, so its
+  the counts of the table where the units bind are lower by it. For an owner
+  of 1,024 keys on 1 TiB the mark is 175,152 units, of which 6,931 are the
+  allowance and 167,968 the units of the rate, so its
   larger part is held for removed objects and not for a free run.
-- **A start on another kind, or under stated bytes, rests other counts than
-  the table.** It keeps the room for removals that its device's kind asks,
-  or the volume's stated bytes. At 1,831,821 keys on 16 GiB with objects of
+- **A start on another kind, or under stated bytes, can rest other counts
+  than the table.** It keeps the room for removals that its device's kind
+  asks, and that of the volume's stated bytes where that is more. At 1,831,821 keys on 16 GiB with objects of
   1,000 bytes 1,820,803 rest on `ebs` with no stated rate, 1,812,705 on
   `nvme` and 1,820,773 on `hdd`, where the command with no `--kind`, whose
   plan maps no device, prints 1,829,223.
@@ -2599,12 +2599,10 @@ and the longest waited 1.4 s. Make such a volume 16 GiB or more.
 The start prints a line with the region and the blocks a second at which two
 passes over `keys_max` objects fill it. It prints the line where the rule asks
 more than the kind's least, and where the owner can seal more blocks than that
-([What a region carries](#what-a-region-carries)). Every other
-table and figure of this page for an EBS volume is of a volume of 16,387
-blocks, but for those of a new volume at the most keys of its size: the table
-of the objects that rest and the figures of an owner of 1,817,671 keys on
-64 GiB, which are of a start on a mapped `ebs` device, and the table of a
-start's allowance, whose `ebs` column no mapped device moves. On 64 GiB of `ebs` with objects of 1,024
+([What a region carries](#what-a-region-carries)). The table of the objects
+that rest and the objects at rest of an owner of 1,817,671 keys on 64 GiB are
+of a new volume's start on a mapped `ebs` device, and no mapped device moves
+the `ebs` column of the table of a start's allowance. On 64 GiB of `ebs` with objects of 1,024
 bytes and no rate stated the
 three regions compare so:
 
@@ -4194,7 +4192,8 @@ second:
 objects of 2,048 bytes takes 5,000 changes a second, and a feature store
 of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
 28 and 219 owners on volumes of 16 GiB, where an owner rests `keys_max` less
-2,598 objects by the command with no `--kind`. Each row spreads the workload evenly over its owners. The two
+2,598 objects by the command with no `--kind`. By a start's count on a mapped
+`ebs` device, `keys_max` less 11,018, they take 28 and 220. Each row spreads the workload evenly over its owners. The two
 last columns give the time with no answer, in 100 of the time, where the
 device answers a read command in 1 ms and in 10 ms.
 
