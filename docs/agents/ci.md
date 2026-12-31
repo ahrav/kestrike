@@ -9528,7 +9528,18 @@ is too few, and no check of the lane reads the limit. At 1,024 the library
 cases of `kestrike-aws` fail on `Too many open files`: on an aarch64 host
 in three of three runs at one test thread and in each of two at four, with
 49 and 55 cases red. At 65,535 the same binary passed at four threads. No
-run read a limit between the two. On a
+run read a limit between the two. On a host with SELinux, in permissive mode as
+well, the unit names `/usr/bin/bash` as its program and the script as its
+argument. A script named as the program itself runs in the service manager's
+domain, and an exec of a system program from there changes the domain. The
+kernel then drops the program's request for a signal at its starter's end
+(`PR_SET_PDEATHSIG`), and five cases fail in every run:
+`bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it`
+of `kestrike`, `restart::limits::a_child_gets_sigkill_when_its_starter_ends` and
+two of `restart::watcher::tests` of `kestrike-tools`, and
+`a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work`
+of `campaign-supervisor`. The same binaries pass them in a unit of the other
+form. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of

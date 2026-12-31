@@ -988,8 +988,8 @@ fn told(path: &str) -> String {
 
 /// The judge of a child at the end of `starter`, the thread that launched it (ORPHAN-ENDS): inside `bound`, `child`
 /// ends with exit 0, the stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is told,
-/// with the child's own children and with the starter, which the kernel sends the signal for once the thread's exit
-/// lets go of its children and so later than a join returns. The child is sent its `SIGTERM` through its descriptor,
+/// with the child's own children, or the error of their list, and with the starter: the kernel sends the signal once
+/// the thread's exit lets go of its children, which can be later than a join returns. The child is sent its `SIGTERM` through its descriptor,
 /// so that no stub is left.
 fn ended_with_its_starter(
     child: &Child,
@@ -1009,11 +1009,11 @@ fn ended_with_its_starter(
     if !ended {
         let pid = child.pid;
         let below = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
-        let below = below.unwrap_or_default();
-        let below: Vec<String> = below
-            .split_whitespace()
-            .map(|pid| told(&format!("/proc/{pid}")))
-            .collect();
+        let below = below.map(|below| {
+            let below = below.split_whitespace();
+            let below: Vec<String> = below.map(|pid| told(&format!("/proc/{pid}"))).collect();
+            below
+        });
         eprintln!(
             "behind its starter's end: {}; its children {below:#?}; its starter {}",
             told(&format!("/proc/{pid}")),
@@ -1033,11 +1033,33 @@ fn ended_with_its_starter(
     }
 }
 
+/// The premise of a starter's end: an exec of `/bin/sh` leaves this process's SELinux domain as it is. The kernel
+/// drops a request for a signal at the starter's end where the exec changes the domain, so no launch of the stub
+/// holds one there. A unit that names a script as its program runs it in the service manager's own domain, which
+/// an exec of `/bin/sh` leaves; one that names `/usr/bin/bash` with the script does not.
+fn an_exec_keeps_the_domain() {
+    let text = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(bytes);
+        text.trim_matches(['\0', '\n']).to_owned()
+    };
+    let own = text(&fs::read("/proc/self/attr/current").unwrap_or_default());
+    let words = "read -r domain < /proc/$$/attr/current; echo \"$domain\"";
+    let started = std::process::Command::new("/bin/sh")
+        .args(["-c", words])
+        .output();
+    let started = text(&started.expect("premise: /bin/sh starts").stdout);
+    assert_eq!(
+        started, own,
+        "premise: /bin/sh runs in the domain of this process; name /usr/bin/bash as the program of the suite's unit"
+    );
+}
+
 /// The history of a starter's end: a second thread launches the stub with its serving act, under `plant`,
 /// lives until the stub's start line stands, which the stub writes behind its trap of `SIGTERM`, and ends
 /// with the child handed back. The case's thread then judges the child's end inside `bound`
 /// ([`ended_with_its_starter`]).
 fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), String> {
+    an_exec_keeps_the_domain();
     let dir = stage.dir.as_os_str().to_owned();
     let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
     let own = ["1", "none", "serve"].map(OsString::from);
