@@ -2495,7 +2495,7 @@ fn a_late_challenge_resumes_the_opening() {
     assert_eq!(client.state(), SessionState::Active, "at turn {end}");
 }
 
-/// `close` sends every undecided request's CANCEL, in as many bounded sends as the live requests need, so a batch smaller than the live count discards none: three live GETs under a batch of one send three CANCELs.
+/// `close` sends the CANCEL of every undecided request of which a GET stands with the transport, in as many bounded sends as the live requests need, so a batch smaller than the live count discards none: three live GETs under a batch of one send three CANCELs.
 #[test]
 fn close_sends_every_cancel_beyond_one_batch() {
     let pool = receive_pool();

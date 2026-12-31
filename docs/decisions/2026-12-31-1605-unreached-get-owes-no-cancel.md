@@ -60,6 +60,13 @@ get that is never handed over "still ends `TimedOut` at its deadline and queues
 its CANCEL". Such a get still ends `TimedOut` at its deadline, and queues no
 CANCEL. The rest of that entry stands.
 
+It narrows one clause of a second entry of that day, the one that opens "A
+hosted stop closes its request driver once, ahead of the port's stop, and the
+close hands the transport the CANCEL of each get the engine holds undecided,
+best effort": the close hands the transport the CANCEL of each undecided get
+of which a GET stands with the transport, and none for a get with no GET out.
+The offer stays best effort, and the rest of that entry stands.
+
 Reason: an ended get keeps its request, and with it its entry of the hosted
 client's table, until its CANCEL was handed to a send. A client whose
 transport took no frame kept one entry for each get that ended meanwhile,

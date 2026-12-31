@@ -4429,7 +4429,7 @@ fn an_odd_window_wraps_its_entries() {
     }
 }
 
-/// `due` reports a frame waiting for poll and `deadline` the earliest timer; `cancel_all` queues a CANCEL for every undecided request, and `end_session` ends only the named session's requests and queues none.
+/// `due` reports a frame waiting for poll and `deadline` the earliest timer; `cancel_all` queues a CANCEL for every undecided request of which a GET stands with the transport, and `end_session` ends only the named session's requests and queues none.
 #[test]
 fn due_frames_timers_and_bulk_endings() {
     let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
