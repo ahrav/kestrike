@@ -75,8 +75,9 @@ fn in_an_attributed_block(unit: &Compiled<'_>, start: usize, at: usize) -> bool 
 }
 
 /// The findings over `calls` in `units`: each range of a named function
-/// that every test build leaves out, each call inside a block that bears an
-/// attribute, and each row whose function or call no shipped build compiles.
+/// that every test build leaves out, each call of a shipped build inside a
+/// block that bears an attribute, and each row whose function or call no
+/// shipped build compiles.
 fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
     let mut found = Vec::new();
     for row in calls {
@@ -103,11 +104,12 @@ fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
                 }
             }
             let tokens_of = tokens(call);
+            let skipped = |at: &usize| unit.skipped.iter().any(|range| range.contains(at));
             for (at, window) in unit.tokens.windows(tokens_of.len()).enumerate() {
-                let Some(held) = holder(at).filter(|_| window == tokens_of) else {
+                let Some(held) = holder(at).filter(|_| window == tokens_of && !skipped(&at)) else {
                     continue;
                 };
-                shipped |= !unit.skipped.iter().any(|range| range.contains(&at));
+                shipped = true;
                 if in_an_attributed_block(unit, held.start, at) {
                     found.push(format!(
                         "{file} {function}: a block that holds `{call}` bears an attribute"
