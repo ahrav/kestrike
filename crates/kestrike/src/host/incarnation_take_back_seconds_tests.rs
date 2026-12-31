@@ -14,7 +14,8 @@
 use super::*;
 use crate::failover::detect::beat::BeatError;
 use crate::failover::detect::host::WatchRefusal;
-use crate::host::agent::tests::{planted, slices};
+use crate::failover::zone_loop::directory::{Directory, HostProjection};
+use crate::host::agent::tests::{fired, planted, slices};
 use crate::host::agent_hosts_tests::watch_bounds as second_bounds;
 use crate::host::link::Inbound;
 use crate::host::standby_tests::waits_on;
@@ -24,9 +25,17 @@ use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
 const SERVES: u64 = 5;
 /// C's agent makes its last turn at this second.
 const LOST: u64 = 7;
-/// The seconds the timeline runs behind the bump of A's next start: one restart grace, the first start of A past it,
-/// and ten windows of the detector.
-const BEHIND: u64 = 75;
+/// A's take-back ends behind its write on this second. C's last heartbeat arrives one second behind its turn and
+/// fills the window that closes at 9. Three empty windows close by 12, a probe and its answer take a second each,
+/// and the answers of 14 make the quorum that A's agent nominates on.
+const BACK: u64 = 14;
+/// A's next start bumps the record on this second: one second of backoff behind the take-back, and one to start.
+const BUMP: u64 = BACK + 2;
+/// B's wait makes its last role read on this second, unless it ends before: one restart grace behind the bump, the
+/// first start of A past that grace four seconds on, and ten windows of the detector.
+const END: u64 = BUMP + 74;
+/// The run that A's first start behind its take-back is announced with. Its wait ran as the one before.
+const RERUN: u32 = 8;
 
 /// Where A's agent first reads the record that names A owner again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,9 +84,7 @@ struct Seconds {
     now: Rc<Cell<u64>>,
     world: World,
     peers: Vec<Peer>,
-    directory: crate::failover::zone_loop::directory::Directory<
-        crate::failover::zone_loop::directory::HostProjection,
-    >,
+    directory: Directory<HostProjection>,
     /// The record the agents read in the place of the stored one, while A serves.
     listed: Option<ShardRecord>,
     /// Whether A's agent makes its turns with no record.
@@ -86,16 +93,17 @@ struct Seconds {
     feed: Feed,
     /// A's starts behind its take-back: the second of the next, the supervisor's backoff behind it, and its run.
     next: Option<(u64, u64, u32)>,
-    /// How each start of A behind its take-back ended.
-    starts: Vec<(u64, Ends)>,
     /// Each nomination an agent sent its process, with its second.
     nominated: Vec<(u64, Host)>,
+    /// The second on which the last fence was laid.
+    fenced: Option<u64>,
     read: Vec<Second>,
 }
 
 impl Seconds {
-    /// The hosts at second zero over the world behind A's transfer, with A's serving tenure ahead of that transfer
-    /// in the feed: the owner's restart over the warm volume opens the tenure that the transfer then ends.
+    /// The hosts at second zero over the world behind A's transfer. The feed holds A's serving tenure ahead of that
+    /// transfer: the statuses of an owner's restart over the warm volume, which serves at the attempt that the
+    /// transfer moves on from.
     fn new() -> Self {
         let named = handed().1;
         let (ends, serving) = comes_up(&World::warm(false), Begins::under(Label::Rerun));
@@ -137,8 +145,8 @@ impl Seconds {
             unread: false,
             feed,
             next: None,
-            starts: Vec::new(),
             nominated: Vec::new(),
+            fenced: None,
             read: Vec::new(),
         }
     }
@@ -232,27 +240,32 @@ impl Seconds {
     }
 
     /// The start of A that falls on this second. The first behind the take-back meets Reservation Conflict at its
-    /// own preempt, behind its bump, and each later one an attach error at its connect. Each ends in its second, and
-    /// the next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to [`BACKOFF_CAP_US`].
+    /// own preempt, behind its bump, and each later one an attach error at its connect. Each holds within its second,
+    /// and the next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to [`BACKOFF_CAP_US`].
     fn start(&mut self) {
-        let Some((at, backoff, pid)) = self.next.filter(|(at, ..)| *at == self.at) else {
+        let Some((at, backoff, run)) = self.next.filter(|(at, ..)| *at == self.at) else {
             return;
         };
-        let begins = match self.starts.is_empty() {
-            true => {
+        let (begins, issued) = match run {
+            RERUN => {
                 self.world.registry.borrow_mut().mutation_status = Some(conflict());
-                Begins::under(Label::Takeover)
+                (Begins::under(Label::Takeover), vec!["report", "preempt"])
             }
-            false => Begins {
-                refused: Some(SpdkAttachError::Connect),
-                ..Begins::under(Label::Held)
-            },
+            _ => {
+                let refused = Begins {
+                    refused: Some(SpdkAttachError::Connect),
+                    ..Begins::under(Label::Held)
+                };
+                (refused, Vec::new())
+            }
         };
         let (ends, statuses) = comes_up(&self.world, begins);
-        self.feed.run(&statuses, pid, (at, at), at);
-        self.starts.push((at, ends));
+        let recovery = target(a_host(), 8);
+        let held = (Exit::Held { recovery }, (a_host(), ends.from.1, 8), issued);
+        assert_eq!((ends.exit, ends.to, ends.issued), held, "A's start at {at}");
+        self.feed.run(&statuses, run, (at, at), at);
         let later = (2 * backoff).min(BACKOFF_CAP_US);
-        self.next = Some((at + 1 + backoff / STATUS_US, later, pid + 1));
+        self.next = Some((at + 1 + backoff / STATUS_US, later, run + 1));
     }
 
     /// The production wait of `identity`'s host from the next second on, to its end or to its role read of the second
@@ -276,6 +289,7 @@ impl Seconds {
             let first = self.nominated.iter().find(|(_, by)| *by == identity.host);
             if first.is_some_and(|(at, _)| at + fence == self.at) {
                 fence_owner(&store);
+                self.fenced = Some(self.at);
             }
             self.at >= until
         };
@@ -295,21 +309,17 @@ impl Seconds {
     }
 }
 
-/// What one run left.
+/// What one run left behind the designation of B.
 struct Left {
-    /// A's take-back, and the second it ended on.
-    back: (Taken, u64),
-    /// Each start of A behind it, with its second.
-    starts: Vec<(u64, Ends)>,
-    /// The seconds from the designation of B to the end.
+    /// Each second from the designation to the end.
     read: Vec<Second>,
-    /// The end of B's wait, and the second it ended on.
+    /// The second on which A was fenced, and [`END`] where no nomination of B's agent brought the fence.
+    fenced: u64,
+    /// The end of B's wait, and its second.
     third: (Taken, u64),
-    /// The shard record at the end.
-    record: Road,
 }
 
-/// The road of the module's text under `laid`.
+/// The road of the module's text under `laid`. B is designated between the bump and the next second.
 fn taken_back_on_seconds(laid: &Laid) -> Left {
     let mut run = Seconds::new();
     while run.at < SERVES {
@@ -320,65 +330,146 @@ fn taken_back_on_seconds(laid: &Laid) -> Left {
     let successor: Road = (c_host(), Some(a_host()), 6);
     let answered = designates(&run.world.store, a_host());
     assert_eq!(answered, Ok(successor), "A's designation");
-    let taken = run.waits(Identity::owner(), laid.refused.clone(), 0, 40);
-    let (back, ended): (Road, u64) = ((a_host(), None, 7), run.at);
-    assert_eq!(taken.to, back, "the take-back's write");
+    let taken = run.waits(Identity::owner(), laid.refused.clone(), 0, 2 * BACK);
+    let back: Road = (a_host(), None, 7);
+    let stopped = (back, Some(Exit::Rerun(Rerun::Takeover)), BACK);
+    let ended = (taken.to, taken.took.exit, run.at);
+    assert_eq!(ended, stopped, "the take-back");
 
-    run.next = Some((ended + 2, BACKOFF_US, 8));
+    run.next = Some((BUMP, BACKOFF_US, RERUN));
     run.unread = laid.reads == Reads::BehindTheBump;
     run.second();
     run.unread = false;
     run.second();
-    let bumped: Road = (a_host(), None, 8);
-    assert_eq!(road(&run.world.store), bumped, "the bump of A's next start");
     let beside: Road = (a_host(), Some(b_host()), 8);
     let answered = designates(&run.world.store, b_host());
     assert_eq!(answered, Ok(beside), "B's designation");
     run.read.clear();
-    let until = ended + 2 + BEHIND;
-    let third = run.waits(Identity::third(), None, laid.fence, until);
+    run.fenced = None;
+    let third = run.waits(Identity::third(), None, laid.fence, END);
     let third = (third, run.at);
     run.second();
     run.second();
     Left {
-        back: (taken, ended),
-        starts: run.starts,
         read: run.read,
+        fenced: run.fenced.unwrap_or(END),
         third,
-        record: road(&run.world.store),
     }
 }
 
-#[test]
-fn a_predecessor_whose_agent_first_reads_its_take_back_behind_the_next_bump() {
-    use crate::host::agent::tests::fired;
-    let laid = |reads| Laid {
+/// The inputs of this module's cases. The fence of A falls past the first start of A behind the restart grace.
+fn laid(reads: Reads) -> Laid {
+    Laid {
         refused: None,
         reads,
-        fence: 65,
-    };
-    let shows = |name: &str, left: &Left| {
-        println!(
-            "== {name}: the take-back ended on {}: {:?}",
-            left.back.1, left.back.0
-        );
-        for (at, ends) in &left.starts {
-            println!("   start of A at {at}: {ends:?}");
+        fence: 60,
+    }
+}
+
+/// Each value of `of` that differs from the one a second before, with its second.
+fn changes<T: PartialEq>(read: &[Second], of: impl Fn(&Second) -> T) -> Vec<(u64, T)> {
+    let mut changes: Vec<(u64, T)> = Vec::new();
+    for second in read {
+        let value = of(second);
+        if changes.last().is_none_or(|(_, last)| *last != value) {
+            changes.push((second.at, value));
         }
-        for read in &left.read {
-            println!("   {read:?}");
-        }
-        println!("   B's wait ended on {}: {:?}", left.third.1, left.third.0);
-        println!("   the record at the end: {:?}", left.record);
+    }
+    changes
+}
+
+/// The first second on which B's agent sent a nomination.
+fn nominated(read: &[Second]) -> Option<u64> {
+    let sent = read.iter().find(|second| second.nominates);
+    sent.map(|second| second.at)
+}
+
+/// A's agent first reads its take-back behind the bump of A's next start, two attempts above the nomination it sent.
+/// Such a takeover takes no mark, and the agent judges A as any owner ("The takeover mark" of the runbook
+/// `RB-blocker.md`). So a hold of A turns its host's bit beside the named standby, B's agent nominates, and once A is
+/// fenced B takes the shard over: a second takeover within two minutes of the first.
+///
+/// What the helper lays on the seconds is an input and no reading: C's last turn, each start of A, the designation of
+/// B, and the fence of A. The mark of that fence starts B's takeover by itself, with no nomination
+/// (`Takeover::at_mark`). So the helper counts the fence from the first nomination of B's agent and lays none where
+/// none comes.
+///
+/// The seconds that the case asserts, by the rules that state them:
+///
+/// - 18, the bit falls. A's first start, whose own preempt meets Reservation Conflict, publishes a final status in
+///   phase `Held`. That status leaves the start's `Starting` row, which carries no hold, so the bit stands while the
+///   record names B from 17 on. The second start carries the exit label `held` (HOST-HEALTH in `host::agent`).
+/// - 24, B's agent first nominates. The unhealthy heartbeat of 18 arrives at 19, the windows that close at 20, 21 and
+///   22 read it declared (DECLARED-FRESH in `failover::detect::host`), and a probe and its answer take a second each.
+/// - 26, B's agent takes the refusal of the takeover that the nomination of 24 started. A stands unfenced
+///   (TAKEOVER-FENCE in `failover::takeover`), and the wait publishes a refusal at its next role read, on 25.
+/// - The fence's own second: B's takeover completes in that second's role read. It registers B's pair and preempts
+///   A's.
+/// - One second on: the record names B alone, one attempt up, and A's host owns nothing that could turn its bit.
+#[test]
+fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to_its_named_standby()
+{
+    let left = taken_back_on_seconds(&laid(Reads::BehindTheBump));
+    let fenced = left.fenced;
+    let healthy = changes(&left.read, |second| second.healthy);
+    let turned = [(17, true), (18, false), (fenced + 1, true)];
+    assert_eq!(healthy, turned, "the health bit of A's host");
+    let first = nominated(&left.read);
+    assert_eq!(first, Some(24), "the first nomination of B's agent");
+    let waits = changes(&left.read, |second| second.waits);
+    let standing = |check| Some((Phase::Standby, check));
+    let published = [
+        (17, None),
+        (18, standing(None)),
+        (26, standing(Some(RecoveryCheck::Unfenced))),
+        (fenced + 2, None),
+    ];
+    assert_eq!(waits, published, "the statuses of B's wait");
+    let beside: Road = (a_host(), Some(b_host()), 8);
+    let commands = ["report", "register", "lineage", "report"];
+    let completed = Taken::completed((beside, b_host()), &commands);
+    assert_eq!(left.third, (completed, fenced), "the end of B's wait");
+    let record = changes(&left.read, |second| second.record);
+    let moved = [(17, beside), (fenced + 1, (b_host(), None, 9))];
+    assert_eq!(record, moved, "the shard record");
+}
+
+/// A's agent reads its take-back between the write and the bump, one attempt above the nomination it sent, and marks
+/// the shard. Its host then reads healthy over each start that holds, past one restart grace and ten windows of the
+/// detector, B's agent nominates nobody, and B's wait issues no write and no reservation command.
+///
+/// The control plants the mark out of the agent's reading. The bit falls and B's agent nominates, each on the second
+/// that the case of the late read derives.
+#[test]
+fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_the_control_with_no_mark_does_not()
+ {
+    let run = || taken_back_on_seconds(&laid(Reads::AheadOfTheBump));
+    let left = run();
+    let healthy = changes(&left.read, |second| second.healthy);
+    assert_eq!(healthy, [(17, true)], "the health bit of A's host");
+    let first = nominated(&left.read);
+    assert_eq!(first, None, "the nominations of B's agent");
+    let beside: Road = (a_host(), Some(b_host()), 8);
+    let waited = Taken {
+        from: beside,
+        to: beside,
+        issued: Vec::new(),
+        took: Took {
+            exit: Some(Exit::Stopped),
+            tenure: None,
+            class: None,
+            device: "unconnected",
+            writes: Vec::new(),
+            recovery: (None, None, None, None),
+        },
     };
-    let ahead = taken_back_on_seconds(&laid(Reads::AheadOfTheBump));
-    shows("the read ahead of the bump", &ahead);
-    let (control, fired) = planted("unmarked", || {
-        let left = taken_back_on_seconds(&laid(Reads::AheadOfTheBump));
-        (left, fired())
-    });
-    shows("the control, its mark planted out", &control);
-    println!("   fired: {fired}");
-    let behind = taken_back_on_seconds(&laid(Reads::BehindTheBump));
-    shows("the read behind the bump", &behind);
+    assert_eq!(left.third.0, waited, "the end of B's wait");
+
+    let (left, fired) = planted("unmarked", || (run(), fired()));
+    assert!(fired, "control: the plant changed a reading of the mark");
+    let healthy = changes(&left.read, |second| second.healthy);
+    let turned = [(17, true), (18, false), (left.fenced + 1, true)];
+    assert_eq!(healthy, turned, "control: the health bit of A's host");
+    let first = nominated(&left.read);
+    assert_eq!(first, Some(24), "control: the first nomination");
 }
