@@ -55,5 +55,59 @@ page that says "The pinned commit is
 `dbee3ba01443cd20daa2788bdaa2d5b55b6e7398`". It also ends one cause for no
 verdict in the entry of 2026-12-28 there, that the pinned commit "holds neither
 module": the freeze commit holds `quint/suffix.qnt` and `quint/attempt.qnt`.
-The other causes of that entry stand, so `formal/ledger.json` still holds no
-property, and its contract stays open.
+The other causes of that entry were read on the former build. One check with
+the new build gave no verdict either. It ran on the module `attempt` of
+`quint/attempt.qnt`, through a wrapper that sets the model's bound and with a
+witness of its own, since the former target can not run unchanged on this tree.
+It ended after 17 seconds with `tool-failure`: that build starts `quint verify`
+and names no backend, so Quint 0.33.0 takes Apalache 0.62.1, which refused the
+model ahead of any search, since a string that it is handed is longer than the
+20,000,000 characters it reads. The other model was not run with the new build.
+So `formal/ledger.json` still holds no property, and its contract stays open.
+
+**The agreed sentence of a property is wider than what some credited rows
+read.** A credit covers the part that the row's bounds name and no more. The
+agreed sentence stays, since it is what the row is for. The bounds stand in the
+ledger; these rows are the ones whose sentence says most beyond them:
+
+- `d-late-terminal-leaves-recovery-unchanged`: a success that comes behind the
+  owner's withdrawal counts nothing as written and publishes nothing. No
+  journal byte is read and no recovery runs.
+- `d-ended-fill-keeps-its-accepted-writes`,
+  `d-held-write-extent-refuses-reservation` and
+  `d-write-right-holds-its-extent`: the request, or its right, is held until
+  each of its writes has ended or is proven stopped, and none of the
+  reservations that were tried overlapped the held extent. The checks can not
+  show a buffer or an extent that was reused while a write was in flight.
+- `d-stale-attempt-on-reused-extent-serves-no-byte`: in two histories the
+  extent is taken again behind the held write's end, that write lands once
+  more, and the read ends in an identity refusal with no byte. A general rule
+  for when an extent may be reused is not read.
+- `d-buffer-held-until-its-terminal` and `d-cancelled-command-keeps-custody`:
+  the buffer of a cancelled read. The first reads which buffer the next request
+  gets; the second reads counts and not which buffer they count.
+- `d-closed-release-recovers-intact`: the start behind the crash serves the
+  entry and its neighbor with their exact bytes while the removal has not
+  landed. No case runs a removal by invalidation, and the placement of a
+  promised object of several extents was not checked.
+- `i2-nvme-invalidation-across-generation` and
+  `i2-hdd-invalidation-across-generation`: one test holds both, on one key and
+  one version.
+- `i4-ebs-checkpoint-chunk-damage-is-local`: a unit whose check fails costs its
+  own entries and no others. No unit fails its read.
+- `i4-nvme-mixed-sectors-refuse-on-identity` and
+  `i4-hdd-mixed-sectors-refuse-on-identity`: each of three blocks, mixed behind
+  its first sector so that its checksum still holds, is refused by its
+  identity. The other splits are not read.
+- `i6-ebs-warm-after-simulated-process-death`: the warm start alone, of the
+  treatments that the sentence compares.
+- `i6-nvme-warm-behind-a-power-cut`: the start is warm and serves what was
+  durable behind three landings of the eight sectors: none, the first four and
+  all.
+- `s2-ebs-acceptance-atomic-unit`, `s2-nvme-acceptance-atomic-unit` and
+  `s2-hdd-acceptance-atomic-unit`: the acceptance record is judged over a list
+  of units. Every disk of the case has 64 GiB, so the clause on a smaller disk
+  is not read.
+- `s3-nvme-shared-namespace-refuses` and `s3-hdd-shared-namespace-refuses`: a
+  namespace that reports sharing is refused by the record. The end of the
+  attach is read as a flag of that record; no attach starts.
