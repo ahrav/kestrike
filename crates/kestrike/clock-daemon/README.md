@@ -312,7 +312,7 @@ namespace, which `RB-activation` check 12.2 compares.
 ## What the reader says of the writer
 
 On AArch64 the probe's read 3 ends in the member `writer`, which says what the probe's own reader found
-behind its last sample. An owner's reader reads the same record and the same process.
+behind its last sample. An owner's reader reads the same record and the same process, and the reading's line of the soak's word `clock-reading` ends in the same member, in the same words, for the reader that the soak's start constructs.
 
 Read before you act. The reads change nothing: `systemctl status` of the two units, the journal of the
 record's unit, `ls -l` and `cat` of the record, `ls -l` of the segment, and the probe's first line, whose
@@ -372,7 +372,7 @@ change nothing.
 |---|---|---|
 | `holds no exclusive lock on the segment file it maps` | The process maps the segment and holds no exclusive `flock` on it through a descriptor of that file. A process of the audited build holds one for its whole life, so this is another executable. | Put the audited build in place, steps 1 and 2 of "Laying the build on a host", and restart the daemon's unit. |
 | `maps no shared writable mapping of the segment` | The file at `/run/kestrike-clock/shm0` is another than the one the daemon mapped, as behind a removal of the file under a living daemon, or the daemon writes another path. | Restart the daemon's unit, which opens the path at its start. Where the sentence stands again, the executable is not the audited build. |
-| `the segment` and `is not read` | No regular file stands at the segment's path: the daemon made none, or a link or an entry of another kind stands there. The inspector follows no link at that path. | Read `ls -l /run/kestrike-clock`. Remove a link or another entry at `shm0` and restart the daemon's unit, which makes the file. |
+| `the segment` and `is not read` | No regular file stands at the segment's path: the daemon made none, or a link or an entry of another kind stands there. The inspector follows no link at that path. It prints this sentence at its first look, where the path does not open then; ahead of the two sentences above it asks again for ten seconds, for a daemon that has just started. | Read `ls -l /run/kestrike-clock`. Remove a link or another entry at `shm0` and restart the daemon's unit, which makes the file. |
 | `--pid needs a process id above zero`, `is not opened`, `stat is not read` or `has ended` | No living process answers as the main process of the daemon's unit. | The first read of this list. |
 | `changed while the executable was read` | The daemon started again, or the file at the segment's path changed, while the inspector read the executable. | Nothing: the unit asks again. Where it stands at every asking, the daemon does not stay up: the first read of this list. |
 | another sentence that holds `is not read`, `are not read`, `states no effective user`, `the boot id has another form` or `does not read back as written` | The inspector could not read a file of the process or the kernel's boot id. It reads them as root, through `/proc`. | Run the record's unit as it is shipped, with no drop-in that changes its user or its view of `/proc`. |

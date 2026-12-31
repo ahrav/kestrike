@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 134 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `hold-no-holder-serving`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires `device-refused` where it is parked and refused; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it, with the ticket or read by hand. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -801,14 +801,14 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   segment is readable; whether the marker device is readable and its marker equals the one the segment's snapshot
   records; and whether a fresh trusted reading inside the clock contract stands behind a writer's update. The three
   reads are an operator's probe: the word `clock-probe` of the image inspector, `kestrike-inspect clock-probe`, with
-  the words [reading the clock probe](README.md#reading-the-clock-probe) states and the access RB-activation step 12 names. For the third read it opens the segment and the marker
+  the words [reading the clock probe](README.md#reading-the-clock-probe) states, the six values of the cache's reader read from the cache's own executable and their match shown as that section states, and the access RB-activation step 12 names. For the third read it opens the segment and the marker
   device behind its own start, waits for a snapshot whose `as_of` lies at or after its reader's first clock
   bracket, and compares the reading's width with the contract's maximum uncertainty; it opens both files for
   reading, each without waiting for another process, reads the host's clocks, and takes the contract's maximum uncertainty and the scale, the read attempts
   and the suspend-bracket limit the cache's reader takes as its words, with no more access than the cache's
   process holds, and it constructs a reader over the two opened files by `SegmentV2::from_files` and takes its `read`. It prints a first line with
   the paths and the settings it took, the run's mode, the link of its time namespace and which of the two inputs
-  opened, and one line for each read, and writes no file; the text of the module
+  opened, the two files its reader holds open and the error of each open that failed, and one line for each read, and writes no file; the text of the module
   `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states its lines and its exit statuses. The probe runs
   in the time namespace of the clock daemon and of the cache's process, shown by the links that
   RB-activation step 12 names: the link the probe printed as the word `time-ns` of its first line, which is
@@ -820,10 +820,10 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   namespace, reads each read blocked; an absent `ns/time` entry counts as one time namespace only where the
   process's `ns` directory lists another namespace entry and no `time`, as RB-activation step 12 has it, and
   an `ns` directory that is missing, cannot be listed or lists no namespace entry reads each read blocked. Where
-  the segment's path or the marker device's opens as a pipe, the probe refuses the run at once, with status 2,
-  one sentence on standard error that names the input and no line on standard output: the operator records the
-  read of that input as blocked with the refusal's line, read 1 for the segment and read 2 for the marker
-  device, and the run's other reads as blocked with it, and this step goes on. A read whose paths,
+  the entry at the segment's path or at the marker device's is of another kind than the reader admits, a directory or a pipe among them, the probe reads that input unopened,
+  as it reads a path that names no file, and its first line ends with the error of that open: the operator records the
+  read of that input as its line prints it, read 1 for the segment and read 2 for the marker
+  device, with that first line, and this step goes on. A read whose paths,
   settings or access cannot be shown to match the owner's reads blocked, and a blocked
   read, or one that reaches the Timeout's bound, is recorded as it stands and holds up no escalation. Record the
   fields the inconsistency rule reads before the clock's candidates: the entry's `entries.load_refusal` and
@@ -961,13 +961,13 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
   where the change named no bound, or a bound of zero, the probe is given `--no-wait-bound` in the place of `--wait-ms`, and read 3 is recorded as blocked on a host
   where the wait applies, an x86-64 or AArch64 host on which the probe's reader opened both inputs, as the probe prints it
   there: `read=3 blocked` ahead of the reading's members, with exit status 1, and the members behind the word
-  `blocked` are what the one sample showed and pass nothing; a run with no bound whose reading is untrusted and
+  `blocked` are what the one sample showed and pass nothing; at that one reading a host on which every other check passes reads `cause=NoWriterUpdate` unless the daemon published between the reader's construction and the reading, since the reader trusts no snapshot written ahead of its own construction and the run waits for none, so that cause says nothing of the daemon there and names a live daemon and a stopped one alike, while each cause that stands ahead of that check reads as it does in a wait; a run with no bound whose reading is untrusted and
   that no wait changes prints read 3 with its cause and no word `blocked`, and is recorded as failed: on either
   target at a segment of another layout version or with disruption support off, and on AArch64 where the
   recorded process lives with a digest outside the table or the probe's build holds a table with no entry, and on x86-64 at a reading whose cause is `UnorderedWriter` where the segment's file stands on another file system than a tmpfs; a trusted
   reading that is wider does not end the wait, and a wait that reaches the bound with no such verdict is recorded as failed at that bound: a reading that ends at the bound itself ended inside the wait, and one that ends past it is no verdict.
   On an AArch64 host the wait ends at once where the probe's reader finds a record whose process lives and whose digest is no entry of the table of audited executables (`writer=unaudited`), or where the probe's build holds a table with no entry: no verdict of that reader reads
-  trusted there, so read 3 is recorded as failed, with the cause it gives: the reader's floor where no
+  trusted there, so read 3 is recorded as failed, with the cause it gives, which is the first reading's (`readings=1 waited-ms=0 writer=unaudited`) and says nothing of the daemon: the reader's floor where no
   update of the writer stands behind the probe reader's construction, and the writer's order behind such an update,
   where every earlier check passes. Where the probe's reader cannot open the segment or the marker device at its
   construction, it takes one reading and waits for none as well: that input stays absent for the reader's life, so

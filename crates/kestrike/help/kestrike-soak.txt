@@ -13,7 +13,8 @@ started, the program's own executable where the program is started
 by its path, in the form `kestrike-inspect format-set` prints its own, or
 --version or -V at any place among its words, which answers ahead of the
 help, of format-set and of every refusal, or `clock-reading` alone, which
-prints one reading of the owner reader's clock and ends. For format-set the
+prints the settings of the owner reader's clock and one reading of it and
+ends. For format-set the
 program reads no variable of the environment and no mappings file and
 reaches no device. On a command line with neither --version nor -V, any
 other word, and a second word, ends the program with exit status 2 and one

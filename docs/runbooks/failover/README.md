@@ -1426,7 +1426,9 @@ attempts and the suspend-bracket limit the owner passes to `SegmentV2::open`; `-
 uncertainty of the owner's clock contract; and `--wait-ms`, the bound that step's Timeout names, or, for a change that
 names no bound, the word `--no-wait-bound` in its place, which takes no value and which the probe refuses
 beside `--wait-ms`; the scale, the two counts and the width have no default, and a run is given one of the
-last two words. The word runs as the user the owner's process runs under: it opens the segment and the marker device
+last two words. The two paths, the scale, the two counts and the width of a run for an owner are read from that
+owner's own executable, and the run's first line is held to that executable's line, as the paragraphs at this
+section's end state. The word runs as the user the owner's process runs under: it opens the segment and the marker device
 for reading, each without waiting for another process, reads beside them the `ns` directory of its own process
 alone, constructs its own reader over the two opened files by `SegmentV2::from_files`, takes its `read` and writes
 no file; its reader keeps those two files for the run, where an owner's reader on AArch64 opens its two paths
@@ -1454,10 +1456,16 @@ first line with the words it took, its target architecture and the words `time-n
 the paths, the settings, the run's mode (`wait-ms` with its bound, or the word `no-wait-bound`), the time
 namespace of the run and which of the two inputs opened (`inputs=both-opened`, `segment-unopened`,
 `marker-unopened` or `both-unopened`, so two inputs that opened and gave nothing are told from two that did
-not open), and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
+not open), the two files its reader holds open, each by the device number and the inode number that its
+descriptor gives (`segment-dev`, `segment-ino`, `marker-dev` and `marker-ino`, in decimal, with `marker-rdev`,
+the device's own number, behind a marker that is a character device, and the word `unopened` in the numbers'
+place for an input that did not open) and, for each input that did not open, the error of its open in quotes
+(`segment-error`, then `marker-error`), so a path that names no file, a file the probe's user may not read and
+an entry of another kind read differently, and then `read=1` with `readable` or `unreadable`; `read=2` with `equal`, `mismatch`, `unreadable` for a
 device that gives no marker, or `unjudged` for a marker with no snapshot to compare it with; and `read=3` with
 the reading's `trust`, its `cause`, its `earliest` and `latest` bounds, its `width` (`inside`, `wider`, or
-`unjudged` for an untrusted reading, whose bounds print as 0), the count of its readings and the time it waited;
+`unjudged` for an untrusted reading, whose bounds print as 0), behind it `width-ns`, the nanoseconds between
+the two bounds of a trusted reading (the word `unjudged` for an untrusted one), the count of its readings and the time it waited;
 on an AArch64 host read 3 ends in the member `writer`, the reader's word of the segment's writer (`admitted`,
 `no-record`, `record-refused:<cause>`, `unseen`, `unaudited` or `gone`), which
 `crates/kestrike/clock-daemon/README.md` lists with what each stands for.
@@ -1473,16 +1481,63 @@ prints read 3 as failed with its cause, where no wait changes the reading: on an
 names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
 probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. On an x86-64 host whose segment's file stands on another file system than a tmpfs, a wait ends at the first reading whose cause is `UnorderedWriter`, and a run with no bound whose reading has that cause prints read 3 as failed with it. A bound of zero, `--wait-ms 0`, is the
 probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
-run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
-opens as a pipe
+run. At one reading, of `--no-wait-bound` or of `--wait-ms 0`, a host on which every other check passes reads
+`cause=NoWriterUpdate` unless the daemon published between the reader's construction and that reading: the
+reader trusts no snapshot written ahead of its own construction and the run waits for none, so the cause says
+nothing of the daemon there and names a live daemon and a stopped one alike, while each cause that stands
+ahead of that check reads as it does in a wait; a run that ends at its first reading beside a writer that no
+wait admits (`readings=1 waited-ms=0 writer=unaudited`) prints that first reading's cause the same way.
+It exits 1 for every other reading, and 2 for a command line it refuses
 or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.
-A path of the segment or of the marker device that opens as a pipe is refused at once, by the kind of the
-opened descriptor and ahead of the first line, with one sentence on standard error that names the input, since
-an owner's reader takes no pipe: its open admits a regular file at the segment's path and a regular file or a
-character device at the marker's, and leaves the input absent at an entry of another kind: the operator records the read of that input as blocked
-with the refusal's line, read 1 for the segment and read 2 for the marker device, and the run's other reads
-as blocked with it, since the run reports none.
+The probe opens its two inputs by the function an owner's reader opens them by, which admits a regular file at
+the segment's path and a regular file or a character device at the marker's, each open without waiting for
+another process: a path that names no file, a file the probe's user may not read and an entry of another kind,
+a directory or a pipe among them, each read unopened in the word `inputs` and by the error the first line
+ends with, and the run then takes one reading and waits for nothing, as an owner's reader leaves such an
+input absent.
 The text of the module `clock_probe` in `crates/kestrike/src/bin/kestrike-inspect.rs` states these lines and statuses.
+
+The six values of a run for an owner, the two paths, the scale, the read attempts, the suspend-bracket limit and
+the maximum uncertainty, are read from that owner's own executable, the one that step 11's launch record binds by
+its digest: no page and no operator file states them. The word `clock-reading` of `kestrike-soak` writes them as
+its first line, once its reader stands and ahead of that reader's wait: the word `clock-reading` and six
+members, `segment`, `marker`, `scale`, `read-attempts`, `bracket-limit-ns` and `max-uncertainty-ns`, each under
+the name of the probe's word that takes its value, without that word's two hyphens, in the order and the text
+of the probe's own first line. The lab owner prints the same line behind the word `clock-settings`, as
+`kestrike-owner clock-settings --config FILE`, for the readers that a start from that configuration constructs;
+where the configuration's key `clock` names the fixture, a start constructs no reader of a segment, and the word
+says so on standard error, prints no line and exits 1. Either word is run as check 12.3 runs the owner's word:
+from the owner process's own executable, as its user and in its mount view. The probe is given each member as
+the word of its name. It does not judge its settings: it takes every value in its range, so a maximum
+uncertainty with one digit too many reads `width=inside` on a reading that the owner's own load refuses. A slip
+is seen by a comparison of text: members two to seven of the probe's first line equal members two to seven of
+the owner's line. With the probe's whole report in one file and the owner's lines in another, each as its run
+printed it, and with the shell variables `probe_report` and `owner_line` naming the two files, this command
+prints `settings match` and exits 0 where the six are equal, and prints nothing where they differ or where a
+file holds no such line:
+
+```sh
+probe=$(grep -o -m 1 'segment=.* max-uncertainty-ns=[0-9]*' -- "$probe_report") && owner=$(grep -o -m 1 'segment=.* max-uncertainty-ns=[0-9]*' -- "$owner_line") && [ "$probe" = "$owner" ] && echo "settings match"
+```
+
+A run for which the command does not print `settings match` is a run whose settings are not shown to match the
+owner's, and each of its three reads reads blocked.
+
+Both lines end with the two files that the word's reader holds open, under the same members, so the objects
+that the two paths resolve to are compared the same way: the probe's paths and the owner's name one segment
+file and one marker device, each in its own process's mount view, where this command prints `files match`. It
+prints nothing where a number differs and where an input of either run did not open:
+
+```sh
+probe=$(grep -o -m 1 'segment-dev=[0-9]* segment-ino=[0-9]* marker-dev=[0-9]* marker-ino=[0-9]*\( marker-rdev=[0-9]*\)\?' -- "$probe_report") && owner=$(grep -o -m 1 'segment-dev=[0-9]* segment-ino=[0-9]* marker-dev=[0-9]* marker-ino=[0-9]*\( marker-rdev=[0-9]*\)\?' -- "$owner_line") && [ "$probe" = "$owner" ] && echo "files match"
+```
+
+The numbers are read from the descriptors of that run's reader and stand for that run alone. They show which
+two objects the paths named for that user, in that process's mount view, at that minute. They do not show what a
+later start opens: a start constructs readers of its own, and on AArch64 an owner's reader opens its two paths
+again ahead of each admission of a writer. On AArch64 an admitted writer (`writer=admitted`) shows the reader of
+that reading to hold the segment file that the daemon's record names; on x86-64, where the reader reads no
+record, nothing shows a later start's segment, and nothing shows a later start's marker device on either target.
 
 ### Joining the zone's two volume listings
 
