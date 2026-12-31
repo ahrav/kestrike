@@ -128,6 +128,15 @@ struct Seen {
     launch: Option<String>,
 }
 
+/// The kinds of record of start 1 that contradict a hold ahead of its open, beside those of
+/// [`super::instants::witnesses`]: the open record, whatever it reads, the ready record, a check report
+/// and a reuse report, the arming and the owner's record of a crash's instant, which a start held at a
+/// write of its open does not have, and the loaded record, which stands beside each accepted open of a
+/// gated start.
+const OPENED: [&str; 7] = [
+    "open", "ready", "check", "reuse", "armed", "loaded", "instant",
+];
+
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
 /// the refusal of a cycle that a takeover arms.
@@ -141,7 +150,8 @@ pub(crate) struct Witness {
 impl Witness {
     /// Only the first start's confirmed, recorded pre-open hold admits a missing pattern on the
     /// second start. The cell checks this evidence through its own held directory. A record written
-    /// after the open contradicts the hold even where the open record itself is gone.
+    /// after the open contradicts the hold even where the open record itself is gone, and so does a
+    /// record that only a start armed for a crash leaves ([`OPENED`]).
     pub(super) fn before_open(&self, base: &Base, ordinal: u64) -> bool {
         let Some(instant) = self.instant.filter(|instant| instant.opens()) else {
             return false;
@@ -154,7 +164,7 @@ impl Witness {
             std::fs::symlink_metadata(dir.join(record_name(kind, 1)))
                 .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
         };
-        if !["open", "ready", "check", "reuse"]
+        if !OPENED
             .into_iter()
             .chain(super::instants::witnesses())
             .all(absent)

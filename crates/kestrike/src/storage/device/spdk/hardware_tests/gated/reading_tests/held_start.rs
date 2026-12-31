@@ -117,6 +117,14 @@ fn judged(cycle: &Cycle, hit: Option<u64>, expected: (bool, &str)) {
     assert!(!cycle.state.join(commands::PATTERN).exists());
 }
 
+/// The check refuses `cycle` ahead of its first request: exit 2, no line, no get and no check report.
+/// `what` names the planted contradiction in a failure.
+fn refused(cycle: &Cycle, what: &str) {
+    let (exit, out, asked) = check(cycle, None);
+    assert_eq!((exit, out.len(), asked), (2, 0, Vec::new()), "{what}");
+    assert!(!cycle.state.join("cell-check.2").exists(), "{what}");
+}
+
 #[test]
 fn the_check_reads_all_keys_after_the_activation_write_held_the_first_open() {
     let cycle = reopened(Instant::ActivationWrite);
@@ -145,31 +153,29 @@ fn the_check_reads_all_keys_after_the_root_slot_write_held_the_first_open() {
 fn a_missing_pattern_is_no_empty_history_without_the_first_starts_hold() {
     let mut cycle = reopened(Instant::ActivationWrite);
     let _quiet = spawn_quiet();
-    let refused = |cycle: &Cycle| {
-        let (exit, out, asked) = check(cycle, None);
-        assert_eq!((exit, out.len(), asked), (2, 0, Vec::new()));
-        assert!(!cycle.state.join("cell-check.2").exists());
-    };
     let dir = cycle.state.clone();
     let earlier =
         gated_line("cold", "opened cold", (false, None)).replace("\"ordinal\":2", "\"ordinal\":1");
     std::fs::write(dir.join("cell-open.1"), earlier).unwrap();
-    refused(&cycle);
+    refused(&cycle, "cell-open.1");
     std::fs::remove_file(dir.join("cell-open.1")).unwrap();
     for name in [
         "cell-ready.1",
         "cell-endings.1",
         "cell-reuse.1",
+        "cell-armed.1",
+        "cell-loaded.1",
+        "cell-instant.1",
         "cell-trip-pending",
         "cell-trip-pending.7.aside",
     ] {
         std::fs::write(dir.join(name), b"contradictory record").unwrap();
-        refused(&cycle);
+        refused(&cycle, name);
         std::fs::remove_file(dir.join(name)).unwrap();
     }
     for name in [TRIP, WRITES, "cell-tenure.1"] {
         std::fs::rename(dir.join(name), dir.join("aside")).unwrap();
-        refused(&cycle);
+        refused(&cycle, name);
         std::fs::rename(dir.join("aside"), dir.join(name)).unwrap();
     }
     let start = dir.join("cell-start.1");
@@ -179,12 +185,12 @@ fn a_missing_pattern_is_no_empty_history_without_the_first_starts_hold() {
         start_record(&cycle.base(), 1, "another-boot", (2, None, None), true),
     )
     .unwrap();
-    refused(&cycle);
+    refused(&cycle, "a start record of another boot");
     std::fs::write(start, line).unwrap();
     let word = "KESTRIKE_CELL_INSTANT".to_owned();
     for other in ["root-slot-write", "segment-write", ""] {
         cycle.vars.insert(word.clone(), other.to_owned());
-        refused(&cycle);
+        refused(&cycle, other);
     }
     cycle.vars.insert(word, "activation-write".to_owned());
     let exercise = Exercise::read(&cycle.var()).unwrap();
@@ -193,9 +199,9 @@ fn a_missing_pattern_is_no_empty_history_without_the_first_starts_hold() {
     drop(book);
     let ledger = dir.join(LEDGER);
     let bytes = std::fs::read(&ledger).unwrap();
-    refused(&cycle);
+    refused(&cycle, "a ledger row");
     let head = bytes.iter().position(|b| *b == b'\n').unwrap() + 1;
     std::fs::write(&ledger, &bytes[..head + 1]).unwrap();
-    refused(&cycle);
+    refused(&cycle, "a part of a ledger row");
     assert_eq!(std::fs::read(ledger).unwrap(), bytes[..head + 1]);
 }

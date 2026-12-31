@@ -1801,7 +1801,8 @@ The case runs the cell's own check and prints:
 When `activation-write` or `root-slot-write` held start 1 before it opened, run `check` after start 2 opens,
 without a `fill`. In the event arm with no `KESTRIKE_CELL_EVENT`, the gated check admits the missing
 `cell-pattern` only if the confirmed `cell-trip` matches the hold in this cycle's `cell-writes`, tied by digest
-to start 1 with its tenure record. Start 1 must have no open or ready record, no check or reuse report and no
+to start 1 with its tenure record. Start 1 must have no open record, whatever it reads, no ready record, no check
+or reuse report, no `cell-armed` or `cell-instant` record of a crash's instant, no `cell-loaded` record and no
 record that the earlier-start lookup counts as evidence of an accepted open. The ledger must be absent or hold
 only its matching header; even a partial row contradicts the empty history. The check reads every key and sends
 no refill. Any hit fails rule 1, even the exact bytes of the first fill. The second open still owes rule 3:
