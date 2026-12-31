@@ -54,8 +54,8 @@ pub(super) fn unreleased(
 /// # Errors
 ///
 /// `supervised` returns each error of the child's wait, of the read of `signals`, and of the `SIGTERM`. Where the
-/// pause between two looks fails and a poll of `signals` in its place fails as well, it sends the child `SIGTERM`
-/// unless a stop went out before, and returns the pause's error.
+/// pause between two looks fails and a poll of `signals` in its place fails by another error than an interruption, it
+/// tries to send the child `SIGTERM` unless a stop went out before, and returns the pause's error.
 pub(super) fn supervised(
     child: &mut std::process::Child,
     signals: &sys::Signals,

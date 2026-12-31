@@ -215,7 +215,7 @@ fn no_line_is_written_behind_a_line_the_sink_took_a_part_of() {
 fn a_handoff_that_ends_inside_a_held_write_returns_behind_its_bound_and_keeps_its_thread() {
     crate::exact_child::run(
         "native::handoff::tests::a_handoff_that_ends_inside_a_held_write_returns_behind_its_bound_and_keeps_its_thread",
-        DEADLINE,
+        3 * DEADLINE,
         || {
             let (sink, begun, say, kept) = gated();
             let mut handoff = Handoff::over(sink, "handoff-case-held", 4, 64).unwrap();

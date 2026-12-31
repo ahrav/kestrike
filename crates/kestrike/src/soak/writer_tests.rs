@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::storage::Operation;
-use crate::storage::device::sim::Event;
 use crate::storage::owner_fixture::{Device, SimControl, TestPlatform, arena_on, heap_storage_on};
 
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -584,10 +583,7 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
 fn a_close_whose_cut_waits_on_a_slow_receipt_submits_and_publishes_no_fill() {
     let slow = Slow::new("soak-receipt-close");
     let receipt = slow.opened(|| std::thread::sleep(Duration::from_millis(300)));
-    let writes = |control: &SimControl| {
-        let write = |event: &&Event| matches!(event, Event::Submitted(_, Operation::Write));
-        control.events().iter().filter(write).count()
-    };
+    let writes = |control: &SimControl| control.accepted(Operation::Write);
     let (failure, ahead, behind) = slowed(receipt, DEADLINE, |mut soak| {
         soak.stepped = 1;
         let control = soak.device.clone().unwrap();

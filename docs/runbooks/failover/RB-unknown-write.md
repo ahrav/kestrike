@@ -224,8 +224,9 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   `failover/report/alarm_tests/mod.rs`), and only that report's entry gives the kind and the check of the write that
   paged. An entry of a later report that reads `unknown` can be a second write's: a fresh acquisition whose confirm
   has no known outcome starts again, and the bump of that start can end the same way. Keep such an entry under its
-  own boot and sequence and record the kind and the check of the write that paged as unread. Step 3's comparison
-  then holds for the write that the entry names and says nothing of the one that paged. For a planned transfer: `entries.exit.status` and the
+  own boot and sequence and record the kind and the check of the write that paged as unread, as where no readable
+  report holds an entry of the volume. Step 3's comparison then holds for the write that an entry names and says
+  nothing of the one that paged. For a planned transfer: `entries.exit.status` and the
   exit's operation, or, in an entry of the volume's next process, `entries.ended_exit.status` with
   `entries.ended_exit.operation` and `entries.ended_exit.tenure`, where the ticket `exit-restarting` reads it; a
   planned transfer's unknown outcome lives in the exit, and the ended process's own entry sets no
@@ -459,7 +460,7 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   its basis, go to step 4's owner watch without attributing a change in the record to the bump.
 
   Exception for a transfer whose tenure step 1 recorded as unread, a ticket `exit-restarting` whose carrying
-  entry was not read: compare the record with no write. Record the current `(g, owner, E)`, standby and `ver`,
+  entry was not read, and for a page `unknown-recovery-write` whose kind and check step 1 recorded as unread: compare the record with no write. Record the current `(g, owner, E)`, standby and `ver`,
   and go to step 4's last branch, the watch of the owner the record names. The ticket's writer host can own the
   shard again at a later tenure, so its name in the record does not show the withdrawn owner's restart.
 

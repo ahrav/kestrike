@@ -8821,9 +8821,11 @@ pull request that cites a mutation report, follow
   single-test isolation only. A count of attempts shows how rare a failure
   the run could still miss. Ask for at least three attempts for each run in
   which the case is known to fail once: 960 for a case that fails once in 320
-  runs. Fewer than one such count of attempts in 20 then passes over a
-  failure of that rate, since (1 - 1/n) to the power 3n is below 0.05 for
-  each n. Where a case
+  runs. Where each attempt fails at that rate and independently of the others,
+  fewer than one such count of attempts in 20 passes over the failure, since
+  (1 - 1/n) to the power 3n is below 0.05 for each n. A failure that comes from
+  the host or from how the run was started strikes each attempt of a run or
+  none, and no count of attempts in one run bounds it. Where a case
   run alone fails one attempt in 320 and each attempt fails independently of
   the others, the tool reads `not reproduced in 20 attempts` in 94 of 100
   such runs and `not reproduced in 1000 attempts` in 4 of 100, since

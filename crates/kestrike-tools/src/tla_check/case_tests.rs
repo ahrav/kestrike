@@ -164,27 +164,34 @@ fn each_error_kind_displays_its_text_and_holds_its_source() {
     }
 }
 
-/// The rows of `text`'s tables whose last column is `Last step`: the case in the first cell and the actions in the
-/// last, each between back quotes.
-fn last_steps(text: &str) -> Vec<(String, Vec<String>)> {
+/// The tables of `text` whose last column is `Last step`, each with its rows: the case in the first cell and the
+/// actions in the last, each between back quotes.
+fn last_steps(text: &str) -> Vec<Vec<(String, Vec<String>)>> {
     let quoted = |cell: &str| -> Vec<String> {
         let words = cell.split('`').skip(1).step_by(2);
         words.map(str::to_owned).collect()
     };
-    let mut rows = Vec::new();
+    let mut tables = Vec::new();
     let mut inside = false;
     for line in text.lines() {
         let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
         match cells.as_slice() {
-            [.., "Last step"] => inside = true,
+            [.., "Last step"] => {
+                inside = true;
+                tables.push(Vec::new());
+            }
             [first, .., last] if inside && !first.starts_with('-') => {
-                rows.push((quoted(first).concat(), quoted(last)));
+                let row = (quoted(first).concat(), quoted(last));
+                tables
+                    .last_mut()
+                    .expect("the table that holds the row")
+                    .push(row);
             }
             [_, ..] if line.starts_with('|') => {}
             _ => inside = false,
         }
     }
-    rows
+    tables
 }
 
 /// Each row of the models' page that gives a mutation case its counterexample's last step names the actions that the
@@ -192,9 +199,12 @@ fn last_steps(text: &str) -> Vec<(String, Vec<String>)> {
 #[test]
 fn the_page_s_last_steps_are_the_actions_that_the_cases_declare() {
     let declared = cases();
-    let rows = last_steps(include_str!("../../../../tla/README.md"));
-    assert!(rows.len() > 20, "the page's rows: {rows:?}");
-    for (name, steps) in rows {
+    let tables = last_steps(include_str!("../../../../tla/README.md"));
+    let [failover, recovery] = &tables[..] else {
+        panic!("the page holds two tables of last steps: {tables:?}");
+    };
+    assert!(!failover.is_empty() && !recovery.is_empty(), "{tables:?}");
+    for (name, steps) in tables.into_iter().flatten() {
         let case = declared.iter().find(|case| case.name == name);
         let case = case.unwrap_or_else(|| panic!("the page names no case: {name}"));
         assert_eq!(steps, case.ends, "{name}");
@@ -205,7 +215,7 @@ fn the_page_s_last_steps_are_the_actions_that_the_cases_declare() {
         let steps = steps.into_iter().map(str::to_owned).collect();
         (name.to_owned(), steps)
     });
-    assert_eq!(last_steps(table), read);
+    assert_eq!(last_steps(table), [read]);
 }
 
 #[test]
