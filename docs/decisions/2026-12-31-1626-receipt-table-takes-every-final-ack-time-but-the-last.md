@@ -70,16 +70,21 @@ Three cases hold it. In
 leaves final ACKs at `u64::MAX`, at two distinct times above 2^63, at
 2^63 - 1, at `u64::MAX - 1` and at 700 microseconds, and requires
 each to be counted once and to become due once at the time its row
-names, and
-`a_final_ack_outlives_an_unanswered_later_request_on_its_wire_slot_at_each_time_the_table_keeps`
+names, with its receipt still in the table, and
+`a_final_ack_outlives_a_later_request_released_ahead_of_its_first_hand_over`
 requires the same of a final ACK whose slot a later request took and
-gave back, and requires that the slot stays out of `kept` while it is
-held. In `crates/kestrike/src/net/fetch_tests.rs`,
+gave back ahead of the hand-over of its first frame. That case
+requires that the slot stays out of `kept` while it is held and comes
+back into `kept` at the release, and it makes the table read the
+held slot's word at a tick, once while the later request holds the
+slot and once behind its release. In
+`crates/kestrike/src/net/fetch_tests.rs`,
 `a_get_completed_at_the_clock_s_last_values_sends_its_final_ack_once`
 completes a GET a hundred microseconds short of the clock's last value
 and requires its final ACK at the tick of `u64::MAX - 1`, at no
 earlier tick, and once. The cases reject the table as it stood, the
-table without the bound, the bound beside the mark, and a `hold` that
-leaves a held slot in `kept`.
+table without the bound, the bound beside the mark, a `hold` that
+leaves a held slot in `kept`, and a `release` that does not put it
+back.
 
 This replaces no decision.
