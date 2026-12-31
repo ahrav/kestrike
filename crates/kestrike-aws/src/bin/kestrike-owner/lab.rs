@@ -60,7 +60,9 @@
 //!   directory records otherwise than the plan read it), each with nothing removed, and then the
 //!   assignment that stands: one that verifies and signs another incarnation than 1, as a host list that
 //!   lost a lower-numbered owner host behind `init` leaves it, ends the word at status 1 by name with
-//!   nothing removed and no record written. It then runs the reset above and, behind
+//!   nothing removed and no record written, and so does one that stands and does not verify, which a
+//!   start behind the seed would refuse; only an assignment's name that links nothing goes on. It then
+//!   runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -398,8 +400,7 @@ impl<S: Store + Send> Lab<'_, S> {
         }
         // A seed binds the first attach entry, whose key carries incarnation 1, and the rank above is of
         // the list as it stands now: an assignment that `init` signed under another incarnation, ahead of
-        // a change of that list, is one whose start refuses the seed's record. One that does not verify
-        // is left to `init` and to the start, which refuse it by name.
+        // a change of that list, is one whose start refuses the seed's record.
         if seed.is_some()
             && let Ok(kept) = lock.verified_assignment()
             && kept.fields().incarnation.get() != 1
@@ -409,6 +410,18 @@ impl<S: Store + Send> Lab<'_, S> {
             let other = "reset: the assignment that stands signs another incarnation than the first \
                          attach entry's, which a seed binds";
             return self.ended(FAILED, other);
+        }
+        // An assignment that stands and does not verify is one that `init` and the start refuse by
+        // name, behind a seed that removed the local records: it ends the word here. Only a name that
+        // links nothing goes on, to the seed and to `init`.
+        let named = config.state.join("assignment").symlink_metadata();
+        let absent = named.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if seed.is_some() && !absent && lock.verified_assignment().is_err() {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            let unverified = "reset: the assignment that stands does not verify, and a start \
+                              behind a seed refuses it";
+            return self.ended(FAILED, unverified);
         }
         let (ended, removed) = provision.reset(&mut lock);
         let seeded = seed
