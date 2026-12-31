@@ -845,6 +845,15 @@ impl Case {
         Self::under("tmp")
     }
 
+    /// A case for [`ends_behind_calls`]: this process becomes the subreaper of what it starts, so a call
+    /// that the tool leaves behind at its end is this process's child then. The attribute stays with the
+    /// process, as cases of other modules set it too, and so does a child that another case adopted. No
+    /// case of this file meets one: each asks for a process by the id that its own record gives.
+    fn adopting() -> Self {
+        subreaper();
+        Self::new()
+    }
+
     /// A case whose `TMPDIR` for the tool is the entry `tmp` of the case's directory, under the
     /// repository's scratch root.
     fn under(tmp: impl AsRef<OsStr>) -> Self {
@@ -940,12 +949,7 @@ impl Case {
     }
 
     /// The tool's command over the top `top` and the stand-in Cargo's plan `planned`, which this writes.
-    /// This process becomes the subreaper of what it starts, so a call that the tool leaves behind at
-    /// its end is this process's child then, as [`ends_behind_calls`] asks. The attribute stays with the
-    /// process, as cases of other modules set it too, and so does a child that another case adopted. No
-    /// case of this file meets one: each asks for a process by the id that its own record gives.
     fn command(&self, top: &Path, planned: &Plan, arguments: &[&str]) -> Command {
-        subreaper();
         let place = self.dir.join("plan");
         let _ = fs::remove_dir_all(&place);
         planned.write(&place);
@@ -1356,7 +1360,7 @@ fn ends(started: &mut Child, what: &str) -> i32 {
 /// [`ends`] for a tool that is to have waited for each of `calls`, which it started. A process whose end
 /// the tool has read is gone from the process table. One that it left behind, whether that process runs
 /// or has ended, is a child of this process once the tool has ended, since this process is its subreaper
-/// by [`Case::command`]. The case fails with the id and the state of each call that was left so.
+/// by [`Case::adopting`]. The case fails with the id and the state of each call that was left so.
 fn ends_behind_calls<const N: usize>(started: &mut Child, what: &str, calls: [u32; N]) -> i32 {
     let code = ends(started, what);
     let id = |pid: u32| libc::pid_t::try_from(pid).expect("a process id");
@@ -4033,7 +4037,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
         (libc::SIGINT, "INT"),
         (libc::SIGHUP, "HUP"),
     ] {
-        let case = Case::new();
+        let case = Case::adopting();
         let mut planned = passing();
         planned.held(&case.dir);
         let mut started = case.start(&planned, &[]);
@@ -4050,7 +4054,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
 
     // A stop behind the streams: the first call of the first listing marks its first chunk and
     // would run ten minutes more.
-    let case = Case::new();
+    let case = Case::adopting();
     let mut planned = passing();
     let listing = case.dir.join("listing");
     let list = planned.step("list-tools");
@@ -4094,7 +4098,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
 /// ignores the signal passes with or without it.
 #[test]
 fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
-    let case = Case::new();
+    let case = Case::adopting();
     let mut planned = passing();
     planned.held(&case.dir);
     let mut started = case.start_after(&planned, Stdio::piped(), ignore_sigint);
@@ -4161,7 +4165,7 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             "TERM",
         ),
     ] {
-        let case = Case::new();
+        let case = Case::adopting();
         let released = case.dir.join("released");
         let (output, mut write) = pipe();
         let size = pipe_size(&output);
@@ -4308,7 +4312,7 @@ fn contended(mut output: &File, mut filler: &File, pid: u32) -> Asleep {
 /// process can hold the same open pipe, and its writes would fail under a flag of the tool's.
 #[test]
 fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
-    let case = Case::new();
+    let case = Case::adopting();
     let (output, write) = pipe();
     let kept = write
         .try_clone()
@@ -4355,7 +4359,7 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
 #[test]
 fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
     for packets in [false, true] {
-        let case = Case::new();
+        let case = Case::adopting();
         let (output, write) = pipe();
         if packets {
             packet_mode(&write);
@@ -4425,7 +4429,7 @@ fn a_piece_that_the_full_output_pipe_refuses_is_written_again_in_its_place() {
 /// that writes without a `poll`, or a piece of more than `PIPE_BUF` bytes, sleeps in `write`.
 #[test]
 fn a_stop_signal_ends_the_tool_that_is_refused_a_second_open_of_its_output_pipe() {
-    let case = Case::new();
+    let case = Case::adopting();
     let (output, mut write) = pipe();
     let size = pipe_size(&output);
     let ahead = ".".repeat(libc::PIPE_BUF);
@@ -4505,7 +4509,7 @@ fn a_reader_of_an_output_pipe_in_packet_mode_gets_the_tool_s_pieces_apart() {
 /// succeed while a forked child holds a copy of the read end.
 #[test]
 fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
-    let case = Case::new();
+    let case = Case::adopting();
     let released = case.dir.join("released");
     let mut planned = passing();
     planned.held(&case.dir);
@@ -4561,7 +4565,7 @@ fn a_stop_signal_behind_a_fault_reaches_each_call_the_tool_still_waits_for() {
 /// recorded the signal `outlast`, or once the file stands that this makes behind a `stop` of SIGTERM,
 /// and has recorded the signals `recorded` when the tool has ended.
 fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
-    let case = Case::new();
+    let case = Case::adopting();
     let [released, leave] = ["released", "leave"].map(|name| case.dir.join(name));
     let mut planned = passing();
     planned.held(&case.dir);
@@ -5734,27 +5738,37 @@ fn a_stop_signal_reaches_uname_and_ends_the_tool_with_no_report() {
 /// signal at `pid`. An open that does not block fails with `EAGAIN` then. The lease stands until the
 /// returned file is dropped.
 ///
+/// # Errors
+///
+/// The host gives no lease on the file, as where its file system knows none.
+///
 /// # Panics
 ///
-/// The file system of `path` gives no lease in [`LIMIT`]. The kernel refuses one while another open of the
-/// file stands, as in a child that another thread of this process is about to start.
-fn signals_at_its_open(path: &Path, pid: u32, number: libc::c_int) -> File {
+/// Another open of the file stands for [`LIMIT`]: the kernel refuses a lease beside one with `EAGAIN`, as
+/// beside that of a child which another thread of this process is about to start.
+fn signals_at_its_open(path: &Path, pid: u32, number: libc::c_int) -> io::Result<File> {
     /// The value of `F_SETSIG` in Linux's `fcntl.h`, which the libc crate does not name.
     const F_SETSIG: libc::c_int = 10;
     let file = File::open(path).expect("the leased file opens");
     let set = |command: libc::c_int, value: libc::c_int| {
         // SAFETY: `file` is open for the call, and each command that this is called with takes an integer.
         let taken = unsafe { libc::fcntl(file.as_raw_fd(), command, libc::c_long::from(value)) };
-        (taken == 0).then_some(())
+        if taken == 0 {
+            return Ok(());
+        }
+        Err(io::Error::last_os_error())
     };
     let pid = libc::pid_t::try_from(pid).expect("a process id");
     set(libc::F_SETOWN, pid).expect("the signal's process is set");
     set(F_SETSIG, number).expect("the signal is set");
-    until(
-        || set(libc::F_SETLEASE, libc::F_WRLCK),
-        "not reached: the file system gives no lease",
+    let leased = until(
+        || match set(libc::F_SETLEASE, libc::F_WRLCK) {
+            Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => None,
+            leased => Some(leased),
+        },
+        "not reached: another open of the leased file stands",
     );
-    file
+    leased.map(|()| file)
 }
 
 /// A stop signal that arrives behind the last command, while the tool judges the run, ends the tool ahead
@@ -5763,7 +5777,7 @@ fn signals_at_its_open(path: &Path, pid: u32, number: libc::c_int) -> File {
 /// runs over a top of its own, and the kernel sends it SIGTERM at the judge's open of the inventory there:
 /// each command has ended by then and no byte of the report is written, whatever the host's load. That open
 /// fails, so the report would be the judge's refusal. The build step's first call waits until the signal
-/// is set.
+/// is set. A host that gives no lease on the inventory has no such signal, and the case judges nothing there.
 #[test]
 fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
     let case = Case::new();
@@ -5785,7 +5799,13 @@ fn a_stop_signal_behind_the_last_command_ends_the_tool_with_no_report() {
         .stdout(File::create(&printed).expect("the output file is made"))
         .stderr(Stdio::piped());
     let mut started = Tool::start(&mut command);
-    let _lease = signals_at_its_open(&top.join(inventory), started.id(), libc::SIGTERM);
+    let _lease = match signals_at_its_open(&top.join(inventory), started.id(), libc::SIGTERM) {
+        Ok(lease) => lease,
+        Err(error) => {
+            crate::restart::not_run(&format!("the host gives no write lease: {error}"));
+            return;
+        }
+    };
     File::create(&set).expect("the build step's release is made");
     let code = ends(&mut started, "TERM behind its last command");
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
@@ -6459,15 +6479,14 @@ fn sigxfsz_stays_unblocked(denied: bool) {
         .arg("a line\n")
         .arg(&record);
     // SAFETY: `default_sigxfsz` and `unblock` make async-signal-safe system calls alone, set no
-    // handler and touch no memory the parent shares. `call_answered` makes two system calls and
-    // allocates nothing where the kernel takes the filter; where the kernel refuses it, the helper's
-    // panic aborts the started process.
+    // handler and touch no memory the parent shares. `try_call_answered` makes two system calls and
+    // allocates nothing, and its error, a number of the kernel's, ends the start.
     unsafe {
         command.pre_exec(move || {
             default_sigxfsz()?;
             unblock(libc::SIGXFSZ)?;
             if denied {
-                crate::process_support::call_answered(libc::SYS_rt_sigpending, libc::EPERM);
+                crate::process_support::try_call_answered(libc::SYS_rt_sigpending, libc::EPERM)?;
             }
             Ok(())
         });

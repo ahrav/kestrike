@@ -1597,6 +1597,38 @@ fn a_refused_kill_is_waited_out(interrupted: bool) {
     assert_eq!(further, [], "the tool sent a further signal");
 }
 
+/// A wait that the kernel refuses behind the SIGKILL of a stopped command is said in one line that names the
+/// command, and the fault stays the stop's. From that send on the kernel answers each wait of the tool's
+/// thread for a call with `EINVAL`. A tool that drops the refusal ends with no word of a command whose end
+/// it has not read.
+#[test]
+fn a_refused_wait_behind_the_kill_of_a_stopped_command_is_said_with_its_name() {
+    if untraced()
+        || !alone("a_refused_wait_behind_the_kill_of_a_stopped_command_is_said_with_its_name")
+    {
+        return;
+    }
+    sole_waiter();
+    let scratch = Scratch::new("suite-refused-wait");
+    let said = scratch.0.join("said.txt");
+    let sink = File::create(&said).expect("the case's file is made");
+    turned(sink.as_fd(), 2);
+    let waited = aside(|| {
+        let sender = |child: &Child, signal| {
+            call_answered(libc::SYS_wait4, libc::EINVAL);
+            send(child, signal)
+        };
+        let chains = &mut [(vec![stops_under_a_trace()], None)];
+        fault(ended_by(chains, |_| Ok(()), &sender).map(drop))
+    });
+    let fault = returned(&waited, "the wait that the kernel refuses");
+    assert_eq!(fault, STOPPED);
+    assert_eq!(
+        fs::read_to_string(&said).expect("the case's file is read"),
+        "suite-with-selection: cannot wait for sleep: Invalid argument (os error 22)\n"
+    );
+}
+
 /// A command that stopped under a trace, whose SIGKILL the kernel takes and which does not end yet, holds
 /// no other command from the fault's SIGTERM. The case's sender takes the SIGKILL and sends it at the
 /// other command's SIGTERM alone: a tool that waits for the stopped command first asks for no SIGTERM,

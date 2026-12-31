@@ -572,8 +572,8 @@ mod linux {
 
     /// `Running` is one chain of calls while [`ended`] runs it: the calls still to start, the file they
     /// share where the chain has one, the program of the call started last, the function that sends a call
-    /// a signal, the call that runs with what has gone to it, the lines of its refused sends that are not
-    /// written yet, and the first status above 0 of the calls that have ended.
+    /// a signal, the call that runs with what has gone to it, the lines of its refused sends and waits that
+    /// are not written yet, and the first status above 0 of the calls that have ended.
     struct Running<'c> {
         left: IterMut<'c, Command>,
         shared: Option<&'c Shared>,
@@ -720,8 +720,8 @@ mod linux {
         }
     }
 
-    /// Writes the lines of the refused sends that the chains of `running` keep, behind every send of the
-    /// pass that calls it, so a standard error that takes no byte holds back no signal.
+    /// Writes the lines that the chains of `running` keep, of refused sends and of refused waits, behind
+    /// every send of the pass that calls it, so a standard error that takes no byte holds back no signal.
     fn refusals_said(running: &mut [Running<'_>]) {
         for line in running.iter_mut().flat_map(|chain| chain.refused.drain(..)) {
             say(&line);
@@ -759,7 +759,8 @@ mod linux {
     /// sets no bound: where the kernel refuses that SIGKILL, `ended` returns once the call has ended
     /// by another hand. Nor does a wait of `ended` have a bound for a call whose first thread runs on
     /// while another stops under a trace, as [`drained`] states. In the wait behind a fault a look's error
-    /// is dropped. A stop signal, a
+    /// that ends the wait for its call is said in one line, which names the call's program: the tool has
+    /// not read that call's end. A stop signal, a
     /// SIGTERM of the fault or that SIGKILL that the kernel
     /// refuses is said in one line, behind every send of its pass, and counts as sent: that send is not
     /// tried again, and the call is
@@ -810,7 +811,12 @@ mod linux {
                     .filter(|&signal| signal != libc::SIGTERM);
                 drained(&running);
                 for chain in &mut running {
-                    let _ = chain.look(stopped);
+                    if let Err(error) = chain.look(stopped)
+                        && chain.child.is_none()
+                    {
+                        let line = format!("{NAME}: cannot wait for {}: {error}\n", chain.program);
+                        chain.refused.push(line);
+                    }
                 }
                 refusals_said(&mut running);
                 thread::sleep(PAUSE);
@@ -1820,7 +1826,9 @@ mod linux {
     /// signalled or waited for and the work directory left; where that thread blocks the signal, the
     /// write fails and the signal stays pending. The calling
     /// process has no other waiter while `run` runs: no other code of it waits for any child, so each
-    /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end.
+    /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end. Nor has
+    /// the calling thread another child whose end is still wanted: `run` takes the end of each child of
+    /// that thread.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         if let [entry, words @ ..] = args
             && entry == runner::ENTRY

@@ -1708,7 +1708,11 @@ reaches the judge: a cancel or timeout marker, which with one command stood
 in the run's text and made the judge refuse the run. The tool appends each
 line of the standard-error sections it printed that the selector's reader of
 a run refuses as such a marker to the judged text, behind the streams' texts,
-so the judge refuses that run as before and no other status changes. It reads
+so the judge refuses that run as before and no other status changes. Until the
+last stream's text stands it keeps those lines in `markers.txt` of its
+directory, where a line takes the disk a second time, at three bytes for each
+character that the tool replaces. A write there that fails ends the tool 1
+behind `cannot write the marker lines`, ahead of the listings. It reads
 the sections for this through the selector's own reader of an input, as the
 judge reads a run's text: a carriage return ends a line and a control
 sequence of the form that reader takes out, the form of Cargo's colors, is
@@ -1808,7 +1812,8 @@ failed, where that failure is the fault. Behind a wait of its own that
 failed, there or in the wait behind a fault, the tool sends a command nothing
 further and does not wait for it again, since its process id may by then
 name another process, but for the command that stops under a trace, which it
-ends as stated below. Where the kernel refuses a
+ends as stated below. A wait that fails behind a fault is said in one line
+with the command and the error. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
@@ -7475,11 +7480,13 @@ case there. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. They also use helpers of
 `crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
-`crates/kestrike-tools/tests/pre_push_checks/push.rs` and
-`crates/kestrike-tools/tests/process_support/`, and the tool opens a caller's
+`crates/kestrike-tools/tests/pre_push_checks/push.rs`,
+`crates/kestrike-tools/tests/process_support/` and
+`crates/kestrike-tools/tests/restart/`, and the tool opens a caller's
 pipe through `crates/kestrike-tools/src/tla_check/second_open.rs`. A change to
-one of these alone does not start the suite row: run the row's command by hand
-behind it. The TLC row runs `--lib --test tools` and names the runner
+one of these alone does not start the suite row: run
+`cargo test -p kestrike-tools --lib --test tools -- suite_with_selection::` by
+hand behind it, since the unit cases use the last three as well. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
 A change to that helper alone does not select the TLC hook row. The workspace test job
