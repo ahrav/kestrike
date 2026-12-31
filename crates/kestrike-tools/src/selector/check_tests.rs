@@ -4892,7 +4892,8 @@ fn a_loom_test_of_a_loom_only_keeper_is_a_problem_in_each_place_outside_loom() {
 /// A module filter of a keeper that the Loom build alone compiles selects no test in a lane
 /// outside Loom: the ordinary build of the library's target compiles none below it, and
 /// `storage_unit` builds none of a keeper's. The filter is refused in the lane's list of
-/// ThreadSanitizer filters and on a command of the library's target.
+/// ThreadSanitizer filters and on a command of the library's target. Without its closing `::` the
+/// filter names the module as well, and it takes the same one refusal with the name as it is written.
 #[test]
 fn a_module_filter_of_a_loom_only_keeper_in_a_lane_outside_loom_is_a_problem() {
     for line in [
@@ -4907,6 +4908,15 @@ fn a_module_filter_of_a_loom_only_keeper_in_a_lane_outside_loom_is_a_problem() {
             "{line}"
         );
     }
+    let line =
+        "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::credit_model\n";
+    let scratch = Top::new();
+    append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [format!("the test storage::credit_model{LOOM_ALONE}")],
+        "{line}"
+    );
 }
 
 /// A name in a comment of the lane script or of the keyops driver is not read: the module that no

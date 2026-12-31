@@ -4496,8 +4496,9 @@ impl Split {
     ///   before all module declarations.
     /// - The files that define a `unit_test!` of their own are the `library` files, each in a
     ///   form this check reads.
-    /// - A test in `placed.named` under a keeper that the Loom build alone compiles is one that a
-    ///   `loom` entry of the kernel library names and no source outside Loom places.
+    /// - A test in `placed.named` under a keeper that the Loom build alone compiles, or that keeper's
+    ///   module whole without its closing `::`, is one that a `loom` entry of the kernel library names
+    ///   and no source outside Loom places.
     fn forms(&self, loaded: &Loaded, placed: &Placed) -> Result<Result<Vec<Text>, Text>, Error> {
         let (named, loom, outside) = (&placed.named, &placed.loom, &placed.outside);
         let directory = loaded
@@ -4595,7 +4596,8 @@ impl Split {
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
                 let refused = |test: &&Text| {
-                    test.starts_with(&prefix) && (!loom.contains(*test) || outside.contains(*test))
+                    text!(test, "::").starts_with(&prefix)
+                        && (!loom.contains(*test) || outside.contains(*test))
                 };
                 for test in named.iter().filter(refused) {
                     problems.push(text!(
@@ -4638,7 +4640,16 @@ impl Split {
             .filter(|test| test.starts_with(&routing.prefixes.module))
             .collect();
         let mut problems = Vec::new();
-        for test in named.iter().filter(|test| routing.builds(test)) {
+        // [`Self::forms`] judges the module of a keeper that the Loom build alone compiles, which no
+        // target of another build holds.
+        let loom_module = |test: &Text| {
+            let module = text!(test, "::");
+            self.library
+                .iter()
+                .any(|(file, prefix)| self.counted(file) == Build::Loom && module == *prefix)
+        };
+        let moved = |test: &&&Text| routing.builds(test) && !loom_module(test);
+        for test in named.iter().filter(moved) {
             problems.push(text!(
                 "the test ",
                 *test,

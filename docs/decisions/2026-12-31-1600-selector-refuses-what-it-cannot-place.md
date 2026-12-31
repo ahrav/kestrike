@@ -74,3 +74,11 @@ builds a test that it opens.
 `storage::device::spdk::hardware_tests::cell` is refused by the name of
 its own tree and answers for no keeper of `storage`. On the library's
 target alone it stays refused, as the same filter closed with `::` is.
+
+**The module of a keeper that the Loom build alone compiles takes the
+sentence of that build in both spellings.** `storage::credit_model` on a
+command of the library's target was refused as a test that builds in
+`storage_unit`, which builds none there; with its closing `::` it was
+refused as one of the Loom build. The sentence of the entry of 2026-12-21
+stands, "A keeper that the Loom build alone compiles builds in no target
+of a lane outside Loom.", and it holds for the open spelling as well.
