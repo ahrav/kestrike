@@ -1,7 +1,8 @@
 //! For `--version` and `-V`, a binary that calls [`answer`] prints its name, the source revision its build
-//! recorded and one line for each format it reads or writes. `kestrike-bind`, `kestrike-soak`,
-//! `kestrike-inspect`, `kestrike-client`, `kestrike-record`, `kestrike-reconciler` and `kestrike-end-to-end`,
-//! the end-to-end benchmark's program, call it. `kestrike-owner` answers both options with its refusal.
+//! recorded and one line for each format it declares, the [`Format`]s it hands the call. `kestrike-bind`,
+//! `kestrike-soak`, `kestrike-inspect`, `kestrike-client`, `kestrike-record`, `kestrike-reconciler` and
+//! `kestrike-end-to-end`, the end-to-end benchmark's program, call [`answer`]. `kestrike-owner` answers both
+//! options with its refusal.
 //!
 //! REVISION-FORM: a recorded revision is a commit's full name, 40 or 64 lowercase hexadecimal digits, with
 //! `-dirty` behind it where the built tree's tracked files differ from that commit. [`revision`] reads an
