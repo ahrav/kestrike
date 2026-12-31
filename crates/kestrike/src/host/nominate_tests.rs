@@ -4,6 +4,7 @@
 //! writes beside an owner that serves, which withdraws.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use super::{Beside, Standby, Unnominated, nominate};
 use crate::bind::supervise::WITNESS_US;
@@ -1016,13 +1017,15 @@ fn an_attach_entry_under_another_incarnation_than_the_assignment_s_ends_the_nomi
 
 /// A store over `inner` that runs `then` ahead of the write of the shard's record that `ahead` further
 /// writes of that record precede, and that takes at most [`BackedWrites::MOST`] requests on that record:
-/// a nomination that retries one step without end fails its case.
+/// a nomination that retries one step without end fails its case. `wrote` holds each write through this
+/// store in order, by its key and whether the store committed it.
 struct BackedWrites {
     inner: Shared,
     ahead: usize,
     seen: usize,
     asked: usize,
     then: Option<Box<dyn FnOnce()>>,
+    wrote: Rc<RefCell<Vec<(Key, bool)>>>,
 }
 
 impl BackedWrites {
@@ -1062,7 +1065,10 @@ impl Store for BackedWrites {
             }
             self.seen += 1;
         }
-        self.inner.write(key, write)
+        let outcome = self.inner.write(key, write);
+        let committed = matches!(outcome, Outcome::Committed(_));
+        self.wrote.borrow_mut().push((*key, committed));
+        outcome
     }
 }
 
@@ -1073,32 +1079,91 @@ impl Store for BackedWrites {
 /// the end's, its third. The write-back loses its condition and the step returns `Conflict`; the
 /// nomination writes the attach record again, or starts again at the read of the target, and ends with
 /// the owner's mark. A nomination that took that `Conflict` for a refusal ends short in both rows, in the
-/// second behind the owner's end with no mark. In the third row page 0 holds no fence, so the attach
+/// second behind the owner's end with no mark.
+///
+/// Each of the two rows holds that the other client's write ran, and the nomination's own writes in
+/// their order, each with whether the store took it. In the first row the write-back that the store
+/// refused is followed by a second one, which the store takes, ahead of the census slot: a nomination
+/// that took the refused write-back for an attach record written goes on to its wait, where the
+/// fixture's standby enrolls and writes the shard's record back itself, and reaches its mark with no
+/// second write-back of its own. In the second row the refused write-back stands behind the end of the
+/// owner's entry, and the nomination starts again at the read of the target: it writes a second witness,
+/// eleven seconds behind the first, since the end's write took seven and the witness's expiry four, and
+/// then writes the shard's record back and the mark. A nomination that wrote the fence again with no new
+/// read of the target reaches its mark behind one witness.
+///
+/// In the third row page 0 holds no fence, so the attach
 /// record's check of the owner's service fails with `Conflict` behind a write-back that the store took:
 /// the nomination ends with that refusal. One that retried every `Conflict`, or every one behind which
 /// the shard record's version had moved, writes the attach record without end, each time raising that
 /// version itself.
 #[test]
 fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cause_ends_it() {
-    for (row, ahead) in [("the attach record's", 0), ("the end's", 2)] {
+    let (volume, record) = (Key::Volume(volume_id()), Key::Shard(shard()));
+    let census = Key::Standbys(ZONE);
+    let again = Revalidated {
+        until_us: 16_001_000,
+        ..witness(ATTEMPTS)
+    };
+    let rows: [(&str, usize, &[(Key, bool)], &[Revalidated]); 2] = [
+        (
+            "the attach record's",
+            0,
+            &[
+                (volume, true),
+                (record, false),
+                (record, true),
+                (census, true),
+                (record, true),
+                (volume, true),
+                (record, true),
+                (volume, true),
+            ],
+            &[witness(ATTEMPTS)],
+        ),
+        (
+            "the end's",
+            2,
+            &[
+                (volume, true),
+                (record, true),
+                (census, true),
+                (record, true),
+                (volume, true),
+                (record, false),
+                (record, true),
+                (volume, true),
+            ],
+            &[witness(ATTEMPTS), again],
+        ),
+    ];
+    for (row, ahead, writes, witnesses) in rows {
         let store = served();
         let beside = store.clone();
+        let ran = Rc::new(Cell::new(false));
+        let seen = Rc::clone(&ran);
         let back = move || {
             let mut other = client(&beside);
             let read = other.read::<ShardRecord>(Key::Shard(shard())).unwrap();
             (other.replace(&read, *read.value())).expect("another client's write-back");
+            seen.set(true);
         };
+        let wrote = Rc::default();
         let over = BackedWrites {
             inner: store.clone(),
             ahead,
             seen: 0,
             asked: 0,
             then: Some(Box::new(back)),
+            wrote: Rc::clone(&wrote),
         };
-        let (ended, _) = nominated(&store, over, None, |_| {});
+        let (ended, beheld) = nominated(&store, over, None, |_| {});
         assert!(ended.is_ok(), "{row} write-back: {ended:?}");
         let marked = volume_now(&store).deposed(owner_host());
         assert!(marked.is_some(), "{row} write-back: no mark");
+        assert!(ran.get(), "{row} write-back: the other client wrote");
+        assert_eq!(*wrote.borrow(), writes, "{row} write-back");
+        assert_eq!(beheld.witnesses, witnesses, "{row} write-back");
     }
     let volume = volume_record_of(volume_id(), owner_host(), owner_pair());
     let unfenced = store(shard_record(ATTEMPTS), volume);
@@ -1108,6 +1173,7 @@ fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cau
         seen: 0,
         asked: 0,
         then: None,
+        wrote: Rc::default(),
     };
     let ended = short(&standby(&bounds_of(limits())), over);
     assert!(
