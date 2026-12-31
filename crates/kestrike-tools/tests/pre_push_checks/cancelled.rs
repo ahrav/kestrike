@@ -19,6 +19,12 @@ use super::push::{
     Fixture, LIMIT, alive, executable, finished, group_ended, process_id, signal, signal_tool,
     spawn_with_input, waited, which,
 };
+#[cfg(target_os = "linux")]
+use super::push::{Tool, filled};
+#[cfg(target_os = "linux")]
+use crate::chaos_receipt_replay::streams::{
+    reopened, sleeps_and_wakes, status_flags, waits_on_a_second_open,
+};
 
 /// `announced` is the line the tool prints before it starts the command `check` at `head`.
 fn announced(head: &str, check: &str) -> String {
@@ -472,6 +478,76 @@ fn a_signal_recorded_before_the_leader_s_reap_ends_what_the_leader_left() {
     assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     assert_eq!(fx.worktrees(), 1);
     assert!(fx.left().is_empty(), "{:?}", fx.left());
+}
+
+/// A line that the tool writes on a full pipe waits in a `poll` on a second open of the pipe that does
+/// not block, and a signal ends that wait with nobody reading. The tool's standard error is a pipe that
+/// the case filled, on a descriptor that blocks, and the ref line it reads is malformed, so the refusal
+/// is its first line. In the first arm the case looks at the tool's wait. In the second the kernel
+/// refuses each `poll` of the tool, behind which the tool writes at once, as it does behind a `poll`
+/// that reported room which another writer took: a write on the descriptor the tool was given sleeps
+/// there, whatever the tool polls. In each the signal goes once the tool has opened the pipe again, and in
+/// the second once it pauses behind a write that the full pipe refused. In both a SIGTERM ends the tool
+/// 143, the pipe holds the case's bytes
+/// alone, and the given descriptor keeps its file status flags.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_ends_the_wait_of_a_line_for_a_pipe_that_another_writer_keeps_full() {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    for refused in [false, true] {
+        let fx = Fixture::new();
+        let (mut reader, writer) = io::pipe().expect("the pipe is made");
+        let kept = writer.try_clone().expect("the write end is duplicated");
+        let flags = status_flags(&kept);
+        let filler = fs::File::options()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(format!("/proc/self/fd/{}", kept.as_raw_fd()))
+            .expect("the pipe opens a second time");
+        let fill = filled(&filler);
+        drop(filler);
+        let mut command = fx.tool_at(&fx.top);
+        command
+            .current_dir(&fx.repo)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(writer);
+        if refused {
+            // SAFETY: `polls_refused` makes three system calls, and it neither formats nor allocates. Where
+            // the kernel refuses its filter, `spawn` returns that error.
+            unsafe { command.pre_exec(crate::process_support::polls_refused) };
+        }
+        let mut child = command.spawn().expect("the tool starts");
+        drop(command);
+        let mut stdin = child.stdin.take().expect("standard input is piped");
+        let tool = Tool::from(child);
+        stdin
+            .write_all(b"no ref line\n")
+            .expect("the line is written");
+        drop(stdin);
+        assert!(
+            waited(|| reopened(tool.id(), 2)),
+            "{refused}: the tool opens its full pipe again"
+        );
+        if refused {
+            assert!(
+                waited(|| sleeps_and_wakes(tool.id())),
+                "the tool pauses behind each write that the full pipe refuses"
+            );
+        } else {
+            waits_on_a_second_open(tool.id(), 2);
+        }
+        signal(tool.id(), libc::SIGTERM);
+        let run = finished(tool);
+        assert_eq!(run.code, Some(128 + libc::SIGTERM), "{refused}");
+        assert_eq!(status_flags(&kept), flags, "{refused}");
+        drop(kept);
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).expect("the pipe is read");
+        assert!(held == vec![0; fill], "{refused}: {} bytes", held.len());
+    }
 }
 
 #[test]

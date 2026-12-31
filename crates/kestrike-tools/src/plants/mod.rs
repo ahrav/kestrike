@@ -92,7 +92,6 @@ pub use rerun::{Rerun, judge_rerun};
 pub use roots::target_roots;
 pub(crate) use run::LOCKFILE_PATH;
 pub(crate) use run::progress;
-pub(crate) use run::said;
 pub(crate) use run::stands;
 pub use run::{Progress, Remained, Run};
 pub use seed::Manifest;

@@ -5,9 +5,10 @@
 //! The run reads `GIT_NO_REPLACE_OBJECTS=1` into the environment of every child and changes no variable
 //! of its own process. It installs the handlers of SIGINT, SIGTERM and SIGHUP once its work directory
 //! stands; a signal recorded before the score's write ends the run, after its cleanup, with 128 plus
-//! the signal and no score, and one recorded once the write has begun changes nothing. A progress line
-//! and the line of a failure after the cleanup wait for room on standard error with the signal record
-//! read; the work line and the cleanup's lines are plain writes. The run catches SIGXFSZ from its start
+//! the signal and no score, and one recorded once the write has begun changes nothing. A progress line, a
+//! cleanup line and the line of a failure wait for room on standard error with the signal record read.
+//! The work line and a refusal ahead of it wait too, ahead of the handlers, so a signal that comes then
+//! ends the tool by its default action. The run catches SIGXFSZ from its start
 //! with the handler of [`crate::stream::catch_file_size_signal`], so a write past the soft file size
 //! limit returns `EFBIG` and each Git child starts with the signal at its default action.
 
@@ -19,7 +20,7 @@ use std::path::Path;
 
 use crate::plants::{
     Halt, Inputs, Outcome, Progress, Run, THREAD_STATUS, UNANNOUNCED, conclude, judge_lane,
-    prepare, progress, publish, said, score, target_roots, umask,
+    prepare, progress, publish, score, target_roots, umask,
 };
 use crate::process::{INTERRUPT, install_handlers};
 use crate::text::text;
@@ -78,11 +79,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         Stream::of(libc::STDOUT_FILENO),
         Stream::of(libc::STDERR_FILENO),
     );
-    if let Err(error) = crate::stream::catch_file_size_signal() {
-        let _ = said(
-            &mut err,
-            &text!("plant-runner: SIGXFSZ: ", error.to_string()),
-        );
+    if crate::stream::catch_file_size_signal().is_err() {
+        // Under the signal's default action a write past the file size limit would end the tool by the
+        // signal and leave a cut line, so the tool writes none here.
         return 4;
     }
     if let Some((word, rest)) = args.split_first()
@@ -108,15 +107,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             return code;
         }
         Outcome::Rejected(reason) => {
-            let _ = said(&mut err, &text!("plant-runner rejected: ", reason));
+            let line = text!("plant-runner rejected: ", reason);
+            let _ = progress(&mut err, &line, &INTERRUPT);
             return 2;
         }
-        Outcome::Failed(reason) => {
-            let _ = said(&mut err, &text!("plant-runner: ", reason));
-            return 4;
-        }
+        Outcome::Failed(reason) => return failed(&Halt::Failed(reason), &mut err),
     };
-    if said(&mut err, &text!("work: ", inputs.work())).is_err() {
+    if progress(&mut err, &text!("work: ", inputs.work()), &INTERRUPT).is_err() {
         return 4;
     }
     match started(&inputs) {
@@ -125,17 +122,9 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     }
 }
 
-fn failed(halt: &Halt, err: &mut impl Write) -> u8 {
-    if let Halt::Failed(reason) = halt {
-        let _ = said(err, &text!("plant-runner: ", reason));
-    }
-    halt.code()
-}
-
-/// `failed_after` writes the line of a failure that ended the run, once the cleanup has run, as a
-/// progress line is written: it waits for room in `err` and a recorded signal ends that wait. It
-/// returns 128 plus a signal recorded by then, or the halt's own exit.
-fn failed_after(halt: &Halt, err: &mut impl Progress) -> u8 {
+/// `failed` writes the line of a failure that ended the run: it waits for room in `err`, and a recorded
+/// signal ends that wait. It returns 128 plus a signal recorded by then, or the halt's own exit.
+fn failed(halt: &Halt, err: &mut impl Progress) -> u8 {
     if let Halt::Failed(reason) = halt {
         let _ = progress(err, &text!("plant-runner: ", reason), &INTERRUPT);
     }
@@ -166,8 +155,9 @@ fn started(inputs: &Inputs) -> Result<(Run<'_>, u32), Halt> {
 ///
 /// # Errors
 ///
-/// A worktree's removal or listing cannot run, a status read fails, or a cleanup line cannot be written.
-fn cleanup(inputs: &Inputs, run: &Run<'_>, err: &mut impl Write) -> Result<bool, Halt> {
+/// A worktree's removal or listing cannot run, a status read fails, or a cleanup line is not written: its
+/// write fails, or a signal is recorded while it waits for room.
+fn cleanup(inputs: &Inputs, run: &Run<'_>, err: &mut impl Progress) -> Result<bool, Halt> {
     let remained = run.remove_trees()?;
     let mut written = Ok(());
     for (tree, unlisted) in &remained {
@@ -185,22 +175,15 @@ fn cleanup(inputs: &Inputs, run: &Run<'_>, err: &mut impl Write) -> Result<bool,
                 "; remove it with `git worktree remove --force --force` if it does"
             ),
         };
-        written = written.and(said(err, &line));
+        written = written.and(progress(err, &line, &INTERRUPT));
     }
     let target = inputs.work().join("proof").join("target");
     crate::plants::remove(&target);
     if crate::plants::stands(&target, true)? {
-        written = written.and(said(
-            err,
-            &text!("plant-runner left the proof's target directory ", target),
-        ));
+        let line = text!("plant-runner left the proof's target directory ", target);
+        written = written.and(progress(err, &line, &INTERRUPT));
     }
-    written.map_err(|error| {
-        Halt::Failed(text!(
-            "a cleanup line cannot be written: ",
-            crate::plants::files::strerror(&error)
-        ))
-    })?;
+    written?;
     Ok(!remained.is_empty())
 }
 
@@ -219,7 +202,7 @@ fn finished(
         return Halt::Interrupted(signal).code();
     }
     let (entries, remained) = match (stored, cleaned) {
-        (Err(halt), _) | (Ok(_), Err(halt)) => return failed_after(&halt, err),
+        (Err(halt), _) | (Ok(_), Err(halt)) => return failed(&halt, err),
         (Ok(entries), Ok(remained)) => (entries, remained),
     };
     if remained {

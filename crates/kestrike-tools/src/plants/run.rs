@@ -30,8 +30,8 @@ use super::verdict::NoVerdict;
 use crate::environ::{Environ, set};
 use crate::ownership::make_private;
 use crate::process::Interrupt;
-use crate::stream::{SLICE, writable};
 use crate::text::{Text, text};
+use crate::tla_check::{Unwritten, put_all, second_open};
 
 /// The variable by which a caller gives Cargo another lock file than the one beside the workspace's
 /// manifest. A runner that builds in a tree of its own takes the caller's value out, so that Cargo
@@ -440,21 +440,11 @@ impl<'a> Run<'a> {
     }
 }
 
-/// `said` writes `line` and a line feed to `err` and flushes it.
-///
-/// # Errors
-///
-/// The write or the flush fails.
-pub(crate) fn said(err: &mut impl Write, line: &Text) -> io::Result<()> {
-    writeln!(err, "{line}")?;
-    err.flush()
-}
-
-/// A stream that takes the run's progress lines.
+/// A stream that takes the run's lines.
 pub trait Progress: Write {
-    /// `descriptor` is the open descriptor the stream writes to, which [`Run::run_store`] polls for
-    /// room before each slice of a line, or `None` for a stream that holds none, whose write reports
-    /// its error.
+    /// `descriptor` is the open descriptor that [`progress`] writes a line to, or `None` for a stream that
+    /// holds none, whose write reports its error. A stream that gives one holds no byte back, and its own
+    /// `write` is not called for a line.
     fn descriptor(&self) -> Option<BorrowedFd<'_>>;
 }
 
@@ -464,11 +454,9 @@ impl Progress for io::Stderr {
     }
 }
 
-/// `progress` writes `line` and a line feed to `err` in slices of at most [`SLICE`] bytes and flushes
-/// it. Before each slice it waits until `err` can take a write, reading `interrupt` every 20 ms while
-/// it waits, so a signal recorded while the stream is full ends the wait and the rest of the line is
-/// not written. A stream that another writer fills between the poll and the write can still hold a
-/// slice's write until its reader drains it.
+/// `progress` writes `line` and a line feed to `err` through [`put_all`] and flushes it. It reads
+/// `interrupt` while the line waits for room, so a signal recorded while the stream is full ends the wait
+/// and the rest of the line is not written.
 ///
 /// # Errors
 ///
@@ -486,12 +474,20 @@ pub(crate) fn progress(
         ))
     };
     let text = format!("{line}\n");
-    for slice in text.as_bytes().chunks(SLICE) {
-        if let Some(descriptor) = err.descriptor() {
-            writable(descriptor, || interrupt.check())?;
-        }
-        err.write_all(slice).map_err(failed)?;
-    }
+    let Some(stream) = err.descriptor() else {
+        return err
+            .write_all(text.as_bytes())
+            .and_then(|()| err.flush())
+            .map_err(failed);
+    };
+    let second = second_open(stream);
+    let put = put_all(stream, second.as_ref(), text.as_bytes(), || {
+        interrupt.check()
+    });
+    put.map_err(|unwritten| match unwritten {
+        Unwritten::Stopped(signal) => signal.into(),
+        Unwritten::Failed(error) => failed(error),
+    })?;
     err.flush().map_err(failed)
 }
 
