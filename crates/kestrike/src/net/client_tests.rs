@@ -1767,14 +1767,19 @@ fn steady_state_client_paths_allocate_nothing() {
     };
     for _ in 0..3 {
         let mut ids = None;
+        let mut owed = false;
         measure(&mut || {
             let id = client.get([1; 32], 0, 1 << 20, turn * 100, 1_000_000).ok();
             let cancelled = client.get([1; 32], 0, 1 << 20, turn * 100, 1_000_000).ok();
+            // The link takes both GETs ahead of the cancel, so the cancel owes a CANCEL: it writes the wire slot's record here, and a later measured poll sends the frame.
+            client.poll(turn * 100);
             if let Some(cancelled) = cancelled {
                 client.cancel(cancelled);
+                owed = !client.retire(cancelled);
             }
             ids = id.zip(cancelled);
         });
+        assert!(owed, "the cancelled request waits for its CANCEL to leave");
         let (id, cancelled) = ids.expect("two GETs");
         for _ in 0..10_000 {
             round(&mut [
@@ -2627,22 +2632,44 @@ fn close_after_a_blocked_poll_sends_the_cancels() {
         active,
     );
     let now = turn * 100;
-    for _ in 0..2 {
-        client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
-    }
+    let sent: Vec<u64> = (0..2)
+        .map(|_| {
+            let id = client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
+            client.get_wire(id).expect("a live GET")
+        })
+        .collect();
     assert_eq!(client.poll(now).sent, 1, "the two GETs left, packed");
-    client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
+    let refused = client.get([1; 32], 0, 1 << 20, now, 10_000_000).unwrap();
+    let refused = client.get_wire(refused).expect("a live GET");
     limits.allowance.set(Some(0));
     assert!(client.poll(now).blocked, "the third GET was refused");
     limits.allowance.set(None);
-    let before = net.borrow().pending(1);
+    // The packed datagram of the two GETs leaves the link, so what stands there behind the close is the close's own.
+    assert_eq!(take_toward(&net, 1).len(), 1);
     let (closed, _transport) = client.close(now);
     assert_eq!(
         (closed.sent, closed.blocked),
         (2, false),
         "both CANCELs went out: {closed:?}"
     );
-    assert_eq!(net.borrow().pending(1), before + 2);
+    let mut cancelled: Vec<(Kind, u64)> = take_toward(&net, 1)
+        .iter()
+        .map(|datagram| {
+            let (kind, request, _) = kind_request_sequence(datagram);
+            (kind, request)
+        })
+        .collect();
+    cancelled.sort_by_key(|frame| frame.1);
+    let mut owed: Vec<(Kind, u64)> = sent.iter().map(|wire| (Kind::Cancel, *wire)).collect();
+    owed.sort_by_key(|frame| frame.1);
+    assert!(
+        cancelled.iter().all(|frame| frame.1 != refused),
+        "no CANCEL names the request whose GET was refused"
+    );
+    assert_eq!(
+        cancelled, owed,
+        "one CANCEL for each of the two requests whose GET left"
+    );
 }
 
 /// Every PUT kind, sealed under the client's live session and naming the request of a live GET, moves only the client's drop counter: session admission admits the five kinds an owner sends, recording their sequences, and refuses the rest, the client holds no PUT handler, the fetch core sees nothing, and the GET completes with exact bytes.
