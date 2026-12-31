@@ -4230,6 +4230,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
          that each kind carries over a full table. It counts a pass's units at the kind's pressed share, on `ebs` at \
          an eighth of the stated bytes a second where that is more, and nothing beside them",
     );
+    let full_table = new_volume(64 * GIB, 1_000_000, 1_024).expect("the owner plans");
+    let [(_, ebs_count), ..] = full_table.journal;
+    let filled = |unit_ns: u64| {
+        let pass_ns = u64::from(full_table.layout.slot_units) * unit_ns;
+        16_387 / 4 * 1_000_000_000 / pass_ns
+    };
+    let by_hand = filled(61_036) + filled(30_518);
+    assert!(ebs_count.abs_diff(by_hand) < 4, "{ebs_count} {by_hand}");
+    page.states(&format!(
+        "On `ebs` with no stated rate it takes the first half of that room at half of the pressed share, and the line \
+         counts it so: {} blocks a second for 1,000,000 keys on 64 GiB.",
+        grouped(ebs_count)
+    ));
     let large =
         Sizing::of(960 * GIB, 14_500_000, 1024, 1 << 34, None).expect("the larger owner plans");
     let [_, (_, nvme), _] = large.journal;

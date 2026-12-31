@@ -3480,8 +3480,11 @@ behind such a write:
   its line `journal`: the blocks a second that each kind carries over a full
   table. It counts a pass's units at the kind's pressed share, on `ebs` at an
   eighth of the stated bytes a second where that is more, and nothing beside
-  them, so a device carries less. The walk of the slots and the wait for each
-  unit command come on top: for 14,500,000 keys it gives 18,087 on `nvme` over
+  them, so a device carries less. A pass has half of the region to fill. On
+  `ebs` with no stated rate it takes the first half of that room at half of
+  the pressed share, and the line counts it so: 8,194 blocks a second for
+  1,000,000 keys on 64 GiB. The walk of the slots and the wait for each unit
+  command come on top: for 14,500,000 keys it gives 18,087 on `nvme` over
   262,147 blocks, where the passes above leave room for 1,929 over 65,539.
 
   **A volume that clients drive to its full rate for minutes holds single
