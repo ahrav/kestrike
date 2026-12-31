@@ -365,7 +365,8 @@ fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_t
 /// duties' turn that follows the owner's send of it, as [`played`] asserts, so no sample holds that turn.
 ///
 /// The owner refuses a fill that comes to its publication around a cold tenure's first Publish, ahead of its log's
-/// opening. Such a fill counts as refused, and its key stays absent.
+/// opening. Such a fill counts as refused, and its key stays absent. The front's count of each stretch is the one that the
+/// resident keys and the refusals give, so a miss that it counts as a hit fails here also where its sample reads right.
 #[test]
 fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes_go_on() {
     // A new key each 50 ms, and between two of them the key that is ten behind the first.
@@ -380,6 +381,10 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
     let mut resident: BTreeSet<u64> = (0..10).collect();
     let (mut acked, mut refused, mut read_back) = (0, 0, 0);
     for (rows, played) in tape.iter().zip(stretches) {
+        let mut counted = Counted {
+            completed: played.samples.len() as u64,
+            ..Counted::default()
+        };
         let mut samples = played.samples.iter();
         let mut next = || samples.next().expect("a sample for each request");
         for row in rows {
@@ -395,6 +400,7 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
             );
             assert_eq!(asked.intended_us, due_us);
             if outcome == Outcome::Hit {
+                counted.hits += 1;
                 read_back += u64::from(key >= 10);
                 continue;
             }
@@ -406,18 +412,15 @@ fn a_get_that_misses_is_answered_by_an_acknowledged_fill_while_the_duties_passes
                 Outcome::Acked => acked += u64::from(resident.insert(key)),
                 other => {
                     assert_eq!(other, Outcome::Refused);
+                    counted.fills_refused += 1;
                     refused += 1;
                 }
             }
         }
         assert!(samples.next().is_none(), "a sample of no request");
+        assert_eq!(played.counts, counted, "the front's own count");
     }
-    let counts = stretches.iter().map(|played| played.counts);
-    let counted = counts.map(|counts| (counts.fills_refused, counts.completed));
-    let counted = counted.fold((0, 0), |sum, more| (sum.0 + more.0, sum.1 + more.1));
-    let sampled = stretches.iter().map(|played| played.samples.len() as u64);
     println!("{acked} fills acknowledged, {refused} refused, {checkpoints} new checkpoints");
-    assert_eq!(counted, (refused, sampled.sum()));
     assert!(read_back > 0, "no get of a key that the tape filled");
     assert!(checkpoints >= 2, "the tenure's new checkpoints");
 }
