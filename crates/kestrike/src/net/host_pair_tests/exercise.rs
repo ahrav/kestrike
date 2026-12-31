@@ -2850,12 +2850,31 @@ fn registrant_of(digit: char) -> Option<Vec<u8>> {
     registrant_in("vol-0a", digit, 2)
 }
 
-/// A registrant line of the owner's form for `volume` at `incarnation`, whose three digests are the 64
-/// digits `digit`.
+/// The hexadecimal digit `steps` behind `digit` in the sixteen, which a fixture's `own=` and `holder=`
+/// digests are made of.
+fn digit_behind(digit: char, steps: u32) -> char {
+    let value = digit.to_digit(16).expect("a hexadecimal digit");
+    char::from_digit((value + steps) % 16, 16).expect("a digit of the sixteen")
+}
+
+/// A registrant line of the owner's form for `volume` at `incarnation`, whose local record's pair has the
+/// digest of 64 digits `digit`. Its `own=` digest is of the digit four behind `digit` in the sixteen and
+/// its `holder=` digest of the digit eight behind it: `a` gives `a`, `e` and `2`, and `b` gives `b`, `f`
+/// and `3`. So a line's three digests differ, and the lines of `a` and of `b` share none.
 fn registrant_in(volume: &str, digit: char, incarnation: u64) -> Option<Vec<u8>> {
-    let local: String = std::iter::repeat_n(digit, 64).collect();
+    let digits = [digit, digit_behind(digit, 4), digit_behind(digit, 8)];
+    registrant_with(volume, incarnation, digits.map(Some))
+}
+
+/// A registrant line of the owner's form for `volume` at `incarnation` whose `local=`, `own=` and `holder=`
+/// words are, in that order, the digests of 64 digits `digests`, or `none`.
+fn registrant_with(volume: &str, incarnation: u64, digests: [Option<char>; 3]) -> Option<Vec<u8>> {
+    let [local, own, holder] = digests.map(|digit| match digit {
+        Some(digit) => std::iter::repeat_n(digit, 64).collect(),
+        None => "none".to_owned(),
+    });
     let line = format!(
-        "registrant volume={volume} incarnation={incarnation} local={local} own={local} holder={local}\n"
+        "registrant volume={volume} incarnation={incarnation} local={local} own={own} holder={holder}\n"
     );
     Some(line.into_bytes())
 }
@@ -2903,6 +2922,8 @@ type Taken = (
 /// one input and names the rule that then fails with no key read. A check that passed a fresh open, a
 /// tenure at or below the former owner's, one pair on both hosts, or a former owner that never ended, ended
 /// under another label or served again, fails its row; so does one that took an unread file for a pass.
+/// The row of one pair shares the `local=` digest between the two files, whose `own=` and `holder=`
+/// digests differ: a check that held either of those two apart in the place of `local=` passes it.
 /// A tenure stands above another by its generation first: the row of a later generation at a lower epoch
 /// than the former owner's, a serving 4.4 behind a former 3.8, two tenures an owner prints, passes, and
 /// a check that compared the two members each by itself fails it.
@@ -2983,7 +3004,10 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
             "one pair on both hosts",
             above,
             Former {
-                registrants: [registrant_in("vol-0a", 'a', 7), registrant_of('a')],
+                registrants: [
+                    registrant_in("vol-0a", 'a', 7),
+                    registrant_with("vol-0a", 2, [Some('a'), Some('f'), Some('3')]),
+                ],
                 ..former()
             },
             Some("check:one-pair"),
@@ -3254,16 +3278,26 @@ fn a_check_tries_the_pair_s_second_owner_behind_a_first_that_opens_no_session() 
 /// digest or as `none`, and a volume that is no volume's name, an incarnation of 0, one with a sign or
 /// no digit, and an `own=` or a `holder=` of any other text give none. A reader that held the `local=`
 /// digest alone takes each of those seven for a pair.
+/// The fixture's three digests differ, of the digits `7`, `b` and `f`, and the line gives the `local=`
+/// digest with both other words, with either one alone and with neither: a reader that gave the `own=` or
+/// the `holder=` word in the place of `local=` gives another digest for the fixture's line.
 #[test]
 fn a_registrant_file_gives_the_digest_of_its_local_pair_or_none() {
     let line = registrant_of('7').expect("a line");
     let digest = "7".repeat(64);
+    let (own, holder) = ("b".repeat(64), "f".repeat(64));
     assert_eq!(local_pair(&line), Some(&*digest));
     let text = String::from_utf8(line.clone()).expect("text");
-    let listed = format!("own={digest} holder={digest}");
-    let unlisted = text.replacen(&listed, "own=none holder=none", 1);
-    assert_ne!(unlisted, text, "the fixture's line holds both words");
-    assert_eq!(local_pair(unlisted.as_bytes()), Some(&*digest));
+    let listed = format!("own={own} holder={holder}");
+    for other in [
+        format!("own=none holder={holder}"),
+        format!("own={own} holder=none"),
+        "own=none holder=none".to_owned(),
+    ] {
+        let unlisted = text.replacen(&listed, &other, 1);
+        assert_ne!(unlisted, text, "the fixture's line holds both words");
+        assert_eq!(local_pair(unlisted.as_bytes()), Some(&*digest), "{other}");
+    }
     let unread = [
         text.trim_end().to_owned(),
         text.replacen("registrant ", "open ", 1),
@@ -3276,9 +3310,9 @@ fn a_registrant_file_gives_the_digest_of_its_local_pair_or_none() {
         text.replacen("incarnation=2", "incarnation=0", 1),
         text.replacen("incarnation=2", "incarnation=+2", 1),
         text.replacen("incarnation=2", "incarnation=", 1),
-        text.replacen(&format!("own={digest}"), "own=", 1),
-        text.replacen(&format!("own={digest}"), "own=some", 1),
-        text.replacen(&format!("holder={digest}"), "holder=7", 1),
+        text.replacen(&format!("own={own}"), "own=", 1),
+        text.replacen(&format!("own={own}"), "own=some", 1),
+        text.replacen(&format!("holder={holder}"), "holder=7", 1),
     ];
     for text in unread {
         assert_eq!(local_pair(text.as_bytes()), None, "{text:?}");
