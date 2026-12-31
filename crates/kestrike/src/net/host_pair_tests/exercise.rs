@@ -5544,13 +5544,18 @@ enum Reserved {
 ///
 /// The reason for which exclusive use is not shown: the process holds a file named `fis.lock` that is
 /// not this directory's, so a lane runs under another custody directory; it holds this directory's
-/// file with no lock through it; or another run holds the lock.
+/// file with no lock through it; another run holds the lock; or the process's own descriptors did
+/// not read whole, behind which it is not shown to hold no descriptor of the lane's and takes no lock
+/// as a run by hand.
 fn reservation(
     custody: &std::path::Path,
     own: &Process,
     fdinfo: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Reserved, String> {
     use std::os::unix::fs::OpenOptionsExt;
+    if let Some(what) = own.unread {
+        return Err(format!("this process does not read: {what}"));
+    }
     let lock = custody.join("fis.lock");
     let named = |(_, file): &&(String, std::path::PathBuf)| {
         file.file_name() == Some(std::ffi::OsStr::new("fis.lock"))
@@ -7852,6 +7857,17 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         elsewhere.display()
     );
     assert_eq!(other, reason);
+    // A process whose own descriptors did not read whole takes no lock as a run by hand: it is not
+    // shown to hold no descriptor of the lane's.
+    let dark = Process {
+        unread: Some("the listing of its descriptors"),
+        ..unheld.clone()
+    };
+    let dark = reservation(&custody, &dark, &fdinfo).expect_err("a list that is not whole");
+    assert_eq!(
+        dark,
+        "this process does not read: the listing of its descriptors"
+    );
     drop(lock);
 
     // The walk of a process table. The entries of a process that ended read as no executable and no
