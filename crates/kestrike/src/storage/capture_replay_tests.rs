@@ -768,13 +768,14 @@ fn negative_control_a_capture_model_whose_step_holds_one_more_choice_is_refused(
 /// gives no names, so a change of both the model and [`STEP`] to such a form fails the replay.
 #[test]
 fn negative_control_a_capture_step_of_another_shape_names_no_choices() {
-    for (from, to) in [
-        ("    any {", "    if (st.crashed) crash else any {"),
-        ("    any {", "    st.crashed,\n    any {"),
-        ("load}", "load}.then(crash)"),
-        ("load}", "load,crash}"),
+    let edited = |from: &str, to: &str| STEP.replacen(from, to, 1);
+    for step in [
+        edited("    any {", "    if (st.loaded) crash else any {"),
+        edited("    any {", "    all {st.loaded, any {").replacen("load}", "load}}", 1),
+        edited("UNITS.oneOf()", "UNITS.oneOf() if (st.loaded) crash else"),
+        edited("load}", "load}.then(crash)"),
+        edited("load}", "load,crash}"),
     ] {
-        let step = STEP.replacen(from, to, 1);
         assert_ne!(step, STEP);
         assert_eq!(replay_trace::choices(&step), None, "{step}");
     }

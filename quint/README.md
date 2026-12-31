@@ -9307,8 +9307,9 @@ and of `post`, and every outcome of `ret` and `view`; the test asserts that
 set. It requires the model's text to hold the `step` declaration that the set
 is written for, as whole lines outside comments and once there,
 so a text whose `step` has one more choice is refused, also beside the
-committed declaration in a comment. The choices under `some` have to stand
-in that action outside comments, as its last lines and once there. The replay refuses a trace in which an
+committed declaration in a comment. The choices under `some` and the call of
+`someRet` have to stand in those actions outside comments, as their last lines
+and once there, with draws alone ahead of them. The replay refuses a trace in which an
 object names a member twice, a
 trace whose recorded `model_sha256` differs from the SHA-256 of `pool.qnt`,
 one whose `states`

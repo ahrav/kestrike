@@ -30,12 +30,15 @@ use crate::replay_trace::{self, Trace, fixtures, n, step_line};
 const MODEL: &[u8] = include_bytes!("../../../../../quint/pool.qnt");
 /// The model's `step`, whose four choices the replay drives.
 const STEP: &str = "  action step = any {acquire, post, some, someRet}";
-/// The action `some` and the choices under it.
-const SOME: (&str, &str) = (
-    "some",
-    "    any {drop(b), lend(b), unlend(b), give(b), handoff(b), view(b), store(b), restore(b), detach(b), discard(b), complete(b),
+/// The choices under `some` and the call of `someRet`, each behind the action's name.
+const WRAPPED: [(&str, &str); 2] = [
+    (
+        "some",
+        "    any {drop(b), lend(b), unlend(b), give(b), handoff(b), view(b), store(b), restore(b), detach(b), discard(b), complete(b),
       unpost(b)}",
-);
+    ),
+    ("someRet", "    ret(b, inc)"),
+];
 const STATE: &str = "poolCase::pool::st";
 const KIND: PoolKind = PoolKind::ReadResponse;
 const LEN: u32 = 4096;
@@ -432,7 +435,10 @@ fn committed_pool_traces_replay_and_reach_every_step_choice() {
     // `init` and every choice of the model's `step`: `acquire`, `post`, each action `some` chooses among and the raw return `someRet` draws.
     let model = std::str::from_utf8(MODEL).unwrap();
     assert_eq!(step_line(model, STEP), Ok(()));
-    assert_eq!(replay_trace::wrapped_choice(model, SOME), Ok(()));
+    for wrapped in WRAPPED {
+        let held = replay_trace::wrapped_choice(model, wrapped);
+        assert_eq!(held, Ok(()), "{wrapped:?}");
+    }
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _)| act.as_str()).collect();
     assert_eq!(
         actions,
@@ -466,10 +472,10 @@ fn negative_control_a_pool_model_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
-/// A text of the model that keeps the choices under `some` in a comment or in another action alone, or holds them twice in `some`, is refused.
+/// A text of the model that keeps the choices under `some`, or the call of `someRet`, in a comment or in another action alone, or holds them twice in that action, is refused.
 #[test]
 fn negative_control_a_pool_model_whose_choices_under_some_are_a_comment_is_refused() {
-    replay_trace::refuses_a_changed_wrapper(MODEL, &[SOME]);
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 /// Each wrong driver changes the production side of one model step, and the replay refuses it at the first state the difference shows in: a dropped return through the buffer's reference count at the return's own state, a stale return that names the current incarnation through the return's own outcome, and a forgotten handle through the buffer's class at the drop's own state.
