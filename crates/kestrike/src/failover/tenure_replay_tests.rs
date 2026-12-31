@@ -1,5 +1,6 @@
 //! The replay tests run the committed traces of the tenure model `quint/tenure.qnt` against the `Fencer` sequences
-//! of a first acquisition (`Fresh::run`), a same-host restart (`Restart::run`) and a takeover (`Takeover::run`),
+//! of a first acquisition (`Fresh::run`), a same-host restart (`Restart::run`), the resume of a first acquisition
+//! behind that restart's `Unheld` refusal (`Fresh::resume`) and a takeover (`Takeover::run`),
 //! against `ServingAuthority::admit`, and against the planned transfer's job (`Job::Transfer`), over the shared driver
 //! of `replay_driver`.
 //!
@@ -9,7 +10,9 @@
 //! requests cross the shared `Proxy`, and its device calls wait on the same channel ([`Parked`]) until the model's
 //! step answers them, so each request and each device call falls on the step that names it. Hosts `h1`, `h2` and
 //! `h3` are the fixtures' hosts A, C and B. A trace from the model's `reclaimInit` starts with A serving at
-//! `E = 1`, a tenure the replay builds from A's own acknowledged bump and a Report of A's pair holding.
+//! `E = 1`, a tenure the replay builds from A's own acknowledged bump and a Report of A's pair holding. A restart
+//! on a trace from the model's `init` is the start of A behind its first acquisition: the restart sequence and,
+//! behind its `Unheld` refusal, `Fresh::resume` over the same fencer, in the order `host::recover` runs them.
 //!
 //! # Transfer
 //!
@@ -39,7 +42,9 @@
 //! `ServingAuthority::admit` answers `Ok` for exactly the attempts the model has `active` or `draining` past their
 //! fencing boundary: the model gives a draining attempt no command, and the code admits until the withdrawal. A first
 //! acquisition is compared from its first `freshWrite`, the step at which `Fresh::run` returns
-//! its boundary value; the model's boundary is `freshReport`. A restart on the lineage arm stands, after its
+//! its boundary value; the model's boundary is `freshReport`. A restart on the resume is compared from its
+//! `freshWrite` as well, where `Fresh::resume` returns that value; the model's boundary is `resumeReport`.
+//! A restart on the lineage arm stands, after its
 //! bump's reply, at its Register where the model's process holds `registered` false and at its volume reread
 //! where it holds it true: the model and `Restart::run` both register only where Report #1 listed no registration
 //! of the own key. At that reread, and at the one behind the Register, the read the restart waits at names the
@@ -107,7 +112,7 @@ macro_rules! fixtures {
 }
 
 /// The replay consumes traces that `tenure_fixtures` regenerates.
-const FIXTURES: [(&str, &str); 30] = fixtures![
+const FIXTURES: [(&str, &str); 31] = fixtures![
     "arm_preempt_fails",
     "arm_register_fails",
     "fresh_activates",
@@ -131,6 +136,7 @@ const FIXTURES: [(&str, &str); 30] = fixtures![
     "restart_report2_fails",
     "restart_timeout_then_commit",
     "restart_wins_the_race",
+    "resume_reaches_fb",
     "takeover_after_redesignation",
     "takeover_crash_registered_then_arm",
     "takeover_crash_then_arm",
@@ -141,7 +147,7 @@ const FIXTURES: [(&str, &str); 30] = fixtures![
 ];
 
 /// Action vocabulary for recipes from `tenure_fixtures`.
-const ACTIONS: [&str; 31] = [
+const ACTIONS: [&str; 32] = [
     "start",
     "decideAny",
     "decideOf",
@@ -162,6 +168,7 @@ const ACTIONS: [&str; 31] = [
     "restartLineagePreempt",
     "restartReport2",
     "restartDeviceFail",
+    "resumeReport",
     "takeoverStart",
     "takeoverReport1",
     "takeoverPreempt",
@@ -177,7 +184,7 @@ const ACTIONS: [&str; 31] = [
 
 /// The events the committed traces must reach, by the name the model's `ev.act` gives each: every event a recipe
 /// action records.
-const EVENTS: [&str; 31] = [
+const EVENTS: [&str; 32] = [
     "start",
     "nameStandby",
     "restartLineagePreemptFailed",
@@ -199,6 +206,7 @@ const EVENTS: [&str; 31] = [
     "restartLineagePreempt",
     "restartReport2",
     "restartDeviceFail",
+    "resumeReport",
     "takeoverStart",
     "takeoverReport1",
     "takeoverPreempt",
@@ -330,14 +338,16 @@ fn host_of(name: &str) -> Result<usize, String> {
         ))
 }
 
-/// One model process: its host, its phase, the key it captured for its preempt, and for a restart on the lineage
-/// arm whether its Report #1 listed a registration of its own key.
+/// One model process: its host, its phase, the key it captured for its preempt, for a restart on the lineage arm or
+/// on the resume whether its Report #1 listed a registration of its own key, and whether that Report #1 took the
+/// resume of a first acquisition.
 #[derive(Debug, Clone)]
 struct Proc {
     host: usize,
     phase: String,
     prkey: String,
     registered: bool,
+    resume: bool,
 }
 
 fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
@@ -346,6 +356,7 @@ fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
         .map(|(id, q)| {
             let text = |field: &str| q[field].as_str().ok_or(format!("process {id}'s {field}"));
             let registered = q["registered"].as_bool();
+            let resume = q["resume"].as_bool();
             Ok((
                 id,
                 Proc {
@@ -353,6 +364,7 @@ fn procs(st: &Value) -> Result<BTreeMap<u64, Proc>, String> {
                     phase: text("phase")?.to_owned(),
                     prkey: text("prkey")?.to_owned(),
                     registered: registered.ok_or(format!("process {id}'s registered"))?,
+                    resume: resume.ok_or(format!("process {id}'s resume"))?,
                 },
             ))
         })
@@ -718,6 +730,17 @@ fn restarted(result: Result<Restarted, restart::Refused>, fb: &Sender<Fb>) -> St
     format!("{phase} {flip} {:?}", refused.check)
 }
 
+/// The first word of a first acquisition's or a resume's result: `fb`, or `refused` before its check.
+fn activated(result: Result<Activated, fresh::Refused>, fb: &Sender<Fb>) -> String {
+    match result {
+        Ok(value) => {
+            let _ = fb.send(Fb::Activated(Box::new(value)));
+            "fb".into()
+        }
+        Err(refused) => format!("refused {:?}", refused.check),
+    }
+}
+
 /// One attempt of host `h`: the sequence of `kind` over a fencer of its own, whose result string opens with `fb`
 /// or the model phase its refusal stands for. A takeover runs for the nomination `target`. The value a sequence
 /// returns at its fencing boundary goes to `fb`, and the fencer's release is the attempt's last device wait.
@@ -767,6 +790,34 @@ fn attempt(
             _ => None,
         };
         let result = match kind {
+            // A restart on a trace from `init` is the start of the fresh fixture's host behind its first
+            // acquisition, in the order `host::recover` runs it: the restart sequence and, behind its `Unheld`
+            // refusal, `Fresh::resume` over the same client and fencer. A hold of the resume's admission leaves
+            // the restart's refusal as the result.
+            Kind::Restart if fresh => {
+                let log = fresh_tests::Log::default();
+                let mut records = fresh_tests::holding(&log, fresh_tests::local_record());
+                let holder = fresh_tests::holder();
+                let sequence = restart_tests::restart_of(shard(), holder);
+                match sequence.run(&mut client, &records, &mut device) {
+                    Err(unheld) if unheld.check == Check::Unheld => {
+                        let path = fresh_tests::fresh_of(shard(), holder);
+                        let (mut plane, mut refusals) = (fresh_tests::plane(), Refusals::default());
+                        let resumed = path.resume(
+                            &mut client,
+                            &mut plane,
+                            &mut records,
+                            &mut device,
+                            &mut refusals,
+                        );
+                        match resumed {
+                            Ok(result) => activated(result, &fb),
+                            Err(_) => restarted(Err(unheld), &fb),
+                        }
+                    }
+                    result => restarted(result, &fb),
+                }
+            }
             Kind::Restart => {
                 let mut run = || restarted(sequence.run(&mut client, &local(h), &mut device), &fb);
                 match plant {
@@ -790,19 +841,14 @@ fn attempt(
                 let mut records = fresh_tests::records(&log);
                 let mut plane = fresh_tests::plane();
                 let mut refusals = Refusals::default();
-                match path.run(
+                let ran = path.run(
                     &mut client,
                     &mut plane,
                     &mut records,
                     &mut device,
                     &mut refusals,
-                ) {
-                    Ok(value) => {
-                        let _ = fb.send(Fb::Activated(Box::new(value)));
-                        "fb".into()
-                    }
-                    Err(refused) => format!("refused {:?}", refused.check),
-                }
+                );
+                activated(ran, &fb)
             }
         };
         let call = match fencer.release() {
@@ -1305,9 +1351,17 @@ impl Replay {
             "restartBump" => self.submit(id),
             "restartReady" => self.device(id, "start", None, false, &one("connect".into())),
             "restartReport1" => {
-                let arm = q()?.phase == "reportedHolder";
-                self.attempts.get_mut(&id).ok_or("no such attempt")?.arm = arm;
-                self.device(id, "report", Some(before), false, &one("report".into()))
+                let phase = q()?.phase;
+                self.attempts.get_mut(&id).ok_or("no such attempt")?.arm =
+                    phase == "reportedHolder";
+                self.device(id, "report", Some(before), false, &one("report".into()))?;
+                // Behind the restart's refusal the resume's admission takes a Report of its own, over the same table.
+                match phase.as_str() {
+                    "reportedUnheld" => {
+                        self.device(id, "report", Some(before), false, &one("report".into()))
+                    }
+                    _ => Ok(()),
+                }
             }
             "restartPreempt" => {
                 let leaves = one(format!("preempt {}", own(&q()?)));
@@ -1328,6 +1382,11 @@ impl Replay {
             }
             "restartReport2" => {
                 self.device(id, "report", Some(before), false, &one("report".into()))
+            }
+            "resumeReport" => {
+                let leaves = one(format!("acquire {}", own(&q()?)));
+                self.device(id, "acquire", Some(before), false, &leaves)?;
+                self.device(id, "report", Some(after), false, &one("report".into()))
             }
             "restartDeviceFail" | "restartLineagePreemptFailed" => {
                 let q = q()?;
@@ -1368,8 +1427,14 @@ impl Replay {
                 self.device(id, "report", Some(after), false, &one("report".into()))
             }
             "freshWrite" if stands(self).as_deref() == Some("write") => {
-                let admitted = "admit after 3 commands and a medium command".to_owned();
-                let mut leaves = vec!["admit after 3 commands".to_owned()];
+                // The medium admission follows every reservation command the steps so far name: a first
+                // acquisition's Register, Acquire and Report, and ahead of them on the resume the restart's Report #1
+                // and the admission's Report.
+                let attempt = self.attempts.get(&id).ok_or("no such attempt")?;
+                let issued = attempt.expect.iter().filter(|event| *event != "connect");
+                let issued = issued.count();
+                let admitted = format!("admit after {issued} commands and a medium command");
+                let mut leaves = vec![format!("admit after {issued} commands")];
                 leaves.extend(std::iter::repeat_n(admitted, LOOK_READS + 1));
                 leaves.push(format!("medium {}", LOOK_READS + 2));
                 self.device(id, "write", None, false, &leaves)
@@ -1564,7 +1629,7 @@ impl Replay {
                 return Err(format!("the attempt drains, the model has it {phase}"));
             }
             (_, "reread") | (Kind::Takeover, "reported") => &["lineage"],
-            (_, "sent" | "reported" | "reportedHolder") if runs => &["write"],
+            (_, "sent" | "reported" | "reportedHolder" | "reportedUnheld") if runs => &["write"],
             (_, "transferring") if transfers => &["write"],
             (_, "ended") => &["stopped"],
             (_, "active") if fb && runs => &["write"],
@@ -1573,6 +1638,8 @@ impl Replay {
             (_, "draining") if attempt.drains => &["fb", "serving"],
             (Kind::Fresh, "active") | (Kind::Takeover, "bumped") | (_, "records") => &["start"],
             (_, "ready" | "preempted") => &["report"],
+            (Kind::Restart, "bumped") if q.resume && !q.registered => &["register"],
+            (Kind::Restart, "bumped" | "registered") if q.resume => &["acquire"],
             (Kind::Restart, "bumped") if attempt.arm && q.registered => &["read"],
             (Kind::Restart, "bumped") if attempt.arm => &["register"],
             (Kind::Restart, "bumped") => &["preempt"],
@@ -1634,10 +1701,11 @@ impl Replay {
                 ));
             }
             // A restart's and a takeover's `fb` row holds the turn at which the sequence returned its boundary value,
-            // and no row ahead of it. A first acquisition is left out: `Fresh::run` returns its boundary value at the
-            // first `freshWrite`, one step behind the model's `freshReport`.
+            // and no row ahead of it. A first acquisition and a restart on the resume are left out: `Fresh::run` and
+            // `Fresh::resume` return their boundary value at the first `freshWrite`, one step behind the model's
+            // `freshReport` and `resumeReport`.
             let (model, now) = (reached.and_then(Value::as_u64), self.turn.get());
-            if attempt.kind != Kind::Fresh && model != attempt.bounded {
+            if attempt.kind != Kind::Fresh && !q.resume && model != attempt.bounded {
                 let takeover = attempt.kind == Kind::Takeover;
                 let kind = if takeover { "takeover" } else { "restart" };
                 let own = match attempt.bounded {
@@ -1692,7 +1760,9 @@ impl Replay {
                 }
                 _ => {}
             }
-            let first = attempt.kind == Kind::Fresh && attempt.op.is_some() && !attempt.transfers();
+            let first = (attempt.kind == Kind::Fresh || q.resume)
+                && attempt.op.is_some()
+                && !attempt.transfers();
             let enabled = matches!(q.phase.as_str(), "active" | "draining") && fb && !first;
             match (self.admits(*id)?, enabled) {
                 (Ok(()), true) | (Err(_), false) => {}
@@ -2389,6 +2459,28 @@ fn negative_control_a_register_the_model_places_elsewhere_fails_the_tenure_repla
     assert_eq!(
         altered(unlisted, |trace| without(state(trace, 15, "fencing"), 3)).unwrap_err(),
         "restartRegister at 15: attempt 3 issued a fencing command the model's fencing lacks"
+    );
+}
+
+/// The resume falls where the model's `restartReport1` admits it, and its Register where the model's
+/// `restartRegister` issues one. The trace of the resume fails with the model's refusal written into its Report #1,
+/// at that step, where `Fresh::resume` has gone on to its own Report, and with a registration listed at its bump's
+/// reply, at that reply, where the sequence stands at its Register.
+#[test]
+fn negative_control_a_resume_the_model_refuses_or_registers_elsewhere_fails_the_tenure_replay() {
+    fn process(trace: &mut Value, index: usize) -> &mut Value {
+        row(state(trace, index, "procs"), 2)
+    }
+    let name = "resume_reaches_fb";
+    assert_eq!(
+        altered(name, |trace| process(trace, 6)["phase"] =
+            "refusedUnheld".into())
+        .unwrap_err(),
+        "restartReport1 at 6: attempt 2 stands at report, the model's refusedUnheld at [\"refusedUnheld\"]"
+    );
+    assert_eq!(
+        altered(name, |trace| process(trace, 9)["registered"] = true.into()).unwrap_err(),
+        "reply at 9: attempt 2 stands at register, the model's bumped at [\"acquire\"]"
     );
 }
 

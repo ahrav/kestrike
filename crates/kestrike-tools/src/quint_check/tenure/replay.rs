@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::handoff::{HANDOFF_FB, ISSUED, REFUSED, TRANSFERRED, UNKNOWN_UNCOMMITTED, acts};
 use super::reclaim::position;
-use super::{RECLAIM_INIT, arm, r_cas, r_takeover};
+use super::{RECLAIM_INIT, RESUME_REGISTERED, arm, r_cas, r_takeover};
 use crate::fixtures::{self, case};
 use crate::json::{Integer, Object, Value};
 use crate::python;
@@ -14,7 +14,7 @@ use crate::quint_check::{Declaration, Refusal, Trace};
 const DIRECTORY: &str = "crates/kestrike/src/failover/tenure_replay_fixtures";
 const HANDOFF_DIRECTORY: &str = "crates/kestrike/src/host/handoff_replay_fixtures";
 const SEED: u64 = 0x7e00;
-const ACTIONS: [&str; 31] = [
+const ACTIONS: [&str; 32] = [
     "start",
     "decideAny",
     "decideOf",
@@ -35,6 +35,7 @@ const ACTIONS: [&str; 31] = [
     "restartLineagePreempt",
     "restartReport2",
     "restartDeviceFail",
+    "resumeReport",
     "takeoverStart",
     "takeoverReport1",
     "takeoverPreempt",
@@ -205,6 +206,7 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
     let target_ends = [r#"nameStandby("h3")"#, r#"fenceEnd("h2")"#];
     let reread = position("handoff_target_reread_refused", &HANDOFF_FB, "restartReread(2)");
     let report2 = position("handoff_target_report2_refused", &HANDOFF_FB, "restartReport2(2)");
+    let resumed: Vec<_> = RESUME_REGISTERED.iter().map(String::as_str).collect();
     let rows = [
         recipe("fresh_activates", "fresh", &[&fresh, &["command(1)", r#"observe(1, "newerFence")"#]]),
         recipe("fresh_reply_lost", "fresh", &[&[fresh[0], "decideAny", "timeout(1)"]]),
@@ -236,6 +238,7 @@ fn project<T>(make: impl Fn(Recipe<'_>) -> Result<T, Refusal>) -> Result<Vec<T>,
         recipe("handoff_refused_restart_commands", "serving", &[&refused, &["command(2)"]]),
         recipe("handoff_target_reread_refused", "serving", &[&handed[..reread], &target_ends, &handed[reread..=reread]]),
         recipe("handoff_target_report2_refused", "serving", &[&handed[..report2], &target_ends, &handed[report2..=report2]]),
+        recipe("resume_reaches_fb", "fresh", &[&resumed, &["resumeReport(2)", "freshWrite(2)", "command(2)"]]),
     ];
     rows.into_iter().map(|row| make(row?)).collect()
 }

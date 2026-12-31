@@ -860,7 +860,7 @@ A recording whose header holds `again` took the rows it names over a later tree:
 `again.paths` taken from the commit `again.commit`, at the blob that `again.blobs` names, or the
 head's `blobs` where `again` holds none, and each path of `again.changed` written from the
 document that holds its text. In `quint_check/join_recorded.json`, `quint_check/join_cli_recorded.json`,
-`quint_check/traces_recorded.json`,
+`quint_check/traces_recorded.json`, `quint_check/tenure/writer_recorded.json`,
 `quint_check/standbys/native_recorded.json`, `quint_check/standbys/tables_recorded.json`,
 `quint_check/standbys/writer_recorded.json`, `tests/quint_tenure_replay_recorded.json` and
 `tests/quint_check_command_recorded.json` the header's
@@ -877,6 +877,14 @@ model whose restart asks a throttled bump again: seven rows of `quint_check/tenu
 `traces_recorded.json`; and in `tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay`
 and the row `replay-wrong-action-total`, which state the count of traces and steps, with the digest of that
 recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other row of the three stands.
+The trace of the resume of a first acquisition, the declaration's 31st, was laid this way over the tree of
+the commit that its `again` names, with the declaration and the trace that `again.changed` lists as the tree
+that holds the recording holds them, at the blobs that `again.blobs` names: one row of
+`quint_check/tenure/writer_recorded.json`, whose head holds this `again` behind the one of the handoff traces;
+the blob, the declaration's entry and the step count of `traces_recorded.json`; and in
+`tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay` and the row
+`replay-wrong-action-total`, with the digest of that recording's refusal stimuli in
+`tests/quint_family_refusals.json`. Every other row of the three stands.
 The coverage model whose tenure answers a repeat of an acknowledged INVALIDATE with no request was
 laid this way under five recordings: the 44 input rows of `coverage_recorded.json`, the 61 rows of
 `coverage_cli_recorded.json`, the model's pin and eleven rows of `join_recorded.json`, ten rows of

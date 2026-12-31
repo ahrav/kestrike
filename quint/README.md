@@ -1955,7 +1955,11 @@ What these checks reach, and what stays with the code:
   Report that fails after the Acquire, and a flip that commits between the
   resume's bump and its Acquire, which the code's Confirm refuses as
   superseded, are Rust test boundaries.
-- The replay against the fencer holds no trace of the resume.
+- The replay against the fencer holds one trace of the resume,
+  `resume_reaches_fb`: the recipe of `tenure-run-resumeReachesFb` with a
+  command behind it. `resumeFail` and `foreignAcquire` are in no recipe, and
+  no committed trace holds a hold of the admission, a rerun whose Register
+  issues nothing, an Acquire that refuses or a reread that refuses.
 
 With the resume, the restart schedule's six searches report 6,327,461
 distinct states where they reported 6,322,245, and the takeover schedule's
@@ -3299,7 +3303,9 @@ in the target `failover_unit`, where the tests of `host` build.
 
 `crates/kestrike/src/failover/tenure_replay_tests.rs` replays committed
 traces of [tenure.qnt](tenure.qnt) against the `Fencer` sequences of a first
-acquisition (`Fresh::run`), a same-host restart (`Restart::run`) and a
+acquisition (`Fresh::run`), a same-host restart (`Restart::run`), the resume
+of a first acquisition behind that restart's `Unheld` refusal
+(`Fresh::resume`) and a
 takeover (`Takeover::run`), against `ServingAuthority::admit`, against
 the takeover fence's two record writes (`Reconciler::end_deposed` and
 `Reconciler::mark_deposed`), and against the planned transfer's job
@@ -3322,20 +3328,23 @@ refuse a device read, a fill and a reply under the crossing's token.
 `observe` delivers the withdrawal of the cause the step records. A trace
 from `reclaimInit` starts with `h1` serving at `E = 1`, a tenure the replay
 builds from `h1`'s own acknowledged bump and a Report of its pair as the one
-holder.
+holder. A restart on a trace from `init` is the start of `h1` behind its
+first acquisition: `Restart::run` over the first acquisition's local record
+and, behind its `Unheld` refusal, `Fresh::resume` over the same client and
+fencer, in the order `host::recover` runs them.
 
 | Model step | Rust the step answers |
 | --- | --- |
 | `start` | `Fresh::run`'s reads, its enrollment write and its bump, which waits |
 | `restartRecords` | `Restart::run`'s volume and shard reads; the sequence stands at its connect |
 | `restartReady` | the fencer's connect |
-| `restartReport1` | Report #1 and the volume reread that judges it; the bump waits at the proxy |
+| `restartReport1` | Report #1 and the volume reread that judges it; the bump waits at the proxy. Where the model takes the resume: Report #1, the restart's `Unheld` refusal, the reads of the resume's admission and its own Report over the same table; the resume's bump waits at the proxy |
 | `restartBump` | the waiting bump becomes the model's request |
 | `decide` | the store applies the write under its own exact-version condition |
 | `reply`, `timeout` | the write's outcome, or `Unknown`, returns to the sequence; behind the `Unknown` of a first bump that has not committed, each settling read is unavailable |
 | `settle` | `Unknown` returns to the first bump, the settling read takes the stored record, and the second bump waits as the next attempt's request |
 | `restartPreempt` | the self Preempt-and-Abort |
-| `restartRegister` | the arm's Register where Report #1 listed no own record, else no call |
+| `restartRegister` | the arm's Register, or the resume's, where Report #1 listed no own record, else no call |
 | `restartReread` | the arm's volume and shard rereads |
 | `restartLineagePreempt`, `takeoverPreempt` | the preempt of the captured key |
 | `restartReport2` | Report #2, its rereads and the coverage fence; the boundary value returns |
@@ -3345,7 +3354,8 @@ holder.
 | `takeoverCrash` | the sequence is dropped at the call it stands at |
 | `nameStandby` | the replay writes the standby into the stored record |
 | `freshReport` | the connect, Register, Acquire and the fresh Report |
-| `freshWrite` | the look's reads of the root slots and the signature places, the activation unit's write and read-back, the Confirm and the coverage fence |
+| `resumeReport` | the resume's Acquire, its fresh Report and the volume reread behind it |
+| `freshWrite` | of a first acquisition or of a resume: the look's reads of the root slots and the signature places, the activation unit's write and read-back, the Confirm and the coverage fence |
 | `command`, `observe` | `admit` answers `Ok`; the withdrawal is delivered |
 | `fenceEnd` | `Reconciler::deposition` of the stored record's owner and standby for the host of the entry the step names, the owner or another host of the set, then `Reconciler::end_deposed` with that host's instance as its lookup |
 | `fenceMark` | `Reconciler::deposition` for that host, then `Reconciler::mark_deposed` over two settled listings that omit its instance |
@@ -3380,7 +3390,9 @@ stored shard record holds as active; a
 sequence that returned its boundary
 value released its driver with no command outstanding; the turn at which a
 restart or a takeover returned its boundary value is the model's `fb` row of
-that process, whose row must be absent from process creation until the return;
+that process, whose row must be absent from process creation until the return,
+apart from a restart on the resume, whose row stands from `resumeReport` on
+as a first acquisition's stands from `freshReport` on;
 and `admit`, for a device read, a fill and a reply on a serving-clock reading that is the
 trace's `turn`, answers `Ok` for exactly the processes that are in `fb` and
 `active` or `draining`.
@@ -3391,7 +3403,7 @@ own key. On `takeover_crash_registered_then_arm`, where the host's stopped
 takeover had registered the key, neither issues a Register, and the
 restart's first fencing command is its preempt.
 
-The code and the model differ in seven places the replay states:
+The code and the model differ in eight places the replay states:
 
 - The model's `takeoverReport1` registers, takes Report #1 and checks the
   tenure in one step; `Takeover::run` takes Report #1, rereads the volume
@@ -3406,7 +3418,17 @@ The code and the model differ in seven places the replay states:
 - `Fresh::run` returns its boundary value after the activation write, the
   Confirm and the coverage fence, the first `freshWrite`; the model's FB is
   `freshReport`. Between the two the replay compares no admission for that
-  attempt, and no committed trace has a `command` there.
+  attempt, and no committed trace has a `command` there. `Fresh::resume`
+  returns its boundary value at the same place, the `freshWrite` of the
+  restart it runs behind, where the model's FB is `resumeReport`; the replay
+  compares no admission for that restart between the two either.
+- The model's `restartReport1` is the restart's Report #1 and the resume's
+  admission as one step. The code takes two Reports there, the restart's
+  and, behind its `Unheld` refusal, the admission's own, and reads the two
+  records and page 0 between them. The replay shows the model's table of the
+  step's start to both. The medium admission of a resume therefore follows
+  five reservation commands, the two Reports, the Register, the Acquire and
+  the fresh Report, where a first acquisition's follows three.
 - The model's `fenceMark` is the zone loop's detach of the host's instance,
   its completion, the two settled listings and the mark in one step; the
   replay answers it with the mark's record write alone, over two listings
@@ -3456,12 +3478,14 @@ coverage pages. The generator admits no recipe in which one of those writes
 changes what a later model step reads: its recipes run one first
 acquisition alone.
 
-[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 30 traces committed
-under `crates/kestrike/src/failover/tenure_replay_fixtures`, 375 steps in
+[The Rust trace declaration](../crates/kestrike-tools/src/quint_check/tenure/replay.rs) declares the 31 traces committed
+under `crates/kestrike/src/failover/tenure_replay_fixtures`, 388 steps in
 all, each the recipe of one of its `RECIPES` from the root the entry names:
-five from `init` (the first acquisition, its bump's reply lost after the
-commit and before it, and its settled bump with the late copy refused and with
-the late copy committed first) and twenty-five from `reclaimInit` (a takeover to its
+six from `init` (the first acquisition, its bump's reply lost after the
+commit and before it, its settled bump with the late copy refused and with
+the late copy committed first, and the resume of a first acquisition whose
+bump's reply was lost behind its commit, through its Register and its Acquire
+to its FB and a command) and twenty-five from `reclaimInit` (a takeover to its
 FB, by an unnamed host, by `h3` after the record names it in `h2`'s place; a
 takeover whose reply was lost or whose successor stopped, and the same
 host's restart through the lineage arm, to its FB and with its Register or
@@ -3490,7 +3514,7 @@ or ahead of it. The fence's end writes the shard record back and so moves the
 version that bump expects, and the model conditions on the record's fields
 and has no versions. No trace holds that order, and
 `a_restart_bump_submitted_ahead_of_the_owners_end_is_refused_behind_it` in
-`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 31 names. The
+`failover/reconcile_deposition_tests.rs` pins the refusal. A recipe names only actions of the generator's `ACTIONS`, 32 names. The
 replay requires each step's event to be one that the recipe's action for the
 step records: `decideAny` and `decideOf` both record `decide`,
 `restartDeviceFail` records `restartLineagePreemptFailed` where it fails the
@@ -3501,7 +3525,7 @@ is the host of the process the step starts, the host of `nameStandby` is the
 record's standby, the cause of `observe` is the observation the step
 records, and the flag of `restartPreempt` is what the registrants show where
 the preempt's own key was registered and holding before the step. The committed
-recipes name each of the 31 actions, and the traces reach each of the 31
+recipes name each of the 32 actions, and the traces reach each of the 32
 events. A trace records
 the model's SHA-256, its root, its seed and its recipe under `#meta.tenure`,
 and the replay refuses a trace whose digest differs from the model's. The
@@ -3526,16 +3550,20 @@ leaves out:
 - `endedPreempt` and `endedPreemptLands`: no committed trace decides an
   ended-key preempt, and the replay's driver double reports ready at once,
   so the link shows none of the three waits of READY-COVERS-RECLAIM;
-- the branches of Report #1 no committed trace reaches: nobody holding, an
-  unrecorded holder and a recorded pair of the host's own earlier attach;
-- the resume of a first acquisition: `resumeReport`, `resumeFail` and
-  `foreignAcquire` are outside the generator's actions, so no trace drives
-  `Fresh::resume`. The resume's admission, bump, Register and first write are
-  branches of actions a recipe may name (`restartReport1`, `restartBump`,
-  `restartRegister` and `freshWrite`); the replay answers those actions with
-  `Restart::run` and `Fresh::run` and maps no stand to `reportedUnheld`, so
-  no recipe of the resume replays. The cases of the obligation record
-  `fresh-acquisition-resume-unfenced` hold the code's side;
+- the branches of Report #1 no committed trace reaches: nobody holding where
+  a term of the resume's admission refuses, an unrecorded holder and a
+  recorded pair of the host's own earlier attach;
+- of the resume of a first acquisition, every schedule but the one of
+  `resume_reaches_fb`, which runs behind a first acquisition whose bump's
+  reply was lost, over an empty table: `resumeFail` and `foreignAcquire` are
+  outside the generator's actions, and no committed trace holds a hold of
+  the admission, a Report that lists the own key, behind which the Register
+  issues nothing, an Acquire that refuses or a reread that refuses. The
+  replay runs `Fresh::resume` on a trace from `init` alone: `reclaimInit`
+  refuses every resume, and a restart on a trace from it that refused
+  `Unheld` would end at that refusal. The admission's terms that the model
+  holds no state for and the late writes of the ended process stay with the
+  cases of the obligation record `fresh-acquisition-resume-unfenced`;
 - a command that never completes: a failed call completes with a status, so
   the fencer's release with a command outstanding is reached only by the
   control that plants one;
@@ -3591,7 +3619,11 @@ job's completion, an
 arm's Register
 that the model places elsewhere than the code (the process's `registered`
 or `fencing` altered at the bump's reply or at the Register's step, on the
-trace whose restart issues a Register and on the one whose restart issues none), a fencer that connects before its sequence starts, a restart
+trace whose restart issues a Register and on the one whose restart issues none), a resume that the model
+refuses or registers elsewhere than the code (on the trace of the resume, the
+model's refusal written into its Report #1, which fails there, where
+`Fresh::resume` stands at its own Report, and a registration listed at its
+bump's reply, which fails there, where the sequence stands at its Register), a fencer that connects before its sequence starts, a restart
 that starts its device before its record reads
 (`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
 before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at

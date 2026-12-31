@@ -316,7 +316,7 @@ fn every_tenure_case_gives_its_recorded_argv_and_texts() {
     }
     let replay = named("tenure-replay");
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
-    assert_eq!(declared.traces().len(), 30);
+    assert_eq!(declared.traces().len(), 31);
     assert_eq!(
         DISPATCH.inputs(replay, &source()).unwrap()[0].0,
         "tenure.qnt"
