@@ -3470,7 +3470,7 @@ impl Host {
         if !block_device(&device.metadata().ok()?, number) {
             return None;
         }
-        let mut info = MaybeUninit::<LoopInfo>::uninit();
+        let mut info = MaybeUninit::<LoopInfo>::zeroed();
         // SAFETY: `info` is writable for one `loop_info64` record, for the
         // call's duration, on a descriptor `device` owns.
         let result =
@@ -3478,7 +3478,8 @@ impl Host {
         if result != 0 {
             return None;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: every `LoopInfo` field accepts every bit pattern. Zeroing initializes every field,
+        // and `device`, `inode` and `rdevice` stay `0` until the request overwrites them.
         let info = unsafe { info.assume_init() };
         Some(if info.rdevice == 0 {
             Node::File {
