@@ -3,7 +3,9 @@
 //! default and run on the client host as the module's other client cases do, as root with the client's
 //! ENI bound by `kestrike-bind`; each drives the client through the module's helpers, which are generic
 //! over the transport, and the plain cases below run the same code over the module's simulated owner.
-//! The module also holds the exercise's two cases of the owner host, which its last section states.
+//! The module also holds the exercise's two cases of the owner host, which its last section states. The
+//! child module `observer` holds the same client over an ordinary kernel UDP socket, with its own entry
+//! points, and its text states what a run through it does not show.
 //!
 //! The owner is the lab owner's process under its supervisor, no case of this module. Its configuration
 //! names what the cases take from the module's constants: the endpoint of [`client_config`], the owner's
@@ -309,6 +311,7 @@
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
 
+mod observer;
 use std::io::Write as _;
 
 use serde_json::{Value, json};
