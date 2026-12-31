@@ -141,25 +141,28 @@ fn a_record_of_the_wrong_shape_gives_the_declaration_no_test_and_stays_for_the_a
     assert_eq!(refused(&read), [format!(r#""lacking": {NEEDS_FIELDS}"#)]);
 }
 
-/// The inventory the selector checked names the lanes of the filter, of the declaration and of
-/// the judgments. The first read of the inventory lends them no lane: where it holds another
-/// lane as a fuzz lane, or a fuzz lane as a test lane, the checkout reads as under the selector's
-/// read alone. Each bare record of a fuzz lane stays admitted, and a bare record of a test lane
-/// gives the declaration no refusal and stays for the admission.
+/// The inventory that the strict read admitted names the lanes of the filter, of the declaration
+/// and of the judgments. A file written again behind that read, ahead of the selector's check,
+/// lends them no lane: where it holds another lane as a fuzz lane, or a fuzz lane as a test lane,
+/// the checkout reads as under the first file alone. Each bare record of a fuzz lane stays
+/// admitted, and a bare record of a test lane gives the declaration no refusal and stays for the
+/// admission.
 #[test]
-fn the_inventory_the_selector_checked_alone_names_the_lanes() {
+fn the_inventory_the_strict_read_admitted_alone_names_the_lanes() {
     let top = checkout();
     let committed = Checkout::read(&top).expect("the checkout reads");
     assert!(committed.fuzz.contains(&"fuzz-smoke".into()));
     assert!(committed.qualified.contains(&"campaigns".into()));
     let bare = r#"{"id": "bare", "property": "p", "transition": "t", "invariant": "i", "job": "campaigns", "tests": [], "controls": [], "reference": "r"}"#;
     let catalog = catalog_with(&[bare]);
-    let checked = top.join(INVENTORY);
     for (lane, target) in [("campaigns", None), ("fuzz-smoke", Some("kestrike"))] {
-        let scratch = planted(&inventory_with(lane, target), &catalog);
-        let read = Checkout::read_through(&scratch.0, READ_BYTES, |_, registry, catalog| {
-            read_committed(&checked, registry, catalog)
-        });
+        let scratch = planted(&text(INVENTORY), &catalog);
+        let again = inventory_with(lane, target);
+        let swapped = |document, inventory: &Path, registry: &Path, catalog: &Path| {
+            fs::write(inventory, &again).expect("the inventory is written again");
+            read_committed(document, inventory, registry, catalog)
+        };
+        let read = Checkout::read_through(&scratch.0, READ_BYTES, swapped);
         let read = read.unwrap_or_else(|fault| panic!("{lane}: {fault}"));
         assert_eq!(read.fuzz, committed.fuzz, "{lane}");
         assert_eq!(read.qualified, committed.qualified, "{lane}");
@@ -176,8 +179,8 @@ fn the_inventory_the_selector_checked_alone_names_the_lanes() {
 /// reading the catalog of `other`.
 fn apart<'a>(strict: &'a Scratch, other: &Scratch) -> Checkout<'a> {
     let other = other.0.join(CATALOG);
-    let read = Checkout::read_through(&strict.0, READ_BYTES, |inventory, registry, _| {
-        read_committed(inventory, registry, &other)
+    let read = Checkout::read_through(&strict.0, READ_BYTES, |document, inventory, registry, _| {
+        read_committed(document, inventory, registry, &other)
     });
     read.expect("the scratch top reads")
 }

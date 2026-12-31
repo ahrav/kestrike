@@ -159,8 +159,10 @@ pub(super) fn admitted<'a>(catalog: &'a Value, fuzz: &[Text]) -> Cow<'a, Value> 
 
 impl<'a> Checkout<'a> {
     /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
-    /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
-    /// that [`selector::read_committed`] checked and [`declare`] reads, so the filter, the declaration and
+    /// declares the inventory. The inventory is the parse of [`read_strict`]: it is the document
+    /// that [`selector::read_committed`] checks, that `fuzz` and `qualified` are the
+    /// [`qualified_lanes`] of and that [`declare`] reads, so a file written again behind that
+    /// read lends the checkout nothing, and the filter, the declaration and
     /// each judgment take one list of lanes. `catalog` is the whole catalog as [`read_strict`]
     /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
     /// record the rule fails stays in `catalog` for the admission to refuse and gives the
@@ -171,7 +173,8 @@ impl<'a> Checkout<'a> {
     /// `read` returns the first error in this order: [`read_json_within`] on the inventory under
     /// [`Link::Refused`]; a `qualified`
     /// member, or a lane in it, that is not an object; [`read_strict`] on the inventory;
-    /// [`read_strict`] on the catalog; the selector's error for the three files; the
+    /// [`read_strict`] on the catalog; the selector's error for the inventory's form and for the
+    /// other two files; the
     /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
     /// `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
@@ -184,22 +187,23 @@ impl<'a> Checkout<'a> {
     fn read_through(
         top: &'a Path,
         bound: u64,
-        selector: impl FnOnce(&Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
+        selector: impl FnOnce(Value, &Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
     ) -> Result<Self, Fault> {
         // The faults of this read stand ahead of the catalog's crash and the selector's errors.
-        // The lanes come from the selector's read.
+        // The lanes come from the strict read behind it.
         let inventory = path(top, INVENTORY);
         let first = read_json_within(&inventory, Link::Refused, READ_LIMIT, NUMBER_BYTES)?;
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }
-        read_strict(top, INVENTORY, |file| bounded(file, bound))?;
+        let document = read_strict(top, INVENTORY, |file| bounded(file, bound))?;
         let catalog = read_strict(top, CATALOG, limited)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
             crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
         };
         let committed = selector(
+            document,
             &path(top, INVENTORY),
             &path(top, REGISTRY),
             &path(top, CATALOG),

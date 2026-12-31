@@ -7,9 +7,9 @@
 //! it. [`form_problem`] gives the first reason the obligation catalog's text stands outside its form:
 //! its records in the order of their ids, in the one layout of the crate's in-order writer.
 //!
-//! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`], and
-//! [`load_inventory`] and [`read_committed`] read the inventory's, the registry's and the catalog's
-//! files through [`read`].
+//! [`read`] reads one file, [`load_registry`] reads the registry's file through [`read`],
+//! [`load_inventory`] reads the inventory's, the registry's and the catalog's files through [`read`],
+//! and [`read_committed`] the last two beside the caller's parse of the inventory.
 //! [`run`] and [`serve`] read the checkout under the supplied root, standard input for `summaries`
 //! without `--output`, the clock for a default `--today`, and, for `check`, the output of
 //! `git ls-files`; [`judged_through`] reads the committed inventory, registry and catalog under the

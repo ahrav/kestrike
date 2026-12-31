@@ -1552,19 +1552,24 @@ pub struct Committed {
     pub catalog: Value,
 }
 
-/// `read_committed` reads the three files as [`load_inventory`] reads them and declares nothing. A
+/// `read_committed` takes `document`, its caller's parse of the inventory at `inventory`, reads the
+/// registry and the catalog as [`load_inventory`] reads them and declares nothing. The inventory it
+/// checks is the one it returns: it opens no file at `inventory`, which names the document in a
+/// refusal. A
 /// caller that judges the catalog's records itself gives [`declare`] the records it admits, so that
 /// its own report names each record [`check_shape`] fails.
 ///
 /// # Errors
 ///
-/// `read_committed` returns the errors of [`load_inventory`] ahead of its declaration.
+/// `read_committed` returns the errors of [`load_inventory`] ahead of its declaration, but for those
+/// of the inventory's read and parse.
 pub fn read_committed(
+    document: Value,
     inventory: &Path,
     registry: &Path,
     catalog: &Path,
 ) -> Result<Committed, Error> {
-    committed_through(inventory, registry, catalog, &read)
+    committed_of(document, inventory, registry, catalog, &read)
 }
 
 pub(super) struct Documents {
@@ -1580,7 +1585,8 @@ pub(super) fn declared_with_registry(
     catalog: &Path,
     reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Documents, Error> {
-    let read = committed_through(inventory, registry, catalog, reader)?;
+    let document = parsed(inventory, "inventory", reader)?;
+    let read = committed_of(document, inventory, registry, catalog, reader)?;
     Ok(Documents {
         declared: declare(&read.inventory, &read.registry, &read.catalog)?,
         registry: read.registry,
@@ -1589,13 +1595,13 @@ pub(super) fn declared_with_registry(
     })
 }
 
-fn committed_through(
+fn committed_of(
+    document: Value,
     inventory: &Path,
     registry: &Path,
     catalog: &Path,
     reader: &dyn Fn(&Path) -> Result<Text, Error>,
 ) -> Result<Committed, Error> {
-    let document = parsed(inventory, "inventory", reader)?;
     if let Some(problem) = check_inventory(&document)? {
         let words = text!("malformed inventory ", inventory, ": ", problem);
         return Err(refused(TOOL_FAILURE, words));
