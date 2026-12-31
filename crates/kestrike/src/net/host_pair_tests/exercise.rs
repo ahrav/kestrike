@@ -4881,12 +4881,13 @@ fn utc_second() -> u64 {
 }
 
 /// The minute of a kill form's signal by the process's environment and the host's clock
-/// ([`minute_named`]), read ahead of every act on the host.
+/// ([`minute_named`]), read ahead of every act on the host and, by a kill form, once more behind its
+/// read of the whole volume and ahead of its `start`.
 ///
 /// # Panics
 ///
 /// With the line of a kill that is skipped or of a refused value, printed first: no minute is given,
-/// the minute has passed, or the word holds another form. Nothing was run.
+/// the minute has passed, or the word holds another form. Nothing was run, or nothing is bound.
 fn minute_given() -> u64 {
     minute_named(&word, utc_second()).unwrap_or_else(|line| {
         eprintln!("{line}");
@@ -4986,6 +4987,9 @@ fn supervised(beside: Beside) {
         looked_ahead(std::path::Path::new(&state));
         volume_cleared(&bind)
     });
+    // The read of the volume can outlast the minute: the word is held to the clock once more ahead
+    // of the start, and a minute that has passed ends the case with nothing bound.
+    let minute = minute.map(|_| minute_given());
     let start = start_checked(&config, ahead.as_deref(), &bind);
     let (status, out) = ran(&binary, &start);
     ahead_passed(ahead.as_deref(), &out);
@@ -7127,6 +7131,9 @@ fn succeeded(side: Side) {
         }
         None
     };
+    // The read of the volume can outlast the minute: the word is held to the clock once more ahead
+    // of the start, and a minute that has passed ends the case with nothing bound.
+    let minute = minute.map(|_| minute_given());
     let start = start_checked(&config, ahead.as_deref(), &bind);
     let (status, out) = ran(&binary, &start);
     ahead_passed(ahead.as_deref(), &out);
