@@ -90,6 +90,7 @@ struct Left {
     ended: Option<Exit>,
     first_ack: Option<u64>,
     own: Option<(u64, u64)>,
+    notes: later_walk_tests::Notes,
 }
 
 /// A defect a control plants behind a cut.
@@ -350,6 +351,10 @@ struct Shape {
     sealing: bool,
     blocks: bool,
     thrice: bool,
+    /// `Some(slots)` has a pass of the tenure visit `slots` slots a turn and fills [`Left::notes`].
+    walk: Option<u32>,
+    /// A covered tenure removes under no coverage page until its Publish of this number.
+    paged_from: u64,
 }
 
 impl Shape {
@@ -376,6 +381,8 @@ const PLAIN: Shape = Shape {
     sealing: false,
     blocks: false,
     thrice: false,
+    walk: None,
+    paged_from: 0,
 };
 
 const GROWN: Shape = Shape {
@@ -457,12 +464,14 @@ fn stored_record(store: &Shared) -> ShardRecord {
     ShardRecord::decode(&item.value).expect("the shard record decodes")
 }
 
+fn object_under(key: &[u8; 32]) -> Option<u8> {
+    let mut keys = KEYS;
+    keys.find(|n| object_key(*n) == *key)
+}
+
 fn covered_by(acknowledged: &[crate::storage::page_coverage::Entry]) -> Vec<u8> {
-    let object = |(key, _): &crate::storage::page_coverage::Entry| {
-        let mut keys = KEYS;
-        keys.find(|n| object_key(*n) == *key)
-    };
-    acknowledged.iter().filter_map(object).collect()
+    let objects = acknowledged.iter().map(|(key, _)| object_under(key));
+    objects.flatten().collect()
 }
 
 /// `paged_in` returns the objects with an entry in `store`'s coverage pages and every object of a saturated page.
@@ -726,7 +735,12 @@ fn tenure_or_cut(
                 inner: stage.store.clone(),
                 arms: shape.faults.map(Choices::of),
             };
-            let mut duties = step_duties_on(&stage, faulty, Some(policy_every(1_000_000)), STEP_US);
+            let policy = policy_every(1_000_000);
+            let policy = match shape.walk {
+                Some(slots) => policy.walking(slots).expect("a walk of one slot or more"),
+                None => policy,
+            };
+            let mut duties = step_duties_on(&stage, faulty, Some(policy), STEP_US);
             duties.periods = crate::host::duties::tests::brisk_periods()
                 .with_step(NonZeroU64::new(STEP_US).unwrap());
             if matches!(acquire, Start::Owner) {
@@ -764,6 +778,7 @@ fn tenure_or_cut(
             let last = RefCell::new(String::new());
             let histories = Cell::new(0);
             let own = Cell::new(None::<(u64, u64)>);
+            let notes = RefCell::new(later_walk_tests::Notes::default());
             let first_ack = Cell::new(None::<u64>);
             let covers_acked = RefCell::new(Vec::<u8>::new());
             let queued = Cell::new(0);
@@ -849,6 +864,7 @@ fn tenure_or_cut(
                             ended: None,
                             first_ack: first_ack.get(),
                             own: own.get(),
+                            notes: notes.take(),
                         });
                         dead.set(true);
                     }
@@ -915,6 +931,14 @@ fn tenure_or_cut(
                     if let (Ok((_, durable)), Some(recorded)) = (position, recorded) {
                         own.set(Some((recorded.start, durable)));
                     }
+                    // `Notes::turned` states why it stands ahead of the turn's mutation.
+                    if shape.walk.is_some()
+                        && duties.open == Open::Opened
+                        && let Err(hole) = notes.borrow_mut().turned(storage, (&record, session), &media)
+                    {
+                        failure.replace(Some(hole));
+                        return exit;
+                    }
                     if let (Ok((true, durable)), Some(own)) = (position, recorded) {
                         let done = acked.borrow().len();
                         let before = floors.get().1;
@@ -943,7 +967,8 @@ fn tenure_or_cut(
                         match *fill {
                             false => {
                                 let mut budget = WorkBudget::new(1 << 20);
-                                let removed = match shape.cover {
+                                let paged = shape.cover && published(&duties) >= shape.paged_from;
+                                let removed = match paged {
                                     false => owner.invalidate(&object_key(n), 4, &mut budget),
                                     true => {
                                         let interval = Interval::new(CacheVersion(0), CacheVersion(5))
@@ -1019,6 +1044,9 @@ fn tenure_or_cut(
                                 }
                             }
                         }
+                    }
+                    if shape.walk.is_some() {
+                        notes.borrow_mut().changed(storage, &acked.borrow());
                     }
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
@@ -1100,6 +1128,7 @@ fn tenure_or_cut(
                 ended: Some(served.exit),
                 first_ack: first_ack.get(),
                 own: own.get(),
+                notes: notes.take(),
             }))
         }
         match (acquire, shape.wide()) {
@@ -4865,6 +4894,9 @@ fn a_slot_of_a_later_version_keeps_its_checkpoint_beside_a_journal_whose_damage_
 
 #[path = "duties_replacement_tests.rs"]
 mod replacement_tests;
+
+#[path = "duties_later_walk_tests.rs"]
+mod later_walk_tests;
 
 pub(crate) use replacement_tests::single_reach_replacements;
 

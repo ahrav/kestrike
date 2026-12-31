@@ -2,7 +2,7 @@
 name = "sim-host"
 version = "0.1.0"
 edition = "2024"
-description = "The simulation host runner and build publisher: keeps each host sweeping with `campaign` across restarts and new builds, and stores each build of main once."
+description = "The simulation host runner and build publisher: keeps each host sweeping with `campaign` across restarts and new builds, and stores each build of verified once."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false

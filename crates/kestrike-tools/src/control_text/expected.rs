@@ -14,34 +14,24 @@
 //! above it is not read. `const` or `extern "C"` on a line of its own is such code; `pub` and
 //! `async` on a line of their own belong to the header, so the attributes above them are read.
 //!
-//! The text is the reader's. A root holds each included sibling that the reader splices in the
-//! place of its `include!` call, with no mark of where the file starts or ends: an attribute on
-//! the call reads as one of the file's first function where no other code stands between them,
-//! the file's own interpreter line is blank in the root, as the compiler discards the first
-//! line of an included file that opens with `#!` and no `[`, so nothing spelled on it is read
-//! and nothing it opens runs on, and a
-//! line comment that ends the file with no line feed runs on
-//! through the rest of the call's line in the walk over a package's roots, where a read from
-//! one root refuses such a file. A carriage return with no line feed behind it, of a root
-//! or a module file, stands in the text as a line feed, where the compiler ends no line comment
-//! at one. The read rests on the case
-//! `no_rust_source_of_the_workspace_s_crates_holds_a_lone_carriage_return`, which fails where a
-//! Rust source below `crates` holds such a byte. The case also fails where a `#[path]` attribute
-//! of such a source names another file than a `.rs` file below `crates` or spells its path with
-//! a backslash, which the compiler can decode and the reader takes as written, where a Rust
-//! source other than the root of a crate opens with an interpreter line, where the interpreter
-//! line of a crate's root opens a comment or a literal that runs on below it, and where a link
-//! to a directory stands there, so a root or a module file that those sources name is a source
-//! the case reads. Two kinds of module file stay outside it: one that a `#[path]` attribute of
-//! an included sibling of another extension names, and one below an inline module whose own
-//! `#[path]` names a directory. An offset of a scope's masked code is the same offset of its
-//! text.
+//! The text is the reader's. A lookup from one root, by which the catalog reads, refuses a
+//! file whose text it cannot hold as the compiler reads it: one with a carriage return that no
+//! line feed follows, and one in which the compiler reads an `r` ahead of a quote into the
+//! token ahead of it and the reader's mask does not. The interpreter line of each file is blank
+//! in it, as the compiler discards the first line of a file that opens with `#!` and no `[`, so
+//! nothing spelled on it is read and nothing opens on it. It takes a module's file and an
+//! included sibling where it reads the name as the
+//! compiler does, and otherwise takes no function through them. A root holds each sibling that
+//! the reader splices in the place of its `include!` call, and an outer attribute on the call
+//! refuses the root.
 //!
-//! [`Reader::own_text`] gives the part of the reader's item that is the function's own. The
+//! An offset of a scope's masked code is the same offset of its text.
+//!
+//! [`Reader::own_text_in`] gives the part of the reader's item that is the function's own. The
 //! item of a declaration with no body runs on through the first block behind it, which is a
 //! later item's, and that method ends it where the declaration ends.
 //!
-//! [`Reader::own_text`]: super::Reader::own_text
+//! [`Reader::own_text_in`]: super::Reader::own_text_in
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -50,11 +40,11 @@ use regex::Regex;
 use unicode_ident::{is_xid_continue, is_xid_start};
 
 use super::cfg::cfg_value;
-use super::items::{attribute_run, headers};
+use super::items::{attribute_run, placed_header};
 use crate::classes::compiled;
 use crate::production_text::closing;
 use crate::rust_text::{self, Lexeme};
-use crate::rust_tokens::{interpreted, is_white, shebang_end};
+use crate::rust_tokens::is_white;
 
 /// What the attributes of a test's `fn` say of the text its panic must hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,12 +57,9 @@ pub enum ExpectedPanic {
     /// literal.
     Text(String),
     /// `should_panic` stands in another form: in an outer attribute of another shape, in two
-    /// attributes, inside a `cfg_attr`, or in an inner attribute at the head of the body. A
-    /// reader also gives this answer for one definition that stands at several places where
-    /// this read gives two answers, as a text at one place and none at another, behind an
-    /// interpreter line where the read cannot place the selected function in the text the
-    /// compiler reads, and where the search for the function's body ends with none behind
-    /// macro syntax.
+    /// attributes, inside a `cfg_attr`, or in an inner attribute at the head of the body. The
+    /// read also gives this answer where the
+    /// search for the function's body ends with none behind macro syntax.
     Unreadable,
 }
 
@@ -98,57 +85,16 @@ static SHAPE: LazyLock<Regex> = LazyLock::new(|| {
 /// `expected_panic` reads the `fn` item at `item` of the scope text `source`, whose masked code
 /// is `code`: its outer attributes, those of the item's own run of one-line attributes and each
 /// attribute directly above the item's first line, and the inner attributes at the head of its
-/// body. White space and comments between two attributes are passed over. The compiler
-/// discards the interpreter line of a file's head ahead of its lexer, where the reader's mask
-/// reads the line, so a comment or a literal that the line opens runs on through the lines
-/// below in that mask alone. Behind such a line the read masks the text again and blanks the
-/// line, which then holds no attribute and ends the run. The interpreter line of an included
-/// file is blank in its root's text, where the splice blanks it as the compiler discards it,
-/// so the read finds no attribute on it and no comment or literal that it opens; the
-/// case of the workspace's sources fails where a Rust source that is no root of a crate opens
-/// with one. It gives what the one
+/// body. White space and comments between two attributes are passed over. The source is one the
+/// strict read gives, with the interpreter line of each file blank. The read gives
+/// what the one
 /// outer attribute that names `should_panic` says, [`ExpectedPanic::NoText`] where none names
 /// it, and [`ExpectedPanic::Unreadable`] where two name it or an inner attribute does, and
-/// where the search for the body ends with none behind macro syntax ([`Body::Unresolved`]). The
-/// reader selects the item in its own mask. Behind an interpreter line the read also gives
-/// [`ExpectedPanic::Unreadable`] where the two masks differ on the item from its header on, or
-/// where the run of attributes ends at code that the reader's mask shows blank in a part, from
-/// the last `;`, `{`, `}` or `]` ahead of it on: the function
-/// the compiler reads there is then not known to be the one the reader selected. It gives the
-/// same answer where one of the two masks shows an `fn` or a `mod` keyword or the word
-/// `include` below that line that
-/// the other blanks: such a keyword can open a place of the function or a module on the way
-/// to it that the reader did not take or took alone, and the word can open an `include!` call
-/// of a root that the reader did not take. A call that the reader took is spliced ahead of this
-/// read and leaves the word in neither mask, so a call that the reader alone takes is not seen
-/// here. The read
-/// holds the text of the selected
-/// scope: a place that such a line hides in the text of a module above it, behind a `mod` line
-/// or an `include!` call there, is not seen here.
-/// The rule of a file's head holds for a `source` that opens a file, which `opens_file` says:
-/// the body of an inline module opens none, so the compiler discards no line of it.
-pub(super) fn expected_panic(
-    source: &str,
-    code: &str,
-    item: Range<usize>,
-    opens_file: bool,
-) -> ExpectedPanic {
-    // The reader's mask made the item's span, so the item's run of one-line attributes is
-    // counted in that mask. Behind an interpreter line the second mask can show a line of that
-    // run blank, as the end of a comment, and the attributes are read there from the header up.
-    let header = item.start + attribute_run(&code[item.clone()]);
-    let line = shebang_end(source);
-    let behind = (opens_file && interpreted(source))
-        .then(|| " ".repeat(line) + &rust_text::code(&source[line..]));
-    let read = behind.as_deref().unwrap_or(code);
-    if behind.is_some()
-        && (read[header..item.end] != code[header..item.end]
-            || !same_items(&read[line..], &code[line..]))
-    {
-        return ExpectedPanic::Unreadable;
-    }
-    let unread = match body_open(source, read, header) {
-        Body::Opens(open) => inner_names(read, open + 1),
+/// where the search for the body ends with none behind macro syntax ([`Body::Unresolved`]).
+pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> ExpectedPanic {
+    let header = item.start + attribute_run(&code[item]);
+    let unread = match body_open(source, code, header) {
+        Body::Opens(open) => inner_names(code, open + 1),
         Body::Ends(_) => false,
         Body::Unresolved => true,
     };
@@ -157,25 +103,10 @@ pub(super) fn expected_panic(
     }
     // The header's line can open with the end of a block comment, which the mask blanks. The
     // scan starts at the header's first token, so each gap it reads holds its comments whole.
-    let token = read.len() - read[header..].trim_start_matches(is_white).len();
-    let spans = outer_attributes(source, read, token);
-    // Code that ends the run can be a qualifier of the header, which the reader did not take
-    // into the item where its mask shows a part of it blank. A qualifier holds no `;`, `{`, `}`
-    // or `]`, so behind an interpreter line the two masks are compared from the last of those
-    // ahead of the run's end, and at the byte that ends the run, which can be such a `]`.
-    let above = spans.last().map_or(token, |span| span.start);
-    let ended = read[..above].trim_end_matches(is_white).len();
-    if behind.is_some() && ended > 0 {
-        let last = read[line..ended].rfind([';', '{', '}', ']']);
-        let from = last.map_or(line, |at| line + at + 1);
-        let end = ended - 1;
-        if read[from..ended] != code[from..ended] || read.as_bytes()[end] != code.as_bytes()[end] {
-            return ExpectedPanic::Unreadable;
-        }
-    }
-    let mut said = spans
+    let token = code.len() - code[header..].trim_start_matches(is_white).len();
+    let mut said = outer_attributes(source, code, token)
         .into_iter()
-        .filter_map(|span| attribute(source, read, span));
+        .filter_map(|span| attribute(source, code, span));
     match (said.next(), said.next()) {
         (None, _) => ExpectedPanic::NoText,
         (Some(one), None) => one,
@@ -183,35 +114,19 @@ pub(super) fn expected_panic(
     }
 }
 
-/// Whether two masks of one text show the keywords `fn` and `mod` and the word `include` at the
-/// same offsets: whether
-/// each of them that one mask shows as a word of its own stands in the other as well.
-fn same_items(read: &str, code: &str) -> bool {
-    let shown = |mask: &str, other: &str| {
-        ["fn", "mod", "include"].into_iter().all(|word| {
-            mask.match_indices(word).all(|(at, _)| {
-                let end = at + word.len();
-                other.as_bytes()[at..end] == *word.as_bytes()
-                    || mask[..at].ends_with(is_xid_continue)
-                    || mask[end..].starts_with(is_xid_continue)
-            })
-        })
-    };
-    shown(read, code) && shown(code, read)
-}
-
-/// `own_text` gives the part of `item`, the reader's item of the `fn` named `name`, that is the
-/// function's own. The item is masked on its own. The answer is empty where that mask does not
+/// `own_text` gives the part of `item`, the reader's item of the `fn` that libtest lists as `name`,
+/// that is the function's own. The item is masked on its own. The answer is empty where that mask does not
 /// show the function's header at the item's start, the item up to the end of the declaration
 /// where the search for the body ends with none behind a header of plain tokens
 /// ([`Body::Ends`]), and the whole item where the body opens or the search ends behind macro
 /// syntax.
 pub(super) fn own_text(mut item: String, name: &str) -> String {
     let code = rust_text::code(&item);
-    let shown = headers(&item, &code, name);
-    if shown.first().is_none_or(|header| header.start > 0) {
+    let header = attribute_run(&code);
+    let shown = placed_header(&item, &code, header).and_then(|(_, listed)| listed);
+    if shown.as_deref() != Some(name) {
         item.clear();
-    } else if let Body::Ends(end) = body_open(&item, &code, attribute_run(&code)) {
+    } else if let Body::Ends(end) = body_open(&item, &code, header) {
         item.truncate(end);
     }
     item

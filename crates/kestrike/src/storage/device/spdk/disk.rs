@@ -70,13 +70,13 @@ use crate::bind::{
     OwnerLock,
 };
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
-use crate::failover::identity::Exhid;
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Kept, Readiness, RegistrationId, Unregistered,
     Watchdog,
 };
 use crate::soak::OwnUnregister;
+use crate::storage::device::evidence::Pair;
+use crate::storage::device::key::Exhid;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(any(test, feature = "measure"))]
@@ -722,12 +722,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (record, reach, built): (
             crate::failover::record::LocalRecord,
-            crate::failover::records::Reach,
+            crate::storage::device::Reach,
             &NvmeBinding,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        if reach == crate::failover::records::Reach::Shared {
+        if reach == crate::storage::device::Reach::Shared {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let held = (record, Some((reach, built)));
@@ -740,7 +740,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         metadata: &dyn crate::bind::Metadata,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+        (admitted, reach): (AttachAuthority, crate::storage::device::Reach),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -764,7 +764,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (record, single): (
             crate::failover::record::LocalRecord,
-            Option<(crate::failover::records::Reach, &NvmeBinding)>,
+            Option<(crate::storage::device::Reach, &NvmeBinding)>,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
@@ -1499,7 +1499,7 @@ pub(super) fn restart_authority(
     host: &Host,
     lock: &OwnerLock,
     record: crate::failover::record::LocalRecord,
-    single: Option<(crate::failover::records::Reach, &NvmeBinding)>,
+    single: Option<(crate::storage::device::Reach, &NvmeBinding)>,
 ) -> Result<AttachAuthority, SpdkAttachError> {
     let authority = lock
         .restart_authority(host, record)
@@ -1524,9 +1524,9 @@ pub(super) fn restart_authority(
 
 pub(super) fn single_entry(
     mapped: &NvmeBinding,
-    reach: crate::failover::records::Reach,
+    reach: crate::storage::device::Reach,
 ) -> Result<(), SpdkAttachError> {
-    let single = reach != crate::failover::records::Reach::Shared
+    let single = reach != crate::storage::device::Reach::Shared
         && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
         && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
     if !single {
@@ -1584,7 +1584,7 @@ pub(super) enum Rule {
 /// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that `rule` refuses.
 fn served(mapped: &NvmeBinding, rule: Rule) -> Result<(), SpdkAttachError> {
     let (kind, pci) = (mapped.kind, mapped.pci);
-    let shared = crate::bind::identity_reach(kind, pci) == crate::failover::records::Reach::Shared;
+    let shared = crate::bind::identity_reach(kind, pci) == crate::storage::device::Reach::Shared;
     let soaked = rule == Rule::Soak && crate::storage::device::soaks_kind(kind, pci);
     if shared || crate::storage::device::serves_kind(kind, pci) || soaked {
         Ok(())
@@ -2550,7 +2550,9 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
     /// poll. `request` is the request `log_page` names as outstanding. Behind a published statistics page it
     /// submits the driver's read of the Changed Namespace List, and for that read it takes the list's verdict in
     /// the page's place. The page's outcome is published with the receipt its consumption returned, which ends
-    /// the requests it answers; the list read answers no request, publishes nothing and ends none.
+    /// the requests it answers; the list read answers no request, publishes nothing and ends none, and the
+    /// handles read it as outstanding from its submit until this call took its outcome
+    /// ([`StatisticsHandle::listing`]).
     fn take_log_page(&mut self, request: NonNull<AdminRequest<PAGE_LEN>>) {
         // SAFETY: the request stays allocated while `log_page` names it, and its callback runs only on this thread.
         let Some(status) = (unsafe { (*request.as_ptr()).status }) else {
@@ -2569,6 +2571,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         }
         let read = matches!(completed.classify(PAGE_LEN as u32), Classification::Success);
         let Some(answered) = answered else {
+            self.statistics.list(false);
             let names_own = read && !list_spares(&request.payload, self.nsid);
             if names_own && self.notes.grown.is_none() {
                 self.failed(ControllerEvent::Reset, None);
@@ -2628,6 +2631,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             return;
         }
         self.log_page = LogPage::Listing(request);
+        self.statistics.list(true);
         if self.state == State::Running {
             self.take_log_page(request);
         }

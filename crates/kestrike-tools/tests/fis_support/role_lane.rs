@@ -69,6 +69,20 @@ impl Lane<'_> {
         writeln!(self.err, "receipt: {}", receipt.display()).expect("the receipt line is written");
     }
 
+    /// The four names by which a receipt is the receipt of this launch: the lane's `--profile`,
+    /// `--role` and `--episode`, and the revision Git names for the checkout. The controller
+    /// takes a verdict from an uncredited receipt only under these four.
+    fn launch(&self) -> Vec<(&'static str, Value)> {
+        let environ: Vec<_> = std::env::vars_os().collect();
+        let revision = git_revision(&super::tree(), &environ).expect("git names the revision");
+        vec![
+            ("profile", string(self.value("--profile"))),
+            ("role", string(self.value("--role"))),
+            ("episode", string(self.value("--episode"))),
+            ("revision", string(&revision)),
+        ]
+    }
+
     fn settle(&mut self) -> ! {
         let receipt = self.at("lane-receipt.json");
         if let Some(Value::String(text)) = self.plan("receipt_text") {
@@ -88,11 +102,13 @@ impl Lane<'_> {
                 ),
                 ("summary", Value::Array(vec![string(summary)])),
             ]);
-            let hardware = object(vec![
+            let mut hardware = self.launch();
+            hardware.extend([
                 ("credited", Value::Bool(false)),
                 ("first_failure", string("case lacks witnesses")),
                 ("cases", Value::Array(vec![case])),
             ]);
+            let hardware = object(hardware);
             write(&receipt, &json::line(&object(vec![("hardware", hardware)])));
         }
         write(&self.at("done"), "");
@@ -493,14 +509,9 @@ impl Lane<'_> {
                 .cloned()
                 .expect("the row's machine"),
         );
-        let environ: Vec<_> = std::env::vars_os().collect();
-        let revision = git_revision(&super::tree(), &environ).expect("git names the revision");
         let mut hardware = Object::new();
-        let members: Vec<(&str, Value)> = vec![
-            ("profile", string(self.value("--profile"))),
-            ("role", string(self.value("--role"))),
-            ("episode", string(self.value("--episode"))),
-            ("revision", string(&revision)),
+        let mut members = self.launch();
+        members.extend([
             ("manifest_sha256", string(&hexdigest(&text))),
             ("platform", Value::Object(platform)),
             ("host", Value::Object(host)),
@@ -539,7 +550,7 @@ impl Lane<'_> {
                     .cloned()
                     .unwrap_or_else(|| Value::Array(vec![Value::Object(case)])),
             ),
-        ];
+        ]);
         for (key, value) in members {
             hardware.insert(key, value);
         }

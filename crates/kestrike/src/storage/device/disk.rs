@@ -412,7 +412,7 @@ pub unsafe trait Disk {
     /// more than once. A driver that enabled reservations installs the reservation gate's range as its data range
     /// here; one whose attach authority withholds reads and writes also opens them; a repeated value changes nothing
     /// further; the default ignores the call.
-    fn admit_medium(&mut self, _gate: &crate::storage::Fenced) {}
+    fn admit_medium(&mut self, _gate: &super::Fenced) {}
 
     /// Asks the device to stop accessing host memory, and reports what that proved (I6).
     /// The call does bounded work and never waits: while a stop is requested but not yet observed it returns `Pending`, and a later call observes the progress.

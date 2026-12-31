@@ -352,7 +352,8 @@ fn a_preempt_that_passed_its_deadline_reads_deadline_passed_behind_its_check() {
                 crate::host::fencer_tests::stop(table, &control);
                 true
             }
-            Release::Driver(_) | Release::Unconnected | Release::Refused => false,
+            Release::Driver(_) => false,
+            Release::Unconnected | Release::Refused => panic!("the restart connected"),
         };
         let commands = crate::host::fencer_tests::commands(&registry);
         (ended.exit, ended.cause, outstanding, commands)
@@ -430,13 +431,16 @@ fn a_restart_whose_attach_refuses_a_changed_size_holds_and_its_sealed_entry_name
     ];
     for (refused, check, text) in rows {
         let store = warm_volume_with(false).0;
-        let (exit, cause, refusal, unconnected) =
+        let (exit, cause, refusal, said) =
             refused_over(Role::Restart, &store, refused.clone(), false);
         assert!(
             matches!(exit, Exit::Held { recovery } if recovery.attempts == 4),
             "{refused:?}: {exit:?}"
         );
-        assert!(unconnected, "{refused:?}: the connect left nothing to stop");
+        assert!(
+            said,
+            "{refused:?}: the release says that the connect ran and refused"
+        );
         let entry = held_entry(refusal.expect("a refused restart names its class"));
         let view = view_of_entry("a refused restart", entry);
         let part = &view["entries"][0]["recovery"];
