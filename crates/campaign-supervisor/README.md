@@ -96,6 +96,9 @@ names no option.
   below its own limit. `sweep`, `confirm` and `fuzz` make their own scope
   when they are given neither `--cgroup-root` nor `CAMPAIGN_CGROUP_ROOT`:
   each runs itself again in a new systemd user scope with `Delegate=yes`.
+  Where `systemd-run` starts no scope, as from a shell that reaches no
+  systemd user manager, the command exits 4 and its line names both ways
+  to give it a root.
   Every other command that runs attempts needs the root named.
 
 One way to get a delegated cgroup from systemd:
