@@ -205,12 +205,11 @@ impl Command {
         self.status.is_some_and(Raw::granted)
     }
 
-    /// Whether the record shows that the command changed nothing: the device answered it with a failure, or the driver did
-    /// not send it. A command with no terminal may have been granted, and so may one with a kernel's result, which is no
-    /// answer to a reservation command.
+    /// Whether the record shows that the command changed nothing: the device answered it with a failure. A command with no
+    /// terminal may have been granted. So may one with a kernel's result or one of whose parts the device took a prefix
+    /// alone: neither is an answer to a reservation command.
     fn refused(&self) -> bool {
-        let answered = matches!(self.status, Some(Raw::Nvme(_) | Raw::Unsent));
-        answered && !self.granted()
+        matches!(self.status, Some(Raw::Nvme(_))) && !self.granted()
     }
 
     /// Whether the command is a Preempt-and-Abort of `own` under its own key that names the key of `named`. A restart's

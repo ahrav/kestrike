@@ -624,8 +624,8 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
         assert_eq!(judged(change), refused(what), "row {at}");
     }
     // Another granted change of the reservation on either side of the preempt is none of a takeover's, and one that the
-    // device refused or never got changed nothing. One with no terminal, or with a status that is no answer to such a
-    // command, may have been granted.
+    // device refused changed nothing. One with no terminal, or with a status that is no answer to such a command, may have
+    // been granted.
     let others = [
         (Kind::Acquire, (Some(own()), None)),
         (Kind::PreemptAndAbort, (Some(own()), Some(own()))),
@@ -648,13 +648,11 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
             };
             let granted = beside(Some(Raw::Nvme(0)));
             assert_eq!(granted, holds("a granted"), "{kind:?} at {at}");
-            for unanswered in [None, Some(Raw::Kernel(0))] {
+            for unanswered in [None, Some(Raw::Kernel(0)), Some(Raw::Unsent)] {
                 let judged = beside(unanswered);
                 assert_eq!(judged, holds("an unanswered"), "{kind:?} at {at}");
             }
-            for refused in [Raw::Nvme(262), Raw::Unsent] {
-                assert_eq!(beside(Some(refused)), Ok(()), "{kind:?} at {at}");
-            }
+            assert_eq!(beside(Some(Raw::Nvme(262))), Ok(()), "{kind:?} at {at}");
         }
     }
     // A registrant of a third host that holds nothing is no row of the former's.

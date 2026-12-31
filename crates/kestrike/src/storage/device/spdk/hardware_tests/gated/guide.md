@@ -644,14 +644,16 @@ In the forms `foreign` and `refused` the successor is the second host's owner, a
 fence holds a Preempt-and-Abort of the host's own pair that names the former's key and succeeded, the nearest Report ahead of
 it shows the former's pair alone holding, and the last Report behind it shows its own pair alone holding with no
 registration of the former left. The own pair was registered at the preempt: that nearest Report lists it, or a Register
-between the two laid its key, one that states no listing. Between the two Reports no other command that changes a
-reservation was granted beside that Preempt-and-Abort and the own Register: behind another one, the hold and the loss
+between the two laid its key, one that states no listing. Between the two Reports each other command that changes a
+reservation, but for the own Register, has a refusal of the device on record: behind another one that was granted, or
+that may have been, the hold and the loss
 that they show would not be this preempt's. A Report shows the former gone only where it is one that the cache's parser takes: of the
 type Exclusive Access or of none, with no key under two hosts. Else `successor` exits 1 with no line, and the reason
 names what is missing and the first
 command that did not succeed. It is exit 1 as well where the record does not read, does not hold beside the start's open,
 is of another start, states a played mark, states no pair of the former or states another pair than this host's as the
-successor's. Where no such record stands it exits 2: the
+successor's. A second host that opened cold gets exit 1 with no line too, behind its fence: the disk has published
+`cell-fence.<start>` by then, so `check` judges the cold open. Where no such record stands it exits 2: the
 former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
 
 A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
@@ -808,7 +810,8 @@ refuses a later `mark`: one that ran ahead of the stream's end is asked again be
 
 It decides the rules on the start itself ahead of its wait. A start that began behind the wait is exit 2, also one that
 repeats the number behind a `wipe`. So is a ledger with bytes behind its last line feed: the act of that row may have
-been acknowledged. `mark` and `probe` leave those bytes as they stand and give no result over them, a second time too.
+been acknowledged. `mark` and `probe` read the ledger under its lock and write nothing there. They leave those bytes as
+they stand and give no result over them, a second time too.
 
 **`probe`** runs behind it as [probe](#probe) says, under the same word, and exits 2 under another. It exits 2 with nothing
 asked as well where the boundary record is of another cycle or start than the last one, and where the ledger does not open
@@ -931,7 +934,7 @@ It is told and judges nothing:
 | --- | --- |
 | `aborted` | a write of the stream ended with the status that a Preempt-and-Abort gives a command that it ends (generic 0x1b): it was on its way at the preempt |
 | `outstanding` | fewer than four writes of the stream landed or failed with a status that deposes nobody. Four were out when `pending` printed its line, so one of those had no terminal on record at the preempt, and no more: the device can have ended a write whose terminal the disk did not take |
-| `not-shown` | neither. The stream met the preempt, and its record does not show a write that was on its way at it |
+| `not-shown` | neither. The stream ended and met the preempt as far as its record tells: it does not show a write that was on its way there, and beside one write with no terminal alone it can have ended ahead of the preempt, as the first point of the list below says |
 
 The record of `pending`'s line states no count of the stream's ends, so the count behind `outstanding` is the closing
 record's, of the whole stream. It is no lower than the count since the line, so the word holds where it stands. A stream

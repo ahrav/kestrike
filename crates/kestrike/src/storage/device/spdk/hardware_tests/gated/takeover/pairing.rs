@@ -58,7 +58,8 @@ struct Carried {
 /// What the check of the start `ordinal` holds of its former. `arm` and `event` are the words that the check was given.
 /// `overtaken` is the former's pair with the whole record of that start's takeover. `own` is the ledger of that start's
 /// cycle, where one stands, and `connected` whether a fill of that cycle connected to the owner: it leaves the cycle's
-/// pattern record ahead of its first request.
+/// pattern record ahead of its first request. `marked` is the boundary record as the standing check read it, which the
+/// report states also where `carried` does not read.
 pub(super) struct Pairing {
     form: Form,
     arm: Arm,
@@ -66,6 +67,7 @@ pub(super) struct Pairing {
     overtaken: Result<(Issuer, overtaking::Record), String>,
     own: Option<Ledger>,
     connected: bool,
+    marked: Option<Record>,
     carried: Result<Carried, String>,
 }
 
@@ -219,13 +221,7 @@ impl Pairing {
             open.ok_or_else(|| format!("{} does not stand", record_name("open", ordinal)))
         });
         let overtaken = open.and_then(|(open, _)| {
-            // The check judges a cold open in these two forms alone. Every other form is held to a warm one.
-            let held = if matches!(form, Form::Foreign | Form::Refused) {
-                overtaking::Record::held_beside
-            } else {
-                overtaking::Record::held_to
-            };
-            overtaken((&base.state, ordinal, &open), held, form, own).map_err(|(_, why)| why)
+            overtaken((&base.state, ordinal, &open), form, own).map_err(|(_, why)| why)
         });
         Self {
             form,
@@ -237,7 +233,8 @@ impl Pairing {
                 Ok(_) => true,
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             },
-            carried: Carried::read(exercise, marked),
+            carried: Carried::read(exercise, marked.clone()),
+            marked,
         }
     }
 
@@ -474,11 +471,11 @@ impl Pairing {
         })
     }
 
-    /// `stated` puts the former's records into `takeover`, the member of the report: the boundary record and the pending
-    /// record, each null where one of them did not read, and the word on the stream.
+    /// `stated` puts the former's records into `takeover`, the member of the report: the boundary record that the standing
+    /// check read and the pending record, which is null where it did not read, and the word on the stream.
     pub(super) fn stated(&self, takeover: &mut Value) {
         let carried = self.carried.as_ref().ok();
-        let boundary = carried.map(|carried| carried.boundary.line());
+        let boundary = self.marked.as_ref().map(Record::line);
         let boundary = boundary.and_then(|line| serde_json::from_str::<Value>(&line).ok());
         let stream = carried.and_then(|carried| carried.pending.as_ref().ok());
         takeover["boundary"] = boundary.into();

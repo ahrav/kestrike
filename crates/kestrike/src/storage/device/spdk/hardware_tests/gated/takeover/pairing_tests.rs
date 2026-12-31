@@ -41,9 +41,9 @@ use super::super::successor_tests::successor_record;
 use super::checks_tests::untried;
 use super::disk_tests::OWN;
 use super::fence::Fence;
-use super::fence_tests::{Run, ran, standing, unequal, without};
+use super::fence_tests::{Run, standing, unequal, without};
 use super::form::Form;
-use super::hosts_tests::{Plant, Step, stepped};
+use super::hosts_tests::{Plant, Step, opened_cold, stepped};
 use super::pairing::Pairing;
 use super::records::Pending;
 use super::verdict::{Taken, Taking};
@@ -120,7 +120,8 @@ impl Crossing {
             *answers.lock().unwrap() = read.collect();
         });
         let exits = step.lines.each_ref().map(|(exit, _)| *exit);
-        assert_eq!(exits, [0; 4], "{:?}", step.lines);
+        let cold = i32::from(plant == Plant::OpensCold);
+        assert_eq!(exits, [0, cold, 0, 0], "{:?}", step.lines);
         assert_eq!(step.unchanged(), Ok(()), "the caller's own comparison");
         let base = crate::bind::fixture::temp_base();
         let crossing = Self {
@@ -371,25 +372,27 @@ impl Crossing {
         };
         let connect = |_: &Exercise, _: &Pattern, _: &Opening| Ok(Again(&carried.answers));
         let seams = (|_: &Path| Ok(true), connect);
+        let (pattern, _) = exercise.loaded().unwrap();
         let mut out = Vec::new();
         let by = (own_euid(), Some(taking));
         let exit = checking(exercise, by, &seen, seams, &mut clock_us, &mut out);
         let out = String::from_utf8(out).unwrap();
         let result = tagged(&out, "RESULT");
         assert_eq!(result.is_some(), exit == 0, "{out}");
-        let lines = out
-            .lines()
-            .filter_map(|line| line.strip_prefix("INVALIDATED "));
-        let row = |line: &str| {
-            let line: Value = serde_json::from_str(line).unwrap();
-            json!([line["key"], line["version"], line["answer"] == "miss"])
+        let printed = out.lines().filter(|line| !line.is_empty()).map(|line| {
+            let (tag, text) = line.split_once(' ').unwrap();
+            (tag, serde_json::from_str::<Value>(text).unwrap())
+        });
+        let printed: Vec<_> = printed.collect();
+        let (verdict, behind) = printed.split_at(printed.len().min(2));
+        let tags: Vec<_> = verdict.iter().map(|(tag, _)| *tag).collect();
+        let (tagged, listed) = match exit == 0 {
+            true => (vec!["RESULT", "CLOCK"], carried.event == Event::Successor),
+            false => (Vec::new(), false),
         };
-        let printed: Vec<Value> = lines.map(row).collect();
-        let expected = match exit == 0 && carried.event == Event::Successor {
-            true => gone(&carried),
-            false => Vec::new(),
-        };
-        assert_eq!(printed, expected, "{out}");
+        assert_eq!(tags, tagged, "{out}");
+        let gone = listed.then(|| gone(&carried, &pattern));
+        assert_eq!(behind, gone.unwrap_or_default(), "{out}");
         let report = standing(dir, "check", 1).unwrap_or(Value::Null);
         (exit, result, report)
     }
@@ -499,13 +502,22 @@ impl Rows {
     }
 }
 
-/// What a judged check prints of each invalidation that the carried boundary lists: its key, its version and whether the
-/// second host missed the key.
-fn gone(carried: &Carried) -> Vec<Value> {
+/// What a judged check prints behind its `CLOCK`, in the order of the carried boundary's list: a line for each invalidation
+/// there with its key, its version and what the second host answered for the key. A hit is `later` where its bytes are the
+/// pattern's at a later version.
+fn gone(carried: &Carried, pattern: &Pattern) -> Vec<(&'static str, Value)> {
     let listed = carried.boundary["invalidated"].as_array().unwrap();
     let of = |row: &Value| {
-        let answer = &carried.answers[row[0].as_u64().unwrap() as usize].replied;
-        json!([row[0], row[1], matches!(answer, Replied::Miss)])
+        let (key, version) = (row[0].as_u64().unwrap(), row[1].as_u64().unwrap());
+        let answer = match &carried.answers[key as usize].replied {
+            Replied::Hit { bytes, .. } => {
+                let later = (version + 1..version + 4).any(|v| pattern.content(key, v) == *bytes);
+                if later { "later" } else { "stale" }
+            }
+            _ => "miss",
+        };
+        let line = json!({"key": key, "version": version, "answer": answer});
+        ("INVALIDATED", line)
     };
     listed.iter().map(of).collect()
 }
@@ -1250,6 +1262,9 @@ fn a_silence_beside_records_that_the_pairing_does_not_read_is_no_finding() {
     let marked = boundary::read(&exercise).unwrap();
     std::fs::remove_file(&exercise.peer.as_ref().unwrap().1).unwrap();
     let pairing = Pairing::of(&exercise, 1, crossing.form, marked);
+    let mut report = json!({});
+    pairing.stated(&mut report);
+    assert_eq!(report["boundary"], crossing.boundary().unwrap());
     for (code, stays) in [
         ("check:6-silent", false),
         ("check:6", true),
@@ -1365,8 +1380,9 @@ fn a_row_of_the_former_with_no_line_feed_gives_no_boundary_and_no_probe_and_stay
 }
 
 /// The standing verdict, the rules of the pair and the report rest on one reading of the boundary record. Here the record at
-/// its path gains an acknowledged fill between the standing check and those rules. A check that read it again would publish
-/// a report that states the acknowledgment beside a pass.
+/// its path gains an acknowledged fill and names another start of the former between the standing check and those rules. A
+/// check that read it again for them would tell `check:former`, and one that read it again for the report would state the
+/// acknowledgment beside a pass.
 #[test]
 fn the_report_states_the_boundary_that_the_standing_verdict_was_read_from() {
     let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
@@ -1376,6 +1392,7 @@ fn the_report_states_the_boundary_that_the_standing_verdict_was_read_from() {
     );
     later.as_object_mut().unwrap().remove("silent");
     later["replies"] = json!([["fill", "acked"], ["get", "miss"]]);
+    later["former"]["ordinal"] = 2.into();
     let replaced = path.clone();
     STOOD.set(Some(Box::new(move || {
         std::fs::write(replaced, format!("{later}\n")).unwrap();
@@ -1389,32 +1406,22 @@ fn the_report_states_the_boundary_that_the_standing_verdict_was_read_from() {
 }
 
 /// A second host that took the volume over and opened cold fails by the standing rule on the carried store, in the check that
-/// its command runs. The fence shows the takeover whichever way the host opened, so the rule's finding is told, with no
-/// fill named as lost. Behind no fence it is no result. The line of `successor` asks for a warm open as before.
+/// its command runs. No fence record stands as its `successor` first asks. That line refuses the cold open and prints
+/// nothing, behind the fence that the disk then publishes: one that refused ahead of its ask would leave the check no
+/// fence and so no result. With the fence the rule's finding is told, with no fill named as lost.
 #[test]
 fn a_second_host_that_opened_cold_behind_its_takeover_fails_by_the_carried_store() {
-    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let crossing = Crossing::new(Form::Foreign, Plant::OpensCold);
     let dir = crossing.second().dir();
-    let cold = |text: &str| {
-        changing(text, |record| {
-            (record["open"], record["reason_code"]) = ("cold".into(), "opened cold".into());
-            if record.get("load").is_some() {
-                record["load"] = Value::Null;
-            }
-        })
-    };
-    without(dir, ("open", 1), &cold, || {
-        without(dir, ("successor", 1), &cold, || {
-            assert_eq!(told(&crossing.checks(|_| {})), "check:3");
-            let fenceless = crossing.changed("fence", &|_| None);
-            withheld(&fenceless, "cell-fence.1 does not stand");
-            let by = (own_euid(), crossing.form);
-            let own = super::commands::issuing(crossing.form);
-            let exercise = &crossing.second().exercise;
-            let line =
-                ran(|timing, out| super::commands::successor(exercise, by, own, timing, out));
-            assert_eq!(line, (1, String::new()), "the line of successor");
-        });
+    assert_eq!(
+        crossing.step.lines[1],
+        (1, String::new()),
+        "the line of successor"
+    );
+    opened_cold(dir, || {
+        assert_eq!(told(&crossing.checks(|_| {})), "check:3");
+        let fenceless = crossing.changed("fence", &|_| None);
+        withheld(&fenceless, "cell-fence.1 does not stand");
     });
 }
 

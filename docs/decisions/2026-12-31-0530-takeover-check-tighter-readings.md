@@ -15,33 +15,38 @@ takes a reading of the ledger of its own. The other road, the first answer
 bound to the second host's start, needs a member in the second host's record
 for a stream that no exercise asks for.
 
-A pending record is refused where more than four writes ended with a status
-that deposes the owner or have no terminal. Reason: the stream has four slots
-and submits nothing behind the first such status.
+A pending record is refused, in each form, where more than four writes ended
+with a status that deposes the owner or have no terminal. Reason: the stream has
+four slots and submits nothing behind the first such status.
 
-`mark` and `probe` read the ledger under its lock and give no result where
-bytes stand behind its last line feed (`Book::whole`). Reason: the act of that
-row may have been acknowledged, and a cut would hide it from the next attempt.
-The appender's own open keeps its cut, and so do the commands behind a detach,
-whose boundary is a row's number and no length.
+`mark` and `probe` read the ledger under its lock, write nothing there and give
+no result where bytes stand behind its last line feed (`Book::whole`). Reason:
+the act of that row may have been acknowledged, and a cut would hide it from the
+next attempt. The appender's own open keeps its cut, and so do the commands
+behind a detach, whose boundary is a row's number and no length.
 
-The former's end record states its launch, as its open record does, and the
-boundary record states the launch of the former's open. `mark` and `probe`
-refuse an end of another launch, and the check reads another launch in the
-peer's open as `check:former`. Reason: an ordinal and a session can repeat in a
-restored directory. An end or a boundary that states no launch is still taken,
-so the records of an earlier build judge as they did.
+A former's end record that names its cause states its launch, as its open record
+does, and the boundary record states the launch of the former's open. An end
+with no cause states none, as before. `mark` and `probe` refuse an end of
+another launch, and the check reads another launch in the peer's open as
+`check:former`. Reason: an ordinal and a session can repeat in a restored
+directory. An end or a boundary that states no launch is still taken, so the
+records of an earlier build judge as they did.
 
 Between the two Reports of the fence each other command that can change the
-reservation needs a recorded refusal. Reason: one with no terminal may have
-been granted, and then the loss that the second Report shows is not known to be
-the preempt's.
+reservation needs a recorded refusal of the device. Reason: one with no
+terminal, or with a status that is no answer to such a command, may have been
+granted, and then the loss that the second Report shows is not known to be the
+preempt's.
 
 The standing rules, the takeover's rules and the report take one reading of the
 boundary record (`Seam::stating` in `cell/commands.rs`). Reason: a copy that
 changed between two readings gave a pass beside a report that contradicts it.
-The takeover's fence is read whichever way the second host opened, so a second
-host that opened cold is told as `check:3` and no longer as no result.
+
+The takeover's fence is asked for and read whichever way the second host opened,
+so a second host that opened cold is told as `check:3` and no longer as no
+result. That holds for the forms `foreign` and `refused` alone: a form that is
+added later is held to a warm open until its own change says otherwise.
 
 One limit stays: no record orders the end of the former's stream against the
 preempt. In the form `foreign` a stream whose writes landed, but for one with no

@@ -421,17 +421,21 @@ impl Book {
         Self::opened(dir, expected, true)
     }
 
-    /// `whole` is [`Book::open`] for a command that judges the ledger's bytes: it cuts nothing.
+    /// `whole` is [`Book::open`] for a command that judges the ledger's bytes: it opens the file to read it, writes nothing and syncs nothing. The returned book holds the lock, and an append of it fails.
     ///
     /// # Errors
     ///
-    /// As [`Book::open`], and `UNENDED` where bytes stand behind the last line feed, with the file as it stood. An appender that ended ahead of its row's line feed had its act acknowledged, and a cut would hide that row from the next reader.
+    /// As [`Book::open`] through its checks, and `UNENDED` where bytes stand behind the last line feed. An appender that ended ahead of its row's line feed had its act acknowledged, and a cut would hide that row from the next reader.
     #[cfg(test)]
     pub(crate) fn whole(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         Self::opened(dir, expected, false)
     }
 
-    fn opened(dir: &Path, expected: &Header, cuts: bool) -> Result<Option<(Ledger, Self)>, String> {
+    fn opened(
+        dir: &Path,
+        expected: &Header,
+        mends: bool,
+    ) -> Result<Option<(Ledger, Self)>, String> {
         let failed = |error: io::Error| format!("the ledger: {:?}", error.kind());
         if expected.form != FORM {
             return Err("the ledger's header is of another form".to_owned());
@@ -439,7 +443,7 @@ impl Book {
         let name = dir.join(LEDGER);
         let opened = OpenOptions::new()
             .read(true)
-            .write(true)
+            .write(mends)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&name);
         let file = match opened {
@@ -483,15 +487,16 @@ impl Book {
         if standing(&file, &name)?.len() != taken {
             return Err(MOVED.to_owned());
         }
-        if whole != taken {
-            if !cuts {
-                return Err(UNENDED.to_owned());
+        if mends {
+            if whole != taken {
+                cut(&file, whole).map_err(failed)?;
             }
-            cut(&file, whole).map_err(failed)?;
+            file.write_all_at(&row, last).map_err(failed)?;
+            settled(&file).map_err(failed)?;
+            state::sync_directory(dir).map_err(failed)?;
+        } else if whole != taken {
+            return Err(UNENDED.to_owned());
         }
-        file.write_all_at(&row, last).map_err(failed)?;
-        settled(&file).map_err(failed)?;
-        state::sync_directory(dir).map_err(failed)?;
         let mut book = Self::over(file, name, ledger.header.keys, whole);
         book.next = ledger.lines.len() as u64;
         book.last = ledger.lines.last().map(|line| line.session);
