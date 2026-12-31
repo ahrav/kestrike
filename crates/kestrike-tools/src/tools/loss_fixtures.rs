@@ -24,6 +24,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
         output: OutputPolicy::EmptyResolved,
         style: LOSS_REPLAY_STYLE,
         sources: &[],
+        invariant: None,
     };
     fixtures::write_pooled(
         &pool,

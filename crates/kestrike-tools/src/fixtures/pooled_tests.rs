@@ -304,6 +304,7 @@ fn replay(document: &Object) -> Result<(), String> {
             output: OutputPolicy::Existing,
             style,
             sources: &[],
+            invariant: None,
         };
         let options = PooledOptions {
             paths: super::super::args::Options {
@@ -535,6 +536,7 @@ fn search_role(directory: &Path) {
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
         sources: &[],
+        invariant: None,
     };
     let options = PooledOptions {
         paths: super::super::args::Options {
@@ -1044,6 +1046,7 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
         sources: &[],
+        invariant: None,
     };
     let args = [
         OsStr::new("--quint"),
@@ -2239,6 +2242,7 @@ fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
         sources: &[],
+        invariant: None,
     };
     let args = [
         OsStr::new("--quint"),
@@ -2466,6 +2470,7 @@ fn a_signal_recorded_while_a_job_prepares_starts_no_quint() {
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
         sources: &[],
+        invariant: None,
     };
     let reads = AtomicU32::new(0);
     let recorded = || (reads.fetch_add(1, Ordering::SeqCst) > 0).then_some(libc::SIGTERM);
@@ -2633,6 +2638,7 @@ fn with_job<R>(raw: &str, work: impl FnOnce(&Job<'_>, &Trace, &Path) -> R) -> R 
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
         sources: &[],
+        invariant: None,
     };
     let job = Job {
         pool: &pool,
@@ -3083,6 +3089,7 @@ fn a_failed_install_behind_a_recorded_signal_ends_the_writer_with_exit_1() {
         output: OutputPolicy::Empty,
         style: PoolStyle::Standard,
         sources: &[],
+        invariant: None,
     };
     let args = [
         OsStr::new("--quint"),

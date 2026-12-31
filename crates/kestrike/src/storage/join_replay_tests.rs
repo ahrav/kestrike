@@ -20,7 +20,8 @@
 //! | `bind(slot, unit)` | the claim cursor pointed at `slot`, a reservation, and its record streamed through the volume |
 //! | `publish(slot)` | the publication of the slot's fill, which appends the INSERT |
 //! | `start` | a capture start, which seals the cut |
-//! | `remove(slot)` | one eviction step, whose victim must be `slot`'s entry and which appends the REMOVE |
+//! | `remove(slot)`, taken | one eviction step, whose victim must be `slot`'s entry and which appends the REMOVE |
+//! | `remove(slot)`, refused | the eviction answers `Commit::History`; the driver appends the REMOVE that it expects by a call of its own, which the log refuses at the reserved end |
 //! | `release(slot)` | one certification of the slots, then service until a retired slot returns, which must be `slot` |
 //! | `scan` | one slot through `capture_next` |
 //! | `complete` | the pass's proof and finish, then the stage and the publication of its cut in the store's record |
@@ -54,8 +55,8 @@
 //!   sealed block shows whose INSERT it holds.
 //!
 //! What the capture replay and the suffix replay compare nowhere stays so, the suffix model's `payload` among it, which
-//! the witness of `witnessSavedKept` reads from the trace. A pending block's `command` and `damaged` are not compared
-//! until it lands.
+//! the witness of `witnessSavedKept` reads from the trace. A pending block's `command` and `damaged` are not compared.
+//! Both are checked on the empty and the intact region units of these runs.
 //!
 //! # What is not reached
 //!

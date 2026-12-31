@@ -22,6 +22,7 @@ const POOL: Pooled<'static> = Pooled {
     output: OutputPolicy::Empty,
     style: PoolStyle::Tenure,
     sources: &[],
+    invariant: None,
 };
 
 pub fn run(top: &Path, args: &[OsString]) -> u8 {

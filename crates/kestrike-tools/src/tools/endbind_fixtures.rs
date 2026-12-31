@@ -22,6 +22,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
             output: OutputPolicy::Existing,
             style: PoolStyle::Standard,
             sources: &[],
+            invariant: None,
         },
         top,
         args,

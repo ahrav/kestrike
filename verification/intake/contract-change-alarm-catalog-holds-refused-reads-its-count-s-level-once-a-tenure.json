@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-holds-refused-reads-its-count-s-level-once-a-tenure",
+  "kind": "contract-change",
+  "changed": "Two clauses of alarm-catalog-controls-and-reference-evaluator. The row holds-refused reads entries.holds_refused under above 0 over one report and fires once for a shard and tenure, where it read a delta of at least 1 and fired on each first rise. A tenure's first reading of the count is a rise only where the monitor holds the writer boot's report one sequence below it; in every other case it was the series' baseline. The first refused extent stops the tenure's fills, so the count stands at 1 for the rest of the tenure, and where that one report below never arrived, behind a restart in place or a takeover, the owner answered each PUT with status 9 and no page came. The validator admits above over a counter at 0 alone, on a count that the report contract resets at the tenure, and reads that zero as derived. read-failed and write-failed keep the delta and are stated by themselves. A further refused hold inside a tenure that has paged raises nothing more. Cases of failover::report::alarm_tests::holds_level; a_wide_row_fires_on_the_first_of_consecutive_rises_and_on_each_report_at_its_count_s_largest_value holds the two rows that keep the delta.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "That record holds what each row of the catalog fires on and which numbers a row labels derived."
+  }
+}

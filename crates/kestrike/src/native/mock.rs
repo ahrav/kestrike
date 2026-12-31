@@ -568,7 +568,10 @@ pub(crate) struct MockPort {
     pub(crate) counted: Option<Rc<Counted>>,
     /// What a read of the port's egress count does and gives, on the thread that makes it. A port with none reads no such count.
     pub(crate) egress: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>,
+    pub(crate) far: Option<Far>,
 }
+
+pub(crate) type Far = Box<dyn FnMut(&mut MockPort)>;
 
 /// What a case scripts of a mock port's counts, and reads of it, through a clone of its own.
 #[derive(Default)]
@@ -627,6 +630,13 @@ impl MockPort {
         }
     }
 
+    fn meet(&mut self) {
+        if let Some(mut far) = self.far.take() {
+            far(self);
+            self.far = Some(far);
+        }
+    }
+
     /// Frees every held chain as the device would after transmit, and returns every queued segment.
     pub(crate) fn complete(&mut self) {
         for head in self.held.drain(..) {
@@ -636,6 +646,11 @@ impl MockPort {
         while !self.segment_returns.is_empty() {
             self.return_segment();
         }
+    }
+
+    pub(crate) fn stopped(&mut self) {
+        self.held.append(&mut self.arriving);
+        self.complete();
     }
 
     /// Returns the first queued segment through its own pool's ops.
@@ -660,6 +675,7 @@ unsafe impl Port for MockPort {
 
     fn rx_burst(&mut self, out: &mut [*mut sys::rte_mbuf]) -> usize {
         self.calls += 1;
+        self.meet();
         let n = out.len().min(self.arriving.len());
         for (slot, mbuf) in out.iter_mut().zip(self.arriving.drain(..n)) {
             *slot = mbuf;
@@ -737,6 +753,7 @@ unsafe impl Port for MockPort {
 
     fn tx_cleanup(&mut self, _budget: NonZeroU32) -> i32 {
         self.calls += 1;
+        self.meet();
         self.cleanups += 1;
         if !self.segment_returns.is_empty() {
             self.return_segment();

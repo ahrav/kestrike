@@ -49,7 +49,8 @@ pub(in crate::storage::volume) use super::suffix_sim_tests::first_write;
 pub(in crate::storage::volume) use super::tests::tick;
 use super::tests::{first_publish, live, replayed, units};
 pub(crate) use super::{
-    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, REFUSE_ABSENT, RETAIN_ABSENT, SPAWN_REFUSED,
+    COLLIDED, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, ONE_THREAD, REFUSE_ABSENT, RETAIN_ABSENT,
+    SPAWN_REFUSED,
 };
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord};
@@ -243,6 +244,12 @@ pub(crate) fn storage_changed(
     storage_sized(65, change)
 }
 
+/// `storage` as over a volume whose named checkpoint is of the form that states places.
+pub(crate) fn formed(storage: Storage<TestPlatform>) -> Storage<TestPlatform> {
+    storage.pool().tail_units().formed();
+    storage
+}
+
 pub(crate) fn storage_sized(
     payload_units: usize,
     change: impl FnOnce(&mut super::super::super::config::StorageConfig),
@@ -337,6 +344,8 @@ fn storage_shaped(
 
 thread_local! {
     static CALLER_NEVER_MAINTAINS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set on a thread of [`on_case_threads`], which has the setting of its case's own thread in [`CALLER_NEVER_MAINTAINS`].
+    static RUNS_FOR_A_CASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The guard of [`caller_never_maintains`]; its drop restores the thread's earlier setting.
@@ -363,7 +372,7 @@ pub(crate) fn caller_never_maintains(why: &'static str) -> CallerNeverMaintains 
 fn on_a_case_thread() -> bool {
     let thread = std::thread::current();
     let named = |name: &str| name == "main" || name.contains("::") || name.starts_with("owner-");
-    thread.name().is_some_and(named)
+    RUNS_FOR_A_CASE.get() || thread.name().is_some_and(named)
 }
 
 /// The composed fixture must read `CALLER_NEVER_MAINTAINS` on the case thread that holds its guard.
@@ -373,6 +382,18 @@ pub(crate) fn never_maintained() -> bool {
         "the composed fixture is built on a case's own thread, where its guard stands"
     );
     CALLER_NEVER_MAINTAINS.get()
+}
+
+/// `each` of every index below `count`, in the order of the indexes, on the threads of
+/// [`on_threads`](crate::failover::sim::on_threads). Each thread takes the setting of [`caller_never_maintains`] that the case's
+/// own thread holds, so a composed fixture that `each` builds reads the guard of its case.
+pub(crate) fn on_case_threads<R: Send>(count: usize, each: impl Fn(usize) -> R + Sync) -> Vec<R> {
+    let setting = never_maintained();
+    crate::failover::sim::on_threads(count, |at| {
+        CALLER_NEVER_MAINTAINS.set(setting);
+        RUNS_FOR_A_CASE.set(true);
+        each(at)
+    })
 }
 
 /// Each case that holds [`caller_never_maintains`], by its file under `src/` and its name.
@@ -1194,7 +1215,10 @@ pub(crate) fn restaged(
     };
     let budget = EngineBudget::unlimited();
     let stage = StagedCheckpoint::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         &mut possible,
         (checkpoint, entries),
         &budget,
@@ -1225,7 +1249,7 @@ pub(crate) fn append_suffix(
 ) -> Appended {
     append_suffix_as(
         store,
-        (start, crate::storage::device::BlockWrite::Atomic),
+        (start, crate::storage::volume_fixture::block_write()),
         records,
         certify,
     )
@@ -1605,7 +1629,10 @@ pub(crate) fn checkpoint_entries(
         capture: named.capture,
     };
     let mut decode = SlotDecode::new(
-        (Crc32c::detect(), crate::storage::device::BlockWrite::Atomic),
+        (
+            Crc32c::detect(),
+            crate::storage::volume_fixture::block_write(),
+        ),
         checkpoint,
         named.units,
         named.session,
@@ -1683,10 +1710,10 @@ pub(crate) fn stating(mut record: VolumeRecord) -> VolumeRecord {
 
 /// A restarting standby reports `storage`'s limits at enrollment.
 pub(crate) fn stated(storage: &Storage<TestPlatform>) -> crate::failover::records::StatedLimits {
-    let atomic = crate::storage::device::BlockWrite::Atomic;
+    let form = crate::storage::volume_fixture::block_write();
     crate::failover::records::StatedLimits {
         admitted: true,
-        ..storage.stated_limits(atomic).expect("a live storage")
+        ..storage.stated_limits(form).expect("a live storage")
     }
 }
 

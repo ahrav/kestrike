@@ -7823,7 +7823,7 @@ fn a_keeper_of_cell_unit_s_trees_that_hands_elsewhere_or_leaves_its_list_is_a_pr
     assert_eq!(
         found[2],
         format!(
-            "the modules of {GATED_MODULE} that define their own unit_test! are ['commands.rs'], not ['commands.rs', 'crash.rs']"
+            "the modules of {GATED_MODULE} that define their own unit_test! are ['commands.rs', 'late_completion/mod.rs'], not ['commands.rs', 'crash.rs', 'late_completion/mod.rs']"
         )
     );
 }
