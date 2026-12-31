@@ -2,7 +2,8 @@
 //! the driver and the adapter, the lines the program prints and its exit status; and with no
 //! double, the entry ahead of the client's start, the words, a sentence's delivery and what the
 //! program does behind its client's start and stop, by the decision alone: no case starts a
-//! runtime. A case that changes a signal's action and a limit of its process runs the
+//! runtime. A case that changes a signal's action and a limit of its process, or a standard
+//! descriptor of it, runs the
 //! program's body in a child of its own, through `kept_threads::child`. The tape is the
 //! fixture's: `fixture/workload.json` with the plan and the tape that
 //! the tools crate's `measure-drive plan` and `measure-tape tape` give for it at seed 1. Its
@@ -14,6 +15,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write as _};
+use std::os::fd::{AsFd, AsRawFd as _, OwnedFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -38,7 +40,7 @@ use super::page_tests::{
 use super::plan::Plan;
 use super::program::{
     Behind, Order, Running, Unstarted, behind, closed, entered, held_at, order, ran, run, sentence,
-    started,
+    started, streams,
 };
 use super::samples::{Pair, Patches, Phase};
 use super::settings::Settings;
@@ -1641,6 +1643,115 @@ fn a_samples_file_at_the_file_size_limit_stops_the_run_at_status_1_and_ends_no_p
         assert_eq!(String::from_utf8(err).as_deref(), Ok(&said[..]));
         let written = fs::metadata(&samples).expect("the run created its samples file");
         assert_eq!(written.len(), LIMIT);
+    });
+}
+
+/// A standard descriptor of this process that takes no write until the value drops, which
+/// points the descriptor back at the file it named.
+struct Unwritable {
+    descriptor: RawFd,
+    kept: OwnedFd,
+}
+
+/// Makes the descriptor of `stream` take no write: closed where `closed`, and else open for
+/// reading alone, on `/dev/null`.
+fn unwritable(stream: impl AsFd, closed: bool) -> Unwritable {
+    let kept = stream.as_fd().try_clone_to_owned();
+    let kept = kept.expect("the descriptor is saved");
+    let descriptor = stream.as_fd().as_raw_fd();
+    if closed {
+        // SAFETY: the case's child owns its process's standard descriptors, and `kept` holds
+        // the file open.
+        assert_eq!(unsafe { libc::close(descriptor) }, 0);
+    } else {
+        let null = fs::File::open("/dev/null").expect("/dev/null opens for reading");
+        // SAFETY: `null` is a live descriptor, and `dup2` points `descriptor` at its file.
+        let pointed = unsafe { libc::dup2(null.as_raw_fd(), descriptor) };
+        assert_eq!(pointed, descriptor, "the descriptor reads alone");
+    }
+    Unwritable { descriptor, kept }
+}
+
+impl Drop for Unwritable {
+    fn drop(&mut self) {
+        // SAFETY: `kept` is a live descriptor this value owns, and `dup2` points the
+        // descriptor back at its file.
+        let restored = unsafe { libc::dup2(self.kept.as_raw_fd(), self.descriptor) };
+        assert!(
+            restored == self.descriptor || std::thread::panicking(),
+            "the descriptor is restored"
+        );
+    }
+}
+
+/// THE STREAMS ARE FILES: a standard stream that takes no write ends a run at status 1 and
+/// never at 0, through the program's own two streams and its body over the double. The case
+/// runs in a child of its own, which owns its standard descriptors. With descriptor 1 open
+/// for reading alone, the lines of a run whose samples file closed are not written, and the
+/// run ends at 1 with the sentence of a line that is not written whole and the system's word
+/// for such a descriptor. With descriptor 2 open for reading alone, under `load`, the
+/// sentence of a read-back that is no hit is not taken, and the run ends at 1 where a stream
+/// that takes the sentence leaves it at 0. With descriptor 1 closed, which gives no
+/// duplicate, the run ends as with the first. The three statuses are held together, so a
+/// program that fails one names it. A program that writes through the standard library's
+/// handles, which take a write to such a descriptor as done, ends each of the three at 0.
+#[test]
+fn a_standard_stream_that_takes_no_write_ends_the_run_at_status_1() {
+    const ID: &str = "end_to_end::program_tests::\
+                      a_standard_stream_that_takes_no_write_ends_the_run_at_status_1";
+    kept_threads::child::run(ID, Duration::from_secs(60), || {
+        let dir = scratch("streams");
+        let body = |words: &[OsString],
+                    double: Double,
+                    out: &mut dyn io::Write,
+                    err: &mut dyn io::Write| {
+            run(
+                words,
+                |_, _, _| panic!("the words hold no version word"),
+                || Ok(true),
+                |_| Ok(double),
+                out,
+                err,
+            )
+        };
+        let (words, _) = worded(&dir, "measure", "unwritten");
+        let mut unwritten_said = Vec::new();
+        let unwritten = {
+            let _reads = unwritable(io::stdout(), false);
+            let (mut out, _) = streams();
+            body(
+                &words,
+                serving(&[Some(true)]),
+                &mut out,
+                &mut unwritten_said,
+            )
+        };
+        // The read-back of key 8 misses, which under `load` ends a run at status 0 behind
+        // its sentence.
+        let (words, _) = worded(&dir, "load", "unsaid");
+        let double = serving(&[Some(true)]);
+        let missing = Step::End((Outcome::Missing, None, Some(0), None));
+        (double.0.borrow_mut().script).insert(8, [Step::Store, Step::Store, missing].into());
+        let unsaid = {
+            let _reads = unwritable(io::stderr(), false);
+            let (_, mut err) = streams();
+            body(&words, double, &mut Vec::new(), &mut err)
+        };
+        let (words, _) = worded(&dir, "measure", "closed");
+        let mut closed_said = Vec::new();
+        let closed = {
+            let _closed = unwritable(io::stdout(), true);
+            let (mut out, _) = streams();
+            body(&words, serving(&[Some(true)]), &mut out, &mut closed_said)
+        };
+        let ends = [Behind::Ends(1), Behind::Ends(1), Behind::Ends(1)];
+        assert_eq!([unwritten, unsaid, closed], ends);
+        // The system's word for a descriptor that is closed or open for no writing, EBADF.
+        let refused = io::Error::from_raw_os_error(libc::EBADF);
+        let line = format!("kestrike-end-to-end: a line is not written whole: {refused}\n");
+        for said in [unwritten_said, closed_said] {
+            assert_eq!(String::from_utf8(said).as_deref(), Ok(&line[..]));
+        }
     });
 }
 

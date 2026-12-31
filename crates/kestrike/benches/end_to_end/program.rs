@@ -167,6 +167,16 @@
 //!   good behind one attempt at its sentence on the error stream. The three signals of a
 //!   refused write stand ignored since ahead of the client's start, so the sentence's write
 //!   does not end the process.
+//! - THE STREAMS ARE FILES: the program writes its lines and its sentences through files over
+//!   duplicates of descriptors 1 and 2, which [`streams`] makes at its start. The standard
+//!   library's own handles take a write to a descriptor that is closed or open for no writing
+//!   as done, so a line or a sentence that such a descriptor lost would read as written, and a
+//!   run could end at status 0 with its lines lost. Through a file the write returns its
+//!   error: a line that is not written whole ends the run at status 1, and a sentence that
+//!   the error stream does not take leaves no status 0. A descriptor that gives no duplicate,
+//!   as a closed one, gives a stream that answers each write with that refusal. The lines of
+//!   the load's progress are the driver's, which writes them through the standard library's
+//!   handle of standard error as a best effort.
 //! - NO KEY IN A CORE FILE: ahead of its first read of the settings file, which holds the
 //!   credential, the program sets both limits of the process's core file to one byte through
 //!   the library's `soak::core_bounded`. A hard limit of zero that the process may not raise
@@ -175,8 +185,9 @@
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt as _};
 use std::path::Path;
 use std::process::ExitCode;
@@ -662,13 +673,52 @@ pub(super) fn run<R: Running>(
     behind(Ok((&report, status)))
 }
 
+/// One standard stream as the program writes it: a file over a duplicate of the stream's
+/// descriptor, or the refusal of that duplicate, which each write then answers.
+pub(super) struct Stream(io::Result<File>);
+
+impl Stream {
+    /// The stream over a duplicate of the descriptor of `standard`.
+    fn over(standard: impl AsFd) -> Stream {
+        Stream(standard.as_fd().try_clone_to_owned().map(File::from))
+    }
+
+    /// The stream's file, or the duplicate's refusal in the system's word for it.
+    fn file(&mut self) -> io::Result<&mut File> {
+        match &mut self.0 {
+            Ok(file) => Ok(file),
+            Err(refused) => Err(match refused.raw_os_error() {
+                Some(code) => io::Error::from_raw_os_error(code),
+                None => io::Error::from(refused.kind()),
+            }),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file()?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file()?.flush()
+    }
+}
+
+/// THE STREAMS ARE FILES: the program's two streams, standard output and standard error,
+/// each over a duplicate of its descriptor.
+pub(super) fn streams() -> (Stream, Stream) {
+    (Stream::over(io::stdout()), Stream::over(io::stderr()))
+}
+
 /// The program: reads its words and hands them to [`run`] with the library's version answer,
-/// the library's bound of the core file and the hosted client's start, and ends or stays as
+/// the library's bound of the core file, the hosted client's start and its two streams as
+/// [`streams`] makes them, and ends or stays as
 /// that call says, inside the one guard the module's text states.
 pub(crate) fn main() -> ExitCode {
     let program = || {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-        let (mut out, mut err) = (io::stdout(), io::stderr());
+        let (mut out, mut err) = streams();
         let bound = kestrike::soak::core_bounded;
         match run(&args, version::answer, bound, start, &mut out, &mut err) {
             Behind::Ends(status) => status,
