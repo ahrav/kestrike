@@ -95,6 +95,7 @@ jobs:
 ";
     let lane = "timeout 70m bash scripts/rust-lane.sh long-run";
     let summary = "bash scripts/rust-lane.sh summary long-run";
+    let receipt = "bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence";
     let changed = |old: &str, new: &str| {
         assert_eq!(STATED.matches(old).count(), 1, "{old:?} stands once");
         STATED.replace(old, new)
@@ -170,6 +171,38 @@ jobs:
             words,
         ),
         ahead("      - run: bash scripts/other.sh\n", step),
+        within("\t\n"),
+        (
+            changed("          timeout 70m\n", "          timeout 70m\u{a0}\n"),
+            line,
+        ),
+        (
+            changed(
+                "          timeout 70m\n",
+                "          timeout 70m\n          \tnice\n",
+            ),
+            line,
+        ),
+        (
+            changed(
+                "      - name: Lane\n",
+                "      - name: Lane\r        env:\r          RUSTFLAGS: -g\n",
+            ),
+            line,
+        ),
+        ahead(&format!("      - run: {receipt} > Cargo.lock\n"), words),
+        ahead(
+            "      - run: bash scripts/other.sh bash scripts/rust-lane.sh toolchains\n",
+            step,
+        ),
+        ahead(
+            "      - run: timeout 9m scripts/a=b bash scripts/rust-lane.sh toolchains\n",
+            step,
+        ),
+        ahead(
+            "      - run: LIMIT=bash scripts/rust-lane.sh toolchains\n",
+            step,
+        ),
         ahead("      - run: bash scripts/rust-lane.sh loom\n", step),
         (changed("timeout 70m", "timeout ${{ env.LIMIT }}"), words),
         (changed("timeout 70m", "timeout $LIMIT"), words),

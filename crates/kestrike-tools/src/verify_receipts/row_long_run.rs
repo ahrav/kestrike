@@ -100,12 +100,19 @@ fn command(value: &str, below: &[&str]) -> Option<String> {
 /// not know, since such a line can change what the lane runs under. It knows, each in its bare
 /// form and at its own depth: the keys of [`PASSED`], the job's `steps`, the job's `env` with
 /// `EVIDENCE` alone, a step of one of [`ACTIONS`], the condition `always()` and a `run` that
-/// [`command`] reads. What the workflow states for every job outside its `env` block is not read.
+/// [`command`] reads. It knows no line with a character outside printable ASCII, since YAML and
+/// this reader part a line in other places at a tab, a carriage return or another space.
+///
+/// What the workflow states for every job outside its `env` block is not read.
 fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
     let unread = |why: String| {
         refusal(format!(
             "the lane's recipe is read of no job {LONG_RUN} of {WORKFLOW} at the judged commit: {why}"
         ))
+    };
+    let unknown = |line: &str| {
+        let line = line.trim();
+        unread(format!("its line {line:?} is none that the recipe knows"))
     };
     let heads = format!("  {LONG_RUN}:");
     let jobs = workflow.lines().skip_while(|line| *line != "jobs:");
@@ -119,6 +126,10 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
     let own: Vec<&str> = own
         .take_while(|line| blank(line) || note(line) || indent(line) > 2)
         .collect();
+    let printable = |line: &str| line.bytes().all(|byte| matches!(byte, b' '..=b'~'));
+    if let Some(line) = own.iter().find(|line| !printable(line)) {
+        return Err(unknown(line));
+    }
     let mut commands = Vec::new();
     let mut rest = &own[..];
     while let [line, behind @ ..] = rest {
@@ -151,10 +162,7 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
             (step, key) => PASSED[usize::from(step)].contains(&key),
         };
         if !known {
-            let line = line.trim();
-            return Err(unread(format!(
-                "its line {line:?} is none that the recipe knows"
-            )));
+            return Err(unknown(line));
         }
         if key != "steps" {
             rest = behind;
@@ -170,9 +178,10 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
 ///
 /// The refusals of [`commands`]; a command holds a character outside those of a plain word, by
 /// which a shell can read a value or a second command in it; a step states another command than
-/// one of the job's four, the toolchains, the lane, its summary and its receipt, so what it
-/// leaves for the steps behind it is not known; the job states not one step of each of the lane
-/// and its summary; or it states the summary ahead of the lane.
+/// one of the job's four, the toolchains, the lane, its summary and its receipt, or has a word
+/// ahead of it other than `exec`, `env` and `timeout` with their values, so what it leaves for
+/// the steps behind it is not known; the job states not one step of each of the lane and its
+/// summary; or it states the summary ahead of the lane.
 fn steps(workflow: &str) -> Result<[String; 2], Fault> {
     let refused = |why: String| {
         refusal(format!(
@@ -183,9 +192,14 @@ fn steps(workflow: &str) -> Result<[String; 2], Fault> {
     let summary = format!("summary {LONG_RUN}");
     let own = ["toolchains", LONG_RUN, &summary].map(|words| format!("bash {LANE_SCRIPT} {words}"));
     let receipt = format!("bash scripts/tool.sh verify-receipts credit --job {LONG_RUN} ");
+    let carries = |word: &str| {
+        let value = word.contains('=') || word.starts_with(|first: char| first.is_ascii_digit());
+        ["exec", "env", "timeout"].contains(&word) || (value && !word.contains('/'))
+    };
     let closes = |command: &str, words: &str| {
-        let ahead = command.strip_suffix(words);
-        ahead.is_some_and(|ahead| ahead.is_empty() || ahead.ends_with(' '))
+        command.strip_suffix(words).is_some_and(|ahead| {
+            (ahead.is_empty() || ahead.ends_with(' ')) && ahead.split_whitespace().all(carries)
+        })
     };
     for command in &commands {
         let plain = |held: char| held.is_ascii_alphanumeric() || " ./=_-".contains(held);
