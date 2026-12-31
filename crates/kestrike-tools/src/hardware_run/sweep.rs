@@ -49,7 +49,10 @@ use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
 use crate::fis_controller::SystemError;
 use crate::fixtures::close;
-use crate::hardware_host::{POLL, Reservation, held_custody, mark_dead_supervisor, reserve_host};
+use crate::hardware_host::{
+    POLL, RECEIPT_BYTES, Reservation, bytes_within, held_custody, mark_dead_supervisor,
+    reserve_host,
+};
 use crate::hardware_lane as hl;
 use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Object, Value};
@@ -229,10 +232,17 @@ fn names_kill(case: &Value) -> Option<bool> {
 }
 
 /// `sent_kill` selects the first line that `Text::to_os` converts and whose bytes start with
-/// `receipt: `. If the suffix is nonempty, `sent_kill` reads the named path once. It returns
+/// `receipt: `. If the suffix is nonempty, `sent_kill` reads the named path once, through the
+/// host module's reader: without a wait for a FIFO's writer, as a regular file alone and within
+/// its budget of a receipt. A path whose last component is empty or `.` names no regular file,
+/// and `sent_kill` reads none for it: the reader opens a path's pure form, which drops such a
+/// component, and would read the file ahead of it. One limit stands with that form: a printed
+/// path longer than the kernel takes, which only its pure form shortens, is read by that form,
+/// where the read of the path as printed failed and held the host. The lane prints no such
+/// path. It returns
 /// `false` only when the file contains valid UTF-8 JSON, its `hardware.cases` iterates, and
 /// [`names_kill`] is `Some(false)` for each case. Every other output and receipt returns `true`,
-/// which holds the host.
+/// which holds the host: a receipt the reader does not return and one past the budget among them.
 fn sent_kill(output: &Text) -> bool {
     let lines = output.splitlines();
     let named = lines
@@ -242,8 +252,13 @@ fn sent_kill(output: &Text) -> bool {
     let Some(path) = named.filter(|path| !path.is_empty()) else {
         return true;
     };
-    let read = fs::read(OsStr::from_bytes(&path)).map(String::from_utf8);
-    let Ok(Ok(Ok(receipt))) = read.map(|text| text.map(|text| json::parse(&text))) else {
+    if matches!(path.rsplit(|byte| *byte == b'/').next(), Some(b"" | b".")) {
+        return true;
+    }
+    let Ok(Some(bytes)) = bytes_within(Path::new(OsStr::from_bytes(&path)), RECEIPT_BYTES) else {
+        return true;
+    };
+    let Ok(Ok(receipt)) = String::from_utf8(bytes).map(|text| json::parse(&text)) else {
         return true;
     };
     let cases = match &receipt {

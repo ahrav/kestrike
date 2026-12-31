@@ -3890,6 +3890,7 @@ fn judge_held(seen: &OmittedEntry) {
                 fence,
                 saturated: false,
                 entries: encode_entries(&held.collect::<Vec<_>>()),
+                ..CoveragePage::default()
             }
         })
         .collect();

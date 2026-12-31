@@ -1955,6 +1955,19 @@ pub(super) fn hosted_unwatched(
     hosted::runtime::unwatched(config, reserve, rig)
 }
 
+/// [`hosted_start`] under the reservation `reserve` gives, where a case
+/// reads the calls of a start's reserve: `reserve` takes `latch`, the
+/// scripted process's, as the start's own reserve does.
+pub(super) fn hosted_start_under(
+    config: hosted::Config,
+    latch: &'static AtomicBool,
+    reserve: impl FnOnce() -> Option<Reservation<'static>>,
+    prepare: impl FnOnce(&Script) -> Box<dyn FnMut(u64)> + Send + 'static,
+) -> Result<hosted::Runtime, hosted::StartError> {
+    let rig = scripted_rig(latch, prepare, || Box::new(()));
+    hosted::runtime::start_over(config, reserve, rig)
+}
+
 /// The polling thread of [`hosted_start_observed`] invokes the returned closure to build the rig.
 fn scripted_rig(
     latch: &'static AtomicBool,

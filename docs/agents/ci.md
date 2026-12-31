@@ -1267,13 +1267,259 @@ refusal alone; a later test that met the limit holds 124 in its
 faster host or with a longer limit, and no finding against the tests. No x64
 runner of the lane is measured.
 
+### The short landing gate
+
+The full gate decides every landing until the build lead records the
+switch in the shared queue. Use the full gate for any doubt about the
+files, the profile or a worker. Keep the review, scan, hold, source push
+and publication rules for both gates.
+
+#### Choosing the gate
+
+A short batch has one to eight clean two-parent merges. Check each merge
+against its first parent and each head against its one merge base with
+that parent. Check the combined change too. Require the reserved tree
+and ordered heads. A hold stops publication on either path.
+
+Always take the full gate for a change under `crates/kestrike/src/storage/`
+or `crates/kestrike/src/failover/`, a frozen path, or a rule or program
+that controls either gate, the push lock, the publisher's choice of
+branch or the advance of `verified`. Take it for a manual resolution,
+deletion, rename, binary, change of mode or unknown path too. Check
+both sides of each change. Only regular UTF-8 text files of mode
+`100644` can qualify. Require the reviewer to confirm the scope.
+
+The build lead keeps one table of classes in the shared queue.
+Before listing a path, check which deferred tests read or include
+the file, compile it or link the code it supplies. Check directory
+walks and follow Cargo dependencies, including build and test
+dependencies. Check again at the reserved tree. Name the dependent
+tests in the table. Use the full gate first if any deferred test reads
+or includes the changed file, directly or through a helper. Check
+directory scans, file digests and paths assembled at run time too.
+Tests that only compile or link the changed code can run after
+publication. Every Rust file under `crates/*/src/` needs the full
+gate first. Deferred tests call `oracle::guard_tests::workspace`,
+which reads every `.rs` file under those directories.
+
+For each class record its exact paths, both profile digests,
+the comparison interval, full results,
+missed failures, supporting records and **live since** in UTC. Leave
+that last field empty until the class qualifies and the build lead
+enables it. Check the current table again under the push lock. Every
+path in every merge must match a live class. Conflicting entries,
+missing evidence or a different profile require the full gate.
+
+#### Running the checks
+
+Keep [the per-merge checks](#a-landing-gate-outside-the-workflow),
+the batch check for Python, the full policy and lint groups, and all
+tests of `kestrike-tools`, including the atomic census cases and doc
+tests. Use separate target directories for lint, policy, library tests
+and the other tools tests. Workspace Clippy must cover all targets.
+When splitting a test target, run a filter and its complement. Check
+the combined list of case names and counts against the whole target.
+Count ignored cases separately and run doc tests once.
+
+Run the following five targets of `kestrike` in a separate build
+directory. Pass all filters for a target in one invocation, with four
+test threads. Require a pass for every filter and the full gate's
+memory checks. A filter can match several cases.
+
+| Cargo target | Filter | What it checks |
+| --- | --- | --- |
+| `--lib` | `bind::binder_tests::` | Bind and client guides |
+| `--lib` | `bind::reading_label_tests::` | Bind runbook |
+| `--lib` | `gates_closed_tests::` | Gate sources and tools tests |
+| `--lib` | `sequences_closed_tests::` | Sequence sources and tools tests |
+| `--lib` | `bind::lock_file_tests::` | Held lock |
+| `--lib` | `bind::route_step_lock_tests::` | Route lock |
+| `--lib` | `clients_closed_tests::` | Crate manifests and binary sources |
+| `--lib` | `native::hosted_tests::a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes` | Client unit |
+| `--lib` | `bind::attachment_change_tests::the_boot_s_run_binds_the_owner_who_stays_behind_a_reboot_at_each_act_of_a_planned_leaving` | Retirement runbook |
+| `--lib` | `oracle::reach_guard_tests::the_guard_prints_the_sync_command_the_guide_gives` | Simulation guide |
+| `--test failover_unit` | `host::plan::sizing::tests::` | Sizing, client and activation guides |
+| `--test failover_unit` | `failover::rollout::tests::rule_rows::` | Activation rules |
+| `--test failover_unit` | `host::exit_tests::` | All failover runbooks |
+| `--test failover_unit` | `failover::report::alarm_tests::status_rows::` | Alarm index and reconciler guide |
+| `--test failover_unit` | `failover::rollout::tests::landed::the_mappings_break_s_road_names_the_wave_runbook_s_step_on_a_host_s_crossing` | Wave runbook |
+| `--test failover_unit` | `host::time_namespace::tests::the_assumptions_record_names_the_check_by_two_of_its_lines` | Storage assumptions |
+| `--test storage_unit` | `storage::device::spdk::rollback_tests::` | Controller rollback in the bind runbook |
+| `--bin kestrike-bind` | `tests::` | Bind command and runbook |
+| `--test cell_unit` | `storage::device::spdk::hardware_tests::cell::peer_tests::` | Cell peer protocol |
+
+These examples need the full gate first. Their other readers fall
+outside the filters above. Check the reserved tree even for a path
+absent from this table. A scan of literal names misses directory
+walks. Check the callers of helpers that walk the tree.
+
+| Input | Other readers |
+| --- | --- |
+| `docs/agents/reconciler.md` | `kestrike-reconciler` service tests |
+| `docs/agents/tools.md`, `docs/agents/sim-hosts.md` | `spdk-sys` selection tests |
+| `README.md` and `RB-unknown-write.md` under `docs/runbooks/failover/` | `kestrike` test target `record_cli` |
+| `crates/kestrike-tools/tests/measure/` | Cell, io2 and io2 ceiling tests |
+| `crates/kestrike-tools/tests/measure_compare/` | Network host pair tests |
+| `crates/campaign-supervisor/README.md` | Hardware usage tests |
+| `crates/kestrike/clock-daemon/README.md` | Clock writer tests |
+| Every `.rs` file under `crates/*/src/` | Workspace scans in `bind` (kind and supervision), `failover` (reach, reports and detach), `host` (serve labels) and `storage` (device acceptance, loss pairing and bootstrap deadlines) |
+
+Keep the worker's other build settings and thread limits. Only the
+remaining tests of other crates may wait. Record each result under its
+own profile.
+A short pass gives no credit toward a full result.
+
+Compare all candidate classes together from the start. Enable each
+class separately once it qualifies. For 24 hours compare both verdicts
+on the same reservations while the full result decides.
+Record both timings and every short pass with
+a full failure, including the failing commands. A full record can supply
+both verdicts when it covers every short command with the same inputs.
+Measure a separate short run for its elapsed time. Keep the first
+failure even if a repeat passes. The build lead checks every discrepancy.
+A class needs a matching full record of a landing in the comparison or
+the preceding history. An unexplained discrepancy keeps it on full.
+If a missed failure stands after the permitted repeat, add the suite
+that caught it and compare the revised profile for another 24 hours.
+
+Before the switch, land the change that makes the
+[simulation publisher](sim-hosts.md#prepare-the-publisher) fetch
+`refs/heads/verified`. Confirm that the installed program fetches that
+branch and stops on a failed fetch. If the publisher is stopped, keep it
+stopped until the operator installs and checks that version. Record each
+campaign's tested pin. A change of profile or scope requires a fresh
+comparison before the affected batches can use the short gate.
+
+#### Publishing and catching up
+
+The driver that pushes reserves its own full worker before a short
+landing. Record the worker, batch and both profiles in the shared queue
+before the push. Without that reservation run the full gate first.
+Reconcile the queue with the first-parent history of `main` before every
+[locked push](#publishing-a-batch) and after any restart or lost reply.
+On readback of a short landing, start the full gate immediately on the
+reserved tip and base, even if a later batch has landed. Count each
+batch once from reservation through its full result. A landed batch
+awaiting that result still holds one of the six places set by
+[Landing](../DECISIONS.md#landing). The limit of three pending results
+never adds places.
+
+Stop all ordinary pushes at three landed batches awaiting a full result,
+any red full result or an uncertain publication. A lost worker still
+counts as pending. Hold publication, record the loss and assign another
+worker to the same reservation in the shared queue. Restart the full
+gate on the same base, tip, tree, heads, profile and inputs. Accept
+only the replacement worker's complete record. A known failure cannot
+be treated as a worker loss.
+
+On failure the driver sets a shared hold and tells the build lead.
+Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
+- For a known intermittent test, the record must name the case and
+  its open issue from before the run. Check the complete first run of
+  the command. The named case must be its only failure. If any other
+  case or step failed, or the log is incomplete, keep the hold.
+  Repeat only the failing command once, alone on the same commit with
+  the same inputs. Keep both results. If it passes, the build lead
+  and hold owner can clear this failure. Count the full gate as passed
+  only when all its other commands pass too. With no prior issue or
+  a second failure, keep
+  the hold for a repair and its full pass. Assign an owner within an
+  hour of a case's third failure in a day.
+- For a proven host fault, the build lead and hold owner record the
+  cause and the correction. Assign a healthy worker to the original
+  reservation and repeat the full gate with the same inputs. Only
+  after both owners record the full pass and link it to the failure
+  can they clear that hold and count the tip as passed. An unexplained
+  failure or a test that passes on a repeat alone gives no such proof.
+- For a faulty change, the build lead and hold owner must record the
+  failure, the exact repair and its full pass before releasing that
+  repair alone through the lock. Keep the faulty tip ineligible for use.
+
+Resume ordinary pushes only with the log reconciled, no unresolved
+failures or holds and fewer than three pending. Advance
+[the verified branch](#the-verified-branch) in order through full passes.
+A repair can cover a failed batch only with that recorded resolution.
+A later pass alone cannot clear an earlier failure or a gap.
+
+### The verified branch
+
+After a batch lands, the build lead's program advances `verified` only
+when the worker assigned to the reservation records a pass of the full
+[landing gate](#a-landing-gate-outside-the-workflow). Read the worker's
+original record in the reserved run's records directory. Match its digest,
+tip, tree, base, ordered heads, gate profile and command results against
+the reservation and published batch. For a generated merge commit, verify
+that the published tree and reservation match the tested ones. Never use
+a message reporting a pass as the record.
+
+For a [known intermittent test](#publishing-and-catching-up), a full
+pass can include one command that passed only on its isolated repeat.
+Require `passed` to be true and `passed_alone_only` to name just that
+command. Check both results in the original record. Require the
+complete first log of that command to show only the named case failed.
+Every other command must have passed on its first run. In the publication log,
+link that record to the case, its issue open before the run and the
+clearance by the build lead and hold owner. Missing evidence or an
+unresolved hold keeps `verified` in place.
+
+Advance only by fast-forward to that batch tip on the first-parent history
+of `main`. Read back the commit. The build lead keeps the worker, record
+path and digest with the commit in the publication log.
+Missing or inconsistent evidence leaves the reference in place. Investigate
+a failed update without delaying a fully gated landing.
+
+A reader fetches the commit, checks the record named in the log and pins
+that commit for the run. The [simulation publisher](sim-hosts.md#prepare-the-publisher)
+is the exception to the reader's record check. It relies on the build
+lead's check before the branch advances. It reads neither the publication
+log nor the worker record. It pins the fetched commit for one pass.
+Keep existing pins. The branch can lag `main`.
+It reports only the landing gate. Check other required lanes separately.
+A later failure still follows [the lane evidence rules](#lane-evidence-and-flaky-tests).
+
+### Publishing a batch
+
+From 03:00 UTC on 31 December 2026, the driver uses the external
+`push-free.sh` for the final update of `main`. Pass the repository URL,
+reserved base and tested tip, with both commits in full. Keep the
+[landing checks](../DECISIONS.md#landing) ahead of that call.
+Use the copies of `push-free.sh` and `hold.sh` the build lead supplies.
+Check both against the digests the lead gives the driver. If either
+is missing or differs, stop and notify the build lead.
+
+For a frozen path the campaign driver still checks the approvals and
+merges by hand in a separate batch. The driver runs the same locked
+push by hand to publish that merge.
+
+Each campaign records who reviewed each of its heads, the commit they
+read and each lane's result. After its checks pass, the campaign sets
+`refs/free/<campaign>/<tip>` to the tested tip. Never approve a draft.
+The build lead covers independent branches. Include campaigns with an
+open head inside another merge. An approval for a lower merge cannot
+stand for approval of the batch.
+
+The program reads open pull requests once. Keep their heads, branch
+names, draft status and membership fixed through publication. If one
+must change, set a hold with `hold.sh` first and check whether the
+batch already landed. The push checks the expected base and the
+hold record, advances `main` and consumes the approvals atomically.
+
+- On exit 0, read back the branch and record the landing.
+- On exit 5, resolve the refusal and check the reservation again.
+- On any other result, including exit 6 or a lost reply, stop automatic
+  retries. Read the remote first-parent history and the publication log.
+  If the tip landed,
+  recover its record. Otherwise establish the outcome and recheck the
+  base, approvals and holds before another attempt.
+
 ### A landing gate outside the workflow
 
 Before landing, follow [Source pushes](#source-pushes) even if the branch
 has stayed at its reviewed commit. The current base can require checks
 that the gate omits.
 
-A gate that lands branches on `main` from outside this workflow takes its
+The full gate outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
 `rust-format`, `preflight`, `workspace`, `campaigns`, `search`, `fuzz-smoke`,
@@ -1284,10 +1530,29 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
-Before starting a full gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
-base commit, pull request heads, merged tree and gate profile with the result.
-Check them again before publishing to `main`.
+Before the gate starts, the driver assigns a worker and reserves the
+batch in the shared queue under [Landing](../DECISIONS.md#landing).
+The reservation names the worker, base commit, final tree and gate
+profile. In merge order, list each pull request head, its merge commit
+and every command required at that commit, including the base each
+command uses. The parents of each merge must be the preceding merge
+(the reserved base for the first) and the listed head, in that order.
+
+Each worker record names the merge commit it checked, its tree and
+the gate profile. Record each command with its exit status and any
+base it used. The arguments suffice if they name the commit or use
+`HEAD^1` at the recorded merge. For a variable such as `$base`, record
+its value. A batch base alone cannot show which base each command used.
+Keep a record for each intermediate merge. The worker reports the path
+and SHA-256 digest of each completed record with the reservation.
+
+Before updating `main`, the driver reads each original record from the
+assigned worker. Check the source, path and digest against the
+reservation. Verify each commit's tree and both parents in Git. The
+second parents must give the reserved heads in order. For every
+required command, check the profile, commit, base and passing exit
+against the reservation. Hold the batch on any missing field, mismatch,
+omitted check or failed check.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
@@ -1297,7 +1562,9 @@ The first parent isolates each pull request and its acknowledgements.
 A failure holds the batch. At the last merge run
 `bash scripts/tool.sh no-python --commit HEAD --since "$base"` with
 `base` set to the reserved batch base. It walks the first-parent chain.
-Run the full suite and the remaining commands there once.
+Run the full suite and the remaining commands there once. For a
+[short landing](#the-short-landing-gate), record the short checks before
+the push and run the full gate on that same tip after publication.
 
 | Job | Judgment | Cover |
 | --- | --- | --- |
@@ -1374,12 +1641,13 @@ further test program, but for
 `no-python`'s; where the build step failed, no stream ran, and the listings
 run all the same: each listing call has Cargo build what Cargo finds unbuilt
 or stale of its selection when that call starts, which the tool does not
-check. The first listing's calls find unbuilt what the build step left so;
+check. The first listing's first call finds unbuilt what the build step left
+so, and its second call what those two left so;
 the second listing's calls build what they still find unbuilt, which is
 nothing where Cargo finds the first listing's units fresh. A call whose build
-fails again ends above 0 and leaves unbuilt what Cargo had not built by then. rustdoc compiles a
-selection's doc tests each
-time it lists them. The tool prints the build step's output and then each
+fails again ends above 0 and leaves unbuilt what Cargo had not built by then. Each
+time it lists a selection's doc tests, rustdoc compiles those that it merges
+into one program and none of the others, a `compile_fail` block among them. The tool prints the build step's output and then each
 stream's output whole in the table's order, the first stream's as it is
 written, and runs the judge over the joined listings, the streams' output as
 it printed it, in
@@ -1387,9 +1655,15 @@ the table's order, and the suite's status. Where the output of a stream that
 is not the last holds a byte and ends at no line feed, the tool writes one
 line feed behind it, on standard output and in the judged text alike and
 ahead of the stream's standard-error section, so the next stream's first line
-starts at a line's start; the joins between the calls of one stream and the
-joins inside each listing's file stay as the calls wrote them, so a call's
-open last line there stands on one line with the next call's first bytes. A listing holds the targets of
+starts at a line's start. The calls of one stream, and the two calls of a
+listing, share one file, open for appending, and between two of them the tool writes one line feed
+into that file, behind the read of the one call's end and ahead of the start
+of the next, where the file holds a byte and its last byte is no line feed: a
+call's open last line does not stand on one line with the next call's first
+bytes. The join of the build step's two calls, which is printed and not
+judged, stays as they wrote it. The tool looks at the file's last byte once: a
+process that an ended call left running and that holds the file can write
+behind that look. A listing holds the targets of
 `kestrike-tools` first. Where every stream passes and the judge credits the
 run, its report is one command's, and the closing line is where the two
 listings' statuses are too. A run that the judge refuses is refused under
@@ -1439,7 +1713,8 @@ judge reads a run's text: a carriage return ends a line and a control
 sequence of the form that reader takes out, the form of Cargo's colors, is
 taken out ahead of the parser, so a marker inside a color sequence
 is found, and it stands in the judged text as a whole line of its own without
-the sequence. Other terminal formatting stays in the line, for the tool and
+the sequence, and with the replacement character in the place of each escape
+character that the reader leaves. Other terminal formatting stays in the line, for the tool and
 for the judge alike: it hides a marker that has to start its line or to be
 the whole line, as `##[error]`, `Killed` and `Terminated` have to, and a line
 that holds `(signal: N, SIGKILL` or `(signal: N, SIGTERM` behind it is still
@@ -1530,15 +1805,21 @@ ends as stated below. Where the kernel refuses a
 stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
-the error: the line goes to standard error in pieces, each once a `poll`
-that does not wait reports that the stream takes data. The write that
-follows can wait all the same: where the stream is a pipe that another
-writer fills between the two, the write waits until the pipe's reader drains
-it, and while it waits the tool looks at no command and reads no stop
-signal. Where the stream takes no data, or a write moves no
-byte or fails, the line or its rest is dropped; a write that `EINTR`
-interrupts is no such failure and is tried again, where the stream then
-takes data. A run's output can so lack the line of a send
+the error: the line goes to standard error, and where the stream has no room
+for it, the line or its rest is dropped. The tool writes each of
+its two streams, where the stream is a pipe, through a second open of that
+pipe that does not block, so neither this line nor a piece of the run's output
+waits for room in a write, and the caller's descriptor keeps its file status
+flags. It makes no
+second open of a stream that is no pipe, where its descriptors have no entry
+under `/proc`, and where the open is refused, as of a pipe that another user
+made: there it writes on the caller's descriptor behind a `poll` that reports
+room, the write
+can wait until the stream's reader takes data, and while it waits the tool
+looks at no command and reads no stop
+signal. Where a write moves no
+byte or fails, the line or its rest is dropped as well; a write that `EINTR`
+interrupts is no such failure and is tried again. A run's output can so lack the line of a send
 that the kernel refused. One command it
 does not wait for in that way: a command that stops under a trace, whose stop
 the kernel reports to the tool's wait as a status that is no end. The tool
@@ -3724,7 +4005,8 @@ intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
 EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
-Budgets stay null until the owner sets them. The catalog's
+Budgets stay null until the lead of the package's ticket sets them, with the
+reason in the package. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -5252,8 +5534,11 @@ change. A skipped proof lane is not proof credit.
 Each start of the tool `verify-receipts` that judges the atomic-site census, `admit` and every `credit`,
 starts `classify-atomics check` from its own image through the tool `bounded-start`, under
 60 seconds and 1 MiB of standard output, with the catalog cut to its
-shape-valid records and the inventory it loaded in two temporary files that the verifier removes on every
-path. That start runs the verifier's own image, so it needs no toolchain and builds nothing. The
+shape-valid records and the committed inventory in two temporary files whose removal the verifier
+attempts on every path. It passes over a removal that fails and leaves an entry that it did not
+make. The check reads the checkout's workflow file as well, for the architecture of each lane, and its
+test registry, over which it declares the inventory. That
+start runs the verifier's own image, so it needs no toolchain and builds nothing. The
 credit step's own `bash scripts/tool.sh verify-receipts credit` needs `rustup` with the workflow's
 pinned stable, so the `rc11` job installs it ahead of its `Judge build` step and the `quint` job ahead
 of its judgment step, each under `always()`; without it the step's launcher exits 127 before the
@@ -5262,7 +5547,7 @@ the tools binary into `target/tools`: from an empty `target/tools` on an aarch64
 processors, one run each on 2026-12-28, that build took 328 s at two Cargo jobs and 193 s at four, with
 largest processes of 4,664 and 5,306 MiB; a hosted runner's own time is read once the workflow is
 enabled. A built tool's `check` over
-the committed census takes about 5 s.
+the committed census took 8 s on an aarch64 host of 16 processors in one run on 2026-12-30.
 
 ## Cases that read the host sources
 
@@ -7163,7 +7448,13 @@ the library's test executable, which the row does not run:
 `cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
 the workspace suite does. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
-which no row names. The TLC row runs `--lib --test tools` and names the runner
+which no row names. They also use helpers of
+`crates/kestrike-tools/tests/chaos_receipt_replay/streams.rs`,
+`crates/kestrike-tools/tests/pre_push_checks/push.rs` and
+`crates/kestrike-tools/tests/process_support/`, and the tool opens a caller's
+pipe through `crates/kestrike-tools/src/tla_check/second_open.rs`. A change to
+one of these alone does not start the suite row: run the row's command by hand
+behind it. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
 executable again and use `crates/kestrike-tools/tests/process_support/`.
 A change to that helper alone does not select the TLC hook row. The workspace test job
@@ -7310,8 +7601,11 @@ row's `cargo`, with a pause of at most 20 ms between two polls, and hands
 the bytes to a thread of its
 own, which writes them to the hook's standard output as they stand. The
 thread writes in slices of at most 512 bytes and, before each slice, waits
-while standard output cannot take a write, by the rule the tool holds for
-its lines to standard error; a recorded signal ends that wait. The
+while standard output cannot take a write; a recorded signal ends that wait.
+It writes on the standard output that the hook was given and makes no second
+open of it: another writer that takes the room between that wait and the write
+can hold the thread in the write, and holds no stop back, since the hook waits
+at most one second for the thread behind a recorded signal, as below. The
 hook queues at most sixteen reads of 64 KiB for that thread and holds one
 more. With the queue full and that read in hand it reads the pipe no
 further, so a row whose output standard output does not take waits on its
@@ -7666,9 +7960,11 @@ this repository and
 `fetch the destination with pruning so that its remote-tracking refs bound the range`
 in another.
 COUNT is the line's range where that alone passes the bound, and otherwise
-the push's commits up to and with that line. A push of 200 commits is scanned:
-200 scans take about 50 s at the 0.251 s
-that one scan of this repository's `main` took on an aarch64 worker. Each
+the push's commits up to and with that line.
+A push of 200 commits is scanned: 200 scans take about 7 minutes at the 2.18 s
+that one scan of this repository's `main` took on an aarch64 host of 16
+processors, the scan's `git grep` on one thread.
+Each
 refusal ends the push as a failed read of the plan does: the later ref lines
 of the same push are not planned, and no scan and no check starts. The
 reference hook, the script pre-push-checks.py of the repository's history at
@@ -7924,11 +8220,17 @@ repository; `prune` acts on every worktree entry of the repository and keeps
 an entry that holds a `locked` file (read on Git 2.50.1,
 with an add ended by SIGKILL at each of those points and with an entry of
 `locked` and an empty `gitdir`). A line to
-standard error is written in slices of at most 512 bytes, and before each
-slice the tool waits while the stream cannot take a write; a recorded signal
-ends that wait with `128 + n`. Another writer that fills the stream between
-the poll and the write can still hold a slice's write until the stream's
-reader drains it.
+standard error is written in pieces of at most `PIPE_BUF` bytes, 4096 on
+Linux, and a piece for which the stream has no room waits; a recorded signal
+ends that wait with `128 + n`. Where the stream is a pipe, the tool writes it
+through a second open that does not block: it writes first and waits behind a
+write that the full pipe refused, so no write waits for the pipe's reader. A
+write can still wait for the kernel's lock of the pipe while another process
+holds it. Where no second open is
+made, as of a stream that is no pipe or a pipe that another user made, each
+piece waits until the stream reports room, and where another writer takes that
+room the write can wait until the stream's
+reader takes data.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
@@ -8776,9 +9078,9 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
 - An exclusion file `exclusions/<id>.json` holds `id`, `reason` and
   `covers`, the ids of the escape rows it excludes, each once; each of those
   rows names the file's id, without `.json`, in its `exclusion`. `approval`
-  stays absent until the owner approves, and is then the citation of that
-  approval. `admit` checks that the citation is nonblank text and leaves its
-  authenticity to review.
+  stays absent until a reviewer of another model family than the author's
+  approves, and is then the citation of that approval. `admit` checks that the
+  citation is nonblank text and leaves its authenticity to review.
 - An incident or contract change holds `property_action`: `action` `added`
   with a `place` (`obligation`, `rule` or `model`, with `model` a file under
   `tla/` or `quint/`) and the `reference` there that states the property, or
@@ -8789,7 +9091,7 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
   A disagreement holds two distinct
-  `sources`, and once the owner answers, `holds` (the owner's answer) with
+  `sources`, and once the lead of the ticket decides, `holds` (that decision) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a

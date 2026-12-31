@@ -5,6 +5,8 @@
 //! - [`StatisticsHandle::request`] sets a flag that a running driver's service call reads once no log-page command is outstanding; that call submits the command or publishes SPDK's refusal, the service call during which the command's callback runs publishes the reading, and every native call runs on the driver's thread.
 //! - A stopping or gone driver publishes [`StatisticsFailure::DeviceGone`] at its next service call for the command outstanding or the request pending at that call. A quiesce returning `Stopped` publishes `DeviceGone` at once, and later requests publish it inside [`StatisticsHandle::request`].
 //! - Each request holds a [`StatisticsReceipt`], its place in the order of the requests made. The driver publishes each outcome with the receipt of the consumption it answers, and [`StatisticsHandle::ended`] reads whether a request has ended: by its page command's completion, by a submit SPDK refused, by the driver's abandoning the command or by the stop. Requests end in the order of their receipts, and `ended <= asked` holds under the `latest` mutex, which also holds every write of the request flag. A reading's `sequence` orders the publications and names no request.
+//! - Behind the published outcome of a page request the driver reads the Changed Namespace List by a request of its own: behind a page command that ended, whatever the command's outcome, and on an instance's own drive with no page command ahead of it. It skips that read where it left running by then, at a loss, and once the device refused the list; the read's submit can be refused, which states no read and turns the driver gone only where the refusal says so, and the read's completion can be taken inside the call that submitted it. [`StatisticsHandle::listing`] reads whether that read stands outstanding: the driver states it where it submitted the read and clears it where a service call took the read's outcome. A read the driver abandons when it leaves running stays stated, since no service call takes it.
+//! - The member that states a list read, its two writes in the driver and its reader compile in every build, as the driver does. The driver writes the member only on the path of a request for the statistics page, which a serving owner makes about once a second, where a list read it took takes the `latest` mutex once more. The member is read on the servicing thread behind its service call and is no barrier for another thread.
 
 use std::sync::Arc;
 #[cfg(not(all(test, loom)))]
@@ -265,6 +267,8 @@ struct Published {
     asked: u64,
     /// Every request up to this receipt has ended: the outcome of the consumption that took it is published.
     ended: u64,
+    /// Whether the driver's own read of the Changed Namespace List stands outstanding, as [`Shared::list`] states it.
+    listing: bool,
 }
 
 impl Published {
@@ -318,6 +322,11 @@ impl Shared {
         self.latest().notes = notes;
     }
 
+    /// States whether the driver's own read of the Changed Namespace List stands outstanding: `true` where the driver submitted it, `false` where a service call took its outcome.
+    pub(super) fn list(&self, outstanding: bool) {
+        self.latest().listing = outstanding;
+    }
+
     /// Sets the stop mark and publishes `DeviceGone` for a pending request.
     /// The mark and the consumption stand in one hold of the `latest` mutex, and [`StatisticsHandle::request`] decides in one hold, so a request either sets its flag ahead of this call, which consumes it, or finds the mark and answers itself: no request stands flagged behind the stop.
     pub(super) fn stop(&self) {
@@ -362,5 +371,12 @@ impl StatisticsHandle {
     /// A driver that is dropped without a stop makes no further service call, so it consumes no request and publishes nothing: a receipt that reads open then stays open.
     pub fn ended(&self, receipt: StatisticsReceipt) -> bool {
         self.0.latest().ended >= receipt.0
+    }
+
+    /// Whether the driver's own read of the Changed Namespace List, which it submits behind a page command that ended, or on an instance's own drive with no page command, unless it left running by then or the device refused the list, stands outstanding: submitted, and its outcome not taken by a service call.
+    /// A read that the driver abandoned when it left running reads outstanding from then on.
+    /// The answer samples the driver's statement at the call. The page ask reads it on the servicing thread, behind its service call, where no submit or completion of the driver stands unstated. It is no barrier for a caller on another thread: the driver can submit or take a read right behind the answer.
+    pub fn listing(&self) -> bool {
+        self.0.latest().listing
     }
 }

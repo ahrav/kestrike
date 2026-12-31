@@ -129,26 +129,23 @@ pub(crate) use cancel::tests::serial as unsignalled;
 pub(crate) use worktree::{filesystem as held_on_procfs, scratch_refusal, statx};
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::thread;
-use std::time::Duration;
 
 use crate::git::GitError;
 use crate::hook::{Failure, Plan, argument, short};
 use crate::research_artifacts;
-use crate::stream::{SLICE, Unbuffered, block_file_size_signal, catch_file_size_signal, writable};
+use crate::stream::{block_file_size_signal, catch_file_size_signal};
 use crate::text::Text;
+use crate::tla_check::{Unwritten, put_all, second_open};
 use crate::tools::scan_weakened_tests::scan_range;
 
 pub const NAME: &str = "pre-push-checks";
 
 /// A failed write to standard error.
 const STREAM_FAILED: u8 = 120;
-
-const REFUSED_PAUSE: Duration = Duration::from_millis(20);
 
 /// The exit code of a push that ends, with everything it prints already written.
 type Exit = u8;
@@ -203,40 +200,24 @@ fn uncaught(error: &io::Error) -> u8 {
     fail(&unhandled(error), 2)
 }
 
-/// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It writes the line
-/// in slices of at most [`SLICE`] bytes, each cut at a character's edge, and before each slice it waits
-/// until standard error can take a write, reading the signal record while it waits, so a recorded signal
-/// ends the wait with its exit code and the rest of the line is not written. A stream that another writer
-/// fills between the poll and the write can still hold a slice's write until its reader drains it.
+/// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It reads the signal
+/// record while the line waits for room, so a recorded signal ends the wait with its exit code and the
+/// rest of the line is not written. Where [`said`] holds no second open of the stream, a write behind the
+/// wait can sleep until the stream's reader takes data, and a signal recorded during it is read at the
+/// tool's next look at the record.
 fn say(line: &str) -> Result<(), Exit> {
     said(io::stderr().as_fd(), &format!("{line}\n"))
 }
 
-/// `said` is [`say`] on `stream`, writing `text` as it stands.
+/// `said` is [`say`] on `stream`, writing `text` as it stands through [`put_all`].
 fn said(stream: BorrowedFd<'_>, text: &str) -> Result<(), Exit> {
-    let mut rest = text;
-    while !rest.is_empty() {
-        let mut end = rest.len().min(SLICE);
-        while !rest.is_char_boundary(end) {
-            end -= 1;
+    let second = second_open(stream);
+    put_all(stream, second.as_ref(), text.as_bytes(), cancel::check).map_err(|unwritten| {
+        match unwritten {
+            Unwritten::Stopped(code) => code,
+            Unwritten::Failed(_) => STREAM_FAILED,
         }
-        let (slice, after) = rest.split_at(end);
-        let mut unwritten = slice.as_bytes();
-        while !unwritten.is_empty() {
-            writable(stream, cancel::check)?;
-            match Unbuffered(stream).write(unwritten) {
-                Ok(wrote) if wrote > 0 => unwritten = &unwritten[wrote..],
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    cancel::check()?;
-                    thread::sleep(REFUSED_PAUSE);
-                }
-                Ok(_) | Err(_) => return Err(STREAM_FAILED),
-            }
-        }
-        rest = after;
-    }
-    Ok(())
+    })
 }
 
 fn shown(path: &Path) -> Text {

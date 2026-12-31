@@ -7,7 +7,9 @@
 //! cases hold both, the order of the entry's open, its judgment of the file it looked at and where
 //! it reads that file's last line as ended. The
 //! others hold where the entry's line goes where the entry has no copy of its standard error, ahead
-//! of its try of the replacement and behind it; what the wait does with a signal that the kernel
+//! of its try of the replacement and behind it, and that neither the tool nor the entry writes its
+//! line where the setting of a signal that such a write can raise failed; what the wait does with a
+//! signal that the kernel
 //! refuses and with a command that stops under a trace; which parent of the work directory the tool
 //! takes; a copy of a work file that lost bytes; and the reader of the markers: its bound on a
 //! line, as the line's bytes stand and as they read once decoded, where it cuts a line, and that a
@@ -16,17 +18,21 @@
 use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
-use super::linux::{End, Markers, ended, parent_by, pieces, read_of, send};
+use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, send};
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
+use crate::process_support::{POLL, answering, value};
 use crate::selector;
 use crate::verify_receipts::{on_procfs, open_at};
 
@@ -288,8 +294,8 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
 /// of any try of the replacement, and drops the line of a start that fails behind that try:
 /// descriptor 2 is the entry's own until the try and may be the stream's file behind it. The case
 /// runs in a process of its own, a second start of the test executable for this one case, since
-/// on each refusal the entry tries to set a handler of SIGXFSZ and to ignore SIGPIPE for its whole
-/// process, and sets back neither that took: the process that runs the other cases keeps its settings. There the case runs
+/// on each refusal the entry sets a handler of SIGXFSZ and ignores SIGPIPE for its whole process, and
+/// sets back neither: the process that runs the other cases keeps its settings. There the case runs
 /// the entry's steps twice, each on a thread with a descriptor table of its own, whose descriptor
 /// 2 it turns to a file of the case's, and gives them the error of a copy that could not be made
 /// and a stream's file that stands. The first start names a program of one name of more bytes
@@ -303,14 +309,9 @@ fn the_entry_takes_a_regular_file_of_its_own_user_with_one_name_and_no_other() {
 #[test]
 fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind()
 {
-    const ROLE: &str = "KESTRIKE_SUITE_ENTRY_LINE";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
-            ROLE,
-        );
+    if !alone(
+        "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
+    ) {
         return;
     }
     let scratch = Scratch::new("suite-entry-line");
@@ -358,6 +359,166 @@ fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_a
         "",
         "the entry's line stands in the stream's file"
     );
+}
+
+/// Whether this process is a second start of the test executable for the case `name` alone, as its
+/// arguments show. In the first start it makes that second one and waits for its pass. A case that changes
+/// signal settings, or the descriptor 2, of its whole process runs in a process of its own; a filter that
+/// refuses a setting stays on the thread.
+fn alone(name: &str) -> bool {
+    const ROLE: &str = "KESTRIKE_SUITE_ALONE";
+    let id = crate::restart::case_id(module_path!(), name);
+    let second = crate::restart::started_alone(ROLE, &id).is_some();
+    if !second {
+        let executable = Command::new(std::env::current_exe().expect("the test executable"));
+        crate::restart::rerun(executable, module_path!(), name, ROLE);
+    }
+    second
+}
+
+/// Has the kernel refuse the calling thread each setting of `signal`, and holds that it takes the
+/// setting of the other of the two signals that the tool sets ahead of a line, SIGXFSZ and SIGPIPE.
+fn refused_setting(signal: libc::c_int) {
+    crate::process_support::argument_answered(
+        libc::SYS_rt_sigaction,
+        0,
+        signal.cast_unsigned(),
+        libc::EPERM,
+    )
+    .expect("premise: the kernel takes the filter");
+    let caught = crate::stream::catch_file_size_signal().is_ok();
+    // SAFETY: `signal` sets the disposition of SIGPIPE to ignore, which runs no handler.
+    let ignored = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } != libc::SIG_ERR;
+    assert_eq!(
+        (caught, ignored),
+        (signal != libc::SIGXFSZ, signal != libc::SIGPIPE),
+        "premise: the kernel refuses the setting of {signal} alone"
+    );
+}
+
+/// A run whose catch of SIGXFSZ the kernel refuses returns 1 and writes no line. Under that signal's
+/// default action a write past the file size limit that moves no byte ends the process by the signal,
+/// with no status. The case's standard error is a regular file under no limit, which would take the
+/// line, so a run that writes one leaves its bytes there. Its `TMPDIR` resolves to nothing, so a run that
+/// goes on behind the refused catch ends at that refusal, behind a line, and starts no command.
+#[test]
+fn a_run_that_cannot_catch_sigxfsz_returns_1_and_writes_no_line() {
+    if !alone("a_run_that_cannot_catch_sigxfsz_returns_1_and_writes_no_line") {
+        return;
+    }
+    let scratch = Scratch::new("suite-uncaught");
+    let said = scratch.0.join("said.txt");
+    let sink = File::create(&said).expect("the case's file is made");
+    // SAFETY: `dup2` takes two descriptor numbers. The process runs this one case, whose panics
+    // libtest captures, so nothing else of it writes to descriptor 2.
+    let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
+    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    refused_setting(libc::SIGXFSZ);
+    let absent = scratch.0.join("absent");
+    let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
+    let said = fs::read_to_string(&said).expect("the case's file is read");
+    assert_eq!((status, said.as_str()), (1, ""));
+}
+
+/// An entry whose catch of SIGXFSZ the kernel refuses returns the status of its refusal and writes no
+/// line. The entry is given no words, so its line is the usage line and its status 2, and its copy of
+/// its standard error is a regular file under no size limit, which would take the line. An entry
+/// that drops the result of that setting leaves the line's bytes there.
+#[test]
+fn an_entry_that_cannot_catch_sigxfsz_returns_its_status_and_writes_no_line() {
+    if !alone("an_entry_that_cannot_catch_sigxfsz_returns_its_status_and_writes_no_line") {
+        return;
+    }
+    let scratch = Scratch::new("suite-entry-uncaught");
+    let said = scratch.0.join("said.txt");
+    let sink = File::create(&said).expect("the case's file is made");
+    refused_setting(libc::SIGXFSZ);
+    let status = entered(&[], Ok(sink));
+    let said = fs::read_to_string(&said).expect("the case's file is read");
+    assert_eq!((status, said.as_str()), (2, ""));
+}
+
+/// An entry whose ignore of SIGPIPE the kernel refuses returns the status of its refusal and writes no
+/// line: under that signal's default action a write to a pipe with no reader ends the entry by the
+/// signal, with no status. The entry is given no words, and its copy of its standard error is a pipe
+/// whose reader stands, which would take the usage line. An entry that drops the result of that
+/// setting leaves the line's bytes in the pipe.
+#[test]
+fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
+    if !alone("an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line") {
+        return;
+    }
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    refused_setting(libc::SIGPIPE);
+    // The entry closes the pipe's one write end as it returns, so the read below ends.
+    let status = entered(&[], Ok(File::from(OwnedFd::from(writer))));
+    let mut said = String::new();
+    reader.read_to_string(&mut said).expect("the pipe is read");
+    assert_eq!((status, said.as_str()), (2, ""));
+}
+
+/// The one line that a run writes on its way to a refusal waits for no reader of a full pipe, also
+/// where a `poll` would report room that another writer took by the write. The case answers each `poll`
+/// of its thread with a report of room, the answer that such a race leaves the tool with, and gives the
+/// process a full pipe that nobody reads as its standard error, on a descriptor that blocks. A run
+/// whose `TMPDIR` resolves to nothing has its line to write: it returns 1, asks for no `poll`, and the pipe
+/// holds the bytes that filled it alone. A run that writes on the descriptor it was given sleeps in that
+/// write.
+///
+/// The pipe is the process's standard output as well, and a stop signal is recorded ahead of the run. A run
+/// that makes no second open in either state sleeps in its write.
+#[test]
+fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() {
+    if !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll") {
+        return;
+    }
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let mut filler = File::options()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .expect("the pipe opens a second time");
+    let mut held = 0;
+    while let Ok(count) = filler.write(&[b'.'; libc::PIPE_BUF]) {
+        held += count;
+    }
+    drop(filler);
+    // SAFETY: `dup2` takes two descriptor numbers. The process runs this one case, whose panics
+    // libtest captures, so nothing else of it writes to descriptor 2.
+    let turned = unsafe { libc::dup2(writer.as_raw_fd(), 2) };
+    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    let own = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("standard output is duplicated");
+    // SAFETY: `writer` keeps the source descriptor open throughout `dup2`.
+    let turned = unsafe { libc::dup2(writer.as_raw_fd(), 1) };
+    assert_eq!(turned, 1, "{}", io::Error::last_os_error());
+    crate::process::INTERRUPT.record(libc::SIGTERM);
+    let absent = Scratch::new("suite-no-reader").0.join("absent");
+    let (done, ended) = mpsc::channel();
+    std::thread::spawn(move || {
+        let polled = Arc::new(AtomicUsize::new(0));
+        let polls = Arc::clone(&polled);
+        let _polls = answering(POLL, move |_| {
+            polls.fetch_add(1, Ordering::Relaxed);
+            value(1)
+        });
+        let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
+        let _ = done.send((status, polled.load(Ordering::Relaxed)));
+    });
+    let ended = ended.recv_timeout(Duration::from_secs(20));
+    // SAFETY: `own` keeps the source descriptor open throughout `dup2`.
+    let turned = unsafe { libc::dup2(own.as_raw_fd(), 1) };
+    assert_eq!(turned, 1, "{}", io::Error::last_os_error());
+    assert_eq!(
+        ended,
+        Ok((1, 0)),
+        "the run ends with no byte read and no poll"
+    );
+    let mut left = vec![0; held + 1];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
 }
 
 /// The entry takes its file's last line as ended at each line break of the judge's reader, whole:
@@ -744,7 +905,7 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
     };
     // The command inherits SIGTRAP blocked from this thread, and its hook is to unblock it.
     let stood = trap(libc::SIG_BLOCK);
-    let waited = ended(&mut [vec![call]], |_| Ok(())).map(drop);
+    let waited = ended(&mut [(vec![call], None)], |_| Ok(())).map(drop);
     if !stood {
         trap(libc::SIG_UNBLOCK);
     }

@@ -3582,7 +3582,10 @@ that starts its device before its record reads
 (`Plant::StartBeforeRecords`), a lineage arm that rereads its shard record
 before its volume record (`Plant::ShardRereadBeforeVolume`, which fails at
 the read the arm first waits at, on the trace whose restart issues no
-Register and on one whose restart issues it), a lineage arm that registers before its bump
+Register and on one whose restart issues it), a second volume stored as the
+shard record's active one behind the arm's bump reply (which fails at that
+reply on the trace whose restart issues no Register, where the arm waits at
+its read of the volume it restarted on), a lineage arm that registers before its bump
 (`Plant::PreemptBeforeBump`), a release that keeps a command
 (`KEEPS_COMMAND`), an observation that withdraws nothing, a replay that
 skips the fence's mark, which fails at the first `fenceMark` where the volume

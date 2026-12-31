@@ -69,12 +69,13 @@
 //! test program as failed and its call ends above 0. The entry ends FILE's open last line once
 //! `exec_last` has taken the start: a start that `exec_last` refuses, as for a name that no file
 //! can have, adds no byte to FILE, and a start that fails at `execve` itself has ended that line.
-//! The entry tries to set a handler of SIGXFSZ and to ignore
+//! The entry sets a handler of SIGXFSZ and ignores
 //! SIGPIPE ahead of its one line, so that a write to a pipe with no reader, or past the file size
 //! limit, fails and the
 //! entry still returns its status; a write to a full pipe whose reader stays open waits for that
-//! reader. It reads the result of neither setting: where one did not take, that write can end the
-//! entry by the signal, with no status. A program that starts gets neither setting.
+//! reader. Where one of the two settings fails, the entry writes no line, since under that
+//! signal's default action such a write would end it by the signal, with no status: it returns its
+//! status alone. A program that starts gets neither setting.
 
 use std::cell::Cell;
 use std::ffi::{CString, OsStr, OsString};
@@ -182,13 +183,15 @@ pub(super) fn leaf_refusal(
 /// names to the device and inode of `found`. Only then it opens the entry for appending, with
 /// `O_NONBLOCK`, so the open waits for no reader, and holds the opened file to that device and
 /// inode again. It takes `O_NONBLOCK` off the opened file, which is the program's standard error.
-/// The open asks for `O_LARGEFILE` by name, as the standard library's own opens do. Whether an
+/// The open asks for `O_LARGEFILE` by name. The standard library's own opens name no such flag: on
+/// Linux they go through the C library's call for file offsets of 64 bits. Whether an
 /// open takes a file of 2 GiB or more rests on the file offsets the open is made for, and not on
 /// the kernel's width. An open of a 64-bit process takes such a file with the flag or without
 /// it, and so does an open that the C library makes for file offsets of 64 bits. An open that a
 /// 32-bit process makes through a call for file offsets of 32 bits, which a 64-bit kernel
 /// serves as a 32-bit one does, takes it only with the flag among the call's words: without the
-/// flag it refuses a file of 2 GiB or more and fails a write that would pass that size.
+/// flag it refuses a file of 2 GiB or more, a write through it moves no byte past the 2 GiB less
+/// one that such offsets reach, and a write that starts there fails.
 ///
 /// # Errors
 ///
@@ -265,6 +268,12 @@ pub(super) fn appended_within(
 /// this of its file's last bytes. The tool's reader of the markers asks it of each two or three
 /// bytes of the file that could be the form of a longer line break, and takes a line break of
 /// one byte from the same `text::is_line_break`, so the two end a line at the same line breaks.
+///
+/// The tool ends an open last line of a text by another rule, between two streams' texts and between
+/// two calls of one file: there a line feed alone ends a line. That text goes to standard output as
+/// well, whose reader can end a line at a line feed alone, and the judge reads a carriage return and
+/// the line feed behind it as one line break. The entry's file is read for its markers, by the line
+/// breaks of the judge's reader, so the entry writes no line feed behind any of them.
 pub(super) fn ends_line(tail: &[u8]) -> bool {
     (1..=tail.len().min(3)).any(|bytes| {
         std::str::from_utf8(&tail[tail.len() - bytes..]).is_ok_and(|end| {
@@ -402,11 +411,12 @@ fn line_ended(mut errors: &File) -> io::Result<()> {
 }
 
 /// Runs the entry over the words behind [`ENTRY`]: FILE, PROGRAM and the program's arguments. It
-/// returns only where the program did not start, behind one line on the standard error the entry was
-/// started with, which [`entered`] drops in one case: 2 where the words name no file and program, 1 where FILE is refused, cannot be
+/// returns only where the program did not start: 2 where the words name no file and program, 1 where
+/// FILE is refused, cannot be
 /// opened for appending or holds an open last line that cannot be ended, and 126 where the program
 /// cannot be started, a program that is not found
-/// among them.
+/// among them. Ahead of its return it writes one line on the standard error that the entry was started
+/// with; [`entered`] states the two cases in which it drops that line.
 pub(super) fn run(words: &[OsString]) -> u8 {
     // The entry's own standard error, held apart: where the replacement fails, descriptor 2 may by
     // then be FILE. The copy closes on the replacement, so the program does not inherit it.
@@ -420,22 +430,25 @@ pub(super) fn run(words: &[OsString]) -> u8 {
 /// error of making it. Where the copy could not be made, the entry's line goes to descriptor 2 while
 /// that is still the entry's own: for a refusal ahead of the try of the replacement, a start that
 /// [`exec_last`] refuses among them. Behind that try descriptor 2 may be FILE, and the line is
-/// dropped. Each refusal tries to set a handler of SIGXFSZ and to ignore SIGPIPE for the whole
-/// process, ahead of its line, reads the result of neither, and sets back neither that took as it
-/// returns.
+/// dropped. Each refusal sets a handler of SIGXFSZ and ignores SIGPIPE for the whole
+/// process, ahead of its line, and sets back neither as it returns. Where one of the two settings
+/// fails, the line is dropped as well, and the status stands.
 pub(super) fn entered(words: &[OsString], inherited: io::Result<File>) -> u8 {
-    // Ahead of the line the entry tries to set a handler of SIGXFSZ and to ignore SIGPIPE, each by
-    // itself, and reads the result of neither: the standard library sets SIGPIPE to its default
-    // ahead of the replacement. Where a setting took, a write of the line that would raise its
-    // signal, to a pipe with no reader or past the file size limit, fails, and the entry returns
-    // its status. Where one did not take and its signal stands unblocked at its default action,
-    // such a write ends the entry by that signal, with no status. The entry sets back neither
-    // setting that took.
+    // The line is written only behind both settings, a handler of SIGXFSZ and SIGPIPE ignored: the
+    // standard library sets SIGPIPE to its default ahead of the replacement. Behind them a write of
+    // the line that would raise its signal, to a pipe with no reader or past the file size limit,
+    // fails, and the entry returns its status. Where a setting failed, its signal can stand
+    // unblocked at its default action, under which such a write ends the entry by that signal,
+    // with no status. The entry sets back neither setting that took.
     let replaced = Cell::new(false);
     let say = |line: String| {
-        let _ = catch_file_size_signal();
+        if catch_file_size_signal().is_err() {
+            return;
+        }
         // SAFETY: `signal` sets the disposition of SIGPIPE to ignore, which runs no handler.
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        if unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) } == libc::SIG_ERR {
+            return;
+        }
         let _ = match inherited.as_ref() {
             Ok(mut stream) => stream.write_all(line.as_bytes()),
             Err(_) if replaced.get() => Ok(()),

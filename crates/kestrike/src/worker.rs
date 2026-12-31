@@ -4623,7 +4623,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
     /// dimensions, with no unsuccessful line. The same bundle with one draw
-    /// changed does not replay: a fourth process reports where it diverged.
+    /// changed does not replay: a fourth process reports that it diverged at
+    /// a semantic record behind the changed draw and no later than the
+    /// record of the turn that the draw selected, the places read from the
+    /// bundle's own records.
     /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
@@ -4691,15 +4694,26 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
         // The control: the recorded bundle with one draw changed, the first
         // selection among several candidates moved to the next candidate.
+        // The places are of the semantic records, which count `Begin` as 0
+        // and which the edited records start behind: the changed selection's
+        // and that of the first turn record behind it, which holds the
+        // candidate that the selection chose.
         let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
+        let (mut drawn, mut turned) = (0, 0);
         let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
             let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
-            let selection = (records.iter_mut())
-                .find(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
+            let at = (records.iter())
+                .position(|record| record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1)
                 .expect("a selection among several candidates");
+            let selection = &mut records[at];
             let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
             let next = (value + 1) % bound(&selection[..]);
             selection[5..13].copy_from_slice(&next.to_le_bytes());
+            let turn = crate::sim::trace::Tag::Turn as u8;
+            let behind = (records[at + 1..].iter())
+                .position(|record| record[0] == turn)
+                .expect("a turn record behind the selection");
+            (drawn, turned) = (at + 1, at + 1 + behind + 1);
         });
         create(dir, "changed.bundle", &changed)?;
         let (changed, output) = (dir.join("changed.bundle"), dir.join("changed.replay"));
@@ -4710,9 +4724,17 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             output.as_os_str(),
         ])?;
         let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
-        if diverged.status.code() != Some(DIVERGED) || !printed.starts_with("replay: diverged") {
+        // The replay takes the changed draw as the tape gives it and departs
+        // from the tape where the turn it selects does something else: at a
+        // decision that turn draws, or at the turn's own record.
+        let placed = printed
+            .strip_prefix("replay: diverged at semantic record ")
+            .and_then(|rest| rest.split_once(':'))
+            .and_then(|(at, _)| at.parse::<usize>().ok())
+            .is_some_and(|at| drawn < at && at <= turned);
+        if diverged.status.code() != Some(DIVERGED) || !placed {
             return Err(format!(
-                "the cluster bundle with one changed draw replayed {}: {printed}",
+                "the cluster bundle with one changed draw, its semantic record {drawn}, whose turn's record is {turned}, replayed {}: {printed}",
                 diverged.status
             ));
         }
