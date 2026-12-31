@@ -2268,6 +2268,11 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     const OTHER: &str = "i-0fedcba9876543210";
     let unheld = failed("the mappings are not this host's from this boot: Instance");
     assert_eq!(invoked(&words, Some(OTHER)), unheld);
+    // The same instance in a later boot, as the host reads behind a reboot: the mappings are an earlier
+    // boot's. A seed word that held the mappings to the instance alone would go on to the table's open.
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    let rebooted = failed("the mappings are not this host's from this boot: Boot");
+    assert_eq!(invoked_in(&words, Some((INSTANCE, later))), rebooted);
     let text = std::fs::read_to_string(&path).expect("the configuration");
     let copied = text.replace(INSTANCE, OTHER);
     assert_eq!(
@@ -2367,7 +2372,6 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     // Mappings that another boot's binder, and then another instance's, wrote while the table opened,
     // each with the entry the plan read. A seed word that compared the entry alone under the lock would
     // run its reset over them and print the entries it removed.
-    let later = "6f2a9a1c-0000-4000-8000-000000000002";
     for (instance, boot, other) in [(INSTANCE, later, "Boot"), (OTHER, BOOT, "Instance")] {
         record(&state, Some(&shared));
         let replaced = |config: &Config| {
