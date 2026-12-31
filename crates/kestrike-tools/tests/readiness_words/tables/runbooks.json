@@ -7944,7 +7944,7 @@
   {"case": "a_committed_guide_says_that_a_running_reconciler_does_not_notice_a_copy_written_over_its_watermark_and_step_w1_takes_in_a_unit_that_runs",
    "document": "crates/kestrike/src/storage/store/watermark.rs",
    "region": [{"after": "pub(super) fn exact("}, {"before": "\n}\n"}],
-   "order": ["let meta = file.metadata().map_err(unstated)?;",
+   "order": ["let meta = file.metadata().map_err(read)?;",
              "match (meta.nlink(), look) {",
              "_ if meta.len() != length as u64 =>"],
    "count": {"file.metadata()": 1},
