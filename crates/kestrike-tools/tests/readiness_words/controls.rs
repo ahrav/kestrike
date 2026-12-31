@@ -6,8 +6,6 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::readiness;
@@ -19,8 +17,7 @@ use super::held::{document_in, flat_in, held_in};
 use super::read::{Form, read_file, read_text};
 use super::walking::{Kind, tbd_holds, walk, word_rows_hold};
 use super::{Cut, Reading, Region, Row, Step, cut, document, hand, held, table, top, written};
-use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
-use crate::restart::bounded;
+use crate::pre_push_checks::file_size::{case_alone, soft_file_size_at_least};
 use crate::scratch_support::{Held, scratch_root};
 
 /// `Tree` holds a newly created mode-0700 directory open under a fresh name in the scratch root.
@@ -2211,10 +2208,12 @@ fn a_file_far_over_the_limit_is_refused_from_its_first_bytes() {
     );
 }
 
-/// The document control and the sparse control each run alone in a child whose soft file size limit of
-/// 16 MiB is below the file it makes, and fail by name with the limit and the file's length. The first
-/// control holds the check of [`Tree::write`], the second its own ahead of `set_len`: with either check
-/// gone, or that of [`Tree::write`] one byte short, the control's child ends by `SIGXFSZ`.
+/// The document control, the sparse control and the table control each run alone in a child whose soft
+/// file size limit of 16 MiB is below the file it makes, and fail by name with the limit and the file's
+/// length. [`Tree::write`] is the one holder of the check for the document control and the table
+/// control, and the sparse control holds its own ahead of `set_len`. A control whose file meets no
+/// check, or one that is a byte short, ends its child by `SIGXFSZ`; so does the table control where the
+/// check stands in the document control's body in place of [`Tree::write`].
 #[test]
 fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
     for (name, needed) in [
@@ -2226,23 +2225,14 @@ fn a_file_size_limit_below_a_size_control_s_file_fails_the_control_by_name() {
             "a_file_far_over_the_limit_is_refused_from_its_first_bytes",
             "1099511627776 bytes",
         ),
+        (
+            "the_walk_refuses_a_table_one_byte_over_sixteen_mib_and_reads_one_at_the_limit",
+            "16777217 bytes",
+        ),
     ] {
         let case = crate::case_id(module_path!(), name);
-        let mut child = Command::new(std::env::current_exe().expect("the test executable"));
-        child
-            .args(["--exact", &case, "--nocapture", "--test-threads", "1"])
-            // A coverage profile written at the child's exit could pass the limit.
-            .env("LLVM_PROFILE_FILE", "/dev/null");
-        started(&mut child, libc::SIG_DFL, Some(16 << 20));
-        let run = bounded(child, Duration::from_secs(60));
-        let shown = [run.stdout, run.stderr].concat();
-        let shown = String::from_utf8_lossy(&shown);
-        assert_eq!(
-            run.status.code(),
-            Some(101),
-            "{case}: {}: {shown}",
-            run.status
-        );
+        let (status, shown) = case_alone(&case, 16 << 20);
+        assert_eq!(status.code(), Some(101), "{case}: {status}: {shown}");
         for figure in ["limit of 16777216 bytes", needed] {
             assert!(shown.contains(figure), "{case}: no {figure:?}: {shown}");
         }

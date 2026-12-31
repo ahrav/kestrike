@@ -1803,13 +1803,9 @@ fn a_file_size_limit_below_a_fixture_fails_its_case_by_name() {
         ),
     ];
     for (case, soft, named) in cases {
-        let mut child = Command::new(std::env::current_exe().expect("the test executable"));
-        let case = format!("measure::judge::{case}");
-        child.args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
-        super::file_size::started(&mut child, libc::SIG_DFL, Some(soft));
-        let run = crate::restart::bounded(child, std::time::Duration::from_secs(60));
-        let shown = format!("{}{}", String::from_utf8_lossy(&run.stdout), stderr(&run));
-        assert_eq!(run.status.code(), Some(101), "{shown}");
+        let (status, shown) =
+            super::file_size::case_alone(&format!("measure::judge::{case}"), soft);
+        assert_eq!(status.code(), Some(101), "{shown}");
         assert!(shown.contains(named), "{shown}");
     }
 }

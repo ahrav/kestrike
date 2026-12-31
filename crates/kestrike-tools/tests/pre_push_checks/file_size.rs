@@ -5,12 +5,14 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 use kestrike_tools::hook::Check;
 
 use super::push::{BINARY, Fixture, Run, Tool, finished, masked, spawn_with_input};
 use super::sent::PROJECT;
+use crate::restart::bounded;
 
 const LIMIT: u64 = 1024;
 const TOO_LARGE: &str = "scan-weakened-tests: step summary: File too large (os error 27)\n";
@@ -64,13 +66,30 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
     }
 }
 
+/// `case_alone` runs the case whose test id is `case`, and no other, in a child of the test executable
+/// that starts as [`started`] states: `SIGXFSZ` at its default action and the soft file size limit at
+/// `soft` bytes. It returns the child's status and its standard output followed by its standard error.
+/// The child has 60 seconds.
+pub(crate) fn case_alone(case: &str, soft: u64) -> (ExitStatus, String) {
+    let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+    child
+        .args(["--exact", case, "--nocapture", "--test-threads", "1"])
+        // A coverage profile written at the child's exit could pass the limit.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    started(&mut child, libc::SIG_DFL, Some(soft));
+    let run = bounded(child, Duration::from_secs(60));
+    let shown = [run.stdout, run.stderr].concat();
+    (run.status, String::from_utf8_lossy(&shown).into_owned())
+}
+
 fn full() -> Vec<u8> {
     vec![b'x'; usize::try_from(LIMIT).expect("the limit fits usize")]
 }
 
 /// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
-/// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
-/// before it writes.
+/// least `bytes`, the length that the case's file reaches, and names both figures. A case calls it
+/// ahead of the write or of the `set_len` that gives the file that length, and so fails by name where
+/// `SIGXFSZ` would end the process and every case in it.
 pub(crate) fn soft_file_size_at_least(bytes: u64) {
     let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
@@ -81,7 +100,7 @@ pub(crate) fn soft_file_size_at_least(bytes: u64) {
     assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
     assert!(
         bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= bytes,
-        "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
+        "the soft file size limit of {} bytes is below the {bytes} bytes the case's file reaches",
         bounds.rlim_cur
     );
 }
