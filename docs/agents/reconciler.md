@@ -34,11 +34,20 @@ kestrike-reconciler running-file
 kestrike-reconciler running-file --kept <the absolute path of a kept executable>
 ```
 
-`kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
-path on standard output and exits 0, or 1 where standard output refuses
-the text. A word behind either, other than `--version` or `-V`, is a
+`kestrike-reconciler --help`, `-h` or `help` prints the help on standard
+output and exits 0, or 1 where standard output refuses the text. The
+help holds, behind each usage line, one line that says what the command
+does, what it reads and whether it writes; then each exit status in one
+clause, under a line that says that the line on standard error names the
+condition; then this guide's path, which names a file of the source
+repository. A word behind one of the three, other than `--version` or
+`-V`, is a
 refused command line: `--help --version` prints the version, since the
-version word is answered ahead of the parse.
+version word is answered ahead of the parse. The usage, which a refused
+command line prints behind its line, lists every word the program takes,
+`help`, `--help`, `-h`, `version`, `--version` and `-V` among them, and a
+command line with no word reads
+`expected a command as the first word, where the command line ends`.
 
 `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file` each print a
 report on standard
