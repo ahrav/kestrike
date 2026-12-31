@@ -132,7 +132,7 @@ impl Replay<'_> {
             return holds("land: the unit's one write", landed == 1);
         }
         holds("land of no write", self.removals.contains_key(&w))?;
-        scene.first()?.land_waiting()
+        scene.first()?.dev.land_waiting()
     }
 
     /// The takeover of the record's standby, or of the fresh host the reconciler designates where the record names none,

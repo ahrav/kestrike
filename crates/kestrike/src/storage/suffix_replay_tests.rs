@@ -156,7 +156,7 @@ use super::recovery::delta::{self, BlockHole, Cause, PART_HEADER, Record, identi
 use super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixRefusal};
 use super::recovery::suffix_tests::take;
 use super::recovery::{
-    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, SideCap, reusable,
+    Capture, CaptureEntry, CaptureError, CutIntact, LSN_SHIFT, LoadLimits, SideCap, reusable,
 };
 use super::store::Client;
 use super::store::sim::{MemLog, Shared};
@@ -166,6 +166,7 @@ use crate::failover::retire::Target;
 
 #[path = "suffix_manifest_replay_tests.rs"]
 mod manifest;
+pub(super) use manifest::{activated, loaded};
 
 /// One run of the model, its committed trace and how far the replay drives it.
 pub(super) struct Run {
@@ -351,6 +352,34 @@ pub(super) struct Mutation {
     pub(super) split: bool,
 }
 
+impl Mutation {
+    /// The INSERT of `id` for `key` on `unit`, in one block.
+    pub(super) fn insert(key: u8, unit: u64, id: u64) -> Self {
+        Self {
+            kind: Kind::Ins,
+            key,
+            unit,
+            id,
+            old: 0,
+            old_unit: 0,
+            split: false,
+        }
+    }
+
+    /// The REMOVE of `old`, which `key` holds on `unit`, in one block.
+    pub(super) fn removal(key: u8, unit: u64, old: u64) -> Self {
+        Self {
+            kind: Kind::Rem,
+            key,
+            unit,
+            id: 0,
+            old,
+            old_unit: unit,
+            split: false,
+        }
+    }
+}
+
 /// The model's `Suffix`: an earlier tenure's as the record keeps it.
 #[derive(Debug, Clone, Copy, serde::Deserialize)]
 struct Earlier {
@@ -373,32 +402,41 @@ pub(super) struct Block {
 /// The variables of a model state that the replay reads.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct State {
+pub(super) struct State {
     session: u64,
-    next_id: u64,
-    lsn_head: u64,
+    pub(super) next_id: u64,
+    pub(super) lsn_head: u64,
     open: Vec<Mutation>,
     reserved: u64,
     capacity: u64,
     start: u64,
     region: BTreeMap<String, Block>,
     pending: Vec<Block>,
-    durable: u64,
+    pub(super) durable: u64,
     certified: u64,
     chain: Vec<Earlier>,
     cut: u64,
-    base: Vec<Mutation>,
+    pub(super) base: Vec<Mutation>,
     named: bool,
     held: BTreeSet<u64>,
-    phase: String,
-    ev: String,
+    pub(super) phase: String,
+    pub(super) ev: String,
 }
 
 /// State `i` of `trace`, or the variable that is missing or outside its type.
 pub(super) fn state<T: serde::de::DeserializeOwned>(trace: &Value, i: usize) -> Result<T, String> {
+    state_under(trace, i, "suffixCase::suffix::")
+}
+
+/// [`state`] of a trace that holds the model's variables under `prefix`.
+pub(super) fn state_under<T: serde::de::DeserializeOwned>(
+    trace: &Value,
+    i: usize,
+    prefix: &str,
+) -> Result<T, String> {
     let state = trace["states"][i].as_object().ok_or("model state")?;
     let own = |(name, value): (&String, &Value)| {
-        let name = name.strip_prefix("suffixCase::suffix::")?;
+        let name = name.strip_prefix(prefix)?;
         Some((name.to_owned(), value.clone()))
     };
     let variables: serde_json::Map<_, _> = state.iter().filter_map(own).collect();
@@ -416,7 +454,7 @@ impl State {
     }
 
     /// The suffixes that the stored record holds at this state: those of the model's chain, then the tenure's own.
-    fn suffixes(&self) -> (Vec<Suffix>, Suffix) {
+    pub(super) fn suffixes(&self) -> (Vec<Suffix>, Suffix) {
         let recorded = |suffix: &Earlier| Suffix {
             session: session_of(suffix.session),
             start: suffix.start,
@@ -453,7 +491,7 @@ impl State {
 
 /// One step of a trace that the replay drives.
 #[derive(Debug)]
-enum Step {
+pub(super) enum Step {
     Fill {
         key: u8,
         unit: u64,
@@ -530,9 +568,10 @@ pub(super) fn declared(trace: &Value, i: usize) -> Result<(&str, &str), String> 
         .ok_or_else(|| "recipe".into())
 }
 
-/// The session that model session `session` stands for: the first tenure's is [`SESSION`].
+/// The session that model session `session` stands for: the first tenure's is [`SESSION`]. One past the range of the
+/// sessions stands for the last of them, which no record holds.
 fn session_of(session: u64) -> u64 {
-    SESSION - 2 + session
+    (SESSION - 2).saturating_add(session)
 }
 
 /// Opens `bytes` with [`delta::open`] as a block of the LSN and session of the model's `block`.
@@ -546,7 +585,7 @@ fn open_as<'a>(block: &Block, bytes: &'a mut [u8]) -> Result<delta::Decoded<'a>,
     delta::open(crc, atomic, expected, expected.session, bytes, Vec::new())
 }
 
-fn replay_layout() -> Layout {
+pub(super) fn replay_layout() -> Layout {
     let slots = layout(2);
     Layout {
         units: slots.units + BLOCKS,
@@ -554,7 +593,7 @@ fn replay_layout() -> Layout {
     }
 }
 
-fn replay_limits(uncertified: u64) -> SuffixLimits {
+pub(super) fn replay_limits(uncertified: u64) -> SuffixLimits {
     SuffixLimits {
         flush_ns: u32::MAX - 1,
         queue_blocks: usize::MAX,
@@ -585,7 +624,7 @@ impl Start {
     }
 }
 
-fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
+pub(super) fn empty_image(layout: &Layout, named: NamedCheckpoint) -> Vec<u8> {
     let empty = Checkpoint {
         shard: shard(),
         session: named.session,
@@ -627,16 +666,16 @@ fn opened(uncertified: u64) -> Start {
 /// What the driver drives, all of it the caller's: the capture whose log is under replay, the image of the prefix of
 /// the layout that log opened over, whose last [`BLOCKS`] units are the delta region, and the store's client with the
 /// tenure's possibly named set over that layout and the tenure's target.
-struct World<'a> {
-    capture: &'a mut Capture,
-    image: &'a mut [u8],
-    client: &'a mut Client<Shared, MemLog>,
-    possible: &'a mut PossiblyNamed,
-    own: Target,
+pub(super) struct World<'a> {
+    pub(super) capture: &'a mut Capture,
+    pub(super) image: &'a mut [u8],
+    pub(super) client: &'a mut Client<Shared, MemLog>,
+    pub(super) possible: &'a mut PossiblyNamed,
+    pub(super) own: Target,
 }
 
 impl World<'_> {
-    fn log(&mut self) -> &mut SuffixLog {
+    pub(super) fn log(&mut self) -> &mut SuffixLog {
         &mut self.capture.suffix
     }
 
@@ -672,17 +711,21 @@ struct Part {
 
 /// What the driver holds of a world it drives: the entries that stand for the model's ids, and what each step left
 /// for the comparison.
-struct Replay {
+pub(super) struct Replay {
     driver: Driver,
     /// The uncertified limit the log runs under.
     uncertified: u64,
+    /// The limits that a load of the named checkpoint is held to.
+    limits: LoadLimits,
+    /// The extents that stand for each model unit where a storage makes the entries; `None` where the driver makes them.
+    units: Option<BTreeMap<u64, Vec<u64>>>,
     /// The entry each model id's fill or replacement appended. An id joins it with its append and leaves it where the
     /// log refuses that append for the model's cause.
     entries: BTreeMap<u64, CaptureEntry>,
     /// The mutation that brought each model id, from the append the log took.
     brought: BTreeMap<u64, Mutation>,
     /// The counter of the capture pass in flight, as its start returned it.
-    counter: Option<u32>,
+    pub(super) counter: Option<u32>,
     /// The floor that the last publish handed the log.
     floor: Option<u64>,
     /// The appends the log took, whose records it numbers from 0.
@@ -695,7 +738,7 @@ struct Replay {
     /// The part each sealed block carries, by the block's LSN.
     sealed: BTreeMap<i64, Part>,
     /// The block that a `land` left as the log's outstanding write.
-    landed: Option<i64>,
+    pub(super) landed: Option<i64>,
     /// The block that the log handed out when the model last had none pending: a split record's first, ahead of the
     /// `seal`.
     early: Offered,
@@ -708,6 +751,8 @@ impl Replay {
         Self {
             driver,
             uncertified,
+            limits: load_limits(SLOTS),
+            units: None,
             entries: BTreeMap::new(),
             brought: BTreeMap::new(),
             counter: None,
@@ -720,6 +765,37 @@ impl Replay {
             early: None,
             removals: BTreeMap::new(),
         }
+    }
+
+    /// The driver of a world whose entries a storage makes, each of which [`name`](Self::name) gives the driver. `limits`
+    /// are the storage's own for a load.
+    pub(super) fn over(uncertified: u64, limits: LoadLimits) -> Self {
+        Self {
+            limits,
+            units: Some(BTreeMap::new()),
+            ..Self::new(Driver::Faithful, uncertified)
+        }
+    }
+
+    /// Takes `entry`, which a storage made, for model id `id` on model unit `unit`, ahead of the id's INSERT.
+    pub(super) fn name(&mut self, (id, unit): (u64, u64), entry: CaptureEntry) {
+        let units = self.units.get_or_insert_default();
+        units.insert(unit, entry.extents.clone());
+        self.entries.insert(id, entry);
+    }
+
+    /// The entries that stand for the model's `members`, each of which must be the mutation that brought its id.
+    pub(super) fn standing(&self, members: &[Mutation]) -> Option<Vec<CaptureEntry>> {
+        let entry = |m: &Mutation| {
+            let brought = self.brought.get(&m.id) == Some(m);
+            brought.then(|| self.entries[&m.id].clone())
+        };
+        members.iter().map(entry).collect()
+    }
+
+    /// The entry that the driver holds for model id `id`.
+    pub(super) fn entry(&self, id: u64) -> Option<&CaptureEntry> {
+        self.entries.get(&id)
     }
 
     /// The record that the model's mutation `m` stands for; `None` where `m` names an id no append gave an entry.
@@ -750,9 +826,16 @@ impl Replay {
 
     /// Whether `record` names what the model's mutation `m` names: its kind, and for the entry it brings the key, the
     /// model id and the unit, which the entry's first extent covers alone. A removal carries an identity and no unit, so
-    /// it must name the entry that its id appended, and that entry the key, the id and the unit.
+    /// it must name the entry that its id appended, and that entry the key, the id and the unit. Where a storage makes
+    /// the entries, the one it made for the id stands for the id, and the extents of the unit for the unit.
     fn names(&self, record: &Record, m: &Mutation) -> bool {
         let stands = |entry: &CaptureEntry, id: u64, unit: u64| {
+            if let Some(units) = &self.units {
+                let own = self.entries.get(&id) == Some(entry);
+                return own
+                    && entry.key == crate::storage::publish_tests::key(m.key)
+                    && units.get(&unit) == Some(&entry.extents);
+            }
             let (own, others) = entry.extents.split_first().unwrap();
             (entry.key, (entry.allocation >> 32) + 1) == ([m.key; 32], id)
                 && delta::span(*own) == (unit, unit + 1)
@@ -776,35 +859,24 @@ impl Replay {
     }
 
     /// Runs `step`, which takes `world` from the model state `before` to `after`.
-    fn act(
+    pub(super) fn act(
         &mut self,
         world: &mut World<'_>,
         step: Step,
         (before, after): (&State, &State),
     ) -> Result<(), String> {
-        let removal = |member: &Mutation| Mutation {
-            kind: Kind::Rem,
-            key: member.key,
-            unit: member.unit,
-            id: 0,
-            old: member.id,
-            old_unit: member.unit,
-            split: false,
-        };
         match step {
             Step::Fill { key, unit, split } => {
                 let fill = Mutation {
-                    kind: Kind::Ins,
-                    key,
-                    unit,
-                    id: before.next_id,
-                    old: 0,
-                    old_unit: 0,
                     split,
+                    ..Mutation::insert(key, unit, before.next_id)
                 };
                 self.append(world, fill, (before, after))
             }
-            Step::Evict(member) => self.append(world, removal(&member), (before, after)),
+            Step::Evict(member) => {
+                let removal = Mutation::removal(member.key, member.unit, member.id);
+                self.append(world, removal, (before, after))
+            }
             Step::Replace {
                 member,
                 unit,
@@ -815,7 +887,7 @@ impl Replay {
                     unit,
                     id: before.next_id,
                     split,
-                    ..removal(&member)
+                    ..Mutation::removal(member.key, member.unit, member.id)
                 };
                 self.append(world, replacement, (before, after))
             }
@@ -942,13 +1014,26 @@ impl Replay {
         Ok((proof, entries))
     }
 
-    /// Publishes the pass in flight: stages its entries in a free slot under the counter its start returned, lands and
-    /// reads back every unit, names the checkpoint in the store's record and hands the log the floor that record
-    /// settles. `published_over` of `checkpoint_tests.rs` stages, lands and publishes as well, but it lands in an image
-    /// of its own, where the slot reader here loads the entries from the world's, and its `land` is private to its file.
+    /// Publishes the pass in flight, whose members the driver holds.
     fn publish(&mut self, world: &mut World<'_>) -> Result<(), String> {
         let walked = self.walked(world);
-        let (proof, mut entries) = walked.map_err(|refused| format!("pass {refused:?}"))?;
+        let (proof, entries) = walked.map_err(|refused| format!("pass {refused:?}"))?;
+        self.publish_cut(world, (proof, CaptureEpoch::default()), entries)
+            .map(|_| ())
+    }
+
+    /// Publishes the cut of a finished pass, `entries` under `proof`, which it takes at the capture epoch `epoch`: stages
+    /// the entries in a free slot under the counter the pass's start returned, lands and
+    /// reads back every unit, names the checkpoint in the store's record and hands the log the floor that record
+    /// settles. The record must name the stage that was written, and that name is returned. `published_over` of
+    /// `checkpoint_tests.rs` stages, lands and publishes as well, but it lands in an image
+    /// of its own, where the slot reader here loads the entries from the world's, and its `land` is private to its file.
+    pub(super) fn publish_cut(
+        &mut self,
+        world: &mut World<'_>,
+        (proof, epoch): (CutIntact, CaptureEpoch),
+        mut entries: Vec<CaptureEntry>,
+    ) -> Result<NamedCheckpoint, String> {
         let mut capture = self.counter.take().ok_or("publish of no pass")?;
         match self.driver {
             Driver::SetForgotten => world.set_over(None),
@@ -971,6 +1056,12 @@ impl Replay {
             &EngineBudget::unlimited(),
         )
         .map_err(|refused| format!("stage {refused:?}"))?;
+        let written = NamedCheckpoint {
+            slot: stage.slot(),
+            session: checkpoint.session,
+            capture,
+            units: stage.units().len() as u32,
+        };
         for at in 0..stage.units().len() as u32 {
             let unit = world.possible.layout().prefix_unit(stage.slot(), at);
             let landed = world.unit(unit.ok_or("a stage past its slot")?);
@@ -982,7 +1073,7 @@ impl Replay {
         let known = record.value().checkpoint;
         let known = known.filter(|named| world.possible.contains(named.slot));
         let tenure = (world.own, known);
-        let pass = (&proof, CaptureEpoch::default());
+        let pass = (&proof, epoch);
         let committed = publish(
             world.client,
             world.possible,
@@ -992,22 +1083,26 @@ impl Replay {
             &mut stage,
         )
         .map_err(|refused| format!("publish {refused:?}"))?;
+        if committed.value().checkpoint != Some(written) {
+            return Err("the record names another checkpoint than the stage".into());
+        }
         let floor = settled_floor(world.possible, committed.value()).ok_or("unsettled floor")?;
         let floor = floor + u64::from(matches!(self.driver, Driver::FloorAhead));
         world.log().covered(floor);
         self.floor = Some(floor);
-        Ok(())
+        Ok(written)
     }
 
     /// Appends the record of `m` and compares the log's answer with the model's. Behind an append the log takes, the
-    /// capture is told of the member removed, its entry first, and then of the one that joined, each as recorded.
-    fn append(
+    /// capture is told of the member removed, its entry first, and then of the one that joined, each as recorded. The
+    /// driver makes the entry of an id that [`name`](Self::name) gave none.
+    pub(super) fn append(
         &mut self,
         world: &mut World<'_>,
         m: Mutation,
         (before, after): (&State, &State),
     ) -> Result<(), String> {
-        if m.kind != Kind::Rem {
+        if m.kind != Kind::Rem && !self.entries.contains_key(&m.id) {
             let mut new = entry(m.id as usize - 1, 1, m.unit);
             (new.key, new.session) = ([m.key; 32], session_of(before.session));
             if m.split {
@@ -1044,8 +1139,8 @@ impl Replay {
         match answer {
             Ok(position) if !after.refused() && position >> LSN_SHIFT == last => {
                 if m.kind != Kind::Ins {
-                    self.removals.insert(m.old_unit, position);
-                    if self.members.remove(&m.old) && !matches!(self.driver, Driver::RemovalUnsaved)
+                    if self.members.contains(&m.old)
+                        && !matches!(self.driver, Driver::RemovalUnsaved)
                     {
                         let removed = self.entries[&m.old].clone();
                         world.capture.removed(m.old, removed, None);
@@ -1053,12 +1148,9 @@ impl Replay {
                     world.capture.left(m.old, true);
                 }
                 if m.kind != Kind::Rem {
-                    self.members.insert(m.id);
-                    self.brought.insert(m.id, m.clone());
                     world.capture.joined(true);
                 }
-                self.appended += 1;
-                self.open = Some(m);
+                self.observe(m, Some(position));
                 if matches!(self.driver, Driver::OpenDropped) {
                     world.log().close();
                 }
@@ -1082,6 +1174,27 @@ impl Replay {
                 Err(format!("append {block:?}"))
             }
         }
+    }
+
+    /// Takes the record of `m`, which the log holds, into the driver's account and makes no call. `append` ends in it, and
+    /// so does a change whose storage appended the record itself. `position` is the one that the payload unit of a removed
+    /// entry waits for.
+    ///
+    /// # Panics
+    ///
+    /// Where a record that removes an entry comes with no position.
+    pub(super) fn observe(&mut self, m: Mutation, position: Option<u64>) {
+        if m.kind != Kind::Ins {
+            let position = position.expect("the position of a removal");
+            self.removals.insert(m.old_unit, position);
+            self.members.remove(&m.old);
+        }
+        if m.kind != Kind::Rem {
+            self.members.insert(m.id);
+            self.brought.insert(m.id, m.clone());
+        }
+        self.appended += 1;
+        self.open = Some(m);
     }
 
     /// Lands the block the log hands its writer, which must be block `lsn`, on the unit the log maps it to.
@@ -1210,6 +1323,11 @@ impl Replay {
         {
             return Err("early block".into());
         }
+        self.parts_stand(st)
+    }
+
+    /// Holds each pending block of the model state `st` to the part that the driver sealed under its LSN.
+    fn parts_stand(&self, st: &State) -> Result<(), String> {
         let sealed = |block: &Block| block.session == st.session && self.part(block).is_some();
         match st.pending.iter().all(sealed) {
             true => Ok(()),
@@ -1217,10 +1335,13 @@ impl Replay {
         }
     }
 
-    /// Compares `world` with the model state `st` and names the first component that differs.
-    fn agree(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+    /// Compares `world` with the model state `st` and names the first component that differs. The tenure serves: its log is
+    /// open, and the model's phase is `serving`.
+    pub(super) fn agree(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         self.logged(world, st)?;
-        self.stored(world, st)
+        self.stored(world, st)?;
+        let serves = world.log().is_open() && st.phase == "serving";
+        serves.then_some(()).ok_or_else(|| "phase".into())
     }
 
     fn logged(&mut self, world: &mut World<'_>, st: &State) -> Result<(), String> {
@@ -1257,10 +1378,25 @@ impl Replay {
         if blocks != st.pending.len() + uncounted {
             return Err("pending blocks".into());
         }
-        if !landed {
+        if landed {
+            if self.offered(log)?.is_some() {
+                return Err("outstanding write".into());
+            }
+        } else if self.units.is_some() {
+            // The storage's volume writes this log. A block taken here and handed back as failed would make the volume's
+            // first write of it a resend. The block's LSN is compared here, and its bytes are read on the medium once it
+            // lands, or by `drained`.
+            let mut pending: Vec<i64> = st.pending.iter().map(|block| block.lsn).collect();
+            pending.sort_unstable();
+            if !pending
+                .into_iter()
+                .eq((log.durable()..log.head()).map(|lsn| lsn as i64))
+            {
+                return Err("pending blocks".into());
+            }
+            self.parts_stand(st)?;
+        } else {
             self.front(log, st)?;
-        } else if self.offered(log)?.is_some() {
-            return Err("outstanding write".into());
         }
         let durable = log.durable();
         self.landed_units(world, st)?;
@@ -1277,7 +1413,7 @@ impl Replay {
 
     /// Compares each unit of the region with the block that the model state `st` holds there. The unit of a block that
     /// the model marks damaged fails its payload checksum behind a header of the block's own LSN and session.
-    fn landed_units(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+    pub(super) fn landed_units(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let first = world.units() - BLOCKS;
         if st.region.len() as u64 != BLOCKS {
             return Err("region units".into());
@@ -1308,16 +1444,19 @@ impl Replay {
         Ok(())
     }
 
-    /// Compares the store's record, the checkpoint it names, the floor a publish handed the log and the tenure's phase
-    /// with the model state `st`.
-    fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
+    /// Compares the store's record, the checkpoint it names with its entries, and the floor a publish handed the log with
+    /// the model state `st`. The caller compares the phase, since it knows whether a tenure serves.
+    pub(super) fn stored(&self, world: &mut World<'_>, st: &State) -> Result<(), String> {
         let record = *read(world.client).value();
         let (chain, own) = st.suffixes();
         let suffixes = record.ancestry.as_slice().split_last();
-        let serves = world.log().is_open();
+        let named = self.named_checkpoint(world, st)?;
+        let base = self.standing(&st.base);
+        let loaded = || whole_entries(world.possible.layout(), named, self.limits, world.image);
+        if base.is_none() || base.map(canonical) != loaded() {
+            return Err("checkpoint entries".into());
+        }
         for (component, agrees) in [
-            ("stored cut", record.cut == st.cut),
-            ("stored name", record.checkpoint.is_some() == st.named),
             (
                 "stored suffix",
                 suffixes.map(|(last, _)| *last) == Some(own),
@@ -1326,11 +1465,27 @@ impl Replay {
                 "stored chain",
                 suffixes.map(|(_, kept)| kept) == Some(&chain),
             ),
-            ("phase", serves && st.phase == "serving"),
         ] {
             if !agrees {
                 return Err(component.into());
             }
+        }
+        Ok(())
+    }
+
+    /// Compares the cut of the store's record, whether it names a checkpoint, the slot of that name and the floor a publish
+    /// handed the log with the model state `st`, and returns the name. It opens no slot.
+    pub(super) fn named_checkpoint(
+        &self,
+        world: &mut World<'_>,
+        st: &State,
+    ) -> Result<NamedCheckpoint, String> {
+        let record = *read(world.client).value();
+        if record.cut != st.cut {
+            return Err("stored cut".into());
+        }
+        if record.checkpoint.is_some() != st.named {
+            return Err("stored name".into());
         }
         // The record names a checkpoint at every driven state, and what follows reads its slot.
         let named = record.checkpoint.ok_or("unnamed record")?;
@@ -1341,23 +1496,13 @@ impl Replay {
         if self.floor.is_some_and(|floor| floor != st.cut) {
             return Err("settled floor".into());
         }
-        let base = st.base.iter().map(|m| {
-            let brought = self.brought.get(&m.id) == Some(m);
-            brought.then(|| self.entries[&m.id].clone())
-        });
-        let base: Option<Vec<_>> = base.collect();
-        let (layout, limits) = (world.possible.layout(), load_limits(SLOTS));
-        let loaded = || whole_entries(layout, named, limits, world.image);
-        match base.is_some() && base.map(canonical) == loaded() {
-            true => Ok(()),
-            false => Err("checkpoint entries".into()),
-        }
+        Ok(named)
     }
 
     /// Reads what the last driven state `st` leaves unread in the log: each block still pending, then the open record
     /// in the block that a seal gives it, each compared as [`front`](Self::front) does. The world ends here, so no
     /// acknowledgment and no seal among these calls is a step of the model.
-    fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
+    pub(super) fn drained(&mut self, world: &mut World<'_>, mut st: State) -> Result<(), String> {
         if let Some(lsn) = self.landed.take() {
             world.log().written(lsn as u64);
         }
@@ -1655,6 +1800,11 @@ fn a_driver_that_departs_from_the_model_and_a_log_under_a_wider_limit_fail_at_th
         let run = run(name);
         assert_eq!(replay(run, run.json, driver).unwrap_err(), error);
     }
+    // The last driven step of `ringReuse` is a publish. A log that it closes fails also where the trace says `lost`.
+    let ends = run("ringReuse");
+    let lost = altered(ends.json, |trace| *var(trace, 4, "phase") = "lost".into());
+    let closed = replay(ends, &lost, Driver::ClosedAtPublish);
+    assert_eq!(closed.unwrap_err(), "state 4: phase");
     let under = |name, limit: u64| {
         failure(name, |trace| {
             trace["#meta"]["suffix"]["uncertified"] = limit.into();
