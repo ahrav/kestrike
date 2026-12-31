@@ -1,11 +1,11 @@
 # 2026-12-31. A take's second read ends within no take only on a driver that defers what it accepts
 
 This replaces three clauses of the entry of 2026-12-23, amended
-2026-12-27, 2026-12-28 and 2026-12-29, under "Device identity and
-attach" in [Decisions](../DECISIONS.md), which opens "A soak's receipt
-opens with the run's line and ends with a line that states how the run
-concluded". The entry stays on the page word for word, and the rest of
-it stands.
+2026-12-27, 2026-12-28, 2026-12-29 and 2026-12-31, under "Device
+identity and attach" in [Decisions](../DECISIONS.md), which opens "A
+soak's receipt opens with the run's line and ends with a line that
+states how the run concluded". The entry stays on the page word for
+word, and the rest of it stands.
 
 The clauses, each in the entry's words, and what stands in their place:
 
