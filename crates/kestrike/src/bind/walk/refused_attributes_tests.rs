@@ -338,14 +338,15 @@ fn a_descriptor_whose_file_refuses_its_attributes_reads_as_vanished_once_then_as
                 // and the target again.
                 let reads = |os: &Procfs<'_>, holder: &Holder| {
                     let table = holder.table(os);
-                    // The walker states its own refusal by its kind, so
-                    // that read is compared by the kind alone. An error
-                    // of the kernel keeps its number.
+                    // The walker's own refusal carries its kind and no
+                    // number, and an error of the kernel carries its
+                    // number. Each read is compared by both, so a read
+                    // that the kernel turned down with `ENOSYS`, which
+                    // has the kind of the walker's refusal, compares
+                    // unequal to it.
                     let read = |name: &CStr| {
-                        os.node(&table, name).map_err(|error| match error.kind() {
-                            io::ErrorKind::Unsupported => (io::ErrorKind::Unsupported, None),
-                            kind => (kind, error.raw_os_error()),
-                        })
+                        os.node(&table, name)
+                            .map_err(|error| (error.kind(), error.raw_os_error()))
                     };
                     [
                         read(vacant),
