@@ -157,7 +157,7 @@ use super::super::cell::ops::{Op, Request, key_bytes};
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::{Act, Pattern};
 use super::super::cell::rules::{
-    Arm, Opening, admitted as cold_admitted, covered as invalidation_covers, follows, unwritten,
+    Opening, admitted as cold_admitted, covered as invalidation_covers, follows, unwritten,
 };
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
@@ -4209,8 +4209,8 @@ thread_local! {
 /// It exits 2 for a state directory it cannot hold, for an
 /// input that lies inside it and for a start history it cannot read ahead of the standing check. It exits 2 as well
 /// for a word that the cycle does not take ([`takeover::judges`]), both ahead of the standing check and for the
-/// start that the check turns out to judge, whose owner can state its form behind the first look; and in the arm `event`
-/// for a form whose successor runs on the second host. None of these publishes a report or prints a line. The standing
+/// start that the check turns out to judge, whose owner can state its form behind the first look. None of these
+/// publishes a report or prints a line. The standing
 /// check requests its connection while its [`Book`] holds the ledger's lock. For a warm or cold open,
 /// `checking` reads the ledger with [`scanned`]. When [`unended`] returns a refusal reason, the standing check
 /// reports the reason and the usage text, and `checking` exits 2. The standing check sends a refill before
@@ -4250,11 +4250,6 @@ pub(crate) fn checking<C: Call>(
 ) -> i32 {
     let _said = super::super::cell::said::Deferred::begin();
     let form = taking.map(|taking| taking.form);
-    if exercise.arm == Arm::Event
-        && let Err(why) = takeover::first_host(form)
-    {
-        return usage(&why);
-    }
     let held = {
         let mut inputs = vec![("WORKLOAD", exercise.workload.as_path())];
         if let Some((open, ledger)) = &exercise.peer {
