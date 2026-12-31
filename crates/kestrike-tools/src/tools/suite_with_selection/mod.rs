@@ -218,9 +218,10 @@
 //! line being what stands between two line breaks of the selector's reader, in two copies at most: the
 //! line, and the text that one step of that reader makes of it. What it holds so grows with the longest
 //! line and not with the count of the markers. It
-//! holds no marker it has found: it writes each
+//! holds no marker it has found but that it found one: it writes each
 //! to a work file of their own as it finds it, and copies that file behind the last stream's text into
-//! the judge's text, in pieces as every other. The judge, in this process, then reads the joined text
+//! the judge's text, in pieces as every other. Behind that copy it writes one marker of its own, so the
+//! judge refuses the run though another process cut the work file. The judge, in this process, then reads the joined text
 //! and the two listings whole, each within the selector's bound on a file it reads.
 //!
 //! Behind the judge's lines the tool writes one line on standard error that names the four statuses and
@@ -294,7 +295,9 @@
 //! looks for the others', without blocking. In an exit of the whole command the kernel keeps each thread
 //! of it that the tool traces until the tool has read its end, and reports the command's end behind that
 //! of its last thread. So at the head of each pass, behind a fault and ahead of one, the tool takes what
-//! the kernel reports to it of every task that is no command of its own. The kernel names those tasks, and
+//! the kernel reports to it of every task that is no command of its own, 64 reports a pass at most, so that
+//! a tool which is given the ends of other processes, as the first of a container is, still looks at its
+//! commands and at the stop signal. The kernel names those tasks, and
 //! the tool reads no `/proc` for them. The tool sends the command nothing behind the SIGKILL, neither the
 //! fault's SIGTERM
 //! nor a recorded stop signal. Where the kernel refuses the SIGKILL, the tool says so in one line, behind
@@ -457,6 +460,8 @@ mod linux {
     const TICK: Duration = Duration::from_millis(100);
     /// The pause between two polls of the commands that run inside one [`TICK`].
     const PAUSE: Duration = Duration::from_millis(5);
+    /// The most reports of a task that is no call of the tool that one pass takes.
+    pub(super) const READS: usize = 64;
     const PREFIX: &str = "suite-with-selection.";
 
     /// Why the tool ends ahead of its last line.
@@ -705,10 +710,13 @@ mod linux {
     /// the tool's life among those of the first chain, which [`say`] tries once, and the looks at the calls go
     /// on by their ids. A call whose thread is not read is then waited for with no bound.
     ///
-    /// The calling thread has started the calls of `running` and no other child that a wait still needs.
+    /// The calling thread has started the calls of `running` and no other child that a wait still needs. The kernel
+    /// can hand it others: a process that is the first of its namespace, or that takes in orphans, gets the end of
+    /// each. So `drained` takes [`READS`] reports at most, and the pass behind it looks at the stop record and at
+    /// the calls however fast others come.
     fn drained(running: &mut [Running<'_>]) {
         static SAID: Once = Once::new();
-        loop {
+        for _ in 0..READS {
             // SAFETY: the zeroed bytes are a valid `siginfo_t`.
             let mut report: libc::siginfo_t = unsafe { std::mem::zeroed() };
             let left = libc::WNOHANG | libc::WNOWAIT | libc::__WALL | libc::__WNOTHREAD;
@@ -1506,25 +1514,57 @@ mod linux {
             streams.push(((calls, Some(shared)), Text { written, apart }));
         }
         let path = under("markers.txt");
-        let mut spool = made_by(File::options().read(true).append(true), &path)?;
+        let file = made_by(File::options().read(true).append(true), &path)?;
+        let mut spool = Spool {
+            file,
+            marked: false,
+        };
         let markers = Markers::new(&mut spool);
         let text = &mut *judged;
         let status = first(&shown(streams, Some(Judged { text, markers }))?);
         // Every marker is written by now, so the one descriptor of the file reads it from its start.
         spool
+            .file
             .rewind()
             .map_err(|error| End::Fault(format!("cannot read {}: {error}", path.display())))?;
         carried(&mut spool, judged)?;
         Ok(status)
     }
 
-    /// Appends what `spool` holds to `judged`. The spool has no bound of its own, so this looks for a stop
-    /// ahead of each piece, and once behind the last, ahead of the listing that the tool starts next.
-    pub(super) fn carried(spool: &mut File, judged: &mut File) -> Result<(), End> {
-        pieces(spool, |piece| {
+    /// The file that the markers wait in, and whether one was written there. Another process of the tool's user
+    /// can cut the file or write it over, so what the tool found stands in its own memory as well.
+    pub(super) struct Spool {
+        pub(super) file: File,
+        pub(super) marked: bool,
+    }
+
+    impl Write for Spool {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.marked = true;
+            self.file.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.file.flush()
+        }
+    }
+
+    /// The tool's own marker, in the form in which [`Markers::keep`] writes one.
+    const FOUND: &str = "\n##[error]suite-with-selection: by a line of its standard error, a test program \
+                         was canceled or timed out\n";
+
+    /// Appends what `spool` holds to `judged` and, where a marker was written there, one of the tool's own
+    /// behind it: the judge so refuses the run whatever the file holds by then, and names the first marker
+    /// that it reads. The spool has no bound of its own, so this looks for a stop ahead of each piece, and
+    /// once behind the last, ahead of the listing that the tool starts next.
+    pub(super) fn carried(spool: &mut Spool, judged: &mut File) -> Result<(), End> {
+        pieces(&mut spool.file, |piece| {
             unstopped()?;
             judged.write_all(piece).map_err(unjudged)
         })?;
+        if spool.marked {
+            judged.write_all(FOUND.as_bytes()).map_err(unjudged)?;
+        }
         unstopped()
     }
 
@@ -1657,10 +1697,9 @@ mod linux {
         })
     }
 
-    /// Writes `line` to standard error and drops what is left of it where the stream has no room or a write
-    /// fails. Through the [`outlet`] that [`put`] writes through, [`put_all`] writes it, and no write waits for a
-    /// reader. Where there is none, [`put_at_once`] asks with no wait ahead of each piece; behind a report of
-    /// room that another writer took, a write on
+    /// Writes `line` to standard error through [`put_at_once`] and the [`outlet`] that [`put`] writes through,
+    /// and drops what is left of it where the stream has no room or a write fails. Through the outlet no write
+    /// waits for a reader. Where there is none, behind a report of room that another writer took, a write on
     /// the caller's own descriptor can wait until the stream's reader takes data.
     /// `say` looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
     /// failed removal, the tool has its end, and no step behind the line reads the stop record; where it
@@ -1669,10 +1708,7 @@ mod linux {
     fn say(line: &str) {
         let err = io::stderr();
         let own = err.as_fd();
-        match outlet(own) {
-            Some(second) => drop(put_all(own, Some(second), line.as_bytes(), || Err(()))),
-            None => put_at_once(own, line.as_bytes()),
-        }
+        put_at_once(own, outlet(own), line.as_bytes());
     }
 
     /// The directory the work directory is made in, as an absolute path with its links resolved:

@@ -5,8 +5,8 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{Unwritten, piece, put_all, second_open};
-use crate::process_support::{answering, polls_refused, value};
+use super::{Unwritten, piece, put_all, put_at_once, second_open};
+use crate::process_support::{answering, continued, polls_refused, value};
 
 /// A short text goes behind the last byte of a pipe that reports no room. The pipe has one page, which
 /// holds one byte: its one slot is in use, so a `poll` reports no room, and the page takes the text all
@@ -140,6 +140,32 @@ fn a_stop_behind_a_write_that_took_a_part_or_was_interrupted_ends_the_text_ahead
         });
         let ended = put.join().expect("the text's thread returns");
         assert_eq!(ended, (true, true, true), "behind the error {error}");
+    }
+}
+
+/// A line that is worth no wait is written whole though a signal ends its first write, through a second open and
+/// without one. The case answers the first `write` of the line's thread with `EINTR` and lets the kernel run each
+/// later one. A writer that drops the line at an interrupted write leaves the pipe empty.
+#[test]
+fn a_line_worth_no_wait_is_written_behind_an_interrupted_write() {
+    for twice in [true, false] {
+        let (mut reader, writer) = io::pipe().expect("the pipe is made");
+        std::thread::spawn(move || {
+            let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
+            let _writes = answering(libc::SYS_write, |index| match index {
+                0 => libc::seccomp_notif_resp {
+                    error: -libc::EINTR,
+                    ..value(0)
+                },
+                _ => continued(),
+            });
+            put_at_once(writer.as_fd(), twice.then_some(&second), b"a line\n");
+        })
+        .join()
+        .expect("the line's thread returns");
+        let mut held = Vec::new();
+        reader.read_to_end(&mut held).expect("the pipe is read");
+        assert_eq!(held, b"a line\n", "second open {twice}");
     }
 }
 

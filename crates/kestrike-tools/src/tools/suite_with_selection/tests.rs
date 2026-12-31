@@ -32,8 +32,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::linux::{
-    End, Markers, carried, end_of, ended, ended_by, parent_by, pieces, read_of, run_tool, section,
-    send,
+    End, Markers, READS, Spool, carried, end_of, ended, ended_by, parent_by, pieces, read_of,
+    run_tool, section, send,
 };
 use super::runner::{
     appended, appended_within, caller_refusal_by, ends_line, entered, home_refusal, leaf_refusal,
@@ -860,9 +860,10 @@ fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listin
     let [spool, judged] = ["markers.txt", "run.txt"].map(|name| scratch.0.join(name));
     let copied = |held: &str| {
         fs::write(&spool, held).expect("the markers' file is written");
-        let mut spool = File::open(&spool).expect("the markers' file opens");
+        let file = File::open(&spool).expect("the markers' file opens");
+        let marked = false;
         let mut judged = File::create(&judged).expect("the judge's text is made");
-        carried(&mut spool, &mut judged)
+        carried(&mut Spool { file, marked }, &mut judged)
     };
     let stands = || fs::read_to_string(&judged).expect("the judge's text is read");
     copied("\nKilled\n").expect("no stop is recorded");
@@ -872,6 +873,39 @@ fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listin
         let ended = copied(held);
         assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");
         assert_eq!(stands(), "");
+    }
+}
+
+/// A marker that the tool found refuses the run though the markers' file is cut behind the find: the judge's
+/// text then holds a line that the judge refuses as a marker. With no marker found, an empty file leaves that
+/// text empty. A tool that takes the file alone for what it found hands the judge no marker.
+#[test]
+fn a_marker_that_the_tool_found_reaches_the_judge_though_its_file_is_cut() {
+    let scratch = Scratch::new("suite-cut-markers");
+    let [path, text] = ["markers.txt", "run.txt"].map(|name| scratch.0.join(name));
+    for (line, found) in [("Killed\n", true), ("no marker\n", false)] {
+        let mut spool = Spool {
+            file: File::options()
+                .read(true)
+                .append(true)
+                .create(true)
+                .open(&path)
+                .expect("the markers' file is made"),
+            marked: false,
+        };
+        Markers::within(64, &mut spool)
+            .take(line.as_bytes())
+            .expect("the line is read");
+        spool.file.set_len(0).expect("the file is cut");
+        spool
+            .file
+            .rewind()
+            .expect("the file is read from its start");
+        let mut judged = File::create(&text).expect("the judge's text is made");
+        carried(&mut spool, &mut judged).expect("no stop is recorded");
+        let judged = fs::read_to_string(&text).expect("the judge's text is read");
+        assert_eq!(judged.lines().any(judged_as_it_stands), found, "{judged:?}");
+        assert_eq!(judged.is_empty(), !found, "{judged:?}");
     }
 }
 
@@ -1665,6 +1699,39 @@ fn a_refused_look_for_a_traced_command_s_threads_is_said_once() {
                 Operation not permitted (os error 1)\n";
     let said = fs::read_to_string(&said).expect("the case's file is read");
     assert_eq!(said, line);
+}
+
+/// Ends of processes that are no command of the tool hold back no stop signal. The case's thread has more
+/// ended children than one pass takes, twice [`READS`] and one, ahead of a command that runs, and a stop is
+/// recorded. At the command's signal the tool has taken [`READS`] of those ends. A tool that takes every end
+/// ahead of its look at the stop has taken all of them by then, and sends no signal while others come.
+#[test]
+fn a_recorded_stop_is_sent_behind_a_bounded_count_of_other_ends() {
+    if !alone("a_recorded_stop_is_sent_behind_a_bounded_count_of_other_ends") {
+        return;
+    }
+    sole_waiter();
+    crate::process::INTERRUPT.record(libc::SIGTERM);
+    let run = aside(|| {
+        let others: Vec<u32> = (0..=2 * READS)
+            .map(|_| Command::new("true").spawn().expect("a process starts").id())
+            .collect();
+        let stands = |id: &&u32| {
+            let left = libc::WEXITED | libc::WNOWAIT;
+            matches!(crate::process_support::report(**id, left), Ok(Some(_)))
+        };
+        let standing = || others.iter().filter(stands).count();
+        until("each process has ended", || standing() == others.len());
+        let at_the_signal = AtomicUsize::new(0);
+        let sender = |child: &Child, signal| {
+            at_the_signal.store(standing(), Ordering::Relaxed);
+            send(child, signal)
+        };
+        let run = ended_by(&mut [(vec![sleeps_beside()], None)], |_| Ok(()), &sender);
+        assert!(matches!(run, Err(End::Stop(libc::SIGTERM))), "{run:?}");
+        at_the_signal.into_inner()
+    });
+    assert_eq!(returned(&run, "the tool's wait"), READS + 1);
 }
 
 /// A command that stopped under a trace stays the tool's where the kernel refuses to kill it, and the

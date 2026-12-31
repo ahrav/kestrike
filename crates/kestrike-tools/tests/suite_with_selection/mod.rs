@@ -52,6 +52,9 @@ const DOC_PREFIX: &str = "doc:";
 /// The time a case waits for an event before it reads the wait as a hang. A case's judgment rests on the
 /// event: the limit ends a wait that would not end, on a host however loaded.
 const LIMIT: Duration = Duration::from_secs(120);
+/// The tool's own marker, which stands in the judged text behind the markers that it carries there.
+const FOUND: &str = "\n##[error]suite-with-selection: by a line of its standard error, a test program \
+                     was canceled or timed out\n";
 /// The seconds a stand-in suite that waits for a stop signal would run on, longer than a case waits for
 /// anything. It ends itself sooner once the tool that started it is gone.
 const LONG: u32 = 600;
@@ -2453,8 +2456,8 @@ fn a_line_written_to_standard_error_inside_an_outcome_s_line_stays_out_of_the_ju
 /// The judge refuses the run for the first marker, the tool ends with the judge's status behind the
 /// closing line that names it, and each stream's status stays 0. The file the tool hands the judge,
 /// which the first listing call copies for the case, holds the three streams' text and behind it the
-/// two markers, each a line of its own without the space around it, and no other byte that a test
-/// program wrote to standard error. Standard output holds each written text under the tool's line, as
+/// two markers, each a line of its own without the space around it, the tool's own marker, and no other
+/// byte that a test program wrote to standard error. Standard output holds each written text under the tool's line, as
 /// it does with no marker.
 #[test]
 fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_judge() {
@@ -2502,7 +2505,7 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
     let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
     assert_eq!(
         judged_text,
-        format!("{streams}\n{canceled}\n\n{terminated}\n")
+        format!("{streams}\n{canceled}\n\n{terminated}\n{FOUND}")
     );
     assert_eq!(sorted_steps(&ended.records), whole());
 }
@@ -2517,7 +2520,7 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
 /// judge refuses the run for the marker, and the tool ends with the judge's status behind the closing
 /// line, with each stream's status 0. The file the tool hands the judge, which the first listing call
 /// copies for the case, holds the three streams' text and behind it the marker as a line of its own
-/// without the two sequences. Standard output holds the line as the program wrote it, under the tool's
+/// without the two sequences, ahead of the tool's own. Standard output holds the line as the program wrote it, under the tool's
 /// line. A tool that judged the line as the program wrote it would find no marker there, since the
 /// line starts with the sequence, and would end 0 with the run credited.
 #[test]
@@ -2549,7 +2552,7 @@ fn a_marker_inside_terminal_formatting_on_standard_error_reaches_the_judge() {
         .map(|(_, calls)| planned.text(calls))
         .collect();
     let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
-    assert_eq!(judged_text, format!("{streams}\n{canceled}\n"));
+    assert_eq!(judged_text, format!("{streams}\n{canceled}\n{FOUND}"));
 }
 
 /// One line feed stands between two streams' texts where the first of them ends at no line end. The
@@ -5056,6 +5059,7 @@ fn the_tool_holds_one_line_of_a_standard_error_file_and_no_marker_it_has_found()
                 .iter()
                 .flat_map(|text| text.lines())
                 .map(|line| format!("\n{}\n", line.replace('\u{1b}', "\u{fffd}")))
+                .chain([FOUND.to_owned()])
                 .collect(),
             None => String::new(),
         };
