@@ -5027,9 +5027,10 @@ enum Unready {
     Masked(String),
 }
 
-/// What a kill form says of a mask that it laid and does not take back.
-const MASK_KEPT: &str = "the case takes no mask back, and a runtime mask that was laid stands for the \
-                         running boot";
+/// What a kill form says of a mask that it laid and does not take back, and of its marker, which
+/// stays beside such a mask.
+const MASK_KEPT: &str = "the case takes no mask back, a runtime mask that was laid stands for the \
+                         running boot, and the case's marker stays";
 
 /// Why a kill gave no row of a signal that was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8090,11 +8091,14 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         )
     );
     // Behind a mask that ended at 0 an act that does not hold leaves a mask that may stand: it is
-    // told apart from a mask that was not laid, since the marker of the first stays.
+    // told apart from a mask that was not laid, since the marker of the first stays, and its line
+    // says so, written out here whole.
+    let kept = "the case takes no mask back, a runtime mask that was laid stands for the running \
+                boot, and the case's marker stays";
     let unheld = |load: &str, status: i32| {
         Err(Unready::Masked(format!(
             "the mask of {unit} is not shown to hold: its LoadState reads {load:?} at status \
-             Some({status}); {MASK_KEPT}"
+             Some({status}); {kept}"
         )))
     };
     assert_eq!(
@@ -8120,7 +8124,7 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     let laid = |load: &str, status: i32| {
         Err(Unready::Masked(format!(
             "{refused}, and the unit's LoadState reads {load:?} at status Some({status}); \
-             {MASK_KEPT}"
+             {kept}"
         )))
     };
     assert_eq!(
@@ -8136,7 +8140,7 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     assert_eq!(
         acts([ok, masked, ok], Err(gone.clone())),
         (
-            Err(Unready::Masked(format!("{gone}; {MASK_KEPT}"))),
+            Err(Unready::Masked(format!("{gone}; {kept}"))),
             "mask, show, look".to_owned()
         )
     );
@@ -10791,8 +10795,8 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
              the seconds of its minute in which a signal is sent{kept}"
         ))
     };
-    let kept = "; the case takes no mask back, and a runtime mask that was laid stands for the \
-                running boot";
+    let kept = "; the case takes no mask back, a runtime mask that was laid stands for the running \
+                boot, and the case's marker stays";
     assert_eq!(
         kill(&[minute + 1, minute + 2, minute + 50]),
         (
@@ -10860,11 +10864,11 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     // marker stays, since the unit may stand masked for the boot. A sender that ended the
     // reservation there leaves a changed host that the lane reads as free.
     let unmasked = "the mask of kestrike-owner@lab.service is not shown to hold: its LoadState \
-                    reads \"loaded\" at status Some(0); the case takes no mask back, and a runtime \
-                    mask that was laid stands for the running boot";
+                    reads \"loaded\" at status Some(0); the case takes no mask back, a runtime mask \
+                    that was laid stands for the running boot, and the case's marker stays";
     let turned = "the child is not shown to run: start volume=vol-0a incarnation=2 \
-                  serving_us=1150; the case takes no mask back, and a runtime mask that was laid \
-                  stands for the running boot";
+                  serving_us=1150; the case takes no mask back, a runtime mask that was laid stands \
+                  for the running boot, and the case's marker stays";
     for laid in [unmasked, turned] {
         assert_eq!(
             kill_with(
