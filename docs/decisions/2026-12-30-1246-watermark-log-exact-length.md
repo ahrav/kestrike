@@ -22,14 +22,18 @@ file that lost its name answers `NotFound` whatever its length, also
 where the sample itself counts no link. At every look a metadata read of
 an open descriptor, of the log or of its directory, that fails as
 `NotFound` answers kind `Other` under words that name the read, and one
-that fails with another kind passes unchanged: the kind `NotFound`
-states a lost name and no failed read. A second link refuses the look
-ahead of a raise's write alone, as before. Another length answers
-`InvalidData` that carries `Resized`, whose text opens with `invalid
-data` and says which look met it: ahead of the write, where the raise
-wrote nothing, or behind the sync. The raise's two refusals, bare until
-this entry, keep their kind and gain that cause. The bound on what a
-load reads, `LOAD_LIMIT`, is no exact length and stays apart.
+that fails with another kind keeps its kind: it passes unchanged, except
+in the look at the name, in `link_placed`, where the error gains words
+that name the read and carries no error number, and in the sweep, which
+puts each such error under words of its own and drops the number as
+well: the kind `NotFound` states a lost name and no failed read. A
+second link refuses the look ahead of a raise's write alone, as before.
+Another length answers `InvalidData` that carries `Resized`, whose
+text opens with `invalid data` and says which look met it: ahead of
+the write, where the raise wrote nothing, or behind the sync. The
+raise's two refusals, bare until this entry, keep their kind and gain
+that cause. The bound on what a load reads, `LOAD_LIMIT`, is no exact
+length and stays apart.
 
 Reason: where no sync reported a failed writeback, a reload that returns
 marks has made them durable, and a staged watermark that holds marks
