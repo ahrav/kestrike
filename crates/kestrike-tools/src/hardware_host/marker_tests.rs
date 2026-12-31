@@ -897,11 +897,11 @@ fn a_sentinel_is_read_within_its_own_bound_and_one_byte_past_it_names_no_case() 
 /// The sweep writes the sentinel's `case` into the supervisor's marker twice, inside `custody`
 /// and as `case`, and the marker's line writes a DEL byte as an escape of six bytes, the most a
 /// byte of a sentinel becomes. A sentinel that fills its bound with a `case` of DEL bytes shows
-/// the most that a sentinel adds to a marker: twelve bytes for each byte of the `case`, which
-/// with this case's short label, episode and custody sentence stays within the 1 MiB that the
-/// census reads of a marker, so the census names the marker's profile and role. It is the worst
-/// growth for a byte of a sentinel and not the longest marker: the label, the episode and the
-/// custody sentence that a caller hands in have no bound. A sentinel of four times the bound
+/// the most that a byte of a sentinel adds to a marker: twelve bytes for each byte of the `case`,
+/// which with this case's short label, episode and custody sentence stays within the 1 MiB that
+/// the census reads of a marker, so the census names the marker's profile and role. It is the
+/// worst growth for a byte of a sentinel and not the longest marker: the label, the episode and
+/// the custody sentence that a caller hands in have no bound. A sentinel of four times the bound
 /// names no case, and the census names its marker's
 /// profile and role as well: a read that takes such a sentinel writes its `case` twice, the
 /// marker passes the census's bound, and the census reads the sweep's own marker as one that
@@ -922,14 +922,15 @@ fn a_sentinel_at_and_past_its_bound_leaves_a_marker_the_census_reads_by_profile_
         let sentinel = custody.join(format!("starting-{supervisor}.json"));
         let bytes = format!(r#"{{"case": "{filled}"}}"#).into_bytes();
         assert_eq!(bytes.len(), length, "the sentinel holds {length} bytes");
-        crate::hit_gate::test_support::fitting(&sentinel, length);
+        // A sweep that takes this sentinel whole writes twelve bytes of the marker for each byte
+        // of its `case`, and a sweep that wrongly takes the second row's sentinel writes a
+        // marker past the census's bound. The soft file-size limit is asked for that marker,
+        // with a page for its other members, ahead of the row's first write: a write past the
+        // limit ends the whole test process.
+        let marker = custody.join(format!("supervisor-{supervisor}.json"));
+        crate::hit_gate::test_support::fitting(&marker, 12 * length + 4096);
         fs::write(&sentinel, bytes).expect("the sentinel is written");
         let died = Text::from(DIED);
-        // The sweep writes twelve bytes of the marker for each byte of the `case`, so the soft
-        // file-size limit is asked for a marker of the census's bound ahead of the sweep: a
-        // write past the limit ends the whole test process.
-        let marker = custody.join(format!("supervisor-{supervisor}.json"));
-        crate::hit_gate::test_support::fitting(&marker, most);
         let marked = mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot);
         assert_eq!(marked, None, "{length}: the marker is written");
         let written = fs::metadata(&marker).expect("the marker stands").len();

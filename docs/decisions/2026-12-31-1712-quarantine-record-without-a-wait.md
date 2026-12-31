@@ -7,8 +7,9 @@ that `red-green` makes of the same record: it opens by the crate's
 opener, `open_regular` of `crates/kestrike-tools/src/ownership.rs`, and
 reads one byte past its bound, 16 MiB (`ARTIFACT_BYTES` of
 `crates/kestrike-tools/src/red_green/runner.rs`), the number the plant
-runner holds for the same record. The lane builds on every system, so
-it reads through no module that builds on Linux alone.
+runner holds for the same record. The lane's module is declared for
+every system, so it reads through no module that the crate builds on
+Linux alone.
 
 Reason: the record was read by a plain read. A read that fails gives no
 line of the summary, so the lane needs no error of the open; but a FIFO
@@ -16,8 +17,8 @@ at the record's name, which the row's run or the test it ran can leave
 in the evidence directory, held the lane and its summary until a writer
 came, under no deadline of the tool, and a record of any length was
 read whole. The bound is the lane's rule as a reader and a guard of its
-memory: the runner writes its record with no cap, and its record of one
-attempt holds under 64 KiB.
+memory, and no length that a writer keeps: the runner writes its record
+with no cap.
 
 What a user of the lane reads differently:
 
@@ -30,6 +31,8 @@ What a user of the lane reads differently:
   at once, where the read waited for the lease's holder.
 - A directory, a socket and an absent file at the record's name give no
   line, as they did.
+- A failed close of the record is not looked at, as the plain read did
+  not look at it: with the record's bytes read, the lane judges them.
 
 The lane's ending can change with a record that is no longer read. A
 record that cannot be read is no refusal and makes no row red, but a

@@ -117,8 +117,9 @@ fn within(file: File, most: u64) -> io::Result<Vec<u8>> {
 
 /// The bytes of the runner's record at `path`, opened through the crate's opener, [`open_regular`]:
 /// the open waits for no writer where a FIFO stands at the name, and the read takes a regular file
-/// alone, within [`ARTIFACT_BYTES`]. It is the crate's one read of a record on every system: a
-/// leg's artifact here, and the record that a row's run names in the quarantine lane.
+/// alone, within [`ARTIFACT_BYTES`]. It is the crate's one read of a record outside the modules
+/// that the crate builds on Linux alone: a leg's artifact here, and the record that a row's run
+/// names in the quarantine lane. A failed close of the record is not looked at.
 ///
 /// # Errors
 ///
@@ -172,13 +173,15 @@ fn output(path: &Path) -> io::Result<Option<Vec<u8>>> {
 ///
 /// Each of the three files is read within a bound, and a file past its bound is unreadable. The
 /// bounds are this reader's rule and a guard of its memory, not the runner's: the runner writes its
-/// record and an attempt's standard error with no cap, and reads an attempt's standard output alone
-/// within [`OUTPUT_BYTES`], ending as a rejected input past it. So a leg whose record or whose
-/// standard error is longer than its bound is unreadable though its runner reported a verdict. The
-/// artifact is read within [`ARTIFACT_BYTES`], the number the plant runner holds for the same
-/// record, which holds under 64 KiB for a run of one attempt; each attempt output is read within
-/// [`OUTPUT_BYTES`]. The returned readings hold the artifact and each present attempt output in
-/// memory together, at most the three bounds.
+/// record and an attempt's standard error with no cap. It reads an attempt's standard output alone
+/// within [`OUTPUT_BYTES`], and ends as a rejected input past it only where the attempt reaches the
+/// judgment of its standard output; an attempt that its watchdog ends first is not read. So a leg
+/// whose record or whose standard error is longer than its bound is unreadable though its runner
+/// reported a verdict. The artifact is read within [`ARTIFACT_BYTES`], the number the plant runner
+/// accepts of the same record, and each attempt output within [`OUTPUT_BYTES`]. One unreadable file
+/// makes the leg's whole evidence unreadable, with the one error that names that file. The returned
+/// readings hold the artifact and each present attempt output in memory together, at most the
+/// three bounds.
 ///
 /// # Errors
 ///

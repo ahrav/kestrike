@@ -19,11 +19,14 @@ leg hold all three in memory together.
 The bounds are the reader's rule: they guard the memory of the command
 that reads a leg and say nothing of what a run may write. The runner
 writes its record and an attempt's standard error with no cap. It reads
-an attempt's standard output alone within the same 64 MiB and ends as a
-rejected input past it. So a leg whose record or whose standard error
-passes its bound is unreadable here though its runner reported a
-verdict. The runner's record of one attempt holds under 64 KiB, and the
-plant runner reads the same record within the same 16 MiB.
+an attempt's standard output alone within the same 64 MiB, and ends as
+a rejected input past it only where the attempt reaches the judgment of
+its standard output: an attempt that its watchdog ends first is not
+read. So a leg whose record or whose standard error passes its bound is
+unreadable here though its runner reported a verdict. The 16 MiB are
+what a reader accepts of the record, the plant runner among them, and
+no length that a writer keeps: the record holds the run's environment
+and each attempt's summary at any length.
 
 What a user of `red-green` reads differently:
 
@@ -48,6 +51,11 @@ What a user of `red-green` reads differently:
   was judged. A leg whose test wrote more than 64 MiB to standard error
   is such a leg: its runner reads no standard error, reported its
   verdict, and the leg is refused here.
+- One file past its bound costs the receipt the leg's two other files
+  as well, as every unreadable file of a leg does: the leg's evidence is
+  one error, which names that file's path, and the receipt holds no
+  path and no SHA-256 of the leg's artifact and no SHA-256 of an attempt
+  output, also where those read well.
 - A file of exactly its bound reads as before.
 
 What stays open: one open of the three files still waits by name. An
@@ -59,14 +67,17 @@ second open holds the command until a writer comes, under no deadline
 of the tool. The artifact's open and an output's first open wait for no
 writer.
 
-The two numbers stood in modules that build on Linux alone: the record's
-bound as `LOG_BOUND` of `crates/kestrike-tools/src/plants/proof_log.rs`,
-the output's as `OUTPUT_BYTES` of
-`crates/kestrike-tools/src/test_run/run.rs`. `red-green` and the
-quarantine lane build on every system, and a module that builds
-everywhere names none that builds on Linux alone. So the numbers moved
-to the runner's contract in `red_green/runner.rs`, which every system
-builds and which the runner's own module already takes its exit codes
-from, and the two older constants are those numbers under their
-modules' names. The cases of the bounds build on Linux alone, as the
-helpers they take from the host module's cases do.
+The two numbers stood in modules that the crate builds on Linux alone:
+the record's bound as `LOG_BOUND` of
+`crates/kestrike-tools/src/plants/proof_log.rs`, the output's as
+`OUTPUT_BYTES` of `crates/kestrike-tools/src/test_run/run.rs`. The
+modules of `red-green` and of the quarantine lane are declared for
+every system, and a module declared for every system names none that
+is built on Linux alone. So the numbers moved to the runner's contract
+in `red_green/runner.rs`, which is declared for every system and from
+which the runner's own module already takes its exit codes, and the
+two older constants are those numbers under their modules' names. The
+crate as a whole does not build on a system other than Linux today, for
+errors in files of other tools; these readers add none to them. The
+cases of the bounds build on Linux alone, as the helpers they take from
+the host module's cases do.

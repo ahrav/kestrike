@@ -75,12 +75,12 @@ What a user of the lane reads differently:
   sentence, the episode and the label that the sweep's caller hands in
   have no bound, and the case of a filled sentinel shows the most that
   one byte of a sentinel adds to a marker, not the longest marker. The
-  marker's
-  number is the lane's own for a listing of a case and stands far above
-  the markers of the lane's own cases, which hold some hundreds of
-  bytes and some twenty for each member of a group. No writer holds a
-  record to it: the marker of a group of tens of thousands of processes
-  passes it, is written all the same, and holds the host as one that
+  marker's number is the lane's own for a listing of a case and stands
+  far above the markers of the lane's own cases, which hold some
+  hundreds of bytes and some twenty for each member of a group. No
+  writer holds a record to it: the marker of a group of tens of
+  thousands of processes passes it, is written all the same, and holds
+  the host as one that
   cannot be read. Each bound is the most bytes its reader accepts, and
   the reader takes one byte more to decide.
 
@@ -95,11 +95,11 @@ returned to its thread, by the kernel's count for a thread (`rchar` of
 bound and one byte, with a page for the reads beside them. Reason: the
 count holds the census and the sweep themselves at the cost of two
 reads of a short record around the call. The census's opener and the
-sentinel's open give a regular file alone, and a regular file has an
-end: a read to the end returns at every file that can stand at either
-name, so a case that waits for the call alone shows nothing of the
-read; a counting reader handed in would hold a helper and neither
-caller. A kernel built without task I/O accounting keeps no
+sentinel's open give a regular file alone, and the files of the cases
+are finite and do not change under the read: a read to the end reaches
+their end and returns, so a case that waits for the call alone shows
+nothing of the read; a counting reader handed in would hold a helper
+and neither caller. A kernel built without task I/O accounting keeps no
 such count, and the cases fail there by name, as the two other case
 files of the crate that read the count do.
 

@@ -321,3 +321,36 @@ fn an_artifact_record_is_read_within_its_bound_and_one_byte_past_it_gives_no_lin
         );
     }
 }
+
+/// A record that is read can end the lane: one that is JSON and no object is refused, exit 1. A
+/// list of exactly the bound ends the lane so, as a list of any length did under the plain read.
+/// A list of one byte more is not read: it gives no line, and the lane ends as its rows do, with
+/// the summary that the row's program left. A read to the file's end takes that list for the
+/// record and ends the lane at exit 1.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_that_is_no_object_ends_the_lane_at_its_bound_and_gives_no_line_one_byte_past_it() {
+    let bound: u64 = 16 << 20;
+    let lane = |length: u64| {
+        with_row(include_str!("recorded.json"), UNWRITTEN, |row| {
+            let record = named_record(row);
+            let length = usize::try_from(length).expect("a length fits usize");
+            let mut bytes = b"[]".to_vec();
+            bytes.resize(length, b' ');
+            crate::hit_gate::test_support::fitting(&record, length);
+            std::fs::write(&record, bytes).expect("the record is written");
+            let ended = ended(row).map_err(|stop| (stop.code, stop.stderr));
+            let summary = std::fs::read_to_string(row.dir.join("summary.md")).ok();
+            (ended, summary, recorded_summary(row))
+        })
+    };
+    let (ended, _, _) = lane(bound);
+    assert_eq!(
+        ended,
+        Err((1, r#"the member "executable" of a list"#.to_owned())),
+        "a list of the bound"
+    );
+    let (ended, summary, recorded) = lane(bound + 1);
+    assert_eq!(ended, Ok(String::new()), "a list one byte past the bound");
+    assert_eq!(summary, Some(recorded), "a list one byte past the bound");
+}

@@ -172,7 +172,11 @@ the runner builds at the loom lane's values; each of the two is null by itself
 where that file holds no readable text for it), the base streams that held the
 text, the result, and the command that repeats the run from the repository
 root with both revisions as full commit IDs. The base verdict reads the same attempt bytes that the
-receipt hashes. A refused run writes its receipt with the legs that ran; the
+receipt hashes. A leg with a file that cannot be read holds none of the three
+files: no path and no SHA-256 of its `artifact.json`, no SHA-256 of an attempt
+output, and under `evidence_error` the one error, which names that file. So
+one file past its bound costs the receipt the leg's two other files as well.
+A refused run writes its receipt with the legs that ran; the
 head leg runs only on a red base. The stderr line `receipt: PATH` names the
 file. The run directory and the file are created exclusively, so an existing
 entry at either path makes the creation fail and stays as it is. The command

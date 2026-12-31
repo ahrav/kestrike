@@ -33,13 +33,13 @@ pub const ABSENT: &str = "matched 0 listed";
 pub const ANNOUNCEMENT: &str = "artifact: ";
 
 /// The most bytes a reader accepts of the runner's record, `artifact.json`; a read takes one byte
-/// more to decide. A guard of the reader's memory and no model of a record: the runner writes its
-/// record with no cap, and the record of one attempt holds under 64 KiB. The number stands
-/// here, in a module that every system builds, beside the runner's exit codes and verdicts: the
-/// runner and the plant runner build on Linux alone, and the record's readers build on every system.
-/// A leg's evidence is read within it, by `record` of `evidence.rs`, through which the quarantine lane
-/// reads the record a row's run names, and the plant runner reads a rerun's record within it, as
-/// the `LOG_BOUND` of `plants/proof_log.rs`.
+/// more to decide. A guard of the reader's memory and no length that a writer keeps: the runner
+/// writes its record with no cap. The number stands here, beside the runner's exit codes and
+/// verdicts, in a module that the crate declares for every system: the crate builds the runner and
+/// the plant runner on Linux alone, and declares the record's other readers for every system. A
+/// leg's evidence is read within it, by `record` of `evidence.rs`, through which the quarantine
+/// lane reads the record a row's run names, and the plant runner reads a rerun's record within it,
+/// as the `LOG_BOUND` of `plants/proof_log.rs`.
 pub const ARTIFACT_BYTES: u64 = 16 << 20;
 
 /// The most bytes a reader accepts of one output of a step of the runner: a probe's standard output

@@ -78,8 +78,10 @@ What a user reads differently, for the hardware lane and for the tool
   entry is no regular file` and `<step>: <path>: longer than <bound>
   bytes`, and no part of a longer output is judged. For
   `reproduce-test` that ends the run as a rejected input; an attempt
-  that prints more than 64 MiB to standard output ends it that way,
-  where it was judged.
+  that prints more than 64 MiB to standard output ends it that way
+  where the attempt reaches the judgment of its standard output, where
+  the output was judged whole. An attempt that its watchdog ends first
+  is not read.
 - An output's path at which the opener finds no entry reads the
   sentence of a missing file, a link to itself and a path through a
   file among them, where the plain read gave the kernel's own sentence

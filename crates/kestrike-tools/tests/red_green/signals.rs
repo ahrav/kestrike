@@ -489,21 +489,23 @@ fn a_signal_waits_once_the_runner_has_exited() {
     let fx = Fixture::new();
     fx.plan(r#"{"base": {"stub": "leased"}}"#);
     let place = fx.place("base-leased");
+    let mut lessor = fx.lessor(&place);
     let running = fx.spawn(&Call {
         env: Some(stub_env(&fx, &[])),
         ..Call::default()
     });
-    if place.leased() {
+    if lessor.leased(&place) {
         running.signal_at(&place, libc::SIGTERM);
         let done = running.finish();
+        lessor.finish();
         stopped(&fx, &done, libc::SIGTERM);
-        place.refuse_failed();
         assert!(place.released().exists());
         assert!(place.freed().exists());
         assert_eq!(fx.build_legs(), ["base"]);
     } else {
-        eprintln!("the filesystem refuses a write lease, so the base's read is not held");
+        eprintln!("the mount grants no write lease, so the base's read is not held");
         running.finish();
+        lessor.finish();
     }
     let fx = Fixture::new();
     interrupt(
@@ -539,20 +541,22 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
         let fx = Fixture::new();
         fx.plan(plan);
         let place = fx.place(&format!("{last}-leased"));
+        let mut lessor = fx.lessor(&place);
         let running = fx.spawn(&Call {
             env: Some(stub_env(&fx, &[])),
             ..Call::default()
         });
-        if !place.leased() {
-            eprintln!("the filesystem refuses a write lease, so the {last}'s read is not held");
+        if !lessor.leased(&place) {
+            eprintln!("the mount grants no write lease, so the {last}'s read is not held");
             running.finish();
+            lessor.finish();
             continue;
         }
         running.signal_at(&place, libc::SIGTERM);
         let done = running.finish();
+        lessor.finish();
         assert_eq!(done.code, code, "{last}: {}", done.shown());
         assert!(done.stdout.starts_with(line), "{last}: {}", done.shown());
-        place.refuse_failed();
         assert!(place.released().exists(), "{last}");
         assert!(place.freed().exists(), "{last}");
         let (_, receipt) = fx.receipt(&done);

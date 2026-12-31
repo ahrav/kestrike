@@ -37,6 +37,14 @@ What a user of the lane reads differently:
   opens fails the reservation with the same sentence, where the lock
   could be taken on it; a device whose open fails gives the open's own
   error, as it did.
+- A terminal at the lock's name does not become the controlling
+  terminal of a sweep or a fault controller that leads a session and
+  has none: the open carries `O_NOCTTY`. The terminal is refused as no
+  regular file, as every device that opens is.
+- The open asks the status of the descriptor it opened. An error of
+  that call fails the reservation and is handed on as the open's error
+  is, reported as the system error that names the lock file; the open
+  made no such call before.
 - `O_NONBLOCK` stays set on the open file description that a child
   started with the reservation inherits. The descriptor names a regular
   file, which locks, reads and writes the same with the flag.
