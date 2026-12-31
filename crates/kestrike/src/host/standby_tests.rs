@@ -1324,19 +1324,39 @@ fn a_takeover_whose_connect_finds_no_handle_reruns_and_the_next_start_preempts_t
 /// with the authority's binding, as the owner program's does at a controller's proven stop. Returns the
 /// run's exit, the target of a tenure it returned, what the fencer released and the keys of the store's
 /// writes in order.
-pub(super) fn stood_with_no_handle(
+fn stood_with_no_handle(
     store: &Shared,
     (host, local): (Host, LocalRecord),
     registry: &Control,
     now: &Cell<u64>,
     witness: Revalidated,
 ) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
+    stood_with_no_handle_within(store, (host, local), registry, now, witness, u32::MAX)
+}
+
+/// [`stood_with_no_handle`] with a bound on the wait as a value: in the view period `bound` the run is
+/// asked to stop. An arm that has started no takeover by then ends `Stopped`, which is the exit this
+/// returns, where the fixture's own limit on view periods would end the caller's case with a panic.
+pub(super) fn stood_with_no_handle_within(
+    store: &Shared,
+    (host, local): (Host, LocalRecord),
+    registry: &Control,
+    now: &Cell<u64>,
+    witness: Revalidated,
+    bound: u32,
+) -> (Option<Exit>, Option<Target>, &'static str, Vec<Key>) {
     use crate::storage::SpdkAttachError;
     let run = Standby {
         refused: Some(SpdkAttachError::Authority(AdmissionError::Binding)),
         ..standby(host, local, registry, now)
     };
-    let stood = stood(store, &run, &mut |_, _| Some(witness), &no_persist);
+    let mut script = |period: u32, stop: &AtomicBool| {
+        if period == bound {
+            stop.store(true, Ordering::Release);
+        }
+        Some(witness)
+    };
+    let stood = stood(store, &run, &mut script, &no_persist);
     (stood.exit, stood.tenure, stood.device, writes(&stood.calls))
 }
 

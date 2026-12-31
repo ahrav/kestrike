@@ -31,7 +31,7 @@ use crate::failover::takeover::tests::{
 };
 use crate::host::fencer_tests::{commands, shared_table};
 use crate::host::recover::Role;
-use crate::host::standby_tests::stood_with_no_handle;
+use crate::host::standby_tests::stood_with_no_handle_within;
 use crate::host::{Exit, Rerun, role};
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
@@ -408,10 +408,13 @@ fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead
 /// that clock, so the fence's mark starts the takeover. The arm writes once, the compare-and-swap of the
 /// shard's record, which names D owner at `E = 5` with no standby; its connect refuses, so the run ends
 /// `Rerun(Takeover)` with no device command, the former owner's registration still the reservation's one
-/// holder; and the next start reads the role `Restart`. A nomination whose records the takeover refuses
-/// leaves the arm in its wait with no write: one that designated for another target than the shard's
-/// record holds, that left the owner's entry with no mark, or whose attach record the standby's own record
-/// does not answer. The case shows that the two simulated halves agree, and nothing of a device.
+/// holder; and the next start reads the role `Restart`. The arm's wait is asked to stop in its third view
+/// period, behind the one in which the mark starts the takeover: over a nomination whose records the
+/// takeover refuses the arm starts nothing, ends `Stopped` with no write, and the case fails at its
+/// assertion of the arm's end. So fails a nomination that left the owner's entry ended with no mark, one
+/// that designated for another target than the shard's record holds, and one whose attach record the
+/// standby's own record does not answer. The case shows that the two simulated halves agree, and nothing
+/// of a device.
 #[test]
 fn the_standby_s_arm_takes_over_on_the_records_a_nomination_left_and_reruns_with_no_handle() {
     let store = served();
@@ -423,8 +426,12 @@ fn the_standby_s_arm_takes_over_on_the_records_a_nomination_left_and_reruns_with
     let registry = shared_table(vec![registrant(owner_pair(), 1, true)]);
     let before = shard_now(&store);
     let (exit, tenure, device, wrote) =
-        stood_with_no_handle(&store, (d_host(), local), &registry, &now, witness);
-    assert_eq!(exit, Some(Exit::Rerun(Rerun::Takeover)));
+        stood_with_no_handle_within(&store, (d_host(), local), &registry, &now, witness, 3);
+    assert_eq!(
+        exit,
+        Some(Exit::Rerun(Rerun::Takeover)),
+        "the arm took over"
+    );
     assert_eq!((tenure, device), (None, "refused"));
     assert!(commands(&registry).is_empty(), "no device command");
     assert_eq!(wrote, [Key::Shard(shard())], "the one compare-and-swap");
