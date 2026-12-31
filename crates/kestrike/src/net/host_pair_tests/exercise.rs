@@ -611,10 +611,13 @@
 //!   does not hold behind a mask that ended at 0 sends no signal and keeps the case's marker, since
 //!   the unit may stand masked for the boot. It waits 60 s
 //!   at the most for the unit to read `failed` or `inactive` and reads the record again: that child is
-//!   still the newest, with no end or with an end by signal 9. Only then it prints its readiness line,
+//!   still the newest, with an end by signal 9 or with no end and no process that runs. It reads the
+//!   unit's control group as well, which holds no process. Only then it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended ahead of the kill,
 //!   with the supervisor in its backoff or with a later child started, gives the same state of the unit
-//!   and no such line. The record cannot show a child that ended unreaped: a child that had exited and
+//!   and no such line, and a process that the signal did not end gives none either, since the line
+//!   starts the standby's role: the cycle is then not met, by words that name the group's processes.
+//!   The record cannot show a child that ended unreaped: a child that had exited and
 //!   stood unreaped at the kill has no `end` line, as a killed child has none where its supervisor ended
 //!   with it. The case then holds the unit masked for
 //!   `KESTRIKE_HOLD_SECONDS`, a word of a run by hand as the serve time is, which it read ahead of its
@@ -5347,8 +5350,10 @@ fn release_witnessed(status: Option<i32>, out: &str, absent: bool) -> Result<&'s
 /// Ahead of the hold and the kill, with `killed` unset, the newest child names the line's volume and
 /// incarnation and serves now ([`serves_now`], `running` being the read of whether its process runs):
 /// the kill then ends the child that the line named. Behind
-/// the unit's end, with `killed` set, that child is still the newest, with no end or with an end by
-/// signal 9. A child that ended inside the serve time leaves its end, or a later child as the newest
+/// the unit's end, with `killed` set, that child is still the newest, with an end by signal 9, or with
+/// no end and a process that `running` does not read as one that runs: a child with no `end` line
+/// whose process runs was not ended by the signal. A child that ended inside the serve time leaves
+/// its end, or a later child as the newest
 /// where the supervisor started one, and the unit reads `failed` behind its kill all the same. The record
 /// shows nothing of a child that ended unreaped: a child that had exited and stood unreaped at the kill
 /// has no `end` line, as a child that the kill ended has none where its supervisor ended with it.
@@ -5378,6 +5383,10 @@ fn killed_child(
         ));
     }
     match (newest.end.as_ref().map(|end| end.waited), killed) {
+        (None, true) if running(newest) => Err(format!(
+            "the child of the readiness line has no end, and its process runs behind the kill: \
+             {serving}"
+        )),
         (None, true) | (Some(Waited::Signal(libc::SIGKILL)), true) => Ok(()),
         (None, false) if serves_now(newest, running) => Ok(()),
         (None, false) if newest.custody => Err(format!(
@@ -5397,6 +5406,38 @@ fn killed_child(
         )),
         (Some(ended), true) => Err(format!(
             "the child of the readiness line ended otherwise than by the kill, {ended}: {serving}"
+        )),
+    }
+}
+
+/// The readiness line of the owner's case of a takeover, `owner killed and its unit held stopped:
+/// unit=U state=S`, behind its kill: `state` is the state that the unit `unit` ended in, `child` what
+/// the supervisor's record shows of the killed child ([`killed_child`] with `killed` set), and
+/// `members` the processes that the unit's control group holds ([`group_processes`]). The line starts
+/// the standby's role, so it is given only where the record shows the child gone and the group holds
+/// no process: a unit can read `failed` beside a process that the signal did not end.
+///
+/// # Errors
+///
+/// The words of a cycle that is not met: what the record holds in the child's place, a control group
+/// that did not read, or the processes that the group still holds, by their ids.
+fn held_stopped(
+    unit: &str,
+    state: &str,
+    child: Result<(), String>,
+    members: Option<&[String]>,
+) -> Result<String, String> {
+    child?;
+    match members {
+        Some([]) => Ok(format!(
+            "owner killed and its unit held stopped: unit={unit} state={state}"
+        )),
+        Some(held) => Err(format!(
+            "the control group of {unit} holds a process behind the kill: {}",
+            held.join(", ")
+        )),
+        None => Err(format!(
+            "the control group of {unit} does not read behind the kill"
         )),
     }
 }
@@ -5643,31 +5684,42 @@ impl Kept<'_> {
     }
 }
 
-/// How many processes the control group of a unit holds, from the service manager's answer to
-/// `show --property=ControlGroup`, `control` with its status, and `text`, the read of a file: 0 where
+/// The processes that the control group of a unit holds, each by the line of its id, from the service
+/// manager's answer to
+/// `show --property=ControlGroup`, `control` with its status, and `text`, the read of a file: none where
 /// the unit has no control group, where the group is gone, and where its `cgroup.procs` holds no
-/// line, and the count of its lines otherwise. `None` where the answer did not end at 0, where the file
+/// line, and its lines otherwise. `None` where the answer did not end at 0, where the file
 /// did not read for another cause than its absence, and where it is absent and the tree at
 /// `/sys/fs/cgroup` does not read as a unified hierarchy, by its `cgroup.controllers`: on such a host
 /// every group's path is absent, and an absent path says nothing of the group.
-fn group_members(
+fn group_processes(
     (status, control): (Option<i32>, &str),
     text: &dyn Fn(&str) -> std::io::Result<String>,
-) -> Option<usize> {
+) -> Option<Vec<String>> {
     let group = control.trim_end();
     if status != Some(0) {
         return None;
     }
     if group.is_empty() {
-        return Some(0);
+        return Some(Vec::new());
     }
     match text(&format!("/sys/fs/cgroup{group}/cgroup.procs")) {
-        Ok(members) => Some(members.lines().count()),
+        Ok(members) => Some(members.lines().map(str::to_owned).collect()),
         Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {
-            text("/sys/fs/cgroup/cgroup.controllers").ok().map(|_| 0)
+            let unified = text("/sys/fs/cgroup/cgroup.controllers").ok();
+            unified.map(|_| Vec::new())
         }
         Err(_) => None,
     }
+}
+
+/// How many processes the control group of a unit holds ([`group_processes`]), `None` where the group
+/// did not read.
+fn group_members(
+    control: (Option<i32>, &str),
+    text: &dyn Fn(&str) -> std::io::Result<String>,
+) -> Option<usize> {
+    group_processes(control, text).map(|members| members.len())
 }
 
 /// The custody directory of the hardware lane, as the lane's own constant names it (`CUSTODY_DIR` of
@@ -7414,18 +7466,21 @@ fn succeeded(side: Side) {
                 &mut || std::thread::sleep(Duration::from_millis(250)),
             );
             let ended = ended.unwrap_or_else(|what| unmet(&what));
-            // Behind the unit's end that child is still the record's newest, with no end or with an end
-            // by the signal: a child that ended inside the serve time gives no readiness line.
+            // Behind the unit's end that child is still the record's newest, with an end by the signal
+            // or with no end and no process that runs, and the unit's control group holds no
+            // process: a child that ended inside the serve time, and a process that the signal did
+            // not end, give no readiness line.
             let runs = recorded_whole(directory).map_err(|unread| {
                 format!("the supervisor's record does not read behind the kill: {unread}")
             });
             let child = runs.and_then(|runs| {
                 killed_child(&runs, serving, true, &crate::bind::supervise::running)
             });
-            if let Err(other) = child {
-                unmet(&other);
-            }
-            eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
+            let group = ["show", "--property=ControlGroup", "--value", unit.as_str()];
+            let (shown, control) = ran("systemctl", &group);
+            let members = group_processes((shown, &control), &|path| std::fs::read_to_string(path));
+            let ready = held_stopped(&unit, &ended, child, members.as_deref());
+            eprintln!("{}", ready.unwrap_or_else(|other| unmet(&other)));
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
             std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
@@ -7744,7 +7799,12 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     let served = format!("{}{}", start(2), serves(2));
     let killed = format!("{served}{}", end(2, "signal=9"));
     assert_eq!(read(&served, false), Ok(()));
-    assert_eq!(read(&served, true), Ok(()));
+    // Behind the kill a child with no end whose process runs was not ended by the signal: a reading
+    // that took every child with no end for a killed one passes it.
+    let alive = format!(
+        "the child of the readiness line has no end, and its process runs behind the kill: {serving}"
+    );
+    assert_eq!(read(&served, true), Err(alive));
     assert_eq!(read(&killed, true), Ok(()));
     // Ahead of the kill the child serves now: a child that left its service with no end, and one
     // whose process is not shown to run, are no child to kill. A reading that took the first
@@ -7837,6 +7897,44 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
             Ok((true, Sent::Unknown(unknown.to_owned()))),
             "mask, show, look, kill".to_owned()
         )
+    );
+
+    // The readiness line behind the kill ([`held_stopped`]) is given only where the record shows
+    // the child gone and the unit's control group holds no process. A line that rested on the
+    // unit's state and the record alone starts the standby's role beside a process that the
+    // signal did not end.
+    let members = |held: &[&str]| held.iter().map(|pid| (*pid).to_owned()).collect::<Vec<_>>();
+    let none: Vec<String> = Vec::new();
+    let ready = "owner killed and its unit held stopped: unit=kestrike-owner@lab.service \
+                 state=failed";
+    assert_eq!(
+        held_stopped(unit, "failed", Ok(()), Some(&none)),
+        Ok(ready.to_owned())
+    );
+    let stands = "the control group of kestrike-owner@lab.service holds a process behind the kill: \
+                  4242, 4243";
+    let two = members(&["4242", "4243"]);
+    assert_eq!(
+        held_stopped(unit, "failed", Ok(()), Some(&two)),
+        Err(stands.to_owned())
+    );
+    let dark = "the control group of kestrike-owner@lab.service does not read behind the kill";
+    assert_eq!(
+        held_stopped(unit, "failed", Ok(()), None),
+        Err(dark.to_owned())
+    );
+    assert_eq!(
+        held_stopped(unit, "failed", Err(gone.clone()), Some(&none)),
+        Err(gone)
+    );
+    // The group's processes are the lines of its `cgroup.procs` ([`group_processes`]).
+    let procs = |path: &str| match path {
+        "/sys/fs/cgroup/system.slice/owner.service/cgroup.procs" => Ok("4242\n4243\n".to_owned()),
+        _ => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+    };
+    assert_eq!(
+        group_processes((Some(0), "/system.slice/owner.service\n"), &procs),
+        Some(two)
     );
 
     // Behind the kill the unit's end is waited for under a bound ([`unit_ended`]): a read that
