@@ -669,20 +669,55 @@ fn settled(id: u32) -> Leader {
 }
 
 /// Gives `command` the number of the descriptor `end` as its next argument and holds `end` open
-/// across its exec. `command` keeps `end` until it is dropped.
+/// across its exec. `command` keeps `end` until it is dropped. An `end` that is a bare number holds
+/// nothing open: its caller keeps the descriptor until the spawn has returned.
 fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) {
-    command.arg(end.as_raw_fd().to_string());
-    // SAFETY: between fork and exec the child reads the number of `end`, a pipe's end or the number
-    // itself, and makes the one `fcntl` call, which is async-signal-safe. The closure allocates
-    // nothing and takes no lock.
+    let number = end.as_raw_fd();
+    command.arg(number.to_string());
+    // SAFETY: between fork and exec the child makes the one `fcntl` call on `number`, which is
+    // async-signal-safe, and runs no code of the type of `end`. The closure allocates nothing and
+    // takes no lock.
     unsafe {
-        command.pre_exec(
-            move || match libc::fcntl(end.as_raw_fd(), libc::F_SETFD, 0) {
+        command.pre_exec(move || {
+            let _held = &end;
+            match libc::fcntl(number, libc::F_SETFD, 0) {
                 -1 => Err(io::Error::last_os_error()),
                 _ => Ok(()),
-            },
-        );
+            }
+        });
     }
+}
+
+/// The code of an end's type can take a lock that another thread held at the fork, so the child runs
+/// none of it. The end of this case gives its number to the first call alone: a hook that asks it
+/// again gets no descriptor's number, and the call does not start. The case reads what the stand-in
+/// wrote to the inherited descriptor, so it also fails where the end was dropped ahead of the spawn.
+#[test]
+fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
+    struct Once(io::PipeWriter, AtomicUsize);
+    impl AsRawFd for Once {
+        fn as_raw_fd(&self) -> libc::c_int {
+            match self.1.fetch_add(1, Ordering::SeqCst) {
+                0 => self.0.as_raw_fd(),
+                _ => -1,
+            }
+        }
+    }
+    let (mut pipe, sink) = io::pipe().expect("the case makes its pipe");
+    let mut command = Command::new(bash());
+    command
+        .args(["-c", r#"echo inherited >&"$1""#, "bash"])
+        .env_clear()
+        .env("PATH", PATH_TAIL);
+    inheriting(&mut command, Once(sink, AtomicUsize::new(0)));
+    let output = finish(command, b"");
+    let mut written = String::new();
+    pipe.read_to_string(&mut written).expect("the pipe reads");
+    assert_eq!(
+        (output.status.code(), written.as_str()),
+        (Some(0), "inherited\n"),
+        "{output:?}"
+    );
 }
 
 /// The read end of a pipe over which a stand-in hands its case one process id, and the bytes that
