@@ -459,6 +459,9 @@ pub(crate) struct Registry {
     pub(crate) lost_unwinds_at: Option<usize>,
     pub(crate) held: usize,
     pub(crate) unrung: bool,
+    /// While `reservations_unrung` stays set, newly accepted reservation commands become eligible for hand-over at
+    /// the accepting double's next ring: the ring that ends its `pick_completions`, or its `Disk::ring`.
+    pub(crate) reservations_unrung: bool,
     /// For each pick of a [`Reserving`] double on this registry, in the order of the picks, how many commands
     /// its ring released: the commands that stood unrung at the simulated device when the pick ended.
     pub(crate) rung: Vec<usize>,
@@ -528,6 +531,10 @@ pub(crate) struct Reserving {
     /// How many reservation completions, at the front of `pending`, a pick left out for want of room alone and no
     /// pick has handed over since: the registry's `budget` let each out and the sink had no place left for it.
     left_out: usize,
+    /// `unannounced` counts the trailing reservation commands in `pending` that the double accepted with the
+    /// registry's `reservations_unrung` set since its last ring. Only the preceding commands are eligible for
+    /// hand-over.
+    unannounced: usize,
     /// Ends the registrations of `pending`'s tokens with the simulated device where the double drops or gives its
     /// device up, since `pending` goes with it and none of its commands can run any longer.
     registered: super::super::device::sim::Outer,
@@ -641,6 +648,7 @@ impl Default for Registry {
             lost_unwinds_at: None,
             held: 0,
             unrung: false,
+            reservations_unrung: false,
             rung: Vec::new(),
             completes_rung: false,
             ticks_before_pick: None,
@@ -675,6 +683,7 @@ pub(crate) fn reserving_as(
         stopped: false,
         drained: false,
         left_out: 0,
+        unannounced: 0,
         admitted: false,
     }
 }
@@ -911,15 +920,18 @@ impl Reserving {
         self.hand_over(sink, self.pending.len());
         let budget = self.registry.borrow().budget;
         // What the budget lets out and the hand-over above did not take found no room in the sink.
-        let ready = budget.map_or(self.pending.len(), |budget| budget.min(self.pending.len()));
+        let announced = self.pending.len() - self.unannounced;
+        let ready = budget.map_or(announced, |budget| budget.min(announced));
         self.left_out = self.left_out.max(ready);
-        self.drained = self.inner.drained() && (self.pending.is_empty() || budget == Some(0));
+        self.drained = self.inner.drained() && (announced == 0 || budget == Some(0));
     }
 
     /// Hands over at most `most` of the pending reservation completions that the registry's `budget` lets out, in
     /// the order of their submits, for as long as the sink has room. Each command executes right before its push,
     /// and each one taken lowers the count of the left-out completions, which stand at the front of `pending`.
-    fn hand_over(&mut self, sink: &mut CompletionSink<'_>, mut most: usize) {
+    /// `most` cannot exceed the number of commands ahead of the `unannounced` suffix of `pending`.
+    fn hand_over(&mut self, sink: &mut CompletionSink<'_>, most: usize) {
+        let mut most = most.min(self.pending.len() - self.unannounced);
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
             while most > 0 && registry.budget != Some(0) && sink.remaining() > 0 {
@@ -966,7 +978,7 @@ impl Reserving {
     }
 }
 
-// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, the double moves each completion that device's pick pushed into the caller's sink, behind the pick's return and behind its unwind alike, before the unwind resumes, so each pushed completion reaches the caller once. I13 `pick_arrived` is that same pick with no ring of the simulated device's doorbell behind it, so it reports under the rules above and releases no data command a submit left unrung; a reservation command the double holds pending executes at its hand-over in either pick, since the double keeps no doorbell for its own queue.
+// SAFETY: The double returns refused data commands before device dispatch or data-buffer access. It forwards admitted data commands unchanged to the simulated device, which upholds the data-command contract. A reservation command writes its memory only while it is pending, before its completion posts; each accepted token gets at most one completion, and exactly one unless its command's execution unwinds between its pop and its push, the registry's `unanswered` count takes its completion, or a `Stopped` quiesce comes first, which drops the pending reservation commands, so no reservation memory is touched after `Stopped`, and every later reservation submit refuses `DeviceGone`. Each accepted reservation token is registered with the simulated device from its submit until its completion reaches the caller's sink, a `Stopped` quiesce, or the end of the double, by its drop or by `into_disk`, where its queue goes with it; that device refuses an injection that names a registered token, so an injected completion reports no command that can still write its memory. `single_reach` returns the simulated device's statement unchanged (I11). `admit_medium` records the call. With `limits` set the call stays at the double: a gate whose `own()` matches the double's pair admits the double's reads and writes, and the simulated device keeps its medium commands refused while a scripted statement stands. With `limits` at `None` it forwards the caller's gate value unchanged, which opens the medium only for the pair the scripted statement names. I12 a pick takes each reservation command out of `pending`, executes it and pushes its one completion, so each pushed completion is its token's one report. A command not pushed stays pending for a later pick, but for one whose execution unwinds between its pop and its push and one whose completion the registry's `unanswered` count takes: that command is gone, with no completion, which keeps memory safe: its range is never written again, and the table keeps the buffer until a proven stop. No case scripts that unwind. A spent pick and a pick that `gone_at_pick` fails return ahead of the hand-over and of the simulated device's pick: each takes no command out of `pending` and pushes nothing. Where a pick left ready reservation completions out for want of room alone, a later pick hands those over first, as many as its room and the registry's `budget` take, and runs the simulated device's pick behind them, so a pick of that device that unwinds there leaves the completions handed over pushed, once, and every other reservation command pending for a later pick; in every other pick that reaches the simulated device's pick, that pick runs first, and one that unwinds leaves every pending reservation command for a later pick. With `PICK_CAP` set, the double moves each completion that device's pick pushed into the caller's sink, behind the pick's return and behind its unwind alike, before the unwind resumes, so each pushed completion reaches the caller once. I13 `pick_arrived` is that same pick with no ring behind it, of the simulated device's doorbell or of the double's own queue, so it reports under the rules above and releases no data command a submit left unrung; a reservation command accepted with the registry's `reservations_unrung` set stays pending through each `pick_arrived` until the ring that ends a `pick_completions`, or a `ring`, announces it, and every other pending reservation command stands released from its submit and executes at its hand-over in either pick.
 #[cfg(test)]
 unsafe impl Disk for Reserving {
     fn geometry(&self) -> DeviceGeometry {
@@ -1145,6 +1157,10 @@ unsafe impl Disk for Reserving {
                 registry.issuers.push(own);
             }
             self.pending.push_back((token, command, memory));
+            self.unannounced = match registry.reservations_unrung {
+                true => self.unannounced + 1,
+                false => 0,
+            };
             let accepted = |device: &super::super::device::sim::SimControl| {
                 device.accepted(Operation::Read) + device.accepted(Operation::Write)
             };
@@ -1163,6 +1179,7 @@ unsafe impl Disk for Reserving {
         crate::instrument::unmeasured(|| {
             let completes = self.registry.borrow().completes_rung;
             let released = self.inner.ring(completes);
+            self.unannounced = 0;
             self.registry.borrow_mut().rung.push(released);
         });
         let pushed = limit - sink.remaining();
@@ -1171,8 +1188,9 @@ unsafe impl Disk for Reserving {
 
     /// The pick with no ring: it hands over what [`pick_completions`](Disk::pick_completions) would and leaves
     /// every unrung command at the simulated device unrung, so the registry's `rung` gains no entry. A
-    /// reservation completion the double holds pending goes out as in the ordinary pick, executed at its
-    /// hand-over: the double keeps no doorbell for its own queue. The count is the completions it pushed.
+    /// reservation command that is announced executes immediately before its completion's push, as in
+    /// `pick_completions`, and each `unannounced` command stays pending. `pick_arrived` returns the number of
+    /// completions it pushed.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
         let limit = sink.remaining();
         self.pick_into(sink);
@@ -1192,6 +1210,7 @@ unsafe impl Disk for Reserving {
             self.pending.clear();
             self.inner.drop_outer();
             self.left_out = 0;
+            self.unannounced = 0;
             self.marks.clear();
             self.stopped = true;
         }
@@ -1225,6 +1244,7 @@ unsafe impl Disk for Reserving {
     }
 
     fn ring(&mut self) -> u32 {
+        self.unannounced = 0;
         Disk::ring(&mut self.inner)
     }
 

@@ -25,7 +25,7 @@
 use super::super::device::ReportError;
 use super::authority::AuthorityRefusal;
 use super::authority_tests::Clock;
-use super::gate_fixture::{arena, attach_reserving, foreign, ticks};
+use super::gate_fixture::{Control, Registry, Reserving, arena, attach_reserving, foreign, ticks};
 use crate::failover::evidence::Registrant;
 use crate::failover::serving::State;
 
@@ -284,6 +284,33 @@ fn an_uncollected_expired_report_is_cancelled_and_withdraws_nothing() {
     );
 }
 
+/// `script` sets the registry between the gate's pass at `START` and the whole poll that submits the first
+/// periodic Report one period later. Returns the serving clock's cell and that poll's reading.
+fn periodic_report_out(
+    volume: &mut super::Volume<'_, '_, super::super::test_platform::TestPlatform, Reserving>,
+    control: &super::super::device::sim::SimControl,
+    registry: &Control,
+    script: impl FnOnce(&mut Registry),
+) -> (std::rc::Rc<std::cell::Cell<u64>>, u64) {
+    let time = std::rc::Rc::new(std::cell::Cell::new(START));
+    volume.set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
+    ticks(volume, control, 8);
+    assert_eq!(
+        registry.borrow().log.len(),
+        3,
+        "premise: the gate passed with its three commands"
+    );
+    script(&mut registry.borrow_mut());
+    let submitted = START + volume.authority.bounds.report_period();
+    time.set(submitted);
+    ticks(volume, control, 1);
+    assert!(
+        registry.borrow().log.len() == 4 && volume.authority.report.is_some(),
+        "premise: the volume submitted one periodic Report"
+    );
+    (time, submitted)
+}
+
 /// Control: a take ends a Report by its deadline alone. The driver keeps the periodic Report's completion back and the
 /// clock passes the Report's deadline by one. One take then leaves the table with one attached command fewer and
 /// one abandoned command more, and the refusal reads `ReportTimeout`: the deadline pass at the take's start
@@ -300,24 +327,10 @@ fn a_take_abandons_a_report_past_its_deadline_with_no_submission_and_one_pick() 
         &arena,
         crate::storage::ServingAuthority::fixture(),
     );
-    let time = std::rc::Rc::new(std::cell::Cell::new(START));
-    volume.set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
-    ticks(&mut volume, &control, 8);
-    assert_eq!(
-        registry.borrow().log.len(),
-        3,
-        "premise: the gate passed with its three commands"
-    );
-    let period = volume.authority.bounds.report_period();
+    let (time, submitted) = periodic_report_out(&mut volume, &control, &registry, |registry| {
+        registry.budget = Some(0);
+    });
     let deadline = volume.authority.bounds.report_deadline();
-    registry.borrow_mut().budget = Some(0);
-    let submitted = START + period;
-    time.set(submitted);
-    ticks(&mut volume, &control, 1);
-    assert!(
-        registry.borrow().log.len() == 4 && volume.authority.report.is_some(),
-        "premise: the volume submitted one periodic Report, whose completion the driver keeps"
-    );
     let before = volume.table.report();
     let medium = registry.borrow().medium;
     time.set(submitted + deadline + 1);
@@ -346,5 +359,86 @@ fn a_take_abandons_a_report_past_its_deadline_with_no_submission_and_one_pick() 
         (registry.borrow().log.len(), registry.borrow().medium, picks),
         (4, medium, 1),
         "the take submitted no command and asked the driver for its one pick"
+    );
+}
+
+/// A periodic Report that a whole poll writes behind its pick stays unannounced through each take. Two takes
+/// make one pick each, ring zero times, execute zero Reports and keep the Report's command attached. The next
+/// whole poll rings, and the take behind that poll applies the Report's terminal.
+#[test]
+fn a_report_written_behind_a_poll_s_pick_waits_through_the_takes_for_the_next_poll_s_ring() {
+    use super::gate_fixture::{PickEvent, traced};
+    let arena = arena();
+    let storage = super::volume_tests::storage(2);
+    let (mut volume, control, registry) = attach_reserving(
+        &storage,
+        &arena,
+        crate::storage::ServingAuthority::fixture(),
+    );
+    let _ = periodic_report_out(&mut volume, &control, &registry, |registry| {
+        registry.reservations_unrung = true;
+    });
+    let before = volume.table.report();
+    let (rung, answered) = (registry.borrow().rung.len(), registry.borrow().answered);
+    let ended = volume.authority_report_counts().ended;
+    let mut out = Vec::with_capacity(16);
+    let (takes, events) = traced(|| [(); 2].map(|()| volume.take_arrived(0, &mut out)));
+    let picks = events
+        .iter()
+        .filter(|event| matches!(event, PickEvent::Pick { .. }))
+        .count();
+    assert_eq!(
+        picks, 2,
+        "premise: each take asked the driver for its one pick"
+    );
+    assert_eq!(
+        registry.borrow().rung.len() - rung,
+        0,
+        "no take rang; a take that polled through the ordinary pick rings behind each of its picks"
+    );
+    assert_eq!(
+        (
+            registry.borrow().answered - answered,
+            volume.authority_report_counts().ended - ended,
+            takes.map(|taken| taken.terminals),
+            out.len()
+        ),
+        (0, 0, [0, 0], 0),
+        "(Reports the driver executed, Reports the volume ended, terminals each take applied, events): a take whose pick released the written Report executes it and applies its terminal"
+    );
+    let after = volume.table.report();
+    assert_eq!(
+        (
+            after.pending,
+            after.abandoned,
+            volume.authority.report.is_some(),
+            registry.borrow().log.len()
+        ),
+        (before.pending, before.abandoned, true, 4),
+        "the Report's command stays attached as the volume's current Report, and no further command went out"
+    );
+    ticks(&mut volume, &control, 1);
+    let released = volume.table.report();
+    assert_eq!(
+        (
+            registry.borrow().rung.len() - rung,
+            registry.borrow().answered - answered,
+            volume.authority.report.is_some()
+        ),
+        (1, 0, true),
+        "the whole poll's one pick rings behind its hand-over, which releases the Report for a later pick"
+    );
+    let taken = volume.take_arrived(0, &mut out);
+    let after = volume.table.report();
+    assert_eq!(
+        (
+            registry.borrow().answered - answered,
+            volume.authority_report_counts().ended - ended,
+            taken.terminals,
+            after.pending,
+            volume.authority.report.is_none()
+        ),
+        (1, 1, 1, released.pending - 1, true),
+        "the released Report completes, and the next take applies its terminal"
     );
 }
