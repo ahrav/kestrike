@@ -9084,12 +9084,12 @@ fn a_full_journal_at_the_ceiling_fits_the_starts_budget_beside_the_warm_attachs_
 /// the cases use, so a page function that leaves a page short fails the case and does not hold it.
 fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
     let cap = usize::try_from(record.page_cap.get()).unwrap();
+    let full = cap.saturating_sub(page_len(0)) / ENTRY_LEN * ENTRY_LEN;
     assert_eq!(
-        (cap - page_len(0)) % ENTRY_LEN,
-        0,
+        page_len(0) + full,
+        cap,
         "a cap of {cap} bytes is not the empty page and a whole number of entries"
     );
-    let full = (cap - page_len(0)) / ENTRY_LEN * ENTRY_LEN;
     let count = usize::from(record.pages.get());
     let mut pages: Vec<Vec<u8>> = (0..count).map(|_| Vec::with_capacity(full)).collect();
     let mut short = if full == 0 { 0 } else { count };
