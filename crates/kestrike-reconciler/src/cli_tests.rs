@@ -273,7 +273,8 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
 /// A refused command line of `check` or `install` reads the line of the first word the parse refuses: the
 /// flag by its name and its place, in a line that opens with `expected`. No line holds a word of the command
 /// line that is no flag of the usage, so a path, a digest and a host as the operator wrote it stay out of it.
-/// A row with two slips reads the earlier word's line: the order of the leading words ahead of a digest.
+/// The parser reports errors in priority order: the order of the leading words, the `--sha256` digest, then
+/// the optional words.
 #[test]
 fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word() {
     const UNKNOWN: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
@@ -289,7 +290,7 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
     let head = ["--config", "/cfg", "--candidate", "/new"];
     let pair = ["--prior", "/kept", "--prior-sha256", &digest];
     let tail = ["--lock", "/lock", "--directory", "/dir"];
-    let checks: [(Vec<&str>, &str); 20] = [
+    let checks: [(Vec<&str>, &str); 21] = [
         (
             vec![],
             "expected `--config` as the first word after check, where the command line ends",
@@ -313,6 +314,10 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
         ([&head[..], &["--dry-run"]].concat(), UNKNOWN),
         (
             [&head[..], &["--retire", "4099", "/kept"]].concat(),
+            UNKNOWN,
+        ),
+        (
+            [&head[..], &["--unknown-marker", "/private/value-marker"]].concat(),
             UNKNOWN,
         ),
         (
@@ -362,7 +367,11 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             "expected `--uncompared` at most once",
         ),
     ];
-    let installs: [(Vec<&str>, &str); 8] = [
+    let installs: [(Vec<&str>, &str); 10] = [
+        (
+            vec![],
+            "expected `--config` as the first word after install, where the command line ends",
+        ),
         (
             [&head[..], &["--lock", "/lock", "--sha256", &digest]].concat(),
             "expected `--sha256` behind the value of `--candidate`, where another word stands",
@@ -408,6 +417,16 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
             ]
             .concat(),
             LOST,
+        ),
+        (
+            [
+                &head[..],
+                &["--sha256", &upper],
+                &tail[..],
+                &["--lost", "x"],
+            ]
+            .concat(),
+            SHA256,
         ),
     ];
     let rows = (checks.iter().map(|row| ("check", row)))
