@@ -15,7 +15,7 @@ use super::{
     lab_key, line, placed, removed_entry, standing, user,
 };
 use crate::bind::authority_tests::Setup;
-use crate::bind::fixture::{acquired_once_free, once_free};
+use crate::bind::fixture::{acquired_once_free, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
@@ -3312,6 +3312,18 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
         dir.display()
     );
     let reset = || rig.provision().0.reset(&mut rig.free(""));
+    // This reset is asked once, where the module's takes ask again while a lock reads as held: a reset that named
+    // another owner's lock at one ask and owner 1's at the next would pass a case that asked it again. So owner 1's
+    // lock is the only one it may meet held. The provision above took owner 0's lock and closed it, and a child that
+    // another case of this process forked meanwhile holds a copy of that open file, and the lock with it, until its
+    // exec. The step ahead of the reset waits for the last such copy: it asks for owner 0's lock on an open file of
+    // its own until the lock is free, and ends its take by an unlock, which frees the lock in every copy of that
+    // file, where a close would leave it held by a child forked during the take. A membership of the fixture's
+    // `LIVE` would keep off only a child that starts through `spawn_quiet`; the wait holds for a child of any start.
+    let first = fs::File::open(rig.owner(0, "bind.lock")).unwrap();
+    let taken = once_free(|| first.try_lock().map_err(io::Error::from), would_block);
+    taken.expect("owner 0's lock, once no copy of an earlier open file holds it");
+    first.unlock().unwrap();
     assert_eq!(reset(), Err(refused));
     assert_eq!(rig.all(), before);
     drop(holder);
