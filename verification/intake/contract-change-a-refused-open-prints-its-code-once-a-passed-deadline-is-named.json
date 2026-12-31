@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-refused-open-prints-its-code-once-a-passed-deadline-is-named",
+  "kind": "contract-change",
+  "changed": "The invariant of a-refused-open-prints-its-code-once gains one clause and keeps each earlier one. Before, a step whose command passed its deadline left its sequence's check with Failed(None), the value a refused submit, a lost device and a withheld Report leave as well, so a restart whose self Preempt-and-Abort passed its deadline read restart::Check::Preempt failed=Failed(None) as each of those does. Now the fencer records that a step's wait ended at the step's deadline, and the recovery prints deadline=passed behind the cause of the refusal: restart::Check::Preempt failed=Failed(None) deadline=passed. The same check behind a refused submit keeps its text, and an install whose Host Identifier command timed out keeps SpdkAttachError::HostIdUnconfirmed failure=Timeout. The status and the report read the refusal and keep the check. The owner program's last line gains the cause of such an open. The record gains one case; a recovery that drops the fencer's answer and a fencer that answers for every failed step each fail it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-refused-open-prints-its-code-once"
+  }
+}

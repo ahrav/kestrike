@@ -4516,6 +4516,110 @@ fn an_input_at_a_name_of_the_state_directory_is_refused_and_stands_unchanged() {
     assert!(dangling.is_symlink() && !state.join("cell-release/unmade").exists());
 }
 
+/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the input check, under the manifest's variable and in the check's standing words, and stands with its inode, its bytes and its one link. The file is one the sweep takes: of the case's own user, with one link, mode 0600 and no byte, at `mappings.tmp`, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The case takes the measure's order: the check, and behind a check that passed alone the admission over the same inputs, with a probe that reads no device. Wherever the check passed, the admission is required to succeed, so a file that stands behind it stands behind an acquisition that ran. A check that read the list of `owned` alone would pass the manifest at each of the authority record's three names, and the admission's lock would unlink it; so would a check that handed the binder's rule the name behind the strip of its staging suffix. `mappings.tmp` is held in both forms as the staging name of `mappings`, so its row holds the refusal and does not turn with the binder's rule. The other side: a file of the same making at `notes.tmp`, at a refused record's name with 63 digits, at `authority.TMP`, at `Authority.tmp`, at a refused record's name whose 64 digits are uppercase and at `authority.tmp.tmp`, none of which the sweep takes, passes the check and stands unchanged behind the admission. A rule that folded the record's letters would refuse the fourth and the fifth, and one that also asked the binder's rule of the name behind the strip would refuse the last. The premise, in a fixture of its own in which no check runs: the admission removes a file of the same making at each of the four names. Under the start form the check holds `mappings.tmp` alone and the acquisition sweeps nothing, so a file at one of the other three stands there behind a check that passed.
+#[test]
+fn an_input_at_a_swept_staging_name_is_refused_ahead_of_the_owner_lock_and_stands_unchanged() {
+    let digest = "0123456789abcdef".repeat(4);
+    // Each swept staging name, with whether the start form's check holds it as well.
+    let taken = [
+        ("mappings.tmp".to_owned(), true),
+        ("authority.tmp".to_owned(), false),
+        (format!("authority-refused-{digest}.tmp"), false),
+        (format!("authority-unconfirmed-{digest}.tmp"), false),
+    ];
+    let staged = |scratch: &Scratch, name: &str| {
+        let state = scratch.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, PermissionsExt::from_mode(0o700)).unwrap();
+        let file = state.join(name);
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        let meta = std::fs::symlink_metadata(&file).unwrap();
+        let eligible = meta.is_file() && meta.uid() == owner(&state) && meta.nlink() == 1;
+        assert!(
+            eligible && meta.len() == 0,
+            "premise: a file the sweep takes"
+        );
+        (state, file)
+    };
+    let admission = |inputs: &Inputs| {
+        // `_quiet` keeps a spawn of another case from holding the owner lock's file across this acquisition.
+        let _quiet = super::binding::spawn_quiet();
+        let user = owner(&inputs.state);
+        freed(|| admit(&inputs.base(), user, |_| Ok(device(inputs, Binding::Bind)))).map(drop)
+    };
+    let ordered = |scratch: &Scratch, name: &str| {
+        let (state, file) = staged(scratch, name);
+        let stood = (
+            std::fs::metadata(&file).unwrap().ino(),
+            std::fs::read(&file).unwrap(),
+        );
+        std::fs::write(state.join("workload.json"), super::measure_tests::WORKLOAD).unwrap();
+        let shell = scratch.path().join("sh");
+        std::fs::copy("/bin/sh", &shell).unwrap();
+        let mut given = super::measure_tests::variables(&state);
+        for (variable, path) in [("WC_MANIFEST", &file), ("TOOLS", &shell)] {
+            let path = path.to_str().unwrap().to_owned();
+            given.insert(format!("KESTRIKE_CELL_{variable}"), path);
+        }
+        let var =
+            |name: &str| -> Option<std::ffi::OsString> { given.get(name).cloned().map(Into::into) };
+        let refused = on_low_cpus(|| cell_checked(&var).err());
+        let passed = refused.is_none();
+        let admitted = passed.then(|| admission(&Inputs::read(&var).unwrap()));
+        (refused, admitted, file, stood)
+    };
+    let unchanged = |name: &str, passed: bool, admitted, file: &Path, stood: &(u64, Vec<u8>)| {
+        let ran: Option<Result<(), String>> = passed.then_some(Ok(()));
+        assert_eq!(admitted, ran, "{name}: the admission behind the check");
+        let stands = std::fs::symlink_metadata(file).map(|meta| (meta.ino(), meta.nlink()));
+        let stands = stands.map_err(|error| error.kind());
+        assert_eq!(
+            stands,
+            Ok((stood.0, 1)),
+            "{name}: the entry and its one name"
+        );
+        assert_eq!(std::fs::read(file).unwrap(), stood.1, "{name}: its bytes");
+    };
+    for (name, on_start) in &taken {
+        let scratch = Scratch::new();
+        let (refused, admitted, file, stood) = ordered(&scratch, name);
+        let named = Cell::new(on_start.then(|| kept("WC_MANIFEST", &file)).flatten());
+        super::binding::head_form! {
+            named.set(kept("WC_MANIFEST", &file));
+        }
+        assert_eq!(refused, named.into_inner(), "{name}");
+        unchanged(name, refused.is_none(), admitted, &file, &stood);
+    }
+    let short = format!("authority-refused-{}.tmp", "0".repeat(63));
+    let upper = format!("authority-refused-{}.tmp", digest.to_uppercase());
+    let free = [
+        "notes.tmp",
+        short.as_str(),
+        "authority.TMP",
+        "Authority.tmp",
+        upper.as_str(),
+        "authority.tmp.tmp",
+    ];
+    for name in free {
+        let scratch = Scratch::new();
+        let (refused, admitted, file, stood) = ordered(&scratch, name);
+        assert_eq!(refused, None, "{name}: a free name");
+        unchanged(name, true, admitted, &file, &stood);
+    }
+    super::binding::head_form! {
+        for (name, _) in &taken {
+            let scratch = Scratch::new();
+            let (state, file) = staged(&scratch, name);
+            let admitted = admission(&inputs(&state));
+            assert_eq!(admitted, Ok(()), "premise: {name}: the admission");
+            let gone = std::fs::symlink_metadata(&file).map(drop);
+            let gone = gone.map_err(|error| error.kind());
+            assert_eq!(gone, Err(io::ErrorKind::NotFound), "premise: {name}");
+        }
+    }
+}
+
 #[test]
 fn a_failed_sweep_of_an_earlier_run_s_files_refuses_the_run_with_and_without_a_left_identity() {
     let scratch = Scratch::new();
@@ -6585,6 +6689,173 @@ fn a_kernel_attribute_on_another_mount_than_its_sysfs_root_is_left_unread() {
     assert_eq!(shown_attribute(&sys.join("absent"), &serial), None);
 }
 
+/// The case holds the source, by its spellings: the body of `mount`, the body of `on` and the body of the closure `piped` of `stepping` each hold one record, start it with `zeroed()`, spell no `uninit()` and take it with one `assume_init()`. Over a zeroed start a call that returns 0 and wrote no record reads as no mount id, as another file system type and as no pipe end; no case asserts by a run what the three answer for such a call. A start that left the record unwritten would hand such a call's bytes on as the kernel's answer.
+#[test]
+fn a_sysfs_read_and_the_step_s_pipe_check_start_each_record_zeroed() {
+    let source = include_str!("measure.rs");
+    for (open, close) in [
+        (
+            "\nfn mount(file: &File) -> Option<(u64, bool)> {\n",
+            "\n}\n",
+        ),
+        (
+            "\nfn on(file: &File, own: libc::c_long) -> bool {\n",
+            "\n}\n",
+        ),
+        (
+            "\n    let piped = |fd: i32, mode: libc::c_int| {\n",
+            "\n    };\n",
+        ),
+    ] {
+        assert_eq!(source.matches(open).count(), 1, "{open}");
+        let body = &source[source.find(open).unwrap() + open.len()..];
+        let body = &body[..body.find(close).unwrap()];
+        assert_eq!(body.matches("MaybeUninit::<").count(), 1, "{open}");
+        assert_eq!(body.matches(">::zeroed();\n").count(), 1, "{open}");
+        assert!(!body.contains("uninit()"), "{open}");
+        assert_eq!(body.matches(".assume_init()").count(), 1, "{open}");
+    }
+}
+
+const SYSFS_READ_CHILD: std::time::Duration = std::time::Duration::from_secs(60);
+const SYSFS_READ_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The read keeps its root open until it has compared the root's mount with the attribute's. The path handed for the attribute leads through `/proc/self/fd/N`, where N is the lowest free descriptor number ahead of the read, the number that the read's first open, the root's, takes. That path resolves only while the root's descriptor is open, so the attribute's text comes back only from a read that still holds its root when it opens the attribute. A read that closed the root once it had the root's mount id would find no entry at the path. The case runs alone in a child, where no other case takes or frees a descriptor.
+#[test]
+fn a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    crate::exact_child::run(id, SYSFS_READ_CHILD, || {
+        use std::os::fd::AsRawFd;
+        let scratch = Scratch::new();
+        let root = scratch.path().join("sys");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("serial"), "vol0abc \n").unwrap();
+        let next = File::open("/dev/null").unwrap().as_raw_fd();
+        let through = PathBuf::from(format!("/proc/self/fd/{next}/serial"));
+        let free = std::fs::symlink_metadata(&through).map(drop);
+        let free = free.map_err(|error| error.kind());
+        assert_eq!(
+            free,
+            Err(io::ErrorKind::NotFound),
+            "premise: descriptor {next} is free ahead of the read"
+        );
+        let read = shown_attribute(&root, &through);
+        assert_eq!(read.as_deref(), Some("vol0abc"), "through {next}");
+    });
+}
+
+/// The read opens no FIFO at the attribute's path. A writer waits in a blocking open of the FIFO, which the case knows ahead of the read: the writer's thread has told that its next call is the open, and its task then reads as asleep. The read answers `None`, and the writer's open has not returned a bound later. A read that opened the entry for reading and asked its type behind that open would release the writer. The case then opens the FIFO itself, which lets the writer end. The other side: a regular attribute beside the FIFO is read with its text.
+#[test]
+fn a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    crate::exact_child::run(id, SYSFS_READ_CHILD, || {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let scratch = Scratch::new();
+        let root = scratch.path().join("sys");
+        std::fs::create_dir(&root).unwrap();
+        let (fifo, regular) = (root.join("fifo"), root.join("serial"));
+        super::inputs_tests::fifo(&fifo);
+        std::fs::write(&regular, "vol0abc \n").unwrap();
+        let (opening, returned) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (told, heard) = std::sync::mpsc::channel();
+        let writer = {
+            let (fifo, opening, returned) = (fifo.clone(), opening.clone(), returned.clone());
+            std::thread::spawn(move || {
+                told.send(std::fs::read_link("/proc/thread-self")).unwrap();
+                opening.store(true, Ordering::SeqCst);
+                let end = std::fs::OpenOptions::new().write(true).open(&fifo);
+                returned.store(true, Ordering::SeqCst);
+                end.map(drop).map_err(|error| error.kind())
+            })
+        };
+        let task = heard.recv_timeout(SYSFS_READ_WAIT).expect("the writer");
+        let stat = Path::new("/proc")
+            .join(task.expect("the writer's task"))
+            .join("stat");
+        let asleep = || {
+            let stat = std::fs::read_to_string(&stat).expect("the writer's task file");
+            let state = stat
+                .rsplit_once(") ")
+                .map(|(_, fields)| fields.starts_with("S "));
+            opening.load(Ordering::SeqCst) && state == Some(true)
+        };
+        let until = std::time::Instant::now() + SYSFS_READ_WAIT;
+        while !asleep() {
+            let waited = std::time::Instant::now() < until;
+            assert!(waited, "premise: the writer waits in its open");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let early = returned.load(Ordering::SeqCst);
+        assert!(!early, "premise: the writer's open has not returned");
+        let read = shown_attribute(&root, &fifo);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let released = returned.load(Ordering::SeqCst);
+        let reader = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&fifo)
+            .unwrap();
+        let ended = writer.join().unwrap();
+        drop(reader);
+        assert_eq!((read, released), (None, false), "the read, the writer");
+        assert_eq!(ended, Ok(()), "the writer's open behind the case's own");
+        let beside = shown_attribute(&root, &regular);
+        assert_eq!(beside.as_deref(), Some("vol0abc"));
+    });
+}
+
+/// The read opens no FIFO at its root's path. A FIFO with no writer stands there, and the read answers `None` inside the bound, from a thread of its own. A read that opened its root for reading would wait in that open for a writer. Behind the bound the case opens the FIFO for writing with no wait, which succeeds only where a reader waits in an open, and so lets such a read end. The other side: with a directory at the root's path the same attribute is read with its text.
+#[test]
+fn a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer() {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::measure_steps_tests::",
+        "a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer",
+    );
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    crate::exact_child::run(id, SYSFS_READ_CHILD, || {
+        use std::os::unix::fs::OpenOptionsExt;
+        let scratch = Scratch::new();
+        let (root, real) = (scratch.path().join("sys"), scratch.path().join("real"));
+        super::inputs_tests::fifo(&root);
+        std::fs::create_dir(&real).unwrap();
+        let regular = real.join("serial");
+        std::fs::write(&regular, "vol0abc \n").unwrap();
+        let (told, heard) = std::sync::mpsc::channel();
+        let reading = {
+            let (root, regular) = (root.clone(), regular.clone());
+            std::thread::spawn(move || told.send(shown_attribute(&root, &regular)))
+        };
+        let read = heard.recv_timeout(SYSFS_READ_WAIT);
+        let writing = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&root);
+        let waited = writing.map(drop).map_err(|error| error.raw_os_error());
+        assert_eq!(read, Ok(None), "the read at a FIFO's path");
+        assert_eq!(
+            waited,
+            Err(Some(libc::ENXIO)),
+            "no reader waits on the FIFO"
+        );
+        assert_eq!(reading.join().unwrap(), Ok(()));
+        let beside = shown_attribute(&real, &regular);
+        assert_eq!(beside.as_deref(), Some("vol0abc"));
+    });
+}
+
 #[test]
 fn a_hugepage_count_is_read_from_sysfs_alone_whatever_its_root_is() {
     use super::measure::{FREE_PAGES, free_pages_of};
@@ -6904,8 +7175,10 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         tools,
         shape,
         compare,
+        arrival,
         end,
         clock,
+        journal,
         rated,
         cpus,
         mut step,
@@ -6934,7 +7207,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
         "let tape = tape.and_then(|tape| tools.unchanged((&mut now, limit_us)).map(|()| tape));",
         "let ran = staged(tape, &mut now, limit_us, |tape| {",
         sized,
-        "let budget = binding::attach_budget(&workload.kind);",
+        "let budget = budget_of(&plan.shape, &workload.kind);",
         "super::shape::dry_checked(&plan.storing(), budget, Arena::Cell)",
         ".map_err(Untenured::refused)?;",
         "admitted: claim.dir(),",
@@ -6965,7 +7238,7 @@ fn the_command_hands_the_sized_plan_to_the_tenures_and_checks_the_tools_behind_e
     for (call, count) in [
         ("workload.sized(", 1),
         ("dry_checked(", 1),
-        ("attach_budget(", 1),
+        ("budget_of(", 1),
         ("budget", 4),
         ("tools.unchanged((&mut now, limit_us))", 2),
         ("taped(", 1),

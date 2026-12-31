@@ -167,6 +167,7 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
             sha256: digest.clone(),
         }),
         retire: retire.iter().copied().map(host).collect(),
+        lost: Vec::new(),
         uncompared,
     };
     let checked = |prior: Option<&str>, retire: &[u64], uncompared| {
@@ -192,8 +193,27 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
         parsed(&["--retire", "13", "--uncompared"]),
         checked(None, &[13], true)
     );
+    let lost = [
+        "--lost", "7", "--retire", "13", "--retire", "7", "--lost", "13",
+    ];
+    let both = crate::check::Words {
+        lost: vec![host(7), host(13)],
+        ..words(None, &[13, 7], false)
+    };
+    let named = |words| Command::Check {
+        config: PathBuf::from("/c"),
+        candidate: PathBuf::from("/n"),
+        words,
+    };
+    assert_eq!(parsed(&lost), Ok(named(both)));
     let upper = digest.to_uppercase();
-    let refused: [&[&str]; 14] = [
+    let refused: [&[&str]; 20] = [
+        &["--lost"],
+        &["--lost", "0"],
+        &["--lost", "+13"],
+        &["--lost", "13 "],
+        &["--lost", "18446744073709551616"],
+        &["--retire", "13", "--lost", "13", "--lost", "13"],
         &["--prior"],
         &["--prior", "/k"],
         &["--prior-sha256", &digest],
@@ -286,4 +306,32 @@ fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
         let refused = parse(&args).expect_err("the command line is refused");
         assert_eq!(refused, "an argument holds a control character", "{line:?}");
     }
+}
+
+/// `running-file` takes `--kept <file>` any number of times and keeps the paths in the command line's order:
+/// no path, one path, and three paths named against their sorted order, which a parse that sorted them would
+/// list otherwise.
+#[test]
+fn running_file_keeps_each_kept_path_in_the_command_line_s_order() {
+    let parsed = |words: &[&str]| {
+        let args: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        parse(&args)
+    };
+    let command = |paths: &[&str]| {
+        let kept = paths.iter().map(PathBuf::from).collect();
+        Ok(Command::RunningFile { kept })
+    };
+    assert_eq!(parsed(&["running-file"]), command(&[]));
+    let one = ["running-file", "--kept", "/kept/one"];
+    assert_eq!(parsed(&one), command(&["/kept/one"]));
+    let three = [
+        "running-file",
+        "--kept",
+        "/kept/c",
+        "--kept",
+        "/kept/a",
+        "--kept",
+        "/kept/b",
+    ];
+    assert_eq!(parsed(&three), command(&["/kept/c", "/kept/a", "/kept/b"]));
 }

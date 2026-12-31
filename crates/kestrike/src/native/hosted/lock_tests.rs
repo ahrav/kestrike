@@ -15,6 +15,8 @@ use super::lock::{Monotonic, Refused, Report, Shared, Timer};
 use crate::net::driver::table::{Done, Started, Table, Taken, Ticket, Work};
 use crate::net::driver::{Limits, Outcome, Refusal, Request, Terminal};
 
+mod rekey;
+
 const LIMITS: Limits = Limits {
     metadata_cap: 4,
     body_cap: 12,
@@ -2023,4 +2025,36 @@ fn a_take_answers_pending_for_a_queued_or_driven_request_alone() {
     let read = done(lock.take(last));
     assert_eq!(read.terminal().outcome, Outcome::Stopped);
     lock.release(read).unwrap();
+}
+
+/// A refused call prints as one line: its cause by name, and what that cause says of the call, for each of the four causes a handle answers.
+///
+/// The case rejects a line that prints the cause's name alone, and one that gives two causes one sentence.
+#[test]
+fn a_refused_call_s_line_names_its_cause_and_what_it_says_of_the_call() {
+    let rows = [
+        (
+            Refusal::Busy,
+            "the call is refused as Busy: the completion table holds no free entry",
+        ),
+        (
+            Refusal::Invalid,
+            "the call is refused as Invalid: the deadline is not after the call, the versions are out of order, a length is above its cap, the time to live is zero, or a put's lengths differ from the bytes written on its loan",
+        ),
+        (
+            Refusal::Stopped,
+            "the call is refused as Stopped: admission is closed: the runtime's stop began, or its polling thread has ended",
+        ),
+        (
+            Refusal::Contained,
+            "the call is refused as Contained: the runtime is contained: admission is closed from its containment on, in the stop's place where a stop began ahead of it",
+        ),
+    ];
+    for (cause, line) in rows {
+        let refused = Refused {
+            cause,
+            attempted_us: 7,
+        };
+        assert_eq!(refused.to_string(), line);
+    }
 }

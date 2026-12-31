@@ -4,19 +4,21 @@
 //!
 //! ```text
 //! kestrike-client serve --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <owner IPv4>:<port> --shard <number> <identity words> <size words>
+//!     --peer <owner IPv4>:<port> [--peer <second owner IPv4>:<port>] \
+//!     --shard <number> <identity words> <size words>
 //! kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>
 //! kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>
 //! kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> \
 //!     --gets <n> --limit-ms <n>
 //! kestrike-client status --state <dir>
 //! kestrike-client check requests --state <dir> --seed <n> --cycle <n> \
-//!     --threads <n> --gets <n>
+//!     --threads <n> --gets <n> [--arm control|restart|takeover]
 //! kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>
 //! kestrike-client stop --state <dir> -- systemctl stop <unit>
 //! kestrike-client check --state <dir>
 //! kestrike-client start-fail --state <dir> --mappings <bind dir>/mappings \
-//!     --peer <IPv4 with no recorded next hop>:<port> --shard <number> <identity words> <size words>
+//!     --peer <IPv4 with no recorded next hop>:<port> [--peer <IPv4>:<port>] \
+//!     --shard <number> <identity words> <size words>
 //! kestrike-client check --state <dir>
 //! kestrike-client --version
 //! kestrike-client format-set
@@ -130,9 +132,14 @@
 //! the same way unless it holds another boot's ID, and a start leaves
 //! such an entry where it stands. A start whose listing of `<bind dir>`
 //! for such an entry fails in this read is refused with exit 1 as well,
-//! by a line that names no reboot, and removes no record; where the
-//! listing fails as the start reads the mark again ahead of its lay, the
-//! start is refused behind that removal and its first count. A start
+//! by a line that names no reboot, and removes no record, and so is one
+//! that finds, at the mark's name or at such a name, an entry that is no
+//! regular file, does not read or is not held by the mount of
+//! `<bind dir>` (it stands on another mount, as a file mounted over the
+//! name does, the kernel gives no mount ID for it, or its mount does not
+//! read); where the listing or the read of such an entry fails as the
+//! start reads the mark again ahead of its lay, the start is refused
+//! behind that removal and its first count. A start
 //! removes the mark of another boot,
 //! lays its own ahead of its arena's stage, on every host, whatever
 //! `--no-iommu` reads, and lifts it only behind a release that ran to its
@@ -144,11 +151,13 @@
 //! `<bind dir>` under that name or under a name that opens with it.
 //!
 //! `--shard <number>`, required, is the shard number the client's one slot
-//! declares: the shard of the owner at `--peer`. The hosted configuration's
+//! declares: the shard of each owner a `--peer` names, the shard's owner or,
+//! where `--peer` is given twice, that owner and its standby. The hosted configuration's
 //! checks refuse zero, as the paragraph below has it. The program lends its
-//! client's driver the port's transport, so the request driver holds each
-//! activating READY of that owner to the number: an owner whose READY names
-//! another shard is offered no request, and a request word's requests then
+//! clients' driver the port's transport, so the request driver holds each
+//! activating READY of each such owner to the number: an owner whose READY names
+//! another shard is offered no request, and where no other owner of the
+//! slot serves, a request word's requests then
 //! end `OwnerUnavailable` and fail their step at its limit.
 //!
 //! The identity words, each required, say whom the client speaks as and to:
@@ -156,6 +165,11 @@
 //! ```text
 //! --principal <n>                 the principal the client authenticates as
 //! --endpoint <n>                  the owner endpoint's identifier
+//!                                 of the owner at a `--peer`: once for each
+//!                                 `--peer`, twice at the most, each for the
+//!                                 `--peer` of the same place, the first for
+//!                                 the first, whatever words stand between; a
+//!                                 third is refused with the usage, at 2
 //! --key-file <file>               an absolute path to a file closed to its group
 //!                                 and to others, as mode 0600 is, in a
 //!                                 directory only root and this user can write,
@@ -179,9 +193,10 @@
 //! The size words, each required, give every field of the dataplane's
 //! configuration and the limit of what the start charges. A start is a
 //! hosted client's start, so its words meet the hosted configuration's
-//! checks, ahead of every stage: one `--peer`, a `--shard` above zero, and
+//! checks, ahead of every stage: one `--peer` for each `--endpoint`, so one
+//! of each or two of each, a `--shard` above zero, and
 //! a `read-response` pool
-//! of at least one buffer of 8,192 bytes or more beside the two packet
+//! of at least one buffer for each `--peer`, of 8,192 bytes or more, beside the two packet
 //! pools. Words those checks refuse end the start at 1 with an `end`
 //! record whose `failed` reads `unstarted`, with one exception: where the
 //! words give the arena no valid configuration, `failed` reads `Arena`,
@@ -193,8 +208,8 @@
 //! requests, or `--slots` of them where that is more, of 48 bytes of
 //! metadata and 262,144 of body each, which its
 //! budget is charged first; its client's batch is `--batch`, held under
-//! `--reserve` and under 64; the client sets its fetch box count to `min(16 × slots, UINT32_MAX)`,
-//! which the receive pool's buffers beyond the reserve must hold.
+//! `--reserve` and under 64; the client at each `--peer` sets its fetch box count to `min(32 × slots, UINT32_MAX)`,
+//! and the receive pool's buffers beyond the reserve must hold the boxes of every `--peer` together.
 //!
 //! ```text
 //! --pool <kind>:<count>x<bytes>   once for each pool of the arena: packet-receive,
@@ -235,10 +250,27 @@
 //! `serve` is a client host's lifecycle and its service: the bring-up, the
 //! `ready` record, the requests, the stop and the return of the host's
 //! pages. It is a start of the hosted client the library's `start` gives a
-//! service, with the words' client in the place of a service's: its driver
-//! is lent the port's transport, it opens a session on the owner its
-//! `--peer` names, and behind its `READY` line it answers the request
-//! words below, one at a time, until its stop.
+//! service, with the words' clients in the place of a service's, one for
+//! each `--peer` in one slot that lists them in the words' order: its driver
+//! is lent the port's transport and attempts a session with each owner a
+//! `--peer` names by itself, at the start and again inside the session
+//! policy's backoff while that owner does not answer. The start waits for
+//! no session, and behind its `READY` line it answers the request
+//! words below, one at a time, until its stop. Where its two `--peer`
+//! words name a shard's owner and the standby, in either order, a request
+//! is offered to the first one first and goes to the one
+//! that holds the shard's route. An owner's READY binds that route only
+//! where it answers the opening that is pending and the route admits its
+//! tenure, as it admits the higher tenure of a takeover, so the service can
+//! follow a takeover with no new start; a session that reads up at a tenure
+//! the route no longer admits is opened anew behind the leaving of the owner
+//! that served or behind a request. A get in flight at the former owner that
+//! the route's move decides ends `Failed`, and a put `Unknown` where a frame
+//! of it was handed to a send call and `NotStarted` where none was; a
+//! request whose deadline comes first ends `Expired`. None is sent to the
+//! other owner, and an object that owner does not hold reads `Missing`; the
+//! word `put` submits the same object again as a new write, as its entry
+//! below states, which goes to the owner that then holds the route.
 //!
 //! `serve` takes the locks, reads the state directory's `end` record and is
 //! refused where it names a held release or its read fails, removes the `end` and `ready`
@@ -325,8 +357,8 @@
 //! start that met its rule then exits 1.
 //! `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
 //!
-//! `start-fail` is a start whose peer has no recorded next hop, and its second count is read where the release begins.
-//! It takes the words of a `serve`, reads the same key file and builds the same client, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
+//! `start-fail` is a start one of whose peers has no recorded next hop, and its second count is read where the release begins.
+//! It takes the words of a `serve`, reads the same key file and builds the same clients, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
 //! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the count behind the arena's stage is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //! Its status of 0 holds its pages to the level alone: the environment's
 //! share comes back when the process exits, which a `check` behind that
@@ -398,11 +430,15 @@
 //! handle, one request word at a time, and decides nothing of a request:
 //! it submits again only a request the table refused for want of a free
 //! entry or one that ended with nothing sent, until the step's limit.
+//! The word `put` is beside that a caller that puts again, by its own
+//! decision and as a new write, which its entry below states.
 //! A step whose asker has closed its end, as a word that ended for want of
 //! its reply, is not run. A reply holds at most 4,096 bytes with its line
 //! feed; one that would pass them is answered `failed code=check:frame`,
-//! which a status reaches near the 35th put of a start whose `get` read
-//! each of them. Once the puts a start keeps fill such a frame by
+//! which a status reaches near the 34th put of a start whose `get` read
+//! each of them, with the owners of its last two puts stated beside its
+//! facts. Once the puts a start
+//! keeps fill such a frame by
 //! themselves, a further `put` is refused with that same line ahead of
 //! its submit, so what a start keeps of its puts has that bound.
 //! An accept that a signal cut, or whose connection was lost ahead of it,
@@ -424,11 +460,72 @@
 //! - `fill` puts the fill set, bodies of 8,192, 15,743, 200,000 and 241,011
 //!   bytes, and passes where each put ended `Published`.
 //! - `put` publishes one further object, of 30,000 bytes of body, and
-//!   passes where it ended `Published`.
+//!   passes where it ended `Published`. It is a caller that puts again:
+//!   behind an attempt that ended otherwise than `Published`, `Stopped` or
+//!   `Contained`, a failed put of any status and a put that may have
+//!   published among them, it rests 5 ms and submits the same key, version
+//!   and bytes as a new write, while that leaves time ahead of the step's
+//!   deadline. It ends at the first attempt that ends `Published` with the
+//!   same session read ahead of its submit and behind its completion, as
+//!   stated below; at an attempt that ends `Stopped` or `Contained`; at a
+//!   submit the table refuses for another cause than want of a free
+//!   entry; or at that limit. Its answer is the ending of its last attempt
+//!   that ended `Published`, or of its last attempt where none did: the
+//!   put fact and its `us` are of that attempt, which need not be the
+//!   last. Its reply states the count of its attempts as `attempts`
+//!   and, for a put that did not publish,
+//!   the owner's status of its latest attempt that ended `Failed` as
+//!   `refused`, whatever the last attempt's ending: an attempt the limit
+//!   cut says nothing of the owner. An attempt is one turn of the word at
+//!   its put, to one ending: a submit the table refused
+//!   for want of a free entry, and a request that ended with nothing sent,
+//!   are offered again after 1 ms inside the attempt and counted with it,
+//!   an attempt that drew such refusals alone among them,
+//!   and the word rests 5 ms between two attempts, whatever the first of
+//!   them ended as. Where the client still
+//!   holds the session of an owner that is gone, the first attempt behind
+//!   the change goes out on that session and ends undecided, and a later
+//!   one is served once the client holds a session of the owner that
+//!   serves. Where an earlier attempt had published and the client did not
+//!   read it so, the owner can publish the later attempt as well, a second
+//!   write of the same object, since the key, the version and the bytes
+//!   are the word's own; it can also refuse it, as while the earlier
+//!   attempt stands open at it.
+//!   For a put it published the service reads the put's deciding
+//!   endpoint and that endpoint's session, for `status`: the session is
+//!   read ahead of the submit of the request that published and behind its
+//!   completion, so an attempt that was offered again reads it ahead of
+//!   its last submit. The service states the session only
+//!   where both reads hold the same one: a session that came between the
+//!   two is one that need not have published the put. Behind an attempt
+//!   that ended `Published` and whose two reads differ, `put` rests 5 ms
+//!   and puts the same object again, as behind an attempt that did not
+//!   publish, until one attempt holds one session at both reads, and the
+//!   service states that attempt's owner. A further attempt is a new
+//!   write. Where it publishes, it costs the rest and one more put of the
+//!   object. It need not publish: an owner can refuse it, as one whose
+//!   index shard's fill serials are spent does, and `put` then puts again
+//!   until the step's limit and answers with the attempt that published.
+//!   More than one further attempt can publish, and the session that both
+//!   reads hold in the end need not be another owner's. Where the word
+//!   ends ahead of an attempt that publishes with one session at both
+//!   reads, the service keeps the put with its endpoint and no session:
+//!   at a stop, a containment, a submit the table refuses for another
+//!   cause than want of a free entry, and at the step's limit, which asks
+//!   a limit that ends within the rest behind the second read or ahead of
+//!   the first later attempt that publishes so.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
-//!   step's deadline, and a walk the deadline cut fails the step.
+//!   step's deadline, and a walk the deadline cut fails the step. Once
+//!   the start saw an owner change, a put published by another endpoint,
+//!   under another owner boot nonce or under another tenure than the put
+//!   before it, a get of an object put ahead of that change, the fill set
+//!   among them, passes as `Missing` as well: a cold owner holds nothing
+//!   an earlier tenure held. Each object put from the change on must read
+//!   exact at each place of the walk it stands at, a place of before the
+//!   change among them, and every other ending, and other bytes, fail the
+//!   step.
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -443,7 +540,18 @@
 //!   others are waited for, and the service answers on.
 //! - `status` prints the facts of the steps so far: `fill`, `put`, `get`,
 //!   `miss` and `concurrent`, each as its last step left it, a start's puts
-//!   in one fact and the miss with the name of the key it read. It makes no
+//!   in one fact and the miss with the name of the key it read. Beside
+//!   them it prints `session`, the owners of the last two puts the start
+//!   published, the later one last, each as
+//!   `<object>:<endpoint>:<nonce>:<generation>.<epoch>`: the put's
+//!   deciding endpoint, and the owner boot nonce, 32 hexadecimal digits,
+//!   and the tenure of that endpoint's session, where the session is read
+//!   ahead of the submit of the request that published and behind its
+//!   completion, with `-` for a value that was not read,
+//!   as a session is where the two reads differ; and `first_hit_us`, the
+//!   microseconds from the service's taking of a `put` word that met an
+//!   owner change to the end of the first `Complete` get of the `get` step
+//!   behind it, which the next `put` clears. It makes no
 //!   request of the handle.
 //! - `loaded-stop` stops the start with requests in flight. It publishes
 //!   the fill set's third object and waits for it, submits a put of the
@@ -496,25 +604,63 @@
 //! service for its status, derives each object's bytes and digest from its
 //! own `--seed` and `--cycle`, and prints the same one line as `check`,
 //! `RESULT` with `ok`,
-//! `open` null and `reason_code`. Which puts the start made it takes from
+//! `open`, `reason_code` and `first_hit_ms`. Which puts the start made it takes from
 //! the status: it holds each put of the put fact to the generation that
 //! seed and cycle give and
 //! asks a read of each, and no word gives it the places an order expects.
-//! A status is read only where its first word is `ok`, whole, and every
-//! other word is a pair of a key, not empty, given once. `ok` is true only where the
+//! A status is read only where its first word is `ok`, whole, every
+//! other word is a pair of a key, not empty, given once, and its
+//! `first_hit_us`, where it holds one, is a number. `ok` is true only where the
 //! fill set's
 //! four puts read `Published`, the start's put fact holds one put or more
 //! and each of its puts is of the generation that seed and cycle give,
 //! their sum, and reads
-//! `Published`, the gets of all of them read `Complete` with the digest of
-//! the bytes the seed gives, the miss names the seed's absent key and reads
+//! `Published`, under `control` the gets of all of them read `Complete` with the digest of
+//! the bytes the seed gives, where an event arm asks of the gets what the
+//! next paragraph states, the miss names the seed's absent key and reads
 //! `Missing`, and `--gets` gets
 //! from `--threads` threads read `Complete` with their objects' digests.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
 //! for a count that word refuses.
+//!
+//! `--arm` names the owner change the checked run went through, `control`,
+//! `restart` or `takeover`; a check that names no arm is a control's, and
+//! an arm of another name exits 2. The arm is held to the status's
+//! `session`, the owners of the start's last two puts. Under `control` two
+//! endpoints that were both read and differ fail the check, whatever was
+//! read of their sessions, and so do two owners read whole that differ in
+//! owner boot nonce or
+//! tenure: a run that met an owner change is no control. A control
+//! compares the last two puts alone: a check belongs directly behind the
+//! put that stands behind an act, and a pass says nothing of a change
+//! ahead of the put before the last.
+//! A status that states no owner, or one put's, passes a control, as the
+//! status of a service that reads no owner does. `restart` and `takeover`
+//! ask two puts or more of the put fact, the put behind the change beside
+//! the one ahead of it, and a `session` that names the last two of them in
+//! their order, each with its owner read: under `restart` the same
+//! endpoint under another owner boot nonce, under `takeover` another
+//! endpoint, and under both the later tenure above the earlier one,
+//! generation first and then epoch. Of the gets they ask what a cold
+//! owner gives: the last put's object `Complete` with its digest at each
+//! place it stands in the get fact, and each
+//! other object so or `Missing`. So under an event arm `ok` is true only
+//! where the start's last put was published by the owner the arm names,
+//! under a tenure above that of the put before it, and a get returned
+//! that put's bytes. The check reads the client's facts alone: what the
+//! owner kept across the change is no fact of the client.
+//!
+//! `open` reads the fill set's four gets of the get fact, whatever `ok`
+//! reads: `warm` where each returned its object's bytes, `cold` where one
+//! or more ended `Missing` and each other returned its bytes, `refused`
+//! where each ended `OwnerUnavailable`, and null for every other reading
+//! and for a status that was not read. `first_hit_ms` is the status's
+//! `first_hit_us` in whole milliseconds, rounded up, under `restart` and
+//! `takeover`, and null under `control` and where the status holds none.
 //! `reason_code` names the first fact that was not read or does not hold:
-//! `check:status`, `check:fill`, `check:put`, `check:get`, `check:miss`,
-//! `check:concurrent`. It exits 0 once the line went out, as `check` does.
+//! `check:status`, `check:fill`, `check:put`, `check:session`,
+//! `check:tenure`, `check:get`, `check:miss`,
+//! `check:concurrent`; it is null where `ok` is true. It exits 0 once the line went out, as `check` does.
 //!
 //! Every step exits 2 for words it refuses, a start's deadline word of zero
 //! among them, with the usage line, before any
@@ -632,7 +778,7 @@
 //! which a unit's journal can hold where the attempt was made and the
 //! stream took it; each line is best effort, and even a write the stream
 //! took need not appear in that journal:
-//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
+//! `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
 //! A client asked to contain makes the same one attempt at its own line:
 //! `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`.
 //! The starter of a contained start parks as well, behind its reply to a
@@ -701,6 +847,7 @@
 //! A `format-set` ignores SIGXFSZ ahead of its set: a set that meets that limit fails as a write, and the step exits 2.
 //! A `stop` that runs its words keeps the disposition and the mask it was started with, which those words inherit.
 //! For a stop asked for ahead of ready: the rest of the bring-up,
+//! the second count,
 //! the `ready` record's publication, up to two seconds for the `READY`
 //! line and up to two seconds of notify, four seconds at most for the two,
 //! all of which run before the release begins. Then the
@@ -710,8 +857,12 @@
 //! the pools' release, none under a deadline of the program; the
 //! `--teardown-ms` deadline, which is armed only behind those; up to two
 //! seconds, behind that deadline's disarm, for the native libraries'
-//! queued log lines; the arena's
-//! release, the third count, the `end` record and up to two seconds for
+//! queued log lines; the count
+//! ahead of the arena's release, under no deadline of the program; the
+//! arena's release; where the release held with no stop of the port
+//! accepted, the start's own clear of the function and its wait of about
+//! a second; the third count, the `end` record and up to two
+//! seconds for
 //! the last lines, with a
 //! margin. None of these bounds how long a stop takes: each waits on the
 //! host to schedule the process and on its I/O to make progress, the four

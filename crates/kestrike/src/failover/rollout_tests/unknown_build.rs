@@ -122,7 +122,8 @@ fn a_restart_whose_host_never_names_a_build_lets_the_wave_go_on_within_the_host_
         world.hosts.get_mut(&host(1)).unwrap().digest = None;
         let next = tick(&mut gate, &mut world, Vec::new());
         judged(&gate, &mut world);
-        let waiting = (State::Verifying, Some(Reason::Busy), vec![], None, false);
+        let waits = |alarm| (State::Verifying, Some(Reason::Busy), vec![], None, alarm);
+        let waiting = waits(false);
         if cap == 1 {
             assert_eq!(left(&gate, &next), waiting, "cap {cap}");
         } else {
@@ -145,7 +146,7 @@ fn a_restart_whose_host_never_names_a_build_lets_the_wave_go_on_within_the_host_
         world.later(unverified.admitted_us + 10_000 - world.now_us);
         let at_bound = tick(&mut gate, &mut world, Vec::new());
         judged(&gate, &mut world);
-        assert_eq!(left(&gate, &at_bound), waiting, "cap {cap}");
+        assert_eq!(left(&gate, &at_bound), waits(true), "cap {cap}");
         world.later(1);
         let past = tick(&mut gate, &mut world, Vec::new());
         judged(&gate, &mut world);
@@ -418,7 +419,7 @@ fn a_resumed_restart_on_a_host_that_never_names_a_build_holds_stale_under_the_ho
         |reason: Reason, alarm: bool| -> Left { (State::Held, Some(reason), vec![], None, alarm) };
     let backoff = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(left(&gate, &backoff), held(Reason::Resumed, false));
-    for (later_us, alarm) in [(100, false), (4_899, false), (1, true), (6_000, true)] {
+    for (later_us, alarm) in [(100, false), (4_898, false), (1, true), (6_000, true)] {
         world.later(later_us);
         let waiting = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(left(&gate, &waiting), held(Reason::Stale, alarm));

@@ -142,7 +142,7 @@ fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visite
     assert_eq!(
         uses,
         [
-            "capture.rs: Ok(ident & word::VISITED != 0)",
+            "capture.rs: visited: ident & word::VISITED != 0,",
             "evict.rs: 1 if current & VISITED != 0 => Visit::Clear,",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == SlotState::Resident.bits()",
             "evict.rs: current & (ABANDONED | VISITED | RESERVED | WRITE_MARKS | STATE) == set",
@@ -153,13 +153,13 @@ fn only_eviction_the_return_the_capture_and_the_restored_install_name_the_visite
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
             "evict.rs: record.ident.fetch_and(!VISITED, Ordering::Relaxed);",
-            "evict.rs: use super::word::{self, ABANDONED, ANCHORED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "evict.rs: use super::word::{self, ABANDONED, ANCHORED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};",
             "lanes.rs: let mark = if restored.visited { VISITED } else { 0 };",
             "lanes.rs: use super::super::word::{self, INCARNATION, LINKED, MARKER, POLICY, VISITED};",
             "reserve.rs: !(FLAGS | VISITED | STATE | POLICY | MARKER | WRITE_MARKS),",
             "reserve.rs: self, FLAGS, INCARNATION, MARKER, POLICY, RANGE_DROPPED, STATE, VISITED, WRITE_FAILED,",
             "window.rs: if current & VISITED != 0 {",
-            "window.rs: use super::word::{self, ABANDONED, RESERVED, STATE, VISITED, WRITE_MARKS};",
+            "window.rs: use super::word::{self, ABANDONED, EVICTED, RESERVED, STATE, VISITED, WRITE_MARKS};",
         ]
     );
 }

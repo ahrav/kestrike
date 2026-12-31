@@ -1,13 +1,19 @@
+use std::cell::RefCell;
+
+use crate::failover::fresh::tests::registrant;
 use crate::failover::loss::tests::{Plant, with_plant};
 use crate::failover::loss::{Cause, Decision, Health, Phase, Receipt, WriterHeld};
 use crate::failover::reconcile::{
     OperatorRelease, PageZero, ReconcileError, Reconciler, StandbyGate,
 };
-use crate::failover::records::{CoveragePage, ShardRecord, VolumeId, VolumeState};
+use crate::failover::records::{
+    CoveragePage, ERA, EventKind, Host, ShardRecord, VolumeId, VolumeState,
+};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::verdict_at;
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::failover::sim::{host, layout};
+use crate::failover::takeover::Check;
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::config::ZoneBounds;
@@ -15,20 +21,25 @@ use crate::failover::zone_loop::deploy::Predecessor;
 use crate::failover::zone_loop::evidence::{
     HostEvidence, InstanceState, ListedVolumeState, VolumeStatus,
 };
-use crate::failover::zone_loop::observe::ShardRecords;
+use crate::failover::zone_loop::observe::{Exit, ShardRecords};
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::storage::store::sim::PageZeroGranted;
 use crate::storage::store::{Key, Refusal, StoreError};
 
-use super::actuate::{Cell, fence, owner, plant_record, reconciler_client, shard, stored};
+use super::actuate::{
+    Cell, attach_pair, fence, owner, plant_record, plant_shard, reconciler_client, shard, stored,
+};
 use super::config::{bounds, config_of};
 use super::directory::instance;
 use super::observe::{S, condition, error, in_use, reconciler, volume};
 use super::rejection::spent_writes;
 use super::replace::{FLIP_TICKS, receipt, record_of, warning};
+use super::slot_host::publishing_tick;
 use super::spend::foreign_instance;
+use super::takeover_detach::{Table, invalidate, local_of, take_over};
+use super::takeover_fence::{FRESH_US, free_host, nominating};
 use super::unfenced::{create_unstarted, round, row_of};
 use super::world::Event;
 
@@ -2586,4 +2597,155 @@ fn a_latch_over_an_outlived_receipt_holds_it_only_for_a_caller_that_read_the_vol
     assert_eq!(pending(&cell, 1).as_ref(), Some(&exit));
     let held = other.latch_over(&gate, &exit, true).unwrap();
     assert!(held.value().held);
+}
+
+fn bumped(cell: &Cell, number: u32) {
+    let mut client = owner(cell.store());
+    let read = client.read::<ShardRecord>(Key::Shard(shard(number)));
+    client.bump(&read.unwrap()).unwrap();
+}
+
+fn stands_by(cell: &mut Cell) -> Host {
+    let (record, standby) = (cell.shard(1), free_host(cell, &[]));
+    let (bound, bounds) = (instance(standby.get()), *cell.bounds.bounds());
+    plant_record(cell, record.active, |held| {
+        held.push(EventKind::Attach, standby, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(bound);
+        for host in [record.owner, standby] {
+            let pair = attach_pair(held, host.get());
+            *held = held.enroll(host, pair, &bounds).unwrap().unwrap();
+        }
+    });
+    cell.fixture.world.attach(record.active, bound);
+    plant_shard(cell, 1, |record| record.standby = Some(standby));
+    standby
+}
+
+fn nominated_round(cell: &mut Cell, standby: Host) -> (Tick, Vec<Outcome>) {
+    let record = cell.shard(1);
+    let entries = [nominating(&record, FRESH_US)];
+    let waits = record.standby == Some(standby);
+    let tick = publishing_tick(cell, waits.then_some((standby, &entries[..])));
+    let outcomes = cell.actuate(&tick.survey);
+    cell.after_actuate();
+    (tick, outcomes)
+}
+
+fn takes(cell: &Cell, standby: Host) -> Result<(), Check> {
+    let (record, held) = (cell.shard(1), cell.volume(1));
+    let pair_of = |host: Host| {
+        held.pairs
+            .iter()
+            .find(|pair| pair.host == host)
+            .unwrap()
+            .pair
+    };
+    let (own, holder) = (pair_of(standby), pair_of(record.owner));
+    let entries = (held.pairs.iter().zip(1..))
+        .map(|(held, at)| registrant(held.pair, at, held.pair == holder))
+        .collect();
+    let table = RefCell::new(Table { entries, rtype: 2 });
+    let local = local_of(standby, held.volume, own);
+    let done = take_over(cell, &table, (standby, own), &local).map_err(|refused| refused.check)?;
+    assert!(invalidate(cell, done), "the new tenure serves");
+    Ok(())
+}
+
+fn serves_by_takeover(cell: &mut Cell, standby: Host, ticks: usize) {
+    let named = cell.shard(1);
+    for _ in 0..ticks {
+        match takes(cell, standby) {
+            Ok(()) => {
+                let after = cell.shard(1);
+                let read = (after.generation, after.owner, after.standby);
+                assert_eq!(read, (named.generation, standby, None));
+                let own = (after.generation.get() << 32) | u64::from(2 * after.attempts);
+                assert_eq!(page_fence(cell, 1), own);
+                return;
+            }
+            Err(Check::Unfenced) => {}
+            Err(check) => panic!("{check:?}"),
+        }
+        nominated_round(cell, standby);
+        assert_eq!(cell.shard(1).generation, named.generation, "a flip");
+    }
+    panic!("no takeover within {ticks} ticks");
+}
+
+#[test]
+fn no_exit_starts_beside_a_named_standby_and_its_takeover_serves_the_shard() {
+    let _open = open();
+    for marked in [true, false] {
+        let (mut cell, named) = replaced_zone(released());
+        bumped(&cell, 1);
+        let standby = stands_by(&mut cell);
+        cell.silent.push(named.owner.get());
+        while marked && cell.volume(1).deposed(named.owner).is_none() {
+            nominated_round(&mut cell, standby);
+        }
+        let made = creates(&cell);
+        cell.lose(named.owner.get());
+        let mut planned = 0;
+        for _ in 0..10 {
+            let (tick, outcomes) = nominated_round(&mut cell, standby);
+            planned += usize::from(replaces(&tick, 1));
+            if effects(&outcomes).contains(&Replaced::Sealed) {
+                break;
+            }
+        }
+        serves_by_takeover(&mut cell, standby, 100);
+        let kept = receipt(&cell, 1).unwrap().request.generation;
+        let read = (planned, kept, creates(&cell));
+        assert_eq!(read, (0, named.generation, made), "{marked}");
+    }
+}
+
+#[test]
+fn a_standby_named_behind_the_exit_s_start_ends_the_exit_unsealed_and_takes_the_shard_over() {
+    let _open = open();
+    for surveyed in [false, true] {
+        let (mut cell, _) = replaced_zone(released());
+        bumped(&cell, 1);
+        let named = cell.shard(1);
+        cell.lose(named.owner.get());
+        until(&mut cell, Replaced::Named);
+        let (spare, fenced) = (cell.shard(1).spare.unwrap().0, page_fence(&cell, 1));
+        let standby = match surveyed {
+            true => stands_by(&mut cell),
+            false => {
+                let tick = publishing_tick(&mut cell, None);
+                let standby = stands_by(&mut cell);
+                let outcomes = cell.actuate(&tick.survey);
+                cell.after_actuate();
+                let refused = replace_of(&outcomes, 1).unwrap();
+                let read = (refused.verdict, refused.replaced);
+                assert_eq!(read, (Verdict::Wait(Reason::Moved), None));
+                standby
+            }
+        };
+        let (tick, outcomes) = nominated_round(&mut cell, standby);
+        assert_eq!(read(&tick, 1).exit(), Exit::Ended, "{surveyed}");
+        assert_eq!(effects(&outcomes), [Replaced::Abandoned], "{surveyed}");
+        assert_eq!(page_fence(&cell, 1), fenced, "{surveyed}");
+        assert_eq!(record_of(&cell, spare).state, VolumeState::Retired);
+        serves_by_takeover(&mut cell, standby, 100);
+        assert_eq!(cell.shard(1).active, named.active, "{surveyed}");
+    }
+}
+
+#[test]
+fn a_name_that_appears_behind_the_seal_ends_no_exit_and_the_flip_replaces_the_generation() {
+    let _open = open();
+    let (mut cell, _) = replaced_zone(released());
+    bumped(&cell, 1);
+    let named = cell.shard(1);
+    cell.lose(named.owner.get());
+    until(&mut cell, Replaced::Sealed);
+    stands_by(&mut cell);
+    let (tick, _) = round(&mut cell);
+    assert_eq!(read(&tick, 1).exit(), Exit::Sealed);
+    until(&mut cell, Replaced::Flipped);
+    let after = cell.shard(1);
+    let moved = (after.generation.get(), after.attempts, after.standby);
+    assert_eq!(moved, (named.generation.get() + 1, 0, None));
 }

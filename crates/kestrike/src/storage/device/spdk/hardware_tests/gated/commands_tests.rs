@@ -1079,8 +1079,63 @@ fn the_gated_tenure_withdraws_the_ready_writer_between_the_serving_loop_s_return
         body.find(text).unwrap()
     };
     let withdrawn = at("readying.withdraw();");
-    assert!(at("super::hold::tenured(") < withdrawn, "{body}");
+    assert!(at("takeover::tenured(") < withdrawn, "{body}");
+    // A start that was given a timeout runs its tenure ahead of the withdrawal as well, through the helper that
+    // builds the late adapter ahead of its own calls of `hold::tenured`.
+    assert!(
+        at("= under_timeout(&mut rig, direct, timeout, arming, gated);") < withdrawn,
+        "{body}"
+    );
+    assert!(
+        at("= under_timeout(&mut rig, direct, timeout, arming, gated);")
+            < at("let stop_requested = requested.load(Ordering::Acquire);"),
+        "{body}"
+    );
+    let helper = &source[source.find("\nfn under_timeout(").unwrap()..];
+    let helper = &helper[..helper.find("\n}\n").unwrap()];
+    let built = helper.find("late_completion::Start::over(direct, timeout.micros())");
+    assert!(
+        built.is_some() && built < helper.find("hold::tenured("),
+        "{helper}"
+    );
+    assert_eq!(helper.matches("hold::tenured(rig, ").count(), 2, "{helper}");
     assert!(withdrawn < at("hand.until("), "{body}");
+}
+
+/// A tenure under a timeout builds its adapter over the device rig's own and asks its road for none. So a
+/// timeout stands on the owner's road alone: on the returned owner's road, whose adapter stands over the device
+/// rig's, it is refused in one sentence that names the timeout's variable and the road, and a start with no
+/// timeout passes on both roads.
+#[test]
+fn a_timeout_is_refused_on_a_road_whose_adapter_is_not_the_device_rig_s_own() {
+    use super::commands::{Owned, timed_on};
+    use super::late_completion::{Counts, TIMEOUT, Timeout};
+    use super::returned::{At, Probe, Return};
+    let returned = Return::new(
+        (RUN.to_owned(), CYCLE, 1),
+        Probe {
+            byte: 0,
+            peer: None,
+            patience_us: 0,
+            clock: Rc::new(At::default),
+        },
+    );
+    let owned = Owned::default();
+    let timeouts = [
+        Timeout::Plain(200_000),
+        Timeout::Counted(Rc::new(Counts::against(200_000))),
+    ];
+    for timeout in &timeouts {
+        assert_eq!(timed_on(&owned, Some(timeout)), Ok(()));
+        let why = timed_on(&returned, Some(timeout)).expect_err("the returned owner's road");
+        assert!(
+            why.starts_with(&format!("{TIMEOUT}: ")) && why.contains("::returned::Return"),
+            "{why}"
+        );
+        assert_eq!(why.lines().count(), 1, "{why}");
+    }
+    assert_eq!(timed_on(&owned, None), Ok(()));
+    assert_eq!(timed_on(&returned, None), Ok(()));
 }
 
 #[test]
@@ -2892,7 +2947,47 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         !cycle.state.join("cell-unstopped").exists(),
         "no custody mark stands"
     );
+    // The owner refuses a timeout below the floor, one above the ceiling, text that is no whole number and
+    // `late` with no timeout ahead of every custody step. The same start with a timeout at the floor reaches
+    // them, so each refusal is the timeout's.
     cycle.started(3);
+    let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late_completion::TIMEOUT);
+    for given in [
+        &[(timeout, "199999")][..],
+        &[(timeout, "30000001")],
+        &[(timeout, "soon")],
+        &[(instant, "late")],
+    ] {
+        let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        cycle.vars.extend(given.iter().map(named));
+        let log = custody::Log::default();
+        let records = cycle.records(&cycle.host.0);
+        let refused =
+            super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&log), &records);
+        assert_eq!(
+            (refused, log.borrow().len()),
+            (2, 0),
+            "{given:?}: refused ahead of every custody step"
+        );
+        for (name, _) in given {
+            cycle.vars.remove(*name);
+        }
+    }
+    cycle.vars.insert(timeout.to_owned(), "200000".to_owned());
+    let timed_log = custody::Log::default();
+    let records = cycle.records(&cycle.host.0);
+    let timed =
+        super::commands::owner_under(&cycle.var(), caller, &cycle.kind(&timed_log), &records);
+    let reached: Vec<String> = (timed_log.borrow().iter())
+        .map(|(step, _, _)| step.clone())
+        .collect();
+    assert_eq!(
+        (timed, reached),
+        (1, steps.iter().map(|step| (*step).to_owned()).collect()),
+        "with a timeout at the floor the owner reaches its custody steps"
+    );
+    cycle.vars.remove(timeout);
+    cycle.started(4);
     let keys = super::super::cell::inputs::Reader::name("KEYS");
     cycle.vars.remove(&keys);
     let unsized_log = custody::Log::default();
@@ -2905,7 +3000,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the sizing refuses the default key count ahead of every custody step: {:?}",
         unsized_log.borrow()
     );
-    unclaimed(&cycle.state, 3, "behind the sizing's refusal");
+    unclaimed(&cycle.state, 4, "behind the sizing's refusal");
     cycle.vars.insert(keys, "8".to_owned());
     for (name, value) in [
         ("EVENT", "successor"),
@@ -2925,7 +3020,7 @@ fn both_owners_take_one_custody_sequence(host: &super::super::cell::binding::Hos
         "the gated owner refuses a successor's exercise ahead of every custody step: {:?}",
         successor_log.borrow()
     );
-    unclaimed(&cycle.state, 3, "behind the successor's refusal");
+    unclaimed(&cycle.state, 4, "behind the successor's refusal");
 }
 
 fn unclaimed(state: &std::path::Path, ordinal: u64, row: &str) {
@@ -3581,7 +3676,7 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
     let (tenure, _) = tenure.split_once("\n}\n").unwrap();
     let begun = "\n    let guard = AbortOnUnwind;\n    let unwound = Deferred::begin();\n";
     let ended = "\n    drop(rig);\n    drop(unwound);\n    drop(guard);\n";
-    let serving = "super::hold::tenured(&mut rig, direct, arming, gated);\n";
+    let serving = "takeover::tenured(&mut rig, direct, arming, gated, taking);\n";
     let places = [begun, serving, ended].map(|span| {
         assert_eq!(tenure.matches(span).count(), 1, "{span}");
         tenure.find(span)
@@ -3594,8 +3689,18 @@ fn the_gated_tenure_s_guarded_span_holds_a_nested_queue_that_drops_ahead_of_its_
 
 struct Shown(Result<Vec<super::super::cell::units::Live>, String>);
 
+thread_local! {
+    /// [`Shown::active`] runs this on its calling thread. A wipe reads its units under its lifecycle hold and its
+    /// owner lock, so the call stands inside both.
+    static UNDER_THE_HOLDS: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+}
+
 impl super::super::cell::units::Units for Shown {
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<super::super::cell::units::Live>, String> {
+        if let Some(mut under) = UNDER_THE_HOLDS.take() {
+            under();
+            UNDER_THE_HOLDS.set(Some(under));
+        }
         self.0.clone()
     }
 
@@ -3618,6 +3723,7 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     use super::super::cell::units::{Live, unit_name};
     use super::super::io2::tenure_tests::{acquired_once_free, lifecycle_once_free};
     use super::commands::{unused, wiped};
+    let _live = crate::bind::fixture::Live::enter();
     let cycle = custody::Cycle::new();
     let (base, dir) = (cycle.base(), cycle.state.as_path());
     let mappings = std::fs::read(dir.join("mappings")).unwrap();
@@ -3710,6 +3816,223 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     drop(acquired_once_free(dir).unwrap());
 }
 
+/// What stands at one name of a made state directory: a regular file's bytes, a directory, or a link's target.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    File(Vec<u8>),
+    Directory,
+    Link(std::path::PathBuf),
+}
+
+/// The entries of `dir` in the order of their names, each with what stands at its name.
+fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
+    let mut entries: Vec<(String, Standing)> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let stands = match (kind.is_dir(), kind.is_symlink()) {
+                (true, _) => Standing::Directory,
+                (_, true) => Standing::Link(std::fs::read_link(entry.path()).unwrap()),
+                _ => Standing::File(std::fs::read(entry.path()).unwrap()),
+            };
+            (entry.file_name().to_string_lossy().into_owned(), stands)
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, the
+/// reason of the wipe's checks where they refuse, the wipe's exit and output, and what the directory holds behind
+/// it.
+struct Wipe {
+    before: Vec<(String, Standing)>,
+    why: Option<String>,
+    exit: i32,
+    out: String,
+    behind: Vec<(String, Standing)>,
+}
+
+impl Wipe {
+    /// Wipes a state directory that holds `planted` beside a host-local record and the two lock files a wipe
+    /// takes. No command holds either lock, no unit is active and no mappings record stands, so the wipe's
+    /// answer is the one of its look at the custody mark.
+    fn beside(planted: &[(&str, Standing)]) -> Self {
+        use super::super::cell::binding::OwnerLock;
+        use super::super::cell::commands::lifecycle;
+        use super::commands::{unused, wiped};
+        let _live = crate::bind::fixture::Live::enter();
+        let cycle = custody::Cycle::new();
+        let (base, dir) = (cycle.base(), cycle.state.as_path());
+        std::fs::remove_file(dir.join("mappings")).unwrap();
+        std::fs::write(dir.join("authority"), b"the local record").unwrap();
+        for (name, stands) in planted {
+            let path = dir.join(name);
+            match stands {
+                Standing::File(bytes) => std::fs::write(path, bytes).unwrap(),
+                Standing::Directory => std::fs::create_dir(path).unwrap(),
+                Standing::Link(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+            }
+        }
+        drop(lifecycle(dir).unwrap());
+        drop(OwnerLock::acquire(dir).unwrap());
+        let held = std::fs::File::open(dir).unwrap();
+        let before = standing(dir);
+        let mut idle = Shown(Ok(Vec::new()));
+        let boot = Some(FIRST_BOOT);
+        let why = unused(&held, &base, &mut idle, boot).err();
+        let mut out = Vec::new();
+        let exit = wiped(&held, &base, &mut idle, boot, &mut out);
+        Self {
+            before,
+            why,
+            exit,
+            out: String::from_utf8(out).unwrap(),
+            behind: standing(dir),
+        }
+    }
+
+    /// The names the directory holds behind the wipe.
+    fn left(&self) -> Vec<&str> {
+        (self.behind.iter().map(|(name, _)| name.as_str())).collect()
+    }
+
+    /// The wipe ended at 1 over a custody mark, by a reason that opens with `entry`, printed no line and left
+    /// every entry as it stood.
+    fn refused(&self, entry: &str) {
+        let why = self.why.as_deref().unwrap_or("no check refused");
+        assert_eq!(self.exit, 1, "{why}: the wipe left {:?}", self.left());
+        let named = format!("a custody mark stands: {entry}");
+        assert!(why.starts_with(&named), "{why}: {named}");
+        assert_eq!(self.out, "", "{why}: no line");
+        assert_eq!(self.behind, self.before, "{why}: every entry left");
+    }
+
+    /// The wipe ended at 0, left the two lock files alone and printed the count of every other entry.
+    fn removed(&self) {
+        use super::super::cell::commands::LIFECYCLE;
+        use super::super::cell::exercise::OWNER_LOCK;
+        assert_eq!(self.exit, 0, "{:?}", self.why);
+        assert_eq!(self.left(), [OWNER_LOCK, LIFECYCLE]);
+        let line = format!(
+            "\nWIPED {{\"kept\":[\"{LIFECYCLE}\",\"{OWNER_LOCK}\",\"cell-node.lock\"],\"removed\":{}}}\n",
+            self.before.len() - 2
+        );
+        assert_eq!(self.out, line);
+    }
+}
+
+/// A removal that ends between its rename and its unlink leaves the mark at its process's name. A wipe that
+/// removed such a mark of the running boot would open the directory to a start in a boot whose stop was never
+/// proven, so the wipe refuses beside it, also where every other mark of the directory is stale. The first
+/// row's name is the one that a removal of this process renames the mark to.
+#[test]
+fn a_wipe_removes_nothing_beside_a_mark_of_this_boot_at_an_aside_name() {
+    use super::super::cell::measure::UNSTOPPED;
+    let own = state::aside_name(UNSTOPPED);
+    let aside = "cell-unstopped.41.aside";
+    let current = || Standing::File(FIRST_BOOT.into());
+    let stale = || Standing::File(SECOND_BOOT.into());
+    let beside_stale_marks = vec![
+        (aside, current()),
+        ("cell-unstopped.42.aside", stale()),
+        (UNSTOPPED, stale()),
+    ];
+    let rows = [
+        (vec![(own.as_str(), current())], own.as_str()),
+        (vec![(aside, current())], aside),
+        (beside_stale_marks, aside),
+    ];
+    for (planted, entry) in rows {
+        Wipe::beside(&planted).refused(&format!("{entry} holds this boot's id"));
+    }
+}
+
+/// The wipe takes a name as an aside name of the mark where an owner's admission does: in any ASCII case, and
+/// with a process's number above 0 between the mark's name and the suffix. An entry whose name only opens with
+/// the mark's name is removed with the rest, whatever it holds.
+#[test]
+fn a_wipe_reads_an_aside_name_of_the_mark_as_an_owner_s_admission_does() {
+    let current = || Standing::File(FIRST_BOOT.into());
+    let cased = "Cell-Unstopped.41.ASIDE";
+    Wipe::beside(&[(cased, current())]).refused(&format!("{cased} holds this boot's id"));
+    let others = [
+        ("cell-unstopped.0.aside", current()),
+        ("cell-unstopped.tmp", current()),
+    ];
+    Wipe::beside(&others).removed();
+}
+
+/// A mark of an earlier boot at an aside name is stale as one at the mark's own name is: the wipe removes it
+/// with the other entries and counts it.
+#[test]
+fn a_wipe_removes_and_counts_a_mark_of_an_earlier_boot_at_an_aside_name() {
+    let stale = Standing::File(SECOND_BOOT.into());
+    Wipe::beside(&[("cell-unstopped.41.aside", stale)]).removed();
+}
+
+/// An entry at an aside name that does not read as a file, or that holds no boot's id, shows no earlier boot, so
+/// the wipe refuses beside it as beside such an entry at the mark's own name. The link's target holds an earlier
+/// boot's id: the entry is judged as it stands at its name.
+#[test]
+fn a_wipe_removes_nothing_beside_an_entry_at_an_aside_name_that_is_unread_or_holds_no_boot_s_id() {
+    let aside = "cell-unstopped.41.aside";
+    let (unread, unformed) = (
+        format!("{aside}: read: "),
+        format!("{aside} holds no boot's id"),
+    );
+    let linked = vec![
+        ("earlier", Standing::File(SECOND_BOOT.into())),
+        (aside, Standing::Link("earlier".into())),
+    ];
+    let rows = [
+        (vec![(aside, Standing::Directory)], &unread),
+        (linked, &unread),
+        (vec![(aside, Standing::File(Vec::new()))], &unformed),
+        (
+            vec![(aside, Standing::File(b"no boot's id".to_vec()))],
+            &unformed,
+        ),
+    ];
+    for (planted, reason) in rows {
+        Wipe::beside(&planted).refused(reason);
+    }
+}
+
+/// The wipe's second look is the judgment of an owner's admission, so it refuses where that judgment cannot be
+/// made: beside a mark of an earlier boot whose mount does not read, at the mark's own name and at an aside
+/// name, and in a directory that does not list for the aside names. The units' hook scripts each failure under
+/// the wipe's two locks, for each of the two runs of the checks, and the judgment spends it.
+#[test]
+fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_earlier_boot() {
+    use super::super::cell::measure::UNSTOPPED;
+    use crate::bind::{INTERRUPTED, OPEN_RETRIES, UNREAD};
+    let aside = "cell-unstopped.41.aside";
+    let unread =
+        |entry: &str| format!("{entry}: read: the mount of the file {entry} or of its directory");
+    let rows: [(&str, fn(), String); 3] = [
+        (UNSTOPPED, || UNREAD.set(Some(libc::EIO)), unread(UNSTOPPED)),
+        (aside, || UNREAD.set(Some(libc::EIO)), unread(aside)),
+        (
+            UNSTOPPED,
+            || INTERRUPTED.set(OPEN_RETRIES + 1),
+            format!("{UNSTOPPED}: listing: "),
+        ),
+    ];
+    for (name, scripted, reason) in rows {
+        UNDER_THE_HOLDS.set(Some(Box::new(scripted)));
+        let wipe = Wipe::beside(&[(name, Standing::File(SECOND_BOOT.into()))]);
+        drop(UNDER_THE_HOLDS.take());
+        let left = (UNREAD.take(), INTERRUPTED.replace(0));
+        wipe.refused(&reason);
+        assert_eq!(
+            left,
+            (None, 0),
+            "{reason}: the judgment spent the scripted failure"
+        );
+    }
+}
+
 #[test]
 fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_reads_held_once_and_free_asked_again()
  {
@@ -3735,6 +4058,114 @@ fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_read
         .map_err(|error| error.kind());
     keeper.join().unwrap();
     assert_eq!(asked, Ok(()), "asked again until the copy is closed");
+}
+
+/// For pipe input, `noted` returns `Err(UnexpectedEof)` when the pipe is empty and all writers have closed.
+fn noted(notes: &mut impl std::io::Read) -> Result<char, std::io::ErrorKind> {
+    let mut note = [0];
+    notes.read_exact(&mut note).map_err(|error| error.kind())?;
+    Ok(char::from(note[0]))
+}
+
+/// The wipe case runs with a hook under the holds of its last wipe, the last of the `READS` reads of its units.
+/// The hook starts a thread that waits for the quiet guard and then spawns a child, which stops at a `pre_exec`
+/// hook, after its fork and before its `execve`. The pipe carries `w` each time the thread's wait finds a
+/// membership live and `c` from the child at its hook, and the hook returns with the first of the two. A child
+/// cloned under the wipe's holds keeps the state directory's locked description until it executes, so the wipe
+/// case's next take of the lifecycle lock reads `WouldBlock` and the case fails at that take. A spawn that waits
+/// for the wipe case's membership clones its child behind the case's last hold, and the case passes.
+#[test]
+fn a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case() {
+    const READS: usize = 11;
+    let case = concat!(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::",
+        "a_child_spawned_beside_the_wipe_case_s_last_wipe_is_cloned_behind_the_case",
+    );
+    crate::exact_child::run(case, Duration::from_secs(120), || {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let (notes, note) = std::io::pipe().unwrap();
+        let (gate, mut go) = std::io::pipe().unwrap();
+        let (note_fd, gate_fd, go_fd) = (note.as_raw_fd(), gate.as_raw_fd(), go.as_raw_fd());
+        let mut command = std::process::Command::new("true");
+        // SAFETY: the hook runs in the forked child ahead of its `execve`. `close`, `write` and `read` are
+        // async-signal-safe. The hook writes from the static byte string `b"c"` and reads into a stack buffer,
+        // on descriptors the child inherited; its error carries a raw number and allocates nothing. The
+        // spawning thread holds `note` and `gate` open until `Command::spawn` returns, and this case keeps `go`
+        // open until it has read the child's `c` note or unwinds, so each number names an open pipe end at the
+        // fork. The hook closes its copy of the gate's write end first, so its read ends when this case drops
+        // `go` with the gate unwritten.
+        unsafe {
+            command.pre_exec(move || {
+                let mut byte = [0_u8];
+                let let_go = libc::close(go_fd) == 0
+                    && libc::write(note_fd, b"c".as_ptr().cast(), 1) == 1
+                    && libc::read(gate_fd, byte.as_mut_ptr().cast(), 1) == 1;
+                if let_go {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(libc::ECANCELED))
+                }
+            });
+        }
+        let (reads, seen) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(None)));
+        let (read, told) = (Rc::clone(&reads), Rc::clone(&seen));
+        let mut start = Some((notes, note, gate, command));
+        UNDER_THE_HOLDS.set(Some(Box::new(move || {
+            read.set(read.get() + 1);
+            let Some((mut notes, note, gate, mut command)) = start.take_if(|_| read.get() == READS)
+            else {
+                return;
+            };
+            let spawner = std::thread::spawn(move || {
+                let expired = AtomicBool::new(false);
+                let wait = Duration::from_secs(60);
+                let quiet = crate::bind::fixture::quiet_noting(wait, &expired, || {
+                    (&note).write_all(b"w").unwrap();
+                });
+                let child = command.spawn();
+                drop((quiet, note, gate));
+                child
+            });
+            told.set(Some((noted(&mut notes), notes, spawner)));
+        })));
+        a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot();
+        drop(UNDER_THE_HOLDS.take());
+        let Some((under_the_holds, mut notes, spawner)) = seen.take() else {
+            panic!(
+                "premise: the wipe case reads its units {READS} times, the last under its wipe: {} reads",
+                reads.get()
+            );
+        };
+        let mut last = under_the_holds;
+        while last == Ok('w') {
+            last = noted(&mut notes);
+        }
+        let let_go = go.write_all(b"g").map_err(|error| error.kind());
+        drop(go);
+        let exited = match spawner.join() {
+            Ok(spawned) => spawned
+                .and_then(|mut child| child.wait())
+                .map_err(|error| error.to_string()),
+            Err(_) => Err("the spawning thread panicked".to_owned()),
+        };
+        assert_eq!(
+            reads.get(),
+            READS,
+            "premise: the hook ran under the wipe case's last read of its units"
+        );
+        assert!(
+            exited.as_ref().is_ok_and(|status| status.success()),
+            "the spawn's child runs `true` once let go: {exited:?}, behind notes that end in {last:?} and a gate \
+             write of {let_go:?}"
+        );
+        assert_eq!(
+            under_the_holds,
+            Ok('w'),
+            "the spawn waits for the wipe case to end, where `c` is a child cloned under the holds of its wipe"
+        );
+    });
 }
 
 pub(super) struct Lingering {
@@ -4302,6 +4733,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
             let wide = sizing::Wide {
                 shape: &shape,
                 width,
+                cut: None,
             };
             let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
             let built = sizing::storage(&wide, pattern, &layout);
@@ -4455,6 +4887,7 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
     let handed = sizing::Wide {
         shape: &shape,
         width,
+        cut: None,
     };
     let config = super::owner::endpoint(&handed, &roomy);
     assert_eq!(
@@ -4468,6 +4901,100 @@ fn a_workload_at_a_concurrency_of_thirty_two_ends_at_the_preflight_and_a_tenure_
         (Opened::Cold, "opened fresh", &None),
         "{tenured:?}"
     );
+}
+
+/// Under ThreadSanitizer the three arenas take 64 GiB of shadow memory each, and a release of it stalls every
+/// thread of the process for seconds, so the case runs in a process of its own.
+#[test]
+fn each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse()
+ {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::each_committed_workload_file_of_a_plain_measure_sizes_and_attaches_the_gated_owner_of_its_kind_and_the_composed_file_ends_at_its_parse",
+        std::time::Duration::from_secs(600),
+        each_committed_file_attaches_the_owner_of_its_kind,
+    );
+}
+
+fn each_committed_file_attaches_the_owner_of_its_kind() {
+    use super::super::cell::inputs::Reader;
+    use super::owner_reach_tests::{bound, checking, facts_of};
+    use crate::bind::DeviceKind;
+    use crate::storage::PoolKind;
+    let targets = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/measurement/targets");
+    let composed = "KESTRIKE_CELL_WORKLOAD: composition: the key is unknown";
+    let rows = [
+        ("workload-nvme.json", Some(DeviceKind::Nvme), None),
+        ("workload-ebs.json", None, None),
+        ("workload-hdd.json", Some(DeviceKind::Hdd), None),
+        ("workload-ebs-full.json", None, Some(composed)),
+    ];
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    for (file, kind, refused) in rows {
+        let committed = std::fs::read(targets.join(file)).unwrap();
+        let stated: serde_json::Value = serde_json::from_slice(&committed).unwrap();
+        let word = kind.map_or_else(|| "ebs".to_owned(), |kind| kind.to_string());
+        assert_eq!(stated["kind"], word.as_str(), "{file}: the file's kind");
+        let width = u32::try_from(stated["rates"]["concurrency"].as_u64().unwrap()).unwrap();
+        let bytes = stated["sizes"]["volume_gib"].as_u64().unwrap() << 30;
+        let mut cycle = custody::Cycle::new();
+        std::fs::write(cycle.root.join("workload.json"), &committed).unwrap();
+        let given = [("BYTES", bytes.to_string()), ("KEYS", "32".to_owned())];
+        cycle
+            .vars
+            .extend(given.map(|(name, value)| (Reader::name(name), value)));
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let digest = super::super::cell::tools::sha256_of(&committed);
+        let crash = super::instants::Given::default();
+        let _supplied = kind.map(crate::storage::device::assume_supplies);
+        assert_eq!(sizing::selected(), kind, "{file}: the thread's kind");
+        let carried = super::commands::carried(&exercise, &digest, &crash, None);
+        if let Some(refused) = refused {
+            assert!(stated["composition"].is_object(), "{file}");
+            assert_eq!(carried, Err(refused.to_owned()), "{file}");
+            continue;
+        }
+        assert_eq!(stated.get("composition"), None, "{file}");
+        let (pattern, puts) = carried.unwrap_or_else(|why| panic!("{file}: {why}"));
+        let planned = kind.and_then(|_| super::super::cell::binding::puts(&word, None).unwrap());
+        assert_eq!(kind.is_some(), planned.is_some(), "{file}: the plan's PUTs");
+        let held = planned.map_or(width.max(least), |planned| width.clamp(least, planned));
+        assert_eq!(puts, held, "{file}: the PUTs in flight");
+        let (_, shape) = exercise.shaped(&committed, None).unwrap();
+        let kinded = sizing::kinded(shape).unwrap();
+        assert_eq!(kinded.record.is_some(), kind.is_some(), "{file}");
+        let (handed, _) = super::commands::handed(&kinded, (pattern, puts));
+        let placed = kinded.arena(TestPlatform::heap(4096));
+        let buffers = placed.config().pool(PoolKind::ReceiveWrite).count;
+        assert!(
+            sizing::put_cap(&handed) < buffers,
+            "{file}: {puts} PUTs and one more on {buffers} receive-write buffers"
+        );
+        let mut rig = Sim::shaped(&placed, &kinded);
+        let run = Run {
+            shape: kinded.clone(),
+            width: Some(puts),
+            pattern,
+            keys: exercise.keys,
+            ..Run::of(1)
+        };
+        let tenured = match kind {
+            Some(kind) => {
+                let mapped = super::owner_tests::entry(kind);
+                rig.facts = Some(match kind {
+                    DeviceKind::Nvme => |capacity| facts_of(DeviceKind::Nvme, capacity, 131_072),
+                    _ => |capacity| facts_of(DeviceKind::Hdd, capacity, 262_144),
+                });
+                tenured_by(&mut rig, &mut checking(&mapped), &bound(&mapped), run)
+            }
+            None => tenured_by(&mut rig, &mut Doubled::new(), &owner_setup(), run),
+        };
+        assert_eq!(
+            (tenured.open, tenured.code.as_str(), &tenured.ended),
+            (Opened::Cold, "opened fresh", &None),
+            "{file}: {tenured:?}"
+        );
+    }
 }
 
 /// The command's handoff runs its tenure at the width [`super::commands::carried`] returned, where a handoff of
@@ -4666,9 +5193,9 @@ fn check_takes_the_named_checkpoint_from_the_gated_start_s_record_of_the_judged_
     let line = |value: serde_json::Value| format!("{value}\n");
     let record = |owner: &str, named: serde_json::Value| {
         line(serde_json::json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
+            "form": 3, "run": RUN, "cycle": CYCLE, "ordinal": 2, "owner": owner,
             "why": "w", "checkpoint_named": named, "seeded": [], "played": ["attachment-listing"],
-            "seed": SEED, "keys": KEYS, "queue": null,
+            "seed": SEED, "keys": KEYS, "queue": null, "ceiling_ns": 1_000_000, "recovery": null,
             "first_publish": {"cause": "time-ceiling", "turn_us": 1},
         }))
     };
@@ -4892,6 +5419,102 @@ fn a_gated_start_given_an_unknown_instant_exits_2_ahead_of_its_launch() {
 }
 
 #[test]
+fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2_ahead_of_its_launch()
+ {
+    use super::instants::{Armed, Instant};
+    let host = super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the start's rows need the host's PID namespace");
+        return;
+    }
+    // One start over a cycle that can launch: its exit, the units it made and the launches it ran, what its
+    // binder handed the unit, and the instant of the armed record behind it.
+    let started = |given: &[(&str, &str)]| {
+        let mut cycle = custody::Cycle::new();
+        let manifest = format!(
+            "kernel=6.1.0-wc\nconfig_sha256={}\npatch=distribution-unpatched\n\
+             module=vfio_pci:/lib/modules/6.1.0-wc/extra/vfio-pci.ko:{}:4C1D2E3F4A5B6C7D8E9F0A1\n",
+            "aa".repeat(32),
+            "bb".repeat(32)
+        );
+        let wc = cycle.root.join("wc");
+        std::fs::write(&wc, manifest).unwrap();
+        std::fs::set_permissions(&wc, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let named = |(name, value): &(&str, &str)| ((*name).to_owned(), (*value).to_owned());
+        cycle.vars.extend(given.iter().map(named));
+        let (var, base) = (cycle.var(), cycle.base());
+        let (made, launched) = (Cell::new(0), Cell::new(0));
+        let handed = RefCell::new(Vec::new());
+        let units = |_: &super::super::cell::inputs::Base| {
+            made.set(made.get() + 1);
+            Lingering {
+                ran: Vec::new(),
+                stopped: Vec::new(),
+                unit: String::new(),
+            }
+        };
+        let caller = (super::super::cell::commands::own_euid(), (0, &host));
+        let exit =
+            super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
+                launched.set(launched.get() + 1);
+                *handed.borrow_mut() = binder.passed();
+                let boot = crate::bind::mappings_tests::sample(None).boot;
+                let clocks = (1_000_000, None, None);
+                let start =
+                    super::super::cell::exercise::start_record(&base, 1, &boot, clocks, true);
+                let name = super::super::cell::exercise::record_name("start", 1);
+                state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+                0
+            });
+        let armed = Armed::read(&cycle.state, &base, 1).unwrap();
+        let armed = armed.map(|armed| armed.instant);
+        (
+            exit,
+            launched.get(),
+            handed.into_inner(),
+            (made.get(), armed),
+        )
+    };
+    let (instant, timeout) = ("KESTRIKE_CELL_INSTANT", super::late_completion::TIMEOUT);
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    // The controls: each refused row below differs from one of them in the timeout's variable alone.
+    let (exit, launches, handed, (units, armed)) =
+        started(&[(instant, "late"), (timeout, "200000")]);
+    assert_eq!(
+        (exit, launches, armed),
+        (0, 1, Some(Instant::Late)),
+        "late with a timeout at the floor launches, and the armed record states the word"
+    );
+    assert_eq!(
+        handed,
+        [pair(instant, "late"), pair(timeout, "200000")],
+        "the binder hands the unit the word and the timeout"
+    );
+    let (exit, launches, handed, (_, armed)) = started(&[(timeout, "200000")]);
+    assert_eq!(
+        (exit, launches, armed),
+        (0, 1, None),
+        "a timeout with no instant launches"
+    );
+    assert_eq!(handed, [pair(timeout, "200000")]);
+    assert!(units > 0, "a start that launches makes its units");
+    for refused in [
+        &[(timeout, "199999")][..],
+        &[(instant, "late"), (timeout, "199999")],
+        &[(timeout, "soon")],
+        &[(timeout, "30000001")],
+        &[(instant, "late")],
+    ] {
+        let (exit, launches, _, made) = started(refused);
+        assert_eq!(
+            (exit, launches, made),
+            (2, 0, (0, None)),
+            "{refused:?}: refused ahead of the units, the launch and the armed record"
+        );
+    }
+}
+
+#[test]
 fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_the_tenure() {
     use super::super::cell::commands::Owner;
     use super::instants::{Armed, Given, Instant, refilled};
@@ -5012,9 +5635,11 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
         "carried(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
-        "Armed::lodged(&base.state, base, ordinal, crash)",
+        "Armed::unopposed(&base.state, base, ordinal, crash)",
+        "clock::entered(clock, &base.state, base, ordinal)",
         "let watching = instants::watching(watch);",
-        "commands::owner_held(&exercise.base, ordinal, |lock| {\n        let clean = tenure(",
+        "takeover::lodged(base, ordinal, crash.takeover)?;\n        Armed::lodged(&base.state, base, ordinal, crash)\n    };",
+        "commands::owner_held(&exercise.base, ordinal, Some((names, &lodge)), |lock| {\n        let clean = tenure(",
         "            (armed, clock, &mut road),\n        );\n        commands::Parted {\n            clean,\n            cause: road.0,\n        }\n",
         "    });\n    drop(watching);\n    exit",
     ];
@@ -5026,13 +5651,13 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, owner) = source.split_once("pub(crate) fn owner_under(").unwrap();
     let (owner, _) = owner.split_once("\n}\n").unwrap();
     assert!(
-        owner.contains("Given::read(&instant::crash_words(var))")
+        owner.contains("Given::launching(&instant::crash_words(var))")
             && owner.contains("(records, &crash)")
     );
     let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
     let (start, _) = start.split_once("\n}\n").unwrap();
     let steps = [
-        "Given::read(&instant::crash_words(var))",
+        "Given::launching(&instant::crash_words(var))",
         "kinded(var, binder, word, crash)",
         "ahead_of_launch(exercise, workload_sha256, &crash)",
         "launch(exercise, held, manifest, units, binder, workload_sha256)",
@@ -5057,8 +5682,8 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
 }
 
 #[test]
-fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_given_another_stream()
-{
+fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_differ_in_late_or_in_the_stream_s_rounds()
+ {
     use super::super::cell::exercise::{Exercise, composing, open_record, record_name};
     use super::instants::{Given, Instant};
     let _words = composing(Composition::Cache { named: None });
@@ -5095,33 +5720,55 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         instant: Some(Instant::PayloadWrite),
         ..Given::default()
     };
-    let given = [Given::default(), held, stream(2), stream(3)];
+    let late = |timeout_us: u64| Given {
+        instant: Some(Instant::Late),
+        timeout_us: Some(timeout_us),
+        ..Given::default()
+    };
+    let given = [Given::default(), held, stream(2), stream(3), late(200_000)];
     let admitted = |cycle: &custody::Cycle| given.map(|crash| ahead(cycle, &crash).is_ok());
     cycle.started(1);
+    let fills = |cycle: &custody::Cycle, crash: &Given| {
+        let carried = super::commands::carried(&exercise(cycle), &digest, crash, None);
+        carried
+            .expect("premise: the sizing carries the crash by itself")
+            .0
+            .fills
+    };
+    assert!(
+        fills(&cycle, &late(200_000)) > fills(&cycle, &Given::default()),
+        "premise: the round of late refills a key, so late sizes another tenure than no instant does"
+    );
     assert_eq!(
         admitted(&cycle),
-        [true; 4],
-        "a start behind no open record takes any stream"
+        [true; 5],
+        "a start behind no open record takes any stream and late"
     );
     opened(&cycle, 1, Opened::Refused);
     assert_eq!(
         admitted(&cycle),
-        [true; 4],
+        [true; 5],
         "a refused open is no earlier start"
     );
     cycle.started(2);
     opened(&cycle, 2, Opened::Cold);
     assert_eq!(
         admitted(&cycle),
-        [true, true, false, false],
-        "start 2 holds no armed record, so the start behind it takes no stream"
+        [true, true, false, false, false],
+        "start 2 holds no armed record, so the start behind it takes no stream and no late"
+    );
+    let refused = ahead(&cycle, &late(200_000)).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 2 of the cycle was armed with no stream, \
+         and a start behind it takes the same: it is given late"
     );
     cycle.started(3);
     opened(&cycle, 3, Opened::Cold);
     assert_eq!(super::commands::armed(&exercise(&cycle), &stream(2)), 0);
     assert_eq!(
         admitted(&cycle),
-        [false, false, true, false],
+        [false, false, true, false, false],
         "start 3 was armed with a stream of 2 rounds"
     );
     let refused = ahead(&cycle, &stream(3)).unwrap_err();
@@ -5149,7 +5796,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         (Instant::PayloadWrite, None, None),
         "a held instant's armed record reads back with no stream"
     );
-    let behind_held = [true, true, false, false];
+    let behind_held = [true, true, false, false, false];
     assert_eq!(
         admitted(&cycle),
         behind_held,
@@ -5161,6 +5808,40 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_it_is_gi
         admitted(&cycle),
         behind_held,
         "the start behind a refused open stands behind the last accepted one, start 4"
+    );
+    cycle.started(6);
+    opened(&cycle, 6, Opened::Cold);
+    assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
+    let behind_late = [false, false, false, false, true];
+    assert_eq!(
+        admitted(&cycle),
+        behind_late,
+        "start 6 was armed with late, so the start behind it takes late and nothing else"
+    );
+    assert_eq!(
+        ahead(&cycle, &late(250_000)),
+        Ok(()),
+        "a timeout sizes nothing, so late behind late is admitted with another timeout"
+    );
+    let refused = ahead(&cycle, &Given::default()).unwrap_err();
+    assert_eq!(
+        refused,
+        "KESTRIKE_CELL_INSTANT, KESTRIKE_CELL_STREAM_ROUNDS: start 6 of the cycle was armed with late, and a \
+         start behind it takes the same: it is given no stream"
+    );
+    let refused = ahead(&cycle, &stream(1)).unwrap_err();
+    assert!(
+        refused.ends_with(
+            "was armed with late, and a start behind it takes the same: it is given stream rounds 1"
+        ),
+        "a stream of one round refills as late does and is still another start: {refused}"
+    );
+    cycle.started(7);
+    opened(&cycle, 7, Opened::Refused);
+    assert_eq!(
+        admitted(&cycle),
+        behind_late,
+        "the start behind a refused open stands behind the last accepted one, start 6"
     );
 }
 
@@ -5202,15 +5883,18 @@ fn opened_at(cycle: &custody::Cycle, ordinal: u64, accepted: bool) {
 
 /// `streamed` is the cycle that an armed gated start 1 leaves behind a stream of two rounds and a clean end:
 /// its start record, an accepted open with the four records of [`BESIDE_AN_OPEN`], and its armed record of two
-/// rounds. Each of the four holds a line that no reader ahead of a launch opens.
+/// rounds. The tenure record is the cell's own line, which the rule on a takeover's form opens ahead of a
+/// launch. Each of the other three holds a line that no reader ahead of a launch opens.
 fn streamed() -> custody::Cycle {
-    use super::super::cell::exercise::{Exercise, record_name};
+    use super::super::cell::exercise::{Exercise, record_name, tenure_record};
     let mut cycle = custody::Cycle::new();
     cycle.started(1);
     opened_at(&cycle, 1, true);
     for kind in BESIDE_AN_OPEN {
         std::fs::write(cycle.state.join(record_name(kind, 1)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 1);
+    std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
     assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
     cycle
@@ -5280,7 +5964,7 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_stands_with_no_
 #[test]
 fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_down_to_the_one_it_answers()
  {
-    use super::super::cell::exercise::{Exercise, composing, record_name};
+    use super::super::cell::exercise::{Exercise, composing, record_name, tenure_record};
     let _words = composing(Composition::Cache { named: None });
     let admitted = |cycle: &custody::Cycle| ahead_of(cycle).map(|answer| answer.is_ok());
     let same = [false, false, true, false];
@@ -5300,6 +5984,8 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     for kind in ["tenure", "end"] {
         std::fs::write(cycle.state.join(record_name(kind, 2)), b"{}\n").unwrap();
     }
+    let tenure = tenure_record(&cycle.base(), 2);
+    std::fs::write(cycle.state.join(record_name("tenure", 2)), tenure).unwrap();
     assert_eq!(
         admitted(&cycle),
         same,
@@ -5416,28 +6102,40 @@ fn a_checkpoint_s_point_alone_lengthens_the_capture_s_ceiling_to_a_sixteenth_of_
     use super::hold::Armed;
     use super::instant::Instant;
     let default = 1_000_000;
+    let today = |armed| super::commands::ceiling(armed, None, 160);
     for point in Instant::POINTS {
         let slot = point.name().starts_with("checkpoint");
-        let ceiling = super::commands::ceiling(Armed::Pointed(point), 160);
+        let ceiling = today(Armed::Pointed(point));
         let expected = if slot { 10_000_000_000 } else { default };
         assert_eq!(ceiling, expected, "{}", point.name());
-        let later = super::commands::ceiling(Armed::Later(point, 1), 160);
+        let later = today(Armed::Later(point, 1));
         assert_eq!(later, default, "{}: a later tenure", point.name());
     }
-    let plain = super::commands::ceiling(Armed::First(Instant::SegmentWrite), 160);
-    assert_eq!(
-        (plain, super::commands::ceiling(Armed::Nothing, 160)),
-        (default, default)
-    );
+    let plain = today(Armed::First(Instant::SegmentWrite));
+    assert_eq!((plain, today(Armed::Nothing)), (default, default));
+    let plan = 60_000_000_000;
+    let planned = |armed| super::commands::ceiling(armed, Some(plan), 160);
+    for armed in [
+        Armed::Pointed(Instant::SuffixWrite),
+        Armed::Later(Instant::SuffixWrite, 1),
+        Armed::First(Instant::SegmentWrite),
+        Armed::Nothing,
+    ] {
+        assert_eq!(planned(armed), plan, "{armed:?} under the plan's word");
+    }
+    for point in [Instant::CheckpointWrite, Instant::CheckpointLanded] {
+        let own = planned(Armed::Pointed(point));
+        assert_eq!(own, 10_000_000_000, "{} keeps its own", point.name());
+    }
     let source = include_str!("commands.rs");
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
-    let passed = "ceiling_ns: ceiling(armed, base.limit_s),";
+    let passed = "ceiling_ns: ceiling(armed, crash.ceiling_ns, base.limit_s),";
     let counts = [passed, "ceiling_ns:", "TIME_CEILING_NS"].map(|text| body.matches(text).count());
     assert_eq!(
         counts,
         [1, 1, 0],
-        "the start's tenure hands the owner its arming's ceiling"
+        "the start's tenure hands the owner its arming's ceiling, or the one its word names"
     );
 }
 
@@ -5472,7 +6170,8 @@ fn the_gated_tenure_hands_its_road_the_cause_with_the_halted_driver_s_event_and_
     let body = &source[source.find("\nfn tenure(").unwrap()..];
     let body = &body[..body.find("\n}\n").unwrap()];
     let handed = concat!(
-        "    let (tenured, latched) = super::hold::tenured(&mut rig, direct, arming, gated);\n",
+        "        (tenured, latched) = takeover::tenured(&mut rig, direct, arming, gated, taking);\n",
+        "    }\n",
         "    let stop_requested = requested.load(Ordering::Acquire);\n",
         "    road.caused(cause(\n",
         "        tenured.ended.as_deref(),\n",

@@ -726,6 +726,7 @@ fn a_run_that_reached_live_keeps_its_acceptance_code_beside_a_later_metadata_fai
         queue_blocks: 8,
         oldest_ns: 1 << 40,
         uncertified: 16,
+        rest_ns: 50_000_000,
     };
     let delta = (FIRST_SLOT_UNIT + 1) * IO_UNIT as u64..TEST_METADATA_UNITS * IO_UNIT as u64;
     let failed = SoakFailure::Metadata {
@@ -1088,17 +1089,48 @@ fn the_bound_run_takes_its_handle_on_single_reach_and_its_reservation_limits_on_
     }
 }
 
-/// The shipped loop hands its store handle to each step: a run of the loop over a blank single-reach disk serves
-/// and drains, and the same loop with the record read planted out ends `NeverServing`.
+fn stepped_once_by_the_loop(lock: &mut OwnerLock, device: &Media, ahead: impl FnOnce()) -> Run {
+    let one_step = Some(std::time::Duration::ZERO);
+    run_with(lock, device, (WINDOW, one_step), |scene, _| {
+        let now = Rc::clone(&scene.now);
+        super::open::AT_COMMIT.set(Some(Box::new(move || now.set(WINDOW))));
+        let loaded = |soak: &SimSoak<'_, '_>| soak.volume.readiness() == Readiness::Loaded;
+        assert!(scene.until(400, loaded), "the volume loads");
+        assert!(
+            super::open::AT_COMMIT.with_borrow(Option::is_none),
+            "the window closed behind the label commit"
+        );
+        assert_eq!(scene.soak.failure(), None);
+        assert!(!scene.soak.witnesses().served, "no step has served");
+        ahead();
+    })
+    .unwrap()
+}
+
+#[test]
+fn the_shipped_loop_serves_behind_a_delay_ahead_of_its_first_serving_step() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-loop-delayed");
+    let run = stepped_once_by_the_loop(&mut lock, &media(MEDIA), || {
+        AT_READING.set(Some(Box::new(|| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        })));
+    });
+    assert!(AT_READING.take().is_none(), "the delay ran: {run:?}");
+    assert_eq!(run.failure, None, "{run:?}");
+    assert!(run.witnesses.served, "{run:?}");
+    drop(lock);
+    remove(&state);
+}
+
 #[test]
 fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_disk() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
-    let looped = Some(std::time::Duration::from_millis(200));
     for area in [BlockWrite::Atomic, BlockWrite::Sealed] {
         let _facts = (area == BlockWrite::Sealed).then(|| OneBlock::hold(area));
         let (state, mut lock) = scratch("reach-loop");
         let device = media(MEDIA);
-        let run = run_with(&mut lock, &device, (WIDE, looped), |_, _| {}).unwrap();
+        let run = stepped_once_by_the_loop(&mut lock, &device, || {});
         assert_eq!(run.failure, None, "{area:?}: {run:?}");
         assert!(run.witnesses.served, "{area:?}: {run:?}");
         assert!(code(&run.line, "opened fresh"), "{area:?}: {run:?}");
@@ -1109,10 +1141,15 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
         assert_eq!(
             root_versions(&device),
             [root_version(area); 2],
-            "{area:?}: the roots the loop formatted record the area's encoding"
+            "{area:?}: the roots of the formatted volume record the area's encoding"
         );
-        let planted = NoRead::planted();
-        let unread = run_with(&mut lock, &media(MEDIA), (WIDE, looped), |_, _| {}).unwrap();
+        drop(lock);
+        remove(&state);
+        let (state, mut lock) = scratch("reach-loop-unread");
+        let mut planted = None;
+        let unread = stepped_once_by_the_loop(&mut lock, &media(MEDIA), || {
+            planted = Some(NoRead::planted());
+        });
         drop(planted);
         assert_eq!(
             unread.failure,
@@ -1122,6 +1159,20 @@ fn the_shipped_loop_steps_with_its_store_handle_and_drains_over_a_single_reach_d
         drop(lock);
         remove(&state);
     }
+}
+
+#[test]
+fn the_shipped_loop_hands_its_store_handle_to_the_step_that_writes_the_pending_label() {
+    let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
+    let (state, mut lock) = scratch("reach-loop-handed");
+    let backstop = Some(std::time::Duration::from_secs(30));
+    let run = run_with(&mut lock, &media(MEDIA), (WIDE, backstop), |_, lock| {
+        refuse_the_next_label_write(lock);
+    })
+    .unwrap();
+    assert_eq!(run.failure, Some(UNSENT), "{run:?}");
+    drop(lock);
+    remove(&state);
 }
 
 /// Tenancies drawn ahead of their opens each take their session at the open, so each names the shard record its

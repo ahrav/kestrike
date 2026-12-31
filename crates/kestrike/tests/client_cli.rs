@@ -600,8 +600,8 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "--fast".as_ref(),
         ],
     ];
-    // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed or with a count of threads or of gets the threaded word refuses.
-    let requests: [&[&str]; 14] = [
+    // A request word without one of its words, with a word of another step, with a value outside its range, with fewer gets than threads or with a state directory that is no absolute path, and a `check requests` without its seed, with a count of threads or of gets the threaded word refuses, or with an arm of another name than the three.
+    let requests: [&[&str]; 15] = [
         &["fill", "--limit-ms", "1000"],
         &["fill", "--seed", "7", "--limit-ms", "0"],
         &["miss", "--seed", "7", "--limit-ms", "1000", "--cycle", "1"],
@@ -715,6 +715,20 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
             "4",
             "--gets",
             "3",
+        ],
+        &[
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "1",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+            "--arm",
+            "restarted",
         ],
     ];
     for words in requests {
@@ -1519,6 +1533,29 @@ fn refused(step: &str, state: &Path, mappings: &Path, reason: &str) -> String {
     stderr
 }
 
+#[test]
+fn a_start_whose_principal_is_not_its_key_file_s_names_both_principals_on_its_line() {
+    let dir = scratch("other-principal");
+    let [bound, state] = ["bound", "state"].map(|name| dir.join(name));
+    for made in [&bound, &state] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mappings = bound.join("mappings");
+    for step in ["serve", "start-fail"] {
+        let mut words = start(step, &state, &mappings);
+        let principal = words.iter().position(|word| *word == "--principal");
+        words[principal.expect("a start names its principal") + 1] = "3090".as_ref();
+        let output = client(&words);
+        let line = "kestrike-client: --key-file: Ring(Unknown { principal: 3089 }): the file holds a line of principal 3089, and --principal names 3090\n";
+        assert_eq!(said(&output.stderr), line, "{step}");
+        assert_eq!(output.status.code(), Some(1), "{step}");
+        assert!(output.stdout.is_empty(), "{step}");
+        assert!(entries(&state).is_empty(), "{step}: no lock was taken");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A start whose state directory holds a whole end record of a held
 /// release ends at 1 on that record, for `serve` and for `start-fail`
 /// alike, with the one line that names the record's run and the stage and
@@ -1592,7 +1629,9 @@ fn a_start_over_a_held_end_record_ends_at_one_and_leaves_the_records() {
 /// on standard output, for `serve` and for `start-fail` alike. One whose
 /// mappings' directory holds no `mappings` file removes, under the two
 /// locks it took, the records an earlier start left, and publishes none;
-/// its state directory then holds the lock's entry alone. One refused
+/// its state directory then holds the lock's entry alone. A line of two
+/// owners, a second `--peer` with its `--endpoint`, is a start's line as a
+/// line of one is, and ends there on the same line. One refused
 /// ahead of its locks, or by a lock another holder has, leaves the records
 /// byte for byte: an absent state directory or mappings' directory, either
 /// directory where another user can write it, the mappings' lock in
@@ -1634,6 +1673,14 @@ fn a_start_that_cannot_run_ends_at_one_ahead_of_any_stage() {
             assert_eq!(said, absent_file, "{step}");
             assert_eq!(entries(&state), ["bind.lock"], "{step}");
         }
+        // Two owners: the words' reader takes the line, so the start ends where one owner's does.
+        let mut two = start(step, &state, &record);
+        two.extend(["--peer", "10.0.2.8:9000", "--endpoint", "14745602"].map(OsStr::new));
+        let output = client(&two);
+        let stderr = said(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{step}: {stderr}");
+        assert_eq!(stderr, absent_file, "{step}: two owners");
+        assert!(output.stdout.is_empty(), "{step}: two owners");
         // The state directory is the mappings' own: one lock, which the start does not refuse itself.
         let said = refused(step, &bound, &record, &absent_file);
         assert_eq!(said, absent_file, "{step}");
@@ -1797,7 +1844,7 @@ fn a_start_over_a_record_of_format_5_ends_as_over_the_same_record_of_format_4_an
     assert_ne!(output.status.code(), Some(0), "{stderr}");
     let unmarked = format!(
         "kestrike-client: the mappings: {mappings:?}: the file's `eni.mark` is missing, repeated, unknown \
-         or malformed\n"
+         or malformed, or holds a value this read refuses\n"
     );
     assert_eq!(stderr, unmarked);
     let _ = fs::remove_dir_all(&root);
@@ -2888,10 +2935,12 @@ mod words {
         format!("{number}.{generation}:Complete:{digits}")
     }
 
-    /// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads.
+    /// Record `b-program-words`, the checker over a scripted status: `check requests` asks the service for its status and prints one `RESULT` line, `ok` true where every fact is the one its own seed gives, with `open` as the fill set's gets read, `warm` where each returned its bytes and null where one read other bytes or the status was not read, and every other key null. A wrong digest, a missing put and a short thread count each print `ok` false with the code of their fact, and so does a state directory in which no service answers. A call that names the arm `control` prints the line of one that names no arm. The status is formed here, from the content generator and SHA-256, for seed 7, one put of cycle 2 and 100 gets from 4 threads.
     #[test]
     fn check_requests_prints_ok_only_for_a_status_its_own_seed_gives() {
         let dir = scratch("checked");
+        // The line over a status whose fill set read whole.
+        let opened = |ok: bool, reason: &str| stated(ok, "\"warm\"", reason, "null");
         let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
             .iter()
             .zip(1_u8..)
@@ -2919,7 +2968,7 @@ mod words {
         let keyless = good.replacen(" miss=", " =x miss=", 1);
         let twice = good.replacen(" miss=", " miss=255.7:Expired miss=", 1);
         let cases = [
-            (status(&get, published, &concurrent), result(true, "null")),
+            (status(&get, published, &concurrent), opened(true, "null")),
             (tagged, result(false, "\"check:status\"")),
             (stray, result(false, "\"check:status\"")),
             (keyless, result(false, "\"check:status\"")),
@@ -2930,11 +2979,11 @@ mod words {
             ),
             (
                 status(&get, "", &concurrent),
-                result(false, "\"check:put\""),
+                opened(false, "\"check:put\""),
             ),
             (
                 status(&get, published, &short),
-                result(false, "\"check:concurrent\""),
+                opened(false, "\"check:concurrent\""),
             ),
         ];
         let words = [
@@ -2958,12 +3007,290 @@ mod words {
             assert_eq!(scripted.join().unwrap(), ["status\n"]);
             fs::remove_file(dir.join("requests")).unwrap();
         }
+        // The arm `control`, named, reads the line of a call that names no arm.
+        let (status, line) = &cases[0];
+        let scripted = service(&dir, &[status.as_str()]);
+        let named: Vec<&str> = words.into_iter().chain(["--arm", "control"]).collect();
+        let output = word(&dir, &named);
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&output.stdout), *line);
+        assert_eq!(scripted.join().unwrap(), ["status\n"]);
+        fs::remove_file(dir.join("requests")).unwrap();
         let unserved = word(&dir, &words);
         assert_eq!(unserved.status.code(), Some(0));
         assert_eq!(
             String::from_utf8_lossy(&unserved.stdout),
             result(false, "\"check:status\"")
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The `RESULT` line of `check requests` with `open` and `first_hit_ms` as written: each a JSON value, `null` among them.
+    fn stated(ok: bool, open: &str, reason: &str, first_hit_ms: &str) -> String {
+        format!(
+            "RESULT {{\"ok\": {ok}, \"open\": {open}, \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {first_hit_ms}, \"refill_s\": null}}\n"
+        )
+    }
+
+    /// Record `b-program-words`, the arms of `check requests` over scripted statuses: under `restart` and `takeover` the line reads `ok` true only where the status states the owners of the start's last two puts as the arm asks them, the later tenure above the earlier one, and the last put's object read whole; `open` reads the fill set's gets and `first_hit_ms` the status's `first_hit_us`, in whole milliseconds, rounded up. Each status is formed here for seed 7 and cycle 2, with digests from the content generator and SHA-256 and with owner boot nonces, endpoints and tenures written out.
+    ///
+    /// The rows that pass: a restart over a cold owner, which misses every object but the last put's; a restart over a warm one; a takeover by endpoint 1, and one by an endpoint whose session bears the boot nonce of before the act; a restart from tenure 1.8 to 1.10 and one to 2.2, which stand above 1.8 as numbers and of which the first stands below it as text; a restart whose two puts are of one place, read whole at both places of the walk; and four controls, over one put with no owner stated, with a call that names no arm, over two puts of one owner, and over two puts of one endpoint whose sessions were not read. The rows that fail name the fact: `check:session` for a restart whose later put bears the boot nonce of before the act, every byte exact, for a restart that another endpoint decided, for a takeover that the same endpoint decided, for an event arm over a status that states no owner or the owners of other puts, for a control over two owners that differ, every byte exact, for one over two owners that differ in their tenure alone, and for a control over two endpoints that differ with a session, or both, not read; `check:tenure` for a restart and for a takeover at an equal and at a lower tenure; `check:put` for an event arm over one put; `check:get` for a last put that read `Missing`, for an older object one digit of whose digest differs, for a place put twice that read `Missing` and then whole, and for a control over a missed and over a refused fill set; and `check:status` for a first hit that is no number.
+    #[test]
+    fn check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures() {
+        let dir = scratch("armed");
+        let fill: Vec<String> = [8_192, 15_743, 200_000, 241_011]
+            .iter()
+            .zip(1_u8..)
+            .map(|(body, number)| reading(number, 7, *body))
+            .collect();
+        let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
+        let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
+        let concurrent = format!("4/100;{}", counted.join(","));
+        // A status of two puts: the get fact, and the pairs behind the five facts.
+        let status = |get: &str, puts: &str, more: &str| {
+            format!(
+                "ok concurrent={concurrent} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={get} miss=255.7:Missing put={puts}{more}"
+            )
+        };
+        let two = "100.9:Published,101.9:Published";
+        let warm = format!("{},{first},{second}", fill.join(","));
+        let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-";
+        let cold = format!("{missed},100.9:Missing:-,{second}");
+        // The owners of the two puts: endpoint, boot nonce, tenure.
+        let (was, new) = ("a0".repeat(16), "a1".repeat(16));
+        let session = |before: (u32, &str, &str), later: (u32, &str, &str)| {
+            format!(
+                " session=100.9:{}:{}:{},101.9:{}:{}:{}",
+                before.0, before.1, before.2, later.0, later.1, later.2
+            )
+        };
+        let restarted = session((0, &was, "1.2"), (0, &new, "2.2"));
+        let taken = session((0, &was, "1.2"), (1, &new, "2.2"));
+        let same = session((0, &was, "1.2"), (0, &was, "1.2"));
+        // One digit of the first put's digest, changed: another byte was read.
+        let last = if first.ends_with('0') { '1' } else { '0' };
+        let flipped = format!("{}{last}", &first[..first.len() - 1]);
+        let refused = "1.7:OwnerUnavailable:-,2.7:OwnerUnavailable:-,3.7:OwnerUnavailable:-,4.7:OwnerUnavailable:-,100.9:OwnerUnavailable:-";
+        let (cold_open, warm_open) = ("\"cold\"", "\"warm\"");
+        let rows: Vec<(Option<&str>, String, String)> = vec![
+            (
+                Some("restart"),
+                status(&cold, two, &format!(" first_hit_us=1500{restarted}")),
+                stated(true, cold_open, "null", "2"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, &restarted),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&cold, two, &format!(" first_hit_us=2001{taken}")),
+                stated(true, cold_open, "null", "3"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, &session((0, &was, "1.8"), (0, &new, "1.10"))),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, &session((0, &was, "1.8"), (0, &new, "2.2"))),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                Some("control"),
+                status(
+                    &format!("{},{first}", fill.join(",")),
+                    "100.9:Published",
+                    "",
+                ),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                None,
+                status(
+                    &format!("{},{first}", fill.join(",")),
+                    "100.9:Published",
+                    "",
+                ),
+                stated(true, warm_open, "null", "null"),
+            ),
+            // A control states no first hit, whatever the status holds.
+            (
+                Some("control"),
+                status(&warm, two, &format!(" first_hit_us=1500{same}")),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &restarted),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                None,
+                status(&warm, two, &taken),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, &same),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&warm, two, &restarted),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, ""),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&warm, two, &taken.replace("101.9:", "102.9:")),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, &session((0, &was, "1.2"), (0, &new, "1.2"))),
+                stated(false, warm_open, "\"check:tenure\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&warm, two, &session((0, &was, "1.4"), (0, &new, "1.2"))),
+                stated(false, warm_open, "\"check:tenure\"", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&warm, two, &session((0, &was, "1.2"), (1, &new, "1.2"))),
+                stated(false, warm_open, "\"check:tenure\"", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&warm, two, &session((0, &was, "2.2"), (1, &new, "1.4"))),
+                stated(false, warm_open, "\"check:tenure\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(
+                    &format!("{},{first}", fill.join(",")),
+                    "100.9:Published",
+                    "",
+                ),
+                stated(false, warm_open, "\"check:put\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(
+                    &format!("{missed},100.9:Missing:-,101.9:Missing:-"),
+                    two,
+                    &restarted,
+                ),
+                stated(false, cold_open, "\"check:get\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&warm.replacen(&first, &flipped, 1), two, &restarted),
+                stated(false, warm_open, "\"check:get\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(
+                    &format!("{missed},{first}").replacen("1.7:Missing:-", &fill[0], 1),
+                    "100.9:Published",
+                    "",
+                ),
+                stated(false, cold_open, "\"check:get\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(refused, "100.9:Published", ""),
+                stated(false, "\"refused\"", "\"check:get\"", "null"),
+            ),
+            (
+                Some("restart"),
+                status(&cold, two, &format!(" first_hit_us=soon{restarted}")),
+                stated(false, "null", "\"check:status\"", "null"),
+            ),
+            // One place put ahead of the change and again behind it stands twice in the walk: its object reads whole at both places, or the check fails.
+            (
+                Some("restart"),
+                status(
+                    &format!("{},{first},{first}", fill.join(",")),
+                    "100.9:Published,100.9:Published",
+                    &restarted.replace("101.9:", "100.9:"),
+                ),
+                stated(true, warm_open, "null", "null"),
+            ),
+            (
+                Some("restart"),
+                status(
+                    &format!("{},100.9:Missing:-,{first}", fill.join(",")),
+                    "100.9:Published,100.9:Published",
+                    &restarted.replace("101.9:", "100.9:"),
+                ),
+                stated(false, warm_open, "\"check:get\"", "null"),
+            ),
+            // A control over two endpoints that were read and differ, whatever was read of their sessions; and over one endpoint with no session read.
+            (
+                Some("control"),
+                status(&warm, two, &session((0, "-", "-"), (1, "-", "-"))),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &session((0, &was, "1.2"), (1, "-", "-"))),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &session((0, "-", "-"), (0, "-", "-"))),
+                stated(true, warm_open, "null", "null"),
+            ),
+            // A restart that another endpoint decided; a control over two owners that differ in their tenure alone; and a takeover by an endpoint whose session bears the boot nonce of before the act.
+            (
+                Some("restart"),
+                status(&warm, two, &taken),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("control"),
+                status(&warm, two, &session((0, &was, "1.2"), (0, &was, "2.2"))),
+                stated(false, warm_open, "\"check:session\"", "null"),
+            ),
+            (
+                Some("takeover"),
+                status(&warm, two, &session((0, &was, "1.2"), (1, &was, "2.2"))),
+                stated(true, warm_open, "null", "null"),
+            ),
+        ];
+        let words = [
+            "check",
+            "requests",
+            "--seed",
+            "7",
+            "--cycle",
+            "2",
+            "--threads",
+            "4",
+            "--gets",
+            "100",
+        ];
+        for (arm, status, line) in &rows {
+            let scripted = service(&dir, &[status.as_str()]);
+            let armed: Vec<&str> = (words.into_iter())
+                .chain(arm.iter().flat_map(|arm| ["--arm", *arm]))
+                .collect();
+            let output = word(&dir, &armed);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(0), "{arm:?}: {stderr}");
+            let printed = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(printed, *line, "{arm:?} over {status}");
+            assert_eq!(scripted.join().unwrap(), ["status\n"]);
+            fs::remove_file(dir.join("requests")).unwrap();
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2999,6 +3326,11 @@ mod words {
         assert_eq!(checked.status.code(), Some(0));
         let line = String::from_utf8_lossy(&checked.stdout);
         assert!(line.contains("\"check:status\""), "{line}");
+        // The arm `control`, named, reaches as little and prints the same line.
+        let named: Vec<&str> = check.into_iter().chain(["--arm", "control"]).collect();
+        let named = word(&dir, &named);
+        assert_eq!(named.status.code(), Some(0));
+        assert_eq!(named.stdout, checked.stdout);
         // The listener's one reply goes to the word that names its directory: neither call above reached it.
         let own = word(&other, &["status"]);
         assert_eq!(own.status.code(), Some(0));
@@ -3024,7 +3356,9 @@ mod words {
             "--gets",
             "100",
         ];
-        for words in [&["status"][..], &check[..]] {
+        // The arm `control`, named, ends as the check that names no arm.
+        let named: Vec<&str> = check.into_iter().chain(["--arm", "control"]).collect();
+        for words in [&["status"][..], &check[..], &named[..]] {
             let scripted = service(&dir, &["ok"]);
             let step = words.iter().take_while(|word| !word.starts_with("--"));
             let mut line: Vec<&OsStr> = step.map(OsStr::new).collect();

@@ -915,7 +915,7 @@ fn a_dropped_capture_leaves_a_fired_witness_unsuccessful() {
         captures: 2,
         ..MANIFEST
     };
-    let (mut near, _far, net) = network(8, 8384, 0, [Faults::default(); 2]);
+    let (mut near, _far, net) = network(8, 8400, 0, [Faults::default(); 2]);
     let rule = Rule::new(Selector::Any, Effect::Drop);
     net.borrow_mut()
         .set_rules(Chain::new(vec![rule], &[1], &small).unwrap());

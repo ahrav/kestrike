@@ -1261,6 +1261,37 @@ fn a_rebuild_refuses_a_logged_row_and_a_record_s_row_whose_baseline_no_accepted_
             failed.push(format!("the record's row, {name}: {handed:?}"));
         }
     }
+    // `rebuild` validates a logged copy's `seen` before it compares the copy with the held or the handed row: a
+    // refused pair ends `Malformed`, and an accepted pair that differs from the row's ends `Conflict`.
+    let malformed = Err(RebuildError::Malformed(action.id));
+    let conflict = Err(RebuildError::Conflict(action.id));
+    let pair = |seen| Action {
+        seen: Some(seen),
+        ..action
+    };
+    let copies = [
+        ("the row", action, Ok(())),
+        ("a zero boot", pair(([0; 16], own.1)), malformed),
+        ("sequence 0", pair((own.0, 0)), malformed),
+        ("the smallest accepted pair", pair(least), conflict),
+        (
+            "another retry count",
+            Action { retry: 1, ..action },
+            conflict,
+        ),
+    ];
+    for (name, copy, expected) in copies {
+        let mut holder = first.clone();
+        let held = holder.rebuild([copy], [], None, world.now_us);
+        if (held, holder.rebuilt()) != (expected, expected.is_ok()) {
+            failed.push(format!("a copy of a held row, {name}: {held:?}"));
+        }
+        let mut heir = Gate::new(bounds());
+        let handed = heir.rebuild([copy], [], first.handover(), world.now_us);
+        if (handed, heir.rebuilt()) != (expected, expected.is_ok()) {
+            failed.push(format!("a copy of a handed row, {name}: {handed:?}"));
+        }
+    }
     let (rows, lines) = (failed.len(), failed.join("\n"));
     assert!(failed.is_empty(), "{rows} rows failed:\n{lines}");
 }
@@ -1451,7 +1482,6 @@ fn two_resumed_rows(log: fn(&World) -> [Action; 2]) -> (World, Gate, [Action; 2]
         assert_eq!(started.admitted, []);
     }
     gate.rebuild([rows[1]], [], None, world.now_us).unwrap();
-    world.later(1);
     for row in rows {
         world.entry(row.shard.0.get()).exit = exit(row.id, resumed());
     }
@@ -1544,9 +1574,10 @@ fn two_resumed_actions_that_refuse_each_other_s_retry_hold_the_wave_and_raise_th
 /// in the gate under a host cap of one, and under a host cap of two beside host 2's restart, which resumed in place
 /// as well. The retry of host 2's restart is admitted behind its backoff, as the next row's is where the first
 /// row's retry is refused. Host 1's retry reads `Verifying` with `Busy` on every tick, beside host 2's unreleased
-/// retry too, and no tick raises the hold alarm. Once the reported exit has ended, host 1's retry is admitted.
+/// retry too. Once the reported exit has ended, host 1's retry is admitted.
 #[test]
-fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_hold_alarm() {
+fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_the_hold_alarm_behind_the_last_step()
+ {
     for beside in [false, true] {
         let mut world = World::new();
         let mut gate = gate_with(if beside { 2 } else { 1 }, 2);
@@ -1576,7 +1607,8 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
             (State::Held, Some(Reason::Resumed), vec![], None, false),
             "beside: {beside}"
         );
-        let waiting = (State::Verifying, Some(Reason::Busy), vec![], None, false);
+        let waits = |alarm| (State::Verifying, Some(Reason::Busy), vec![], None, alarm);
+        let waiting = waits(false);
         world.later(100);
         let behind = tick(&mut gate, &mut world, Vec::new());
         if beside {
@@ -1593,12 +1625,12 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
         } else {
             assert_eq!(left(&gate, &behind), waiting);
         }
-        for later_us in [4_900, 25_000] {
+        for (later_us, alarm) in [(4_900, !beside), (25_000, true)] {
             world.later(later_us);
             let outcome = tick(&mut gate, &mut world, Vec::new());
             assert_eq!(
                 left(&gate, &outcome),
-                waiting,
+                waits(alarm),
                 "beside: {beside}, {later_us} later"
             );
         }
@@ -1618,7 +1650,7 @@ fn a_retry_refused_busy_for_its_host_s_reported_exit_alone_waits_and_raises_no_h
 
 /// A retry that the canary refuses waits on it, whatever else holds the retry's host. Two restored restarts of host
 /// 2 resumed in place behind release 1's canary, host 1's restart, which is unreleased and has not resumed. The tick
-/// reads `Verifying` with `Canary` and runs no hold-alarm timer: the canary stands inside the progress bound. Once
+/// reads `Verifying` with `Canary`: the canary stands inside the progress bound. Once
 /// the canary reads full evidence, the first row's retry is refused `Busy` for the second row and the tick holds,
 /// with the hold alarm from the hold-alarm bound on.
 #[test]
@@ -1636,16 +1668,16 @@ fn two_resumed_restarts_of_one_host_wait_on_an_unverified_canary_and_hold_once_i
         world.entry(row.shard.0.get()).exit = exit(row.id, resumed());
     }
     let ticks = [
-        (0, State::Held, Reason::Resumed),
-        (100, State::Verifying, Reason::Canary),
-        (4_900, State::Verifying, Reason::Canary),
+        (0, State::Held, Reason::Resumed, false),
+        (100, State::Verifying, Reason::Canary, false),
+        (4_900, State::Verifying, Reason::Canary, true),
     ];
-    for (later_us, state, reason) in ticks {
+    for (later_us, state, reason, alarm) in ticks {
         world.later(later_us);
         let outcome = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             left(&gate, &outcome),
-            (state, Some(reason), vec![], None, false),
+            (state, Some(reason), vec![], None, alarm),
             "{later_us} later"
         );
     }
@@ -1714,6 +1746,57 @@ fn an_abandoned_transfer_whose_exit_still_runs_charges_the_handoff_cap() {
         [Decision::Accepted, Decision::Refused(Reason::HandoffCap)]
     );
     assert_eq!(outcome.admitted, []);
+}
+
+/// An abandoned transfer leaves the flight once its owner serves the shard at a later tenure. While that owner's
+/// report still shows the transfer's exit in progress, the exit takes a place of the handoff cap. The gate admits
+/// the second handoff once the owner reports `ExitStatus::Exited`.
+#[test]
+fn an_abandoned_transfer_whose_count_is_spent_takes_a_place_of_the_handoff_cap_while_its_exit_runs()
+{
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut gate = gate_with(2, 1);
+    let command = handoff(&world, 1, 7);
+    tick(&mut gate, &mut world, vec![command]);
+    world.later(1);
+    world.entry(1).exit = exit(operation(7), ExitStatus::Draining);
+    let id = operation(7);
+    let abandoned = tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!(
+        gate.abandoned().count(),
+        1,
+        "premise: the row counts in the flight"
+    );
+    world.later(1);
+    let draining = *world.entry(1);
+    world.departed.push((host(1), draining));
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.attempts += 1;
+    let record = *record;
+    world.entries.insert(shard(1), serving_entry(&record));
+    let spent = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(spent.admitted, []);
+    assert_eq!(
+        gate.abandoned().count(),
+        0,
+        "premise: a tick read the abandoned transfer's count as spent"
+    );
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let capped = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        capped.decisions,
+        [Decision::Refused(Reason::HandoffCap)],
+        "the wrong form charges nothing for an ended transfer of the gate whose exit a report still shows"
+    );
+    assert_eq!(capped.admitted, []);
+    world.later(1);
+    world.departed[0].1 = departed(draining, operation(7));
+    let command = handoff(&world, 2, 9);
+    let free = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(pairs(&free.admitted), [(2, 2)], "{:?}", free.decisions);
 }
 
 #[test]
@@ -2759,7 +2842,7 @@ fn a_fresh_refusal_on_an_untenured_entry_in_another_phase_or_none_is_a_refused_r
 
 /// A fresh refusal is exempt on no entry that names a tenure. A restart of host 1 on shard 1 completes: the
 /// record stands one attempt above the admitted count and names a checkpoint of its tenure, and host 1's entry
-/// stands at the record's tenure, serving, with a served count of 10, so the tick grades `Healthy` and would release
+/// stands at the record's tenure, serving, with a served count of 1,000, so the tick grades `Healthy` and would release
 /// the restart. The entry reads the phase `starting`, the one phase in which an untenured fresh refusal is exempt, so
 /// its tenure alone denies the exemption. The same entry with the kind `fresh` and the outcome `refused` states a
 /// refused recovery at the record's tenure, which no early end's entry does (EARLY-END in `host::recover`): it grades
@@ -2786,7 +2869,7 @@ fn a_fresh_refusal_on_an_entry_at_the_record_s_tenure_is_a_refused_restart_and_k
         (
             Some((record.generation, record.attempts * 2)),
             Some(Serving::Serving),
-            Some(10)
+            Some(1_000)
         ),
         "the entry serves at the record's tenure with a served count"
     );
@@ -8091,4 +8174,157 @@ fn a_shard_whose_members_have_all_ended_is_released_behind_one_completed_read_at
             assert_eq!((ticked.state, ticked.reason), damaged, "{what}");
         }
     }
+}
+
+/// The standby entry still satisfies `waiting_takeover()` after a `Refused` takeover at `Named` with next step
+/// `Stop`.
+fn refused_named(record: &ShardRecord) -> VolumeEntry {
+    use crate::failover::report::{RecoveryCheck, RecoveryNext};
+    VolumeEntry {
+        tenure: Some((
+            record.generation,
+            ActivatedEpoch::new(record.attempts * 2).unwrap(),
+        )),
+        recovery: Recovery {
+            kind: Some(RecoveryKind::Takeover),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::Named),
+            next: Some(RecoveryNext::Stop),
+            attempts: Some(1),
+            ..Recovery::UNAVAILABLE
+        },
+        ..standby_entry(record)
+    }
+}
+
+#[test]
+fn a_restart_is_held_no_standby_while_a_record_of_its_host_cannot_be_completed_on() {
+    let held = (State::Held, Some(Reason::NoStandby));
+    for (at, refusing) in [(1, true), (1, false), (5, false)] {
+        let mut world = solo();
+        let mut gate = gate();
+        let record = world.records[&shard(1)];
+        if refusing {
+            let standby = record.standby.expect("shard 1 names a standby");
+            let entry = refused_named(&record);
+            assert!(entry.waiting_takeover(), "{entry:?}");
+            world.unlisted.push(shard(1));
+            world.departed.push((standby, entry));
+        }
+        world.completable.insert(shard(at), Some(false));
+        let ticked = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(ticked.decisions, [Decision::Accepted], "shard {at}");
+        assert_eq!((ticked.state, ticked.reason), held, "shard {at}");
+        assert_eq!(admitted_pairs(&ticked), [], "shard {at}");
+        world.later(20);
+        let again = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!((again.state, again.reason), held, "shard {at}");
+        assert_eq!(gate.halt(), None, "shard {at}");
+        world.completable.clear();
+        world.later(20);
+        let rewritten = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(admitted_pairs(&rewritten), [(1, 1)], "shard {at}");
+    }
+}
+
+#[test]
+fn an_unread_record_holds_store_and_a_rollback_holds_as_a_start_does() {
+    let mut unread_world = solo();
+    let mut unread_gate = gate();
+    unread_world.completable.insert(shard(1), None);
+    let command = start(A, release(1, NEW));
+    let unread = tick(&mut unread_gate, &mut unread_world, vec![command]);
+    assert_eq!(
+        (unread.state, unread.reason),
+        (State::Held, Some(Reason::Store))
+    );
+    assert_eq!(admitted_pairs(&unread), []);
+    for completable in [Some(true), Some(false)] {
+        let mut world = solo();
+        let mut gate = gate();
+        world.completable.insert(shard(1), completable);
+        let back = super::handed::rollback(A, release(1, NEW));
+        let ticked = tick(&mut gate, &mut world, vec![back]);
+        assert_eq!(ticked.decisions, [Decision::Accepted], "{completable:?}");
+        let (read, admits) = match completable {
+            Some(true) => ((State::Admitting, None), vec![(1, 1)]),
+            _ => ((State::Held, Some(Reason::NoStandby)), vec![]),
+        };
+        assert_eq!((ticked.state, ticked.reason), read, "{completable:?}");
+        assert_eq!(admitted_pairs(&ticked), admits, "{completable:?}");
+    }
+}
+
+#[test]
+fn a_transfer_is_refused_no_standby_while_a_record_of_its_owner_cannot_be_completed_on() {
+    for (bad, moved, id) in [(1, 1, 7), (1, 5, 8), (5, 1, 9)] {
+        let mut world = World::new();
+        let mut gate = gate();
+        world.completable.insert(shard(bad), Some(false));
+        let command = handoff(&world, moved, id);
+        let refused = tick(&mut gate, &mut world, vec![command]);
+        let named = format!("shard {moved} beside shard {bad}");
+        assert_eq!(
+            refused.decisions,
+            [Decision::Refused(Reason::NoStandby)],
+            "{named}"
+        );
+        assert_eq!(gate.unreleased().count(), 0, "{named}");
+        assert_eq!(gate.halt(), None, "{named}");
+        let command = handoff(&world, 2, 10);
+        let other = tick(&mut gate, &mut world, vec![command]);
+        assert_eq!(admitted_pairs(&other), [(2, 2)], "{named}");
+    }
+    let mut world = World::new();
+    let mut gate = gate();
+    world.completable.insert(shard(1), None);
+    let command = handoff(&world, 1, 7);
+    let unread = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(unread.decisions, [Decision::Refused(Reason::Store)]);
+}
+
+#[test]
+fn a_retry_is_held_no_standby_while_its_record_cannot_be_completed_on() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    let action = first.admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, resumed());
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(100);
+    let mut spoiled = world.clone();
+    spoiled.completable.insert(shard(1), Some(false));
+    let held = tick(&mut gate, &mut spoiled, Vec::new());
+    assert_eq!(
+        (held.state, held.reason),
+        (State::Held, Some(Reason::NoStandby))
+    );
+    assert_eq!(held.admitted, []);
+    assert_eq!(gate.halt(), None);
+    world.later(1);
+    let retried = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(retried.admitted.len(), 1);
+    assert_eq!(retried.admitted[0].retry, 1);
+}
+
+#[test]
+fn an_admitted_restart_is_withheld_once_its_record_cannot_be_completed_on() {
+    let mut world = solo();
+    let mut gate = gate();
+    let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(admitted_pairs(&first), [(1, 1)]);
+    let id = first.admitted[0].id;
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
+    for (completable, withheld) in [(Some(false), Reason::NoStandby), (None, Reason::Store)] {
+        world.completable.insert(shard(1), completable);
+        let read = gate.deliverable(id, &world.observation());
+        assert_eq!(read, Err(withheld), "{completable:?}");
+        world.later(20);
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        assert_ne!(ticked.state, State::Halted, "{completable:?}");
+        assert_eq!(gate.halt(), None, "{completable:?}");
+    }
+    world.completable.clear();
+    assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
 }

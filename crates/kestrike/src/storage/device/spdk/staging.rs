@@ -24,10 +24,35 @@ use std::ptr::NonNull;
 
 use spdk_sys as sys;
 
+use super::super::parts::{PartEnd, Parts};
+use super::super::shape::AttachShape;
 use super::super::status::{Classification, ControllerEvent, DeviceStatus};
 use super::certify::{self, Record};
+use super::completion_ring::Ring;
+use crate::storage::IO_UNIT;
 
 const NO_READ: (u64, u64) = (u64::MAX, u64::MAX);
+
+const PINS: usize = 256;
+
+#[cfg(test)]
+thread_local! {
+    /// `LOOKED` counts the read ranges that placements of new reads compared on this thread.
+    pub(super) static LOOKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `out` counts the qpair's commands that await a terminal, and `rung` counts those of them whose entry a
+/// submission doorbell covered: `out` as the qpair's last ordinary completion poll left it, less the terminals its
+/// reaping polls staged for the qpair since. An ordinary completion poll rings the submission doorbell and a
+/// reaping poll rings none, so `out > rung` means unsent commands.
+#[derive(Clone, Copy)]
+pub(crate) struct Queue {
+    pub(crate) ring: Ring,
+    pub(crate) out: u32,
+    pub(crate) rung: u32,
+}
+
+pub(crate) const LIST_PIECES: usize = crate::storage::device::LIST_HOLDS + 2;
 
 /// The driver holds an accepted read pending native submission.
 #[derive(Clone, Copy)]
@@ -38,6 +63,9 @@ pub(crate) struct Held {
     pub(crate) count: u32,
     pub(crate) payload: *mut c_void,
 }
+
+/// `UNSENT` encodes the generic NVMe Invalid Field in Command status with Do Not Retry set.
+const UNSENT: u16 = 0x8000 | (0x02 << 1);
 
 /// The staging state. Native callbacks reach it through the pointers in the
 /// per-record contexts while the driver is inside a native call, so the
@@ -50,17 +78,21 @@ pub(crate) struct Staging {
     certified: usize,
     free: Vec<u32>,
     placed: Box<[u32]>,
-    out: Box<[u32]>,
+    queues: Box<[Queue]>,
     ranges: Box<[(u64, u64)]>,
     commands: u32,
+    first: usize,
+    second_at: u32,
+    pieces: Box<[(*mut c_void, u32)]>,
+    listed: Box<[u8]>,
+    cursors: Box<[(u8, u32)]>,
+    pins: Box<[((u32, u64), u32)]>,
     /// The cell retains accepted reads pending native submission so `drop_held` can release their records.
     pub(crate) held: Vec<Held>,
     /// `failed_write` is `true` once a write accepted since the last `discard` staged an error status.
     pub(crate) failed_write: bool,
     /// `polled` identifies the active completion poll's qpair.
-    polled: Option<usize>,
-    /// `crossed` counts terminals staged during an active completion poll whose qpair differs from the terminal
-    /// record's qpair in `placed`.
+    polled: Option<u32>,
     pub(crate) crossed: u64,
     /// Completions for records that were not accepted, and completions with no
     /// completion entry, which a correct native layer never produces.
@@ -70,6 +102,7 @@ pub(crate) struct Staging {
     pub(crate) last_timeout: Option<(usize, u16)>,
     /// `event` retains the first controller event reported by a staged status.
     pub(crate) event: Option<ControllerEvent>,
+    pub(crate) parts: Parts,
 }
 
 /// One record's callback argument: the staging cell and the record index.
@@ -91,13 +124,22 @@ impl Slots {
     /// Staging for `depth` accepted commands, with each record's stable callback context.
     #[cfg(test)]
     pub(crate) fn new(depth: u32) -> Self {
-        Self::over(depth, 1, depth)
+        Self::over(depth, &[Ring::new(std::ptr::null(), 1)], depth)
     }
 
-    /// Staging for `depth` accepted commands over `pairs` qpairs that hold `commands` each, with `depth` at most
-    /// `pairs * commands`.
-    pub(crate) fn over(depth: u32, pairs: u32, commands: u32) -> Self {
-        debug_assert!(u64::from(depth) <= u64::from(pairs) * u64::from(commands));
+    /// Staging accepts `depth` commands across the qpairs served by `rings`. Each qpair holds `commands` commands, and
+    /// `depth` is at most `rings.len() * commands`.
+    pub(crate) fn over(depth: u32, rings: &[Ring], commands: u32) -> Self {
+        Self::preferring(depth, rings, commands, (0, 0))
+    }
+
+    pub(crate) fn preferring(
+        depth: u32,
+        rings: &[Ring],
+        commands: u32,
+        (first, second_at): (usize, u32),
+    ) -> Self {
+        debug_assert!(u64::from(depth) <= rings.len() as u64 * u64::from(commands));
         let staging = Staging {
             records: vec![Record::Free; depth as usize].into_boxed_slice(),
             fifo: vec![0; depth as usize].into_boxed_slice(),
@@ -106,9 +148,22 @@ impl Slots {
             certified: 0,
             free: (0..depth).rev().collect(),
             placed: vec![0; depth as usize].into_boxed_slice(),
-            out: vec![0; pairs as usize].into_boxed_slice(),
+            queues: (rings.iter())
+                .map(|&ring| Queue {
+                    ring,
+                    out: 0,
+                    rung: 0,
+                })
+                .collect(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             commands,
+            first,
+            second_at: second_at.min(commands),
+            pieces: vec![(std::ptr::null_mut(), 0); depth as usize * LIST_PIECES]
+                .into_boxed_slice(),
+            listed: vec![0; depth as usize].into_boxed_slice(),
+            cursors: vec![(0, 0); depth as usize].into_boxed_slice(),
+            pins: vec![((u32::MAX, u64::MAX), 0); PINS].into_boxed_slice(),
             held: Vec::with_capacity(depth as usize),
             failed_write: false,
             polled: None,
@@ -117,6 +172,7 @@ impl Slots {
             timeouts: 0,
             last_timeout: None,
             event: None,
+            parts: Parts::holding(depth as usize),
         };
         let cell = NonNull::from(Box::leak(Box::new(UnsafeCell::new(staging))));
         let contexts: Box<[Context]> = (0..depth)
@@ -188,47 +244,147 @@ impl Staging {
 
     /// Takes a free record for `token`, or `None` when every record is accepted.
     pub(crate) fn accept(&mut self, token: u64) -> Option<u32> {
-        let pair = match self.out[0] < self.commands {
-            true => 0,
+        let pair = match self.queues[self.first].out < self.commands {
+            true => self.first,
             false => self.least(),
         };
         self.accept_on(token, pair)
     }
 
+    /// `accept_write` reuses a lane's qpair while its pin matches. On a pin mismatch, it chooses a qpair with the fewest outstanding commands. It returns `None` if the chosen qpair has at least `commands` outstanding commands or all records are in use. For `lane == None`, it delegates to `accept`.
+    pub(crate) fn accept_write(&mut self, token: u64, lane: Option<(u32, u64)>) -> Option<u32> {
+        let Some(lane) = lane else {
+            return self.accept(token);
+        };
+        let at = lane.0 as usize % PINS;
+        let (pinned, kept) = self.pins[at];
+        let pair = match pinned == lane {
+            true => kept as usize,
+            false => self.least(),
+        };
+        if self.queues[pair].out >= self.commands {
+            return None;
+        }
+        let index = self.accept_on(token, pair)?;
+        self.pins[at] = (lane, pair as u32);
+        Some(index)
+    }
+
     pub(crate) fn accept_read(&mut self, token: u64, (start, end): (u64, u64)) -> Option<u32> {
-        let joins = |&(began, ended): &(u64, u64)| ended == start || began == end;
+        if self.queues.len() == 1 {
+            return self.accept_on(token, 0);
+        }
+        let joins = |&(began, ended): &(u64, u64)| {
+            #[cfg(test)]
+            LOOKED.set(LOOKED.get() + 1);
+            ended == start || began == end
+        };
         let beside = (self.ranges.iter().zip(&self.placed))
-            .find(|&(range, &pair)| joins(range) && self.out[pair as usize] < self.commands);
-        let pair = beside.map_or_else(|| self.least(), |(_, &pair)| pair as usize);
+            .find(|&(range, &pair)| joins(range) && self.queues[pair as usize].out < self.commands);
+        let pair = beside.map_or_else(|| self.open(end - start), |(_, &pair)| pair as usize);
         self.accept_on(token, pair)
+    }
+
+    fn open(&self, bytes: u64) -> usize {
+        let short = bytes <= AttachShape::SHORT_BLOCKS * IO_UNIT as u64;
+        match short && self.queues[self.first].out < self.second_at {
+            true => self.first,
+            false => self.least(),
+        }
     }
 
     pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
         self.ranges[index as usize] = range;
     }
 
-    /// The qpair with the fewest commands out, the lowest index among equals. While a record is free, fewer than
-    /// `pairs * commands` commands are out, so this qpair holds fewer than `commands`.
+    pub(crate) fn reading(&self) -> (u32, u32) {
+        let out = self.ranges.iter().filter(|&&range| range != NO_READ);
+        (out.count() as u32, self.free.len() as u32)
+    }
+
+    pub(crate) fn standing(&self, reads: bool, most: u32) -> u32 {
+        let mut seen = [0; 8];
+        let most = seen.len().min(most as usize);
+        let mut count = 0;
+        for (record, range) in self.records.iter().zip(&self.ranges) {
+            let Record::Accepted { token } = *record else {
+                continue;
+            };
+            let counts = (*range != NO_READ) == reads && !seen[..count].contains(&token);
+            if counts && count < most {
+                seen[count] = token;
+                count += 1;
+            }
+        }
+        count as u32
+    }
+
+    pub(crate) fn list(&mut self, index: u32, pieces: impl Iterator<Item = (*mut c_void, u32)>) {
+        let first = index as usize * LIST_PIECES;
+        let mut count = 0;
+        for (place, piece) in self.pieces[first..first + LIST_PIECES]
+            .iter_mut()
+            .zip(pieces)
+        {
+            *place = piece;
+            count += 1;
+        }
+        self.listed[index as usize] = count;
+        self.cursors[index as usize] = (0, 0);
+    }
+
+    fn reset(&mut self, index: u32, offset: u32) {
+        let Some(&count) = self.listed.get(index as usize) else {
+            return;
+        };
+        let first = index as usize * LIST_PIECES;
+        let (mut piece, mut within) = (0, offset);
+        while piece < count && within >= self.pieces[first + usize::from(piece)].1 {
+            within -= self.pieces[first + usize::from(piece)].1;
+            piece += 1;
+        }
+        self.cursors[index as usize] = (piece, within);
+    }
+
+    fn next(&mut self, index: u32) -> Option<(*mut c_void, u32)> {
+        let (piece, within) = *self.cursors.get(index as usize)?;
+        if piece >= self.listed[index as usize] {
+            return None;
+        }
+        let (address, len) = self.pieces[index as usize * LIST_PIECES + usize::from(piece)];
+        self.cursors[index as usize] = (piece + 1, 0);
+        Some((address.wrapping_byte_add(within as usize), len - within))
+    }
+
     fn least(&self) -> usize {
-        let mut least = 0;
-        for pair in 1..self.out.len() {
-            if self.out[pair] < self.out[least] {
+        let mut least = self.first;
+        for pair in 0..self.queues.len() {
+            if self.queues[pair].out < self.queues[least].out {
                 least = pair;
             }
         }
         least
     }
 
-    fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
+    /// `long_pair` returns the first qpair with room for `parts` commands while the ledger has room and `parts`
+    /// records are free.
+    pub(crate) fn long_pair(&self, parts: u32) -> Option<usize> {
+        if !self.parts.room() || self.free.len() < parts as usize {
+            return None;
+        }
+        (self.queues.iter()).position(|queue| queue.out.saturating_add(parts) <= self.commands)
+    }
+
+    pub(crate) fn accept_on(&mut self, token: u64, pair: usize) -> Option<u32> {
         let index = self.free.pop()?;
         debug_assert!(
             certify::takes(self.records[index as usize]),
             "a free-list record holds no command"
         );
-        debug_assert!(self.out[pair] < self.commands, "the qpair has room");
+        debug_assert!(self.queues[pair].out < self.commands, "the qpair has room");
         self.records[index as usize] = Record::Accepted { token };
         self.placed[index as usize] = pair as u32;
-        self.out[pair] += 1;
+        self.queues[pair].out += 1;
         Some(index)
     }
 
@@ -237,17 +393,49 @@ impl Staging {
     }
 
     pub(crate) fn out(&self, pair: usize) -> u32 {
-        self.out[pair]
+        self.queues[pair].out
     }
 
-    pub(crate) fn poll(&mut self, pair: Option<usize>) {
+    #[inline(always)]
+    pub(crate) fn queue(&self, pair: usize) -> &Queue {
+        &self.queues[pair]
+    }
+
+    pub(crate) fn rings(&self) -> Box<[Ring]> {
+        self.queues.iter().map(|queue| queue.ring).collect()
+    }
+
+    /// `took` records a completion poll of `pair` that returned `entries`.
+    #[inline(always)]
+    pub(crate) fn took(&mut self, pair: usize, entries: i32) {
+        let queue = &mut self.queues[pair];
+        queue.rung = queue.out;
+        if entries > 0 {
+            queue.ring.advance(entries.cast_unsigned());
+        }
+    }
+
+    /// `reaped` records a reaping poll of `pair` that returned `entries`, where `before` is the qpair's `out` ahead
+    /// of the poll. The poll rang no submission doorbell and each terminal it staged for the qpair ended a rung
+    /// command, so `rung` falls by those terminals, `before - out`, and stops at 0. The poll took its entries from
+    /// the completion ring as an ordinary poll does, so the ring's position moves as [`took`](Self::took) moves it.
+    #[inline(always)]
+    pub(crate) fn reaped(&mut self, pair: usize, entries: i32, before: u32) {
+        let queue = &mut self.queues[pair];
+        queue.rung = queue.rung.saturating_sub(before - queue.out);
+        if entries > 0 {
+            queue.ring.advance(entries.cast_unsigned());
+        }
+    }
+
+    pub(crate) fn poll(&mut self, pair: Option<u32>) {
         self.polled = pair;
     }
 
     /// Returns a record whose submission the native layer refused.
     pub(crate) fn refuse(&mut self, index: u32) {
         if matches!(self.records[index as usize], Record::Accepted { .. }) {
-            self.out[self.placed[index as usize] as usize] -= 1;
+            self.queues[self.placed[index as usize] as usize].out -= 1;
         }
         self.records[index as usize] = Record::Free;
         self.ranges[index as usize] = NO_READ;
@@ -271,14 +459,20 @@ impl Staging {
             self.strays += 1;
             return;
         };
+        if status == UNSENT {
+            // The record stays accepted until a proven stop.
+            self.event.get_or_insert(ControllerEvent::Reset);
+            return;
+        }
         *record = staged;
         if DeviceStatus::Nvme(status).classify(0) != Classification::Success {
             self.note_event(index, status);
         }
         self.ranges[index as usize] = NO_READ;
-        let pair = self.placed[index as usize] as usize;
-        self.crossed += u64::from(self.polled.is_some_and(|polled| polled != pair));
-        self.out[pair] = self.out[pair].saturating_sub(1);
+        let pair = self.placed[index as usize];
+        self.crossed += u64::from(self.polled != Some(pair));
+        let out = &mut self.queues[pair as usize].out;
+        *out = out.saturating_sub(1);
         let mut slot = self.head + self.len;
         if slot >= self.fifo.len() {
             slot -= self.fifo.len();
@@ -314,15 +508,33 @@ impl Staging {
 
     /// Delivers at most `limit` certified terminals, oldest first, freeing their records.
     #[inline(always)]
-    pub(crate) fn deliver(&mut self, limit: usize, mut push: impl FnMut(u64, u16)) -> usize {
+    pub(crate) fn deliver(
+        &mut self,
+        limit: usize,
+        mut push: impl FnMut(u64, DeviceStatus),
+    ) -> usize {
         let count = certify::deliverable(limit, self.certified);
         for _ in 0..count {
             let index = self.fifo[self.head];
-            self.head = (self.head + 1) % self.fifo.len();
+            let next = self.head + 1;
+            self.head = if next == self.fifo.len() { 0 } else { next };
             self.len -= 1;
             self.certified -= 1;
             if let Some((token, status)) = certify::terminal(self.records[index as usize]) {
-                push(token, status);
+                let status = DeviceStatus::Nvme(status);
+                let end = match self.parts.idle() {
+                    true => PartEnd::Single,
+                    false => {
+                        let success = status.classify(0) == Classification::Success;
+                        self.parts.ended(token, status, success)
+                    }
+                };
+                match end {
+                    PartEnd::Single | PartEnd::Whole => push(token, status),
+                    PartEnd::Out => {}
+                    PartEnd::Posted(posted) => push(token, posted),
+                    PartEnd::Unsent => push(token, DeviceStatus::Unsent),
+                }
             }
             self.records[index as usize] = Record::Free;
             self.free.push(index);
@@ -335,9 +547,12 @@ impl Staging {
         self.records.fill(Record::Free);
         self.free.clear();
         self.free.extend((0..self.records.len() as u32).rev());
-        self.out.fill(0);
+        for queue in &mut self.queues {
+            (queue.out, queue.rung) = (0, 0);
+        }
         self.ranges.fill(NO_READ);
         self.held.clear();
+        self.parts.clear();
         self.failed_write = false;
         (self.head, self.len, self.certified) = (0, 0, 0);
     }
@@ -364,6 +579,48 @@ pub(crate) unsafe extern "C" fn complete(arg: *mut c_void, cpl: *const sys::spdk
             return;
         };
         staging.stage(context.index, cpl.__bindgen_anon_1.status_raw);
+    }
+}
+
+/// SPDK calls `reset_list` to set the read position to byte `offset` in the write list identified by `arg`.
+///
+/// # Safety
+///
+/// `arg` is a [`Slots::context`] whose slots are alive. The driver is inside the native call that runs this callback and holds no reference into the staging.
+pub(crate) unsafe extern "C" fn reset_list(arg: *mut c_void, offset: u32) {
+    // SAFETY: `arg` points at a live context, its staging cell is alive, and the driver holds no reference into the cell during the native call.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return;
+        };
+        (*(*context.staging).get()).reset(context.index, offset);
+    }
+}
+
+/// On success, `next_piece` stores the address at the read position and the number of bytes remaining in that piece, advances to the next piece, and returns 0. It returns -1 if any pointer argument is null or the cursor identifies no piece.
+///
+/// # Safety
+///
+/// `arg` meets the requirements of [`reset_list`], and `address` and `length` are null or valid for one write each.
+pub(crate) unsafe extern "C" fn next_piece(
+    arg: *mut c_void,
+    address: *mut *mut c_void,
+    length: *mut u32,
+) -> std::ffi::c_int {
+    // SAFETY: `arg` points at a live context whose staging cell the driver leaves unreferenced during the native call, and the null checks precede the two writes.
+    unsafe {
+        let Some(context) = arg.cast::<Context>().as_ref() else {
+            return -1;
+        };
+        if address.is_null() || length.is_null() {
+            return -1;
+        }
+        let Some((piece, len)) = (*(*context.staging).get()).next(context.index) else {
+            return -1;
+        };
+        address.write(piece);
+        length.write(len);
+        0
     }
 }
 

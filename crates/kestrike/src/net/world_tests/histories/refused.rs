@@ -16,35 +16,6 @@
 //! peer's share is four requests. Client 1 is the peer that reads. Key 1
 //! holds the resident object.
 //!
-//! - `rf1-get-refused-then-retransmitted`: the device holds reads, and the
-//!   client cancels two GETs of key 1 whose reads the device holds, so their
-//!   records drain, and issues two more GETs of key 1; the four fill its
-//!   share. It then issues a
-//!   further GET on a free wire slot, and the link delays an ERROR of the
-//!   third GET's identity toward the client by 300 link turns and a START of
-//!   it by 600, so the client retransmits the GET before it learns of the
-//!   refusal. The held reads are released once the owner's serve report
-//!   counts a refusal for the peer's share. The step `room` runs when
-//!   the owner first charges the client less than its share and keeps the
-//!   link's count of the third GET's ERRORs at that moment. Once the client
-//!   decided the third GET, the premise `REFUSED` forms when the outcome is
-//!   `Pressure(RequestPressure)` and the premise `RESENT` when the client
-//!   had sent a GET again since the issue, and the client retires the
-//!   request. After `QUIET_US` more, past the delayed START's arrival and
-//!   the client's last retransmission, the step `row` reads the owner's wire
-//!   slot of the refused identity. It fails with the rule when the slot's
-//!   watermark is the refused generation and the slot binds a request.
-//!   Otherwise the premise `REPLAYED` forms when the owner replayed an
-//!   outcome after the share had room, which is its answer to a
-//!   retransmission that arrived after the pressure cleared, and the premise
-//!   `UNBOUND` when the slot binds no request.
-//! - `rf1-get-refused-promptly`: the same steps, but the link delays
-//!   nothing, so the refusal reaches the client before its first
-//!   retransmission. In the place of `RESENT` the premise `ONCE` forms when
-//!   the client had sent no GET again between the issue and the decision,
-//!   and in the place of `REPLAYED` nothing: the step `row` requires
-//!   `UNBOUND` alone.
-//!
 //! During either history the script alone issues GETs: a scripted history
 //! declares no action kind, so the world proposes none, and the plan
 //! budgets none. Beside the third GET, the client's link carries the two
@@ -82,14 +53,15 @@ pub(super) const ADMITTED: &str = "a settled GET's row held an admitted request"
 pub(super) const UNSETTLED: &str = "a refused GET's wire identity stayed unsettled";
 
 const HELD: &str = "reads held";
-const DELAYED: &str = "a GET past the share issued, its refusal and START delayed";
+const DELAYED: &str = "a GET past the share issued, its refusal and DATA delayed";
 const PROMPT: &str = "a GET past the share issued, its refusal prompt";
 const ROOM: &str = "the share had room again";
 const REFUSED: &str = "the GET past the share was refused typed";
 const RETIRED: &str = "the client retired the settled request";
 const REPLAYED: &str = "the owner replayed the refusal after the share had room";
 const RESENT: &str = "the client retransmitted before the refusal reached it";
-const ONCE: &str = "the refusal reached the client before any retransmission";
+const ONCE: &str =
+    "the refusal reached the client behind its first retransmission and ahead of its second";
 pub(super) const UNBOUND: &str = "the settled GET's slot binds no request";
 
 /// The client that reads, and its link.
@@ -104,11 +76,11 @@ const CLIENT_END: usize = 0;
 /// Link turns the first history delays the refusal's ERROR: past the client's first retransmissions.
 const ERROR_TURNS: u64 = 300;
 
-/// Link turns the first history delays a START of the refused identity: past the delayed ERROR.
-const START_TURNS: u64 = 600;
+/// Link turns the first history delays a DATA frame of the refused identity: past the delayed ERROR.
+const DATA_TURNS: u64 = 600;
 
 /// Microseconds after the client settled before the identity's slot is judged: past the delayed
-/// START's arrival and the client's last retransmission, and inside the GET's wait.
+/// DATA frame's arrival and the client's last retransmission, and inside the GET's wait.
 const QUIET_US: u64 = 80_000;
 const _: () = assert!(QUIET_US < WAIT_US);
 
@@ -157,22 +129,21 @@ fn third_get(
     mark(world, witness)
 }
 
-/// The first history's fault: the refusal reaches the client after its GET retransmissions, and a START
-/// those retransmissions earn after the refusal.
+/// The first history delays the refusal past the client's first GET retransmissions and delays DATA for the refused identity past the refusal.
 fn late_answers(wire: u64) -> Vec<Rule> {
     let error = Selector::All(vec![
         Selector::Kind(Kind::Error),
         Selector::Request(wire),
         Selector::Toward(CLIENT_END),
     ]);
-    let start = Selector::All(vec![
-        Selector::Kind(Kind::Start),
+    let data = Selector::All(vec![
+        Selector::Kind(Kind::Data),
         Selector::Request(wire),
         Selector::Toward(CLIENT_END),
     ]);
     vec![
         Rule::new(error, Effect::Delay(ERROR_TURNS)),
-        Rule::new(start, Effect::Delay(START_TURNS)),
+        Rule::new(data, Effect::Delay(DATA_TURNS)),
     ]
 }
 
@@ -215,15 +186,19 @@ fn third_decided(world: &Mixed<'_, '_, '_>, _: u64) -> bool {
         .is_some_and(|id| world.scene.clients[READER].outcome(id).is_some())
 }
 
-/// The premise REFUSED: the client's third GET ended `Pressure(RequestPressure)`. With `resent` the
-/// client must have sent a GET again since it issued the third one, and without it must not have. The
-/// client retires the request, and the history waits `QUIET_US`.
 fn third_refused(world: &mut Mixed<'_, '_, '_>, now: u64, resent: bool) -> u64 {
     let Some(id) = world.history.peer else {
         return premised(world, false, REFUSED);
     };
+    let decided = world.scene.clients[READER].terminal(id);
+    let waited = decided.map_or(0, |ended| {
+        ended.decided_us.saturating_sub(world.history.since)
+    });
     let outcome = world.collect_get(READER, id);
     let again = retransmitted(world) > world.history.sent;
+    let second_us = 3 * crate::net::owner_tests::client_config(READER)
+        .fetch
+        .retry_us;
     let _ = world.scene.clients[READER].retire(id);
     world.history.deadline = now + QUIET_US;
     world.history.wake = Some(world.history.deadline + 1);
@@ -232,9 +207,9 @@ fn third_refused(world: &mut Mixed<'_, '_, '_>, now: u64, resent: bool) -> u64 {
         return 0;
     }
     if resent {
-        premised(world, again, RESENT)
+        premised(world, again && waited >= second_us, RESENT)
     } else {
-        premised(world, !again, ONCE)
+        premised(world, again && waited < second_us, ONCE)
     }
 }
 

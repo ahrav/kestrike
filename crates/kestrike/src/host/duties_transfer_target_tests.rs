@@ -10,22 +10,26 @@ use super::{
     Answer, Requested, Volume, at_open, own_alone, record_of, requested, transfer_request, warm,
 };
 use crate::failover::planned::ExitKind;
-use crate::failover::records::{NamedCheckpoint, ShardRecord, StatedLimits};
-use crate::failover::report::{ExitStatus, Resume};
+use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, StatedLimits};
+use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
 use crate::failover::takeover::tests::{c_host, rewrite_volume};
-use crate::host::Exit;
+use crate::host::fallback::reach_tests::Host;
+use crate::host::fallback::tests::owner;
+use crate::host::fallback::{Fallback, fall_back};
 use crate::host::recover_tests::Identity;
 use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on};
 use crate::host::serve::tests::{content, inline};
+use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
 use crate::storage::owner_fixture::residents;
-use crate::storage::store_tests::shard;
+use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{
     CAPS, checkpoint_entries, object_key, placed, stated, storage, storage_changed, storage_of,
 };
 use crate::storage::{
-    CaptureEntry, ExtentLocator, MetadataOutcome, Quiesced, Readiness, Storage, WorkBudget,
+    CaptureEntry, ExtentLocator, LoadCause, LoadRefusal, MetadataOutcome, Quiesced, Readiness,
+    Storage, WorkBudget,
 };
 
 /// The storage a target restarts over.
@@ -225,6 +229,7 @@ fn requested_toward(
     volume: Volume,
     (make, wanted): (Make, Limits),
     deliver: super::Deliver,
+    held: &Held,
 ) -> (Requested, ShardRecord, ShardRecord) {
     let before = record_of(&volume.0);
     let limits: StatedLimits = stated(&make());
@@ -238,20 +243,21 @@ fn requested_toward(
         ),
         "premise: the limits the target's pair states"
     );
-    requested_stating(volume, Some(limits), deliver, before)
+    requested_stating(volume, Some(limits), deliver, (before, held))
 }
 
 fn requested_stating(
     volume: Volume,
     limits: Option<StatedLimits>,
     deliver: super::Deliver,
-    before: ShardRecord,
+    (before, held): (ShardRecord, &Held),
 ) -> (Requested, ShardRecord, ShardRecord) {
     rewrite_volume(&volume.0, |record| {
         let pair = (record.pairs.iter_mut()).find(|pair| pair.host == c_host());
         pair.expect("C's pair").limits = limits;
     });
     ASKED_ON.set(None);
+    super::GETS_ON.with(|keys| *keys.borrow_mut() = held.keys().copied().collect());
     let ran = Cell::new(None);
     let deadline = super::super::roll_tests::deadline();
     let left = requested(
@@ -260,6 +266,7 @@ fn requested_stating(
         deadline,
         |duties| ran.set(Some(self::limits(duties.lane.storage()))),
     );
+    super::GETS_ON.with(|keys| keys.borrow_mut().clear());
     let ran = ran.get();
     assert_eq!(ran, Some(OWNER), "premise: the requested tenure's storage");
     let asked_on = ASKED_ON
@@ -321,7 +328,11 @@ fn resumed(left: &Requested, asked_on: &ShardRecord) -> Result<(), &'static str>
     if left.drained || !left.admission_open || left.commands_after.is_some() {
         return Err("the owner stopped fills or withdrew");
     }
-    if left.record != *asked_on {
+    let kept = ShardRecord {
+        ancestry: asked_on.ancestry,
+        ..left.record
+    };
+    if left.resumed_on != Some(*asked_on) || kept != *asked_on {
         return Err("the store holds another record than the request was sealed for");
     }
     if (&left.exit, left.returned) != (&Exit::Stopped, Some(Quiesced::AllReturned)) {
@@ -429,9 +440,16 @@ fn reserving(reserve: u64) -> Storage<TestPlatform> {
 
 const UNRESUMED: &str = "the owner's exit did not resume for the target's limits";
 
-/// After the tenure resumes, the restarted owner serves the exact bytes of every object in `held`.
+/// The resumed tenure answers a GET of every object in `held` with its exact bytes before it stops. The owner
+/// restarted over what that tenure left answers the same.
 fn assert_resumed(left: &Requested, asked_on: &ShardRecord, held: &Held) {
-    assert_eq!(resumed(left, asked_on), Ok(()), "{:?}", left.record);
+    let stored = (left.resumed_on, left.record);
+    assert_eq!(resumed(left, asked_on), Ok(()), "{stored:?}");
+    assert!(
+        answers(&left.served_on, held.keys().copied(), held),
+        "the resumed tenure served {:?}",
+        left.served_on
+    );
     let owner = restarted(Identity::owner(), left, (|| storage(1), OWNER), held);
     assert!(holds(&owner, held), "{owner:?}");
 }
@@ -454,13 +472,15 @@ fn a_handoff_to_a_target_of_one_pool_slot_fewer_resumes_ahead_of_the_withdrawal(
     inline(|| {
         let placement = placement_tenure(&last_window_keys(LAST_SLOT + 1 - FIRST_SLOT));
         assert_placed(&placement, LAST_SLOT);
+        let held = &placement.held;
         let (left, _, asked_on) =
-            requested_toward(placement.volume.clone(), (make, narrow), at_open);
+            requested_toward(placement.volume.clone(), (make, narrow), at_open, held);
         assert_resumed(&left, &asked_on, &placement.held);
         let placement = placement_tenure(&last_window_keys(LAST_SLOT + 1 - FIRST_SLOT));
         assert_placed(&placement, LAST_SLOT);
-        let volume = placement.volume.clone();
-        let (left, before, asked_on) = requested_toward(volume, (|| storage(1), OWNER), at_open);
+        let (volume, held) = (placement.volume.clone(), &placement.held);
+        let (left, before, asked_on) =
+            requested_toward(volume, (|| storage(1), OWNER), at_open, held);
         assert_eq!(
             resumed(&left, &asked_on),
             Err("the owner's exit did not resume for the target's limits")
@@ -478,9 +498,10 @@ fn a_handoff_to_a_target_of_equal_slots_and_a_larger_reserve_resumes_ahead_of_th
     let make: Make = || reserving(PAYLOAD_UNITS - UNITS_NAMED + 1);
     let held = warm_objects();
     inline(|| {
-        let (left, _, asked_on) = requested_toward(warm(), (make, raised), at_open);
+        let (left, _, asked_on) = requested_toward(warm(), (make, raised), at_open, &held);
         assert_resumed(&left, &asked_on, &held);
-        let (left, before, asked_on) = requested_toward(warm(), (|| storage(1), OWNER), at_open);
+        let (left, before, asked_on) =
+            requested_toward(warm(), (|| storage(1), OWNER), at_open, &held);
         assert_eq!(
             resumed(&left, &asked_on),
             Err("the owner's exit did not resume for the target's limits")
@@ -525,7 +546,7 @@ fn a_handoff_to_a_target_of_the_owner_s_other_limits_and_a_smaller_largest_objec
             (4, 1),
             "premise: the largest record of the owner's storage and of the target's, in units"
         );
-        let (left, _, asked_on) = requested_toward(warm(), (lowered, OWNER), large_filled);
+        let (left, _, asked_on) = requested_toward(warm(), (lowered, OWNER), large_filled, &held);
         assert_eq!(
             super::LARGE_FILLED.get(),
             Some(true),
@@ -533,7 +554,7 @@ fn a_handoff_to_a_target_of_the_owner_s_other_limits_and_a_smaller_largest_objec
         );
         assert_resumed(&left, &asked_on, &held);
         let (left, before, asked_on) =
-            requested_toward(warm(), (|| storage(1), OWNER), large_filled);
+            requested_toward(warm(), (|| storage(1), OWNER), large_filled, &held);
         assert_eq!(
             resumed(&left, &asked_on),
             Err("the owner's exit did not resume for the target's limits")
@@ -553,7 +574,7 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
     inline(|| {
         let volume = warm();
         let before = record_of(&volume.0);
-        let (left, before, asked_on) = requested_stating(volume, None, at_open, before);
+        let (left, before, asked_on) = requested_stating(volume, None, at_open, (before, &held));
         let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
         let unstated =
             (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
@@ -563,5 +584,75 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
             Err("the owner's exit did not resume for the target's limits")
         );
         assert_landed(&left, &before, &held);
+    });
+}
+
+fn refused_at_the_target(
+    left: &Requested,
+    (make, wanted): (Make, Limits),
+) -> (MetadataOutcome, Option<LoadCause>, bool) {
+    let (store, media) = &left.volume;
+    let first = make();
+    assert_eq!(limits(&first), wanted, "premise: the target's storage");
+    let mut status = RecoveryStatus::NO_ATTEMPT;
+    let host =
+        Host::over((store, &left.registry, media), &first).restarting_as(Identity::standby());
+    host.run(|brought, _, _, given| {
+        let Err(unbrought) = brought else {
+            panic!("premise: the target's load refuses the owner's checkpoint");
+        };
+        let refused = {
+            let owner = owner(unbrought);
+            let cause = owner.recovery_report().warm.cause;
+            (owner.volume_metadata_outcome(), cause)
+        };
+        let gate = HostGate::qualified();
+        let returned = fall_back(&gate, unbrought, &mut client(store), given, &mut status);
+        (
+            refused.0,
+            refused.1,
+            matches!(returned, Fallback::Dropped(_)),
+        )
+    })
+}
+
+#[test]
+fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger_lands_and_starts_the_target_cold()
+ {
+    let raised = Limits {
+        reserve_units: PAYLOAD_UNITS - UNITS_NAMED + 1,
+        ..OWNER
+    };
+    let make: Make = || reserving(PAYLOAD_UNITS - UNITS_NAMED + 1);
+    let held = warm_objects();
+    inline(|| {
+        let volume = warm();
+        let before = record_of(&volume.0);
+        let (left, before, asked_on) = requested_stating(volume, None, at_open, (before, &held));
+        let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
+        let unstated =
+            (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
+        assert!(unstated, "premise: the standby's pair states no limits");
+        assert_eq!(resumed(&left, &asked_on), Err(UNRESUMED));
+        assert!(transferred(&left, before.attempts), "{:?}", left.record);
+        drained(&left, before.checkpoint, &held);
+        let refused = MetadataOutcome::Unloadable(LoadRefusal::Units);
+        assert_eq!(
+            refused_at_the_target(&left, (make, raised)),
+            (refused, Some(LoadCause::Limit), true),
+            "the target's first start and its fallback"
+        );
+        let record = record_of(&left.volume.0);
+        assert_eq!(
+            (record.checkpoint, record.cut, record.ancestry),
+            (None, 0, Ancestry::default()),
+            "the shard record behind the fallback"
+        );
+        let target = restarted(Identity::standby(), &left, (make, raised), &held);
+        let cold = target.live == (Readiness::Live, MetadataOutcome::Open)
+            && (target.installed, target.residents) == (0, 0)
+            && answers(&target.served, held.keys().copied(), &Held::new())
+            && target.ended == (Exit::Stopped, Some(Quiesced::AllReturned));
+        assert!(cold, "{target:?}");
     });
 }

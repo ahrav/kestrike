@@ -15,7 +15,7 @@ use super::{
     Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
     decode_entries, page_len, page_of,
 };
-use crate::failover::records::{CoveragePage, Record, ShardRecord};
+use crate::failover::records::{CoveragePage, PageFormat, Record, ShardRecord};
 use crate::net::ownership::{Shard, ShardGeneration, session_of};
 use crate::storage::{CacheVersion, Session, session_at};
 
@@ -70,11 +70,25 @@ fn process(store: &Shared, log: &MemLog) -> Client<Shared, MemLog> {
     Client::open(store.clone(), log.clone()).unwrap()
 }
 
+/// A key on page `page` of the fixture's two pages. The cases build further keys of the page from it by flipping
+/// the low bit of one or more of its last four bytes, so this is the first of the counted keys of the page whose
+/// fifteen such siblings lie on the page too.
 fn key_on(page: u16) -> [u8; 32] {
-    let mut key = [page as u8 + 0x40; 32];
-    key[..8].copy_from_slice(&u64::from(page).to_le_bytes());
-    assert_eq!(page_of(&key, record().pages), page);
-    key
+    static KEYS: std::sync::OnceLock<[[u8; 32]; 2]> = std::sync::OnceLock::new();
+    let found = |page: u16| {
+        let pages = record().pages;
+        let with_siblings = |key: &[u8; 32]| {
+            (1..16u8).all(|flips| {
+                let mut sibling = *key;
+                for bit in 0..4 {
+                    sibling[28 + bit] ^= (flips >> bit) & 1;
+                }
+                page_of(&sibling, pages) == page
+            })
+        };
+        super::keys_on(page, pages).find(with_siblings).unwrap()
+    };
+    KEYS.get_or_init(|| [found(0), found(1)])[usize::from(page)]
 }
 
 fn entry(page: u16, low: u64, high: u64) -> Entry {
@@ -418,8 +432,14 @@ fn fence_successor_crashing_mid_fence_keeps_every_acknowledged_entry() {
     );
     let mut client = process(&store, &successor_log);
     let resumed = fenced(&mut client, &next());
-    for acknowledged in [first, late] {
-        assert!(covers(&resumed, acknowledged));
+    for (acknowledged, at) in [
+        (first, "ahead of the crash"),
+        (late, "on the page the crashed successor had not fenced"),
+    ] {
+        assert!(
+            covers(&resumed, acknowledged),
+            "the next tenure lost an entry acknowledged {at}"
+        );
     }
     assert_eq!(
         first_tenure.cover_page(&mut first_client, &[entry(0, 30, 30)]),
@@ -746,7 +766,12 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let mut sibling = entry(0, 1, 1);
     sibling.0[31] ^= 1;
     let oversized = super::encode_entries(&[entry(0, 1, 1), sibling]);
-    let held = super::encode_entries(&[entry(0, 1, 1)]);
+    // The one entry of the rows that the fence alone refuses lies on page 0 of two pages and of `AT_ONCE + 1`,
+    // since it lies on page 0 of their product: under the wide record below those pages are well formed as well,
+    // and their fence is what refuses them.
+    let both = NonZeroU16::new(2 * (AT_ONCE as u16 + 1)).unwrap();
+    let planted_entry = (super::key_on(0, both, 0), entry(0, 1, 1).1);
+    let held = super::encode_entries(&[planted_entry]);
     let lower = earlier().get();
     let odd = session_of(record().generation.get() as u32, 1);
     let seal = session_of(record().generation.get() as u32, 0);
@@ -793,7 +818,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
                 (stored.fence, stored.entries),
                 (later().get(), planted.entries)
             );
-            assert!(covers(&fencing, entry(0, 1, 1)), "the sealed page's entry");
+            assert!(covers(&fencing, planted_entry), "the sealed page's entry");
             continue;
         }
         let malformed = Err(Withdraw::Malformed { page: 0 });
@@ -880,6 +905,7 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
             fence,
             saturated,
             entries: super::encode_entries(entries),
+            ..CoveragePage::default()
         };
         let basis = writer.known(0).unwrap();
         client.replace(basis, planted.clone()).unwrap();
@@ -1298,6 +1324,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
                 fence,
                 saturated: false,
                 entries: super::encode_entries(&[entry(at, 1, 1), sibling]),
+                ..CoveragePage::default()
             };
             client
                 .replace(writer.known(at).unwrap(), planted.clone())
@@ -1507,6 +1534,7 @@ fn a_page_above_the_page_bound_is_refused_ahead_of_the_key_sort_and_of_the_rerea
             fence: earlier().get(),
             saturated: false,
             entries: super::encode_entries(&[first, sibling]),
+            ..CoveragePage::default()
         };
         assert_eq!(planted.encoded_len(), page_len(2), "{row}");
         let stored = stored_version(&store);
@@ -1758,6 +1786,43 @@ fn a_reread_of_a_saturated_page_that_holds_entries_withdraws_as_malformed() {
     reread_of_a_planted_page_withdraws("own fence", &record(), None, planted, malformed);
 }
 
+/// A re-read under the tenure's own fence that shows page 0 in format 1, behind the tenure's fence write of it in
+/// format 2. No build writes such a page, and the case plants it. Where the page reads saturated, which the table
+/// of the formats refuses in a shard of two pages, the tenure withdraws with the table's refusal, ahead of the
+/// page's form, as its fence would (row one). Where the page is empty, which the table takes, the page breaks the
+/// successor rule over the known value, whose format it does not name, and the tenure answers the regression of a
+/// page that fails to show its fence write (row two). So no re-read makes a page of format 1 the basis of a
+/// tenure's next write, the saturated page behind a size rejection among them. Each row runs both roads to a
+/// re-read and leaves the known value, the stored page and both pages' commit counts as they were. A re-read that
+/// asked the page's form alone would take row one's page as the page's saturation, and a successor rule that
+/// compared no format would take row two's page as the basis of the write that follows.
+#[test]
+fn a_reread_of_a_format_1_page_under_the_own_fence_is_refused_by_the_table_or_as_a_regression() {
+    let rows = [
+        (
+            "refused by the table",
+            true,
+            Withdraw::Placement { page: 0 },
+        ),
+        ("taken by the table", false, regressed()),
+    ];
+    for (row, saturated, answer) in rows {
+        for (road, limit) in [
+            ("failed condition", None),
+            ("size rejection", Some(page_len(0))),
+        ] {
+            let planted = CoveragePage {
+                fence: earlier().get(),
+                saturated,
+                entries: Vec::new(),
+                format: PageFormat::Prefix,
+            };
+            let row = format!("{row}, {road}");
+            reread_of_a_planted_page_withdraws(&row, &record(), limit, planted, answer);
+        }
+    }
+}
+
 /// One fence below the session of the tenure that fences in the re-read cases.
 fn below() -> u64 {
     earlier().get() - 1
@@ -1770,6 +1835,7 @@ fn with_an_entry(fence: u64) -> CoveragePage {
         fence,
         saturated: false,
         entries: super::encode_entries(&[entry(0, 12, 13)]),
+        ..CoveragePage::default()
     }
 }
 
@@ -1930,6 +1996,7 @@ fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {
         fence: below(),
         saturated: false,
         entries: super::encode_entries(&[entry(0, 1, 1), sibling]),
+        ..CoveragePage::default()
     };
     reread_of_a_planted_page_withdraws("oversized", &capped, None, planted, regressed());
 }
@@ -1951,6 +2018,7 @@ fn a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_r
             fence: below(),
             saturated: false,
             entries,
+            ..CoveragePage::default()
         };
         reread_of_a_planted_page_withdraws(row, &record(), None, planted, regressed());
     }
@@ -1968,6 +2036,7 @@ fn a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_reg
         fence: below(),
         saturated: false,
         entries: super::encode_entries(&intervals),
+        ..CoveragePage::default()
     };
     reread_of_a_planted_page_withdraws("past the bound", &record(), None, planted, regressed());
 }
@@ -2407,6 +2476,7 @@ fn a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regressio
         fence: earlier().get(),
         saturated: true,
         entries: Vec::new(),
+        ..CoveragePage::default()
     };
     for (road, limit) in roads() {
         let store = seeded();
@@ -2434,6 +2504,7 @@ fn stored_by_earlier(entries: &[Entry]) -> Shared {
         fence: earlier().get(),
         saturated: false,
         entries: super::encode_entries(entries),
+        ..CoveragePage::default()
     };
     client.replace(writer.known(0).unwrap(), planted).unwrap();
     store
@@ -2506,7 +2577,7 @@ fn a_new_key_on_a_full_page_of_separate_touching_intervals_saturates_ahead_of_it
     let store = stored_by_earlier(&[entry(0, 1, 1), entry(0, 2, 2), entry(0, 3, 3)]);
     let (mut asked, mut bystander) = (entry(0, 7, 7), entry(0, 9, 9));
     asked.0[31] ^= 1;
-    bystander.0[31] ^= 2;
+    bystander.0[30] ^= 1;
     let mut client = process(&store, &MemLog::default());
     let mut fencing = Fencing::new(&capped, &later(), INTERVALS).unwrap();
     for at in 0..2 {

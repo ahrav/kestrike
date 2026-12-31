@@ -6,9 +6,15 @@
  *
  * The words are those of `kestrike-client serve`, in one closed table. A word
  * outside the table, with no value, given twice or left out refuses the whole
- * line, ahead of any reading of a value; a pool alone is given more than once.
+ * line, ahead of any reading of a value; three words alone are given more than
+ * once, each under a bound of its own: a pool; a peer, of which a line names
+ * PEERS at the most, the owner first and its standby behind it; and an
+ * endpoint identifier, PEERS at the most as well, the first the first peer's
+ * owner's and a second the second's, whatever words stand between them.
  * A program whose line is refused ends at status 2 with its usage line, ahead
- * of any effect.
+ * of any effect. A line that names another count of identifiers than of
+ * peers is refused so as well: the hosted program's reader takes such a
+ * line, and its configuration refuses it, at status 1 with a record.
  *
  * The record is the one the hosted client's program builds for the same
  * words: the members the words give and, for every other member, the value
@@ -36,7 +42,7 @@
 #include <unistd.h>
 
 /* The fragments one request holds, in the session's caps and in its fetch. */
-#define WINDOW 16
+#define WINDOW 32
 /* An upload's retry time and the resends of its frame. */
 #define UPLOAD_RETRY_US KESTRIKE_FETCH_RETRY_US_DEFAULT
 #define UPLOAD_ATTEMPTS 20
@@ -55,11 +61,15 @@
 #define ENTRIES 8
 #define METADATA 48
 #define BODY_CAP (1 << 18)
+/* The peers a line names at the most: the owner and one standby. */
+#define PEERS 2
 
 /* The words of a start as a usage line states them, behind the step's name. */
 #define START_USAGE                                                            \
 	"--state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> "   \
-	"--shard <number> --principal <n> --endpoint <n> --key-file <file> "   \
+	"[--peer <IPv4>:<port>] "                                              \
+	"--shard <number> --principal <n> --endpoint <n> [--endpoint <n>] "    \
+	"--key-file <file> "                                                  \
 	"--slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... "    \
 	"--page 2M|1G --node <n> --reserve <buffers> --descriptors <count> "   \
 	"--batch <datagrams> --port <UDP port> --hugepage-dir <dir> "          \
@@ -123,12 +133,12 @@ struct start {
 	const char *state;
 	const char *key_file;
 	kestrike_config config;
-	kestrike_client client;
+	kestrike_client clients[PEERS];
 	kestrike_pool pools[POOLS];
-	kestrike_peer peer;
+	kestrike_peer peers[PEERS];
 	kestrike_slot slot;
 	uint32_t node;
-	uint32_t endpoint;
+	uint32_t endpoints[PEERS];
 	uint8_t key[KESTRIKE_KEY_LEN];
 };
 
@@ -190,15 +200,22 @@ static int pool_read(char *word, kestrike_pool *pool)
 	return 1;
 }
 
-/* Reads a peer as `<IPv4>:<port>`, the address as four decimal octets. */
-static int peer_read(const char *word, kestrike_peer *peer)
+/*
+ * Reads a peer as `<IPv4>:<port>`, the address as four decimal octets, into
+ * the place behind the `*count` peers at `peers`, and counts it there. It
+ * refuses a peer behind PEERS of them and one whose address and port a peer
+ * of the list holds already: two ports of one address are two peers.
+ */
+static int peer_read(const char *word, kestrike_peer *peers, uint32_t *count)
 {
 	char address[INET_ADDRSTRLEN];
 	const char *port = strchr(word, ':');
 	size_t length = port == NULL ? sizeof address : (size_t)(port - word);
+	kestrike_peer *peer = peers + *count;
 	uint64_t numbered;
+	uint32_t at;
 
-	if (length >= sizeof address)
+	if (*count == PEERS || length >= sizeof address)
 		return 0;
 	memcpy(address, word, length);
 	address[length] = '\0';
@@ -206,6 +223,11 @@ static int peer_read(const char *word, kestrike_peer *peer)
 	    !worded(port + 1, UINT16_MAX, &numbered))
 		return 0;
 	peer->port = (uint16_t)numbered;
+	for (at = 0; at < *count; at++)
+		if (memcmp(peers[at].address, peer->address, sizeof peer->address) == 0 &&
+		    peers[at].port == peer->port)
+			return 0;
+	++*count;
 	return 1;
 }
 
@@ -221,17 +243,19 @@ static int start_read(int count, char **given, struct start *start)
 {
 	const kestrike_config initial = KESTRIKE_CONFIG_INIT;
 	kestrike_config *config = &start->config;
-	kestrike_client *client = &start->client;
+	kestrike_client *client = start->clients;
 	const char *value[WORDS] = { 0 };
-	uint64_t read[WORDS] = { 0 };
+	uint64_t read[WORDS] = { 0 }, identifier[PEERS] = { 0 };
 	size_t length;
+	uint32_t peer, identifiers = 0;
 	int at, word;
 
 	for (at = 0; at < count; at += 2) {
 		for (word = 0; word < WORDS; word++)
 			if (strcmp(given[at], WORD[word].name) == 0)
 				break;
-		if (word == WORDS || at + 1 == count || (value[word] != NULL && word != POOL))
+		if (word == WORDS || at + 1 == count ||
+		    (value[word] != NULL && word != POOL && word != PEER && word != ENDPOINT))
 			return 0;
 		value[word] = given[at + 1];
 	}
@@ -240,11 +264,21 @@ static int start_read(int count, char **given, struct start *start)
 			return 0;
 
 	*config = initial;
-	for (at = 0; at < count; at += 2)
+	for (at = 0; at < count; at += 2) {
 		if (strcmp(given[at], WORD[POOL].name) == 0 &&
 		    (config->pools_count == POOLS ||
 		     !pool_read(given[at + 1], &start->pools[config->pools_count++])))
 			return 0;
+		if (strcmp(given[at], WORD[PEER].name) == 0 &&
+		    !peer_read(given[at + 1], start->peers, &config->peers_count))
+			return 0;
+		if (strcmp(given[at], WORD[ENDPOINT].name) == 0 &&
+		    (identifiers == PEERS ||
+		     !worded(given[at + 1], WORD[ENDPOINT].most, &identifier[identifiers++])))
+			return 0;
+	}
+	if (identifiers != config->peers_count)
+		return 0;
 	for (word = 0; word < WORDS; word++)
 		if (WORD[word].most != 0 &&
 		    (!worded(value[word], WORD[word].most, &read[word]) ||
@@ -261,21 +295,18 @@ static int start_read(int count, char **given, struct start *start)
 	length = strlen(value[MAPPINGS]);
 	if (config->page == 0 || config->no_iommu == 0 || value[STATE][0] != '/' ||
 	    value[KEY_FILE][0] != '/' || value[MAPPINGS][0] != '/' || length < 9 ||
-	    strcmp(value[MAPPINGS] + length - 9, "/mappings") != 0 ||
-	    !peer_read(value[PEER], &start->peer))
+	    strcmp(value[MAPPINGS] + length - 9, "/mappings") != 0)
 		return 0;
 
 	start->state = value[STATE];
 	start->key_file = value[KEY_FILE];
 	start->node = (uint32_t)read[NODE];
-	/* The one slot: the words' shard, served by the one client. */
-	start->endpoint = 0;
-	start->slot.endpoints = &start->endpoint;
-	start->slot.endpoints_count = 1;
+	/* The one slot: the words' shard, served by the client of each peer. */
+	start->slot.endpoints = start->endpoints;
+	start->slot.endpoints_count = config->peers_count;
 	start->slot.shard = (uint32_t)read[SHARD];
 
 	memset(client, 0, sizeof *client);
-	client->endpoint = (uint32_t)read[ENDPOINT];
 	client->principal = (uint32_t)read[PRINCIPAL];
 	client->slots = (uint32_t)read[SLOTS];
 	client->window = WINDOW;
@@ -296,22 +327,33 @@ static int start_read(int count, char **given, struct start *start)
 		client->batch = (uint32_t)read[RESERVE];
 	if (client->batch > INVALIDATED_INBOX)
 		client->batch = INVALIDATED_INBOX;
+	/*
+	 * A client for each peer, each as the first but for its identifier,
+	 * and the slot's endpoints, the clients' indexes: both in the words'
+	 * order, so the client of place `peer` speaks to the peer of that
+	 * place under the identifier of that place.
+	 */
+	for (peer = 0; peer < config->peers_count; peer++) {
+		start->clients[peer] = start->clients[0];
+		start->clients[peer].endpoint = (uint32_t)identifier[peer];
+		start->endpoints[peer] = peer;
+	}
 
 	config->pools = start->pools;
 	config->nodes = &start->node;
 	config->nodes_count = 1;
-	config->peers = &start->peer;
-	config->peers_count = 1;
+	config->peers = start->peers;
 	config->hugepage_dir = (const uint8_t *)value[HUGEPAGE_DIR];
 	config->hugepage_dir_len = (uint32_t)strlen(value[HUGEPAGE_DIR]);
 	config->mappings = (const uint8_t *)value[MAPPINGS];
 	config->mappings_len = (uint32_t)length;
 	config->key = start->key;
-	config->clients = client;
-	config->clients_count = 1;
+	config->clients = start->clients;
+	config->clients_count = config->peers_count;
 	config->slots = &start->slot;
 	config->slots_count = 1;
 	config->key_function = KESTRIKE_KEY_FUNCTION_KEY_NUMBER;
+	config->supervisor = KESTRIKE_SUPERVISOR_PARKING;
 	config->batch = read[BATCH];
 	config->recovery_us = read[RECOVERY_MS] * 1000;
 	config->teardown_us = read[TEARDOWN_MS] * 1000;
@@ -520,8 +562,9 @@ static const char *credential_read(struct start *start)
 
 /*
  * Whether the two programs keep their process alive behind `answer`, an
- * answer of kestrike_start other than KESTRIKE_OK. A panic is the answer for
- * which the header's table "When the process may end" reads "stays alive".
+ * answer of kestrike_start other than KESTRIKE_OK. A contained start and a
+ * panic are the answers for which the header's table "When the process may
+ * end" reads "stays alive".
  * The programs hold beyond that table as well, behind a stage from the
  * environment's to the port's attach, where the table reads "may end": the
  * stage's number alone shows them no proven stop of a device the
@@ -529,8 +572,9 @@ static const char *credential_read(struct start *start)
  */
 static int start_holds(int32_t answer)
 {
-	return answer == KESTRIKE_PANICKED || (answer >= KESTRIKE_START_STAGE_ENVIRONMENT &&
-					       answer <= KESTRIKE_START_STAGE_PORT_ATTACH);
+	return answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED ||
+	       (answer >= KESTRIKE_START_STAGE_ENVIRONMENT &&
+		answer <= KESTRIKE_START_STAGE_PORT_ATTACH);
 }
 
 /*

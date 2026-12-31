@@ -212,6 +212,46 @@ mod cases {
         assert!(absent(&file), "that writer published no file");
         assert_eq!(fs::read_dir(place).unwrap().count(), 0);
 
+        // The writer waits at a FIFO behind its open of the staged file. The clock's second
+        // reading lets the writer go, waits for its stop, which `NOWAIT` leaves for the look,
+        // and passes the limit, so the look behind that reading finds the writer stopped.
+        let release = fifo(place);
+        let waits = format!(
+            "set -C; umask 077; exec > executable; : < {}; kill -STOP $$; exec /bin/cat",
+            super::super::shell_word(&release)
+        );
+        let mut read = 0;
+        install_with(&file, TEXT.as_bytes(), 0o755, &waits, LIMIT, |child| {
+            use rustix::process::{Signal, WaitId, WaitIdOptions, kill_process, waitid};
+            let writer = rustix::process::Pid::from_child(child);
+            stopped_at_its_open(child, limit, || {
+                read += 1;
+                if read < 2 {
+                    return first;
+                }
+                if read == 2 {
+                    let go = File::options().write(true).open(&release);
+                    drop(go.expect("the writer holds the FIFO's other end"));
+                    let asked =
+                        WaitIdOptions::STOPPED | WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+                    rustix::io::retry_on_intr(|| waitid(WaitId::Pid(writer), asked))
+                        .expect("the writer is waited for");
+                }
+                first + limit + Duration::from_nanos(1)
+            })?;
+            kill_process(writer, Signal::CONT).map_err(io::Error::from)
+        })
+        .expect("a writer that stops inside the reading past the limit is found stopped");
+        assert_eq!(
+            read, 2,
+            "the look behind the reading past the limit ends the wait"
+        );
+        written(&file);
+        fs::remove_file(&file).unwrap();
+        fs::remove_file(&release).unwrap();
+        assert!(childless());
+        assert_eq!(fs::read_dir(place).unwrap().count(), 0);
+
         let copies = "set -C; umask 077; exec /bin/cat > executable";
         let copied = format!("the writer ended ahead of its stop: code {exited}, status 0");
         assert_eq!(refused(copies, LIMIT).to_string(), copied);
@@ -234,8 +274,9 @@ mod cases {
         let mut reaped = None;
         let lost = install_with(&file, b"", 0o755, "exit 0", LIMIT, |child| {
             let writer = rustix::process::Pid::from_child(child);
-            let waited =
-                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty());
+            let waited = rustix::io::retry_on_intr(|| {
+                rustix::process::waitpid(Some(writer), rustix::process::WaitOptions::empty())
+            });
             reaped = Some(waited.is_ok_and(|ended| ended.is_some()));
             stopped_at_its_open(child, LIMIT, Instant::now)
         })
@@ -333,6 +374,8 @@ mod cases {
     /// limit each cause `install_beside_with` to return an error identifying the failed condition.
     /// On a scripted clock, a reading at the limit keeps `stopped_at_its_open` waiting and the next
     /// reading, one nanosecond past the limit, ends it with `TimedOut`.
+    /// A writer that stops inside the reading that passes the limit is found stopped by the look
+    /// behind that reading, and its file is installed.
     /// A writer stopped at its open installs the file even when another child's exit is pending,
     /// and that exit stays waitable.
     #[test]
@@ -468,6 +511,10 @@ mod cases {
         // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
         let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
         assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        // The process's umask filters the mode `mkfifo` is given, so the owner's read and write
+        // bits are set on the entry itself.
+        fs::set_permissions(&fifo, fs::Permissions::from_mode(0o600))
+            .expect("the FIFO's mode is set");
         fifo
     }
 

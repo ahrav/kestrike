@@ -51,13 +51,20 @@ cat > "$state/cell-samples" <<EOF
 {"phase":"refill","end_us":30013}
 EOF
 fi
+gets=3
+if [ -n "${STAND_IN_UNSERVED-}" ]; then
+  gets=4
+  sed -i "s/^{\"phase\":\"saturation\",\"end_us\":30005}\$/[10009,10009,10010,\"get\",$7,8192,\"$STAND_IN_UNSERVED\"]\n&/" "$state/cell-samples"
+fi
 echo
 digest() { sha256sum < "$1" | cut -d ' ' -f 1; }
 samples=none
 if [ -f "$state/cell-samples" ]; then samples=$(digest "$state/cell-samples"); fi
 if [ -n "${STAND_IN_LATE_ROW-}" ]; then sed -i 's/,10015,/,10016,/' "$state/cell-samples"; fi
+stated="\"samples_sha256\":\"$samples\","
+if [ -n "${STAND_IN_UNDATED-}" ]; then stated=; fi
 cat > "$state/cell-record" <<EOF
-{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},"samples_sha256":"$samples","generator":${STAND_IN_GENERATOR-$GENERATOR}}
+{"form":1,"exit":0,"compare":"${STAND_IN_COMPARE-$compare}","clock":"scripted","kind":"$kind","run":"${STAND_IN_RECORD_RUN-$run}","seed":$7,"workload_sha256":"$workload","shape":{"sha256":"${STAND_IN_SHAPE-$(digest "$3/shape.json")}"},$stated"executable_sha256":"${STAND_IN_EXECUTABLE-$(digest "${0%/*}/measure")}","generator":${STAND_IN_GENERATOR-$GENERATOR}}
 EOF
 echo 'MEASURE {"target": "'"$kind"'.hit-throughput", "value": 1052000849, "low": 1049531224, "high": 1053680042, "members": {"warm_install_run": 1048576}}'
 echo 'MEASURE {"target": "'"$kind"'.fill-throughput", "value": 880321041, "low": 872847957, "high": 885643796, "members": {"warm_install_run": 1048576}}'
@@ -69,7 +76,7 @@ if [ -n "${STAND_IN_BYTES-}" ]; then printf '\377\n'; fi
 if [ -n "${STAND_IN_SIGNAL-}" ]; then kill -s "$STAND_IN_SIGNAL" $$; fi
 if [ -n "${STAND_IN_HOLD-}" ]; then sleep "$STAND_IN_HOLD" & fi
 if [ "${STAND_IN_EXIT-0}" != 0 ]; then exit "$STAND_IN_EXIT"; fi
-echo "verify: run $run: the saturation's 3 get rows hold 3 hits and no error row"
+echo "verify: run $run: the saturation's $gets get rows hold 3 hits and no error row"
 "#;
 
 struct Scratch(PathBuf);
@@ -131,6 +138,7 @@ impl Rig {
         fs::create_dir_all(top.join(BENCH)).expect("made");
         fs::create_dir(&root).expect("made");
         script(&top.join(CHECK), STAND_IN);
+        fs::write(top.join(crate::MEASURE), "the published measure\n").expect("written");
         fs::write(top.join(BENCH).join(WORKLOAD), STATED).expect("written");
         fs::write(top.join(BENCH).join(SHAPE), "{}\n").expect("written");
         fs::write(top.join("run.json"), RUN_FILE).expect("written");
@@ -139,6 +147,18 @@ impl Rig {
             top,
             root,
         }
+    }
+
+    fn local(case: &str) -> Self {
+        let rig = Self::new(case);
+        let disk = rig.top.join("campaign-perf/nvme/bench");
+        fs::create_dir_all(&disk).expect("made");
+        let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
+        fs::write(disk.join(WORKLOAD), text).expect("written");
+        fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
+        let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
+        fs::write(rig.top.join("run.json"), run_file).expect("written");
+        rig
     }
 
     fn call(&self, vars: &[(&str, &str)]) -> Call {
@@ -319,14 +339,7 @@ fn a_stretched_run_adds_a_spend_to_each_unit_s_time_and_keeps_every_other_line()
 
 #[test]
 fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
-    let rig = Rig::new("nvme");
-    let disk = rig.top.join("campaign-perf/nvme/bench");
-    fs::create_dir_all(&disk).expect("made");
-    let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
-    fs::write(disk.join(WORKLOAD), text).expect("written");
-    fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
-    let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
-    fs::write(rig.top.join("run.json"), run_file).expect("written");
+    let rig = Rig::local("nvme");
     let (seed, kind) = (("CAMPAIGN_SEED", "1"), ("STAND_IN_KIND", "nvme"));
     unknown(
         rig.driven(&[seed]),
@@ -449,11 +462,11 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
         Rig::new("no-fill-line").driven(&[seed, no_line]),
         "0 FILL-BUSY lines",
     );
-    let more = ("STAND_IN_FILLS", "3");
-    unknown(
-        Rig::new("more-fills").driven(&[seed, more]),
-        "the load holds 2 acknowledged fills, and FILL-BUSY states 3",
-    );
+    for stated in ["3", "1"] {
+        let fault = format!("the load holds 2 acknowledged fills, and FILL-BUSY states {stated}");
+        let other = ("STAND_IN_FILLS", stated);
+        unknown(Rig::new("other-fills").driven(&[seed, other]), &fault);
+    }
     for (name, value, fault) in [
         ("STAND_IN_WORKLOAD", "ab", "a workload of SHA-256 ab, and"),
         (
@@ -467,9 +480,29 @@ fn a_run_the_driver_cannot_read_whole_ends_as_unknown_with_no_metric() {
             "cell-record: the record is of another compare than whole",
         ),
         (
+            "STAND_IN_EXECUTABLE",
+            "ab",
+            "cell-record: the record is of another executable than",
+        ),
+        (
             "STAND_IN_LATE_ROW",
             "1",
             "cell-samples: other bytes than the record states",
+        ),
+        (
+            "STAND_IN_UNDATED",
+            "1",
+            "cell-record: the record states no digest of the samples file",
+        ),
+        (
+            "STAND_IN_UNSERVED",
+            "refused",
+            "the saturation holds 4 get rows and 3 hits, and a figure needs hits alone",
+        ),
+        (
+            "STAND_IN_UNSERVED",
+            "miss",
+            "the saturation holds 4 get rows and 3 hits, and a figure needs hits alone",
         ),
         (
             "STAND_IN_SPAN",
@@ -521,6 +554,61 @@ fn a_run_that_the_generator_bounds_or_whose_share_is_unknown_gives_no_figure() {
         &bound[3..]
     );
     assert!(tracked(merge).contains(&twin), "the cell's own bound");
+    let floor = "pub(crate) const EDGES_BYTES: u64 = 2 * super::ops::BLOCK as u64;";
+    let block = "pub(crate) const BLOCK: usize = 64;";
+    let ops = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/ops.rs";
+    assert!(tracked(merge).contains(floor) && tracked(ops).contains(block));
+    assert_eq!(crate::HIT_BYTES, 2 * 64, "the cell's own floor");
+    let measure = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs";
+    let pattern = "pub(crate) const PATTERN_BYTES: usize = 1 << 26;";
+    assert!(
+        tracked(measure).contains(pattern),
+        "the probe's own pattern"
+    );
+    assert_eq!(crate::PATTERN_BYTES, 67_108_864);
+    let compared = |bytes: u64, pattern_us: u64, share_ppm: &str| {
+        let stated = stated(pattern_us, share_ppm, 20_000);
+        let pattern = "\"compared_bytes\":67108864";
+        stated.replace(pattern, &format!("\"compared_bytes\":{bytes}"))
+    };
+    // The stand-in's saturation holds three hits of 8,192 bytes. A whole compare reads each byte of
+    // them, so its floor is their 24,576 bytes; an edges compare reads 128 bytes of each or more.
+    let (ended, out) = ran(&compared(24_576, 200, "3"));
+    assert_eq!(ended, Ok(()), "a whole compare at its floor: {out}");
+    let local = |generator: &str| {
+        let kind = ("STAND_IN_KIND", "nvme");
+        let generator = ("STAND_IN_GENERATOR", generator);
+        Rig::local("generator-edges").driven(&[("CAMPAIGN_SEED", "1"), kind, generator])
+    };
+    let (ended, out) = local(&compared(384, 200, "0"));
+    assert_eq!(ended, Ok(()), "an edges compare at its floor: {out}");
+    for bytes in [0, 383] {
+        let fault =
+            format!("generator.compared_bytes is {bytes}, and 3 hits take 128 each or more");
+        unknown(local(&compared(bytes, 200, "0")), &fault);
+    }
+    for (generator, fault) in [
+        (
+            compared(24_575, 200, "3"),
+            "generator.compared_bytes is 24575, and a whole compare reads the 24576 bytes of the saturation's hits or more",
+        ),
+        (
+            compared(384, 200, "0"),
+            "generator.compared_bytes is 384, and a whole compare reads the 24576 bytes of the saturation's hits or more",
+        ),
+        (compared(67_108_864, 0, "0"), "generator.pattern_us is 0"),
+        (
+            stated(200, "5000", 20_000)
+                .replace("\"pattern_bytes\":67108864", "\"pattern_bytes\":134217728"),
+            "generator.pattern_bytes is 134217728, and the probe's pattern holds 67108864",
+        ),
+        (
+            stated(200, "10000", 20_000).replace("\"hit_bytes\":24576", "\"hit_bytes\":24575"),
+            "generator.hit_bytes is 24575, and the saturation's hits hold 24576",
+        ),
+    ] {
+        unknown(ran(&generator), fault);
+    }
     let bounds = "the harness bounds the run: generator.share_ppm is 250000";
     unknown(ran(&stated(5_000, "250000", 20_000)), bounds);
     for (generator, fault) in [
@@ -551,8 +639,12 @@ fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_
         let record = json::parse(record).expect("the record reads");
         record.member("generator").cloned().expect("a generator")
     };
-    let span_us = 60_000_366;
-    assert_eq!(unbounded(Some(&generator(WRITTEN)), span_us), Ok(()));
+    let saturation = (60_000_366, 1, 168_659_701_190);
+    let written = generator(WRITTEN);
+    assert_eq!(unbounded(Some(&written), "edges", saturation), Ok(()));
+    let refusal = unbounded(Some(&written), "whole", saturation).expect_err("fewer than the hits");
+    let wanted = "generator.compared_bytes is 2932928189, and a whole compare reads the 168659701190 bytes of the saturation's hits or more";
+    assert!(refusal.ends_with(wanted), "{refusal}");
     for (from, to) in [
         (
             r#""compared_bytes":2932928189"#,
@@ -565,7 +657,7 @@ fn the_share_of_a_generator_whose_two_byte_counts_differ_is_the_one_its_members_
     ] {
         assert_eq!(WRITTEN.matches(from).count(), 1, "{from}");
         let other = generator(&WRITTEN.replace(from, to));
-        let refusal = unbounded(Some(&other), span_us).expect_err("another share");
+        let refusal = unbounded(Some(&other), "edges", saturation).expect_err("another share");
         assert!(
             refusal.contains("generator.share_ppm is 10202, which its own members do not give"),
             "{refusal}"

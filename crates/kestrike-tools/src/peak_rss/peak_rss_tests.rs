@@ -719,6 +719,21 @@ fn an_absent_or_empty_temporary_directory_is_the_default_and_a_named_one_is_reso
 }
 
 #[test]
+fn an_own_peak_file_is_removed_by_the_runner_that_created_it_alone() {
+    use super::run::placed;
+    let scratch = crate::paths::tests::Scratch::new("peak-own-taken");
+    let own = scratch.0.join("own");
+    std::fs::write(&own, "another's\n").unwrap();
+    let refused = placed(scratch.0.clone()).err().expect("a taken name");
+    assert_eq!(refused.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "another's\n");
+    let fresh = scratch.0.join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    drop(placed(fresh.clone()).unwrap());
+    assert!(!fresh.exists());
+}
+
+#[test]
 fn a_log_goes_to_a_name_with_a_hexadecimal_suffix_outside_the_manifest_s_own_harnesses() {
     use super::run::logged;
     let scratch = crate::paths::tests::Scratch::new("peak-logged");

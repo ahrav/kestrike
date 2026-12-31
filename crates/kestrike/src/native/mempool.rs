@@ -215,18 +215,18 @@ pub struct OpsReport {
 
 /// Where a pool's objects lie: `count` objects `1 << shift` bytes apart from the mbuf at `base`.
 #[derive(Debug, Clone, Copy)]
-struct Carving {
+pub(super) struct Carving {
     base: usize,
     shift: u32,
     count: u32,
 }
 
 impl Carving {
-    fn index_of(self, obj: *mut c_void) -> Option<u32> {
+    #[inline(always)]
+    pub(super) fn index_of(self, obj: *mut c_void) -> Option<u32> {
         let offset = obj.addr().checked_sub(self.base)?;
-        let index = offset >> self.shift;
-        (offset & ((1 << self.shift) - 1) == 0 && index < self.count as usize)
-            .then_some(index as u32)
+        let index = offset.rotate_right(self.shift);
+        (index < self.count as usize).then_some(index as u32)
     }
 
     fn object(self, index: u32) -> *mut c_void {
@@ -306,6 +306,10 @@ impl OpsState {
             #[cfg(test)]
             returns: std::cell::RefCell::new(None),
         }
+    }
+
+    pub(super) fn carving(&self) -> Carving {
+        self.carving
     }
 
     #[inline]
@@ -990,9 +994,9 @@ pub struct PacketMempool<'a> {
 #[repr(C, align(64))]
 struct Line([u8; 64]);
 
-/// The room one packet buffer of `stride` bytes has as an mbuf states it to the device: the data room of the stride's packet layout with the native headroom. `None` for a stride with no packet layout, and for one whose room passes the `u16` an mbuf holds its room in. A packet mempool's construction refuses a kind by this predicate, and the hosted configuration reads it ahead of any native step, so the two never differ.
-pub(crate) fn mbuf_room(stride: usize) -> Option<u16> {
-    let layout = PacketLayout::of(stride)?;
+/// Packet mempool creation rejects `(kind, stride)` with `MempoolError::Kind` if `PacketLayout::of` returns `None` or `layout.data_room + RTE_PKTMBUF_HEADROOM` exceeds `u16::MAX`.
+pub(crate) fn mbuf_room(kind: PoolKind, stride: usize) -> Option<u16> {
+    let layout = PacketLayout::of(stride, PacketLayout::private(kind))?;
     u16::try_from(layout.data_room + sys::RTE_PKTMBUF_HEADROOM as usize).ok()
 }
 
@@ -1003,7 +1007,7 @@ impl<'a> PacketMempool<'a> {
     ///
     /// [`MempoolError`] naming the failed check or native call; nothing native remains and `budget` is unchanged.
     pub fn receive(
-        view: &'a PacketPool<'a>,
+        view: &PacketPool<'a>,
         registration: &ArenaRegistration<'a>,
         device: &DeviceLease,
         name: &CStr,
@@ -1099,7 +1103,9 @@ impl<'a> PacketMempool<'a> {
         let arena = unsafe { anchor.pool() };
         let (span, spec) = arena.span();
         let kind = spec.kind;
-        let layout = PacketLayout::of(spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
+        let private = PacketLayout::private(kind);
+        let layout =
+            PacketLayout::of(spec.buffer_len as usize, private).ok_or(MempoolError::Kind)?;
         if role == Role::Receive && kind != PoolKind::PacketReceive {
             return Err(MempoolError::Kind);
         }
@@ -1109,7 +1115,7 @@ impl<'a> PacketMempool<'a> {
         if device.registration() != registration.id() {
             return Err(MempoolError::Device);
         }
-        let room = mbuf_room(spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
+        let room = mbuf_room(kind, spec.buffer_len as usize).ok_or(MempoolError::Kind)?;
         if spec.count == 0 {
             return Err(MempoolError::Kind);
         }
@@ -1155,6 +1161,7 @@ impl<'a> PacketMempool<'a> {
             state,
             (stride - header - trailer) as u32,
             room,
+            private as u16,
             NonNull::from(Box::leak(Box::<[MaybeUninit<Line>]>::default())),
             device.device(),
         )
@@ -1247,6 +1254,7 @@ impl<'a> PacketMempool<'a> {
             state,
             element,
             0,
+            PRIVATE as u16,
             descriptors,
             device.device(),
         )?;
@@ -1278,12 +1286,14 @@ impl<'a> PacketMempool<'a> {
 
     /// An empty pool of these ops for `device` over objects of `element` bytes past the object header whose mbufs carry `room` bytes of buffer.
     /// `descriptors` came from `Box::leak` and the pool takes it over.
+    #[expect(clippy::too_many_arguments)]
     fn create(
         name: &CStr,
         ops: &CStr,
         state: OpsState,
         element: u32,
         room: u16,
+        private: u16,
         descriptors: NonNull<[MaybeUninit<Line>]>,
         device: DeviceId,
     ) -> Result<Self, MempoolError> {
@@ -1333,7 +1343,7 @@ impl<'a> PacketMempool<'a> {
         }
         let mut private = sys::rte_pktmbuf_pool_private {
             mbuf_data_room_size: room,
-            mbuf_priv_size: PRIVATE as u16,
+            mbuf_priv_size: private,
             flags: 0,
         };
         // SAFETY: the pool's private area holds one `rte_pktmbuf_pool_private`, which init copies from `private`.

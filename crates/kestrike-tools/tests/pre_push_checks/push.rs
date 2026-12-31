@@ -27,7 +27,8 @@
 //! and `CARGO_CACHE_RUSTC_INFO` with the state of its working directory's `Cargo.lock` (`absent`,
 //! `checkout` for the bytes of the lock under `STUB_TOP`, the checkout's top, or `own`) to
 //! `STUB_LOG.build`, the count of its arguments and each argument on a line of its own to
-//! `STUB_LOG.args`, its physical working directory to `STUB_LOG.cwd`, and its process id to
+//! `STUB_LOG.args`, its dev profile and capture settings to `STUB_LOG.profile`,
+//! its physical working directory to `STUB_LOG.cwd`, and its process id to
 //! `STUB_LOG.leaders`, and exits with the value of `STUB_CARGO`, or 0. Started as the judges' row, it
 //! first appends the process state that `/proc` gives for the first process id of `STUB_LOG.leaders`
 //! to `STUB_LOG.first`, or `gone` where `/proc` holds no such process. With `STUB_LEAVE_AT` set to a
@@ -259,6 +260,7 @@ line=cargo
 for arg; do line="$line $arg"; done
 printf '%s\n' "$line" >> "$STUB_LOG"
 printf '%s\n' "${CARGO_TARGET_DIR-unset}" >> "$STUB_LOG.target"
+printf '%s %s %s %s\n' "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_TERM_QUIET" "${RUST_TEST_NOCAPTURE-unset}" >> "$STUB_LOG.profile"
 printf '%s\n' "${KESTRIKE_TOOLS_IMAGE-unset}" >> "$STUB_LOG.image"
 if [ ! -e Cargo.lock ]; then lock=absent
 elif cmp -s Cargo.lock "$STUB_TOP/Cargo.lock"; then lock=checkout
@@ -322,7 +324,6 @@ elif [ -n "${STUB_HOLD-}" ]; then
   while [ ! -e "$STUB_LOG.hold" ] && [ ! -e "$STUB_LOG.release" ] && [ "$n" -lt 6000 ]; do sleep 0.01; n=$((n + 1)); done
 fi
 if [ "$line" = 'cargo test --locked --package kestrike-tools --lib -- chaos_' ]; then
-  printf '%s %s %s %s\n' "$CARGO_PROFILE_DEV_OPT_LEVEL" "$CARGO_PROFILE_DEV_DEBUG" "$CARGO_TERM_QUIET" "${RUST_TEST_NOCAPTURE-unset}" >> "$STUB_LOG.judge-profile"
   state=$(cut -d' ' -f3 "/proc/$(head -n 1 "$STUB_LOG.leaders")/stat" 2>/dev/null)
   printf '%s\n' "${state:-gone}" >> "$STUB_LOG.first"
   if [ -f case-results ]; then cat case-results; exit "$(cat case-exit)"; fi
@@ -827,6 +828,7 @@ impl Fixture {
             ".where",
             ".release",
             ".target",
+            ".profile",
             ".image",
             ".build",
             ".args",

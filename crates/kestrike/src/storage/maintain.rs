@@ -6,10 +6,8 @@
 //! Headroom, one bounded unit each per call: fill service on a run of
 //! shards' tables from the shard cursor, at most one certification call, slot
 //! service on the volume (Reclaim), and
-//! headroom steps in the volume's one domain, a further one behind each
-//! recorded eviction while admission is open, the suffix queue admits it and
-//! the allowance funds the stage's minimum. The last three do nothing while
-//! an attach is unfinished. The Fills run covers every
+//! headroom steps in the volume's single domain. Reclaim, Expiry, and
+//! Headroom run only when the volume has finished attaching. The Fills run covers every
 //! shard the allowance funds beyond the minima of the stages still to run
 //! in the call, at most once around the shards, so a call funded for the
 //! whole run covers every shard and a smaller allowance covers a prefix and
@@ -35,14 +33,13 @@
 //! storage without an index counts each clean call as covering its one empty
 //! table. A Reclaim stage whose service call counted a nonzero
 //! `awaiting_journal` has work left. The count holds each parked resident
-//! the call's park pass retired while a volume was attached and each
-//! retired slot with no right or anchor left that `reusable` refused
-//! against the loaded durable prefix. A later call's retired pass returns a
+//! the call's park pass retired while a volume was attached, each
+//! retired slot with no right or anchor left that `reusable` refused, and
+//! each slot that an eviction retired while its anchor alone held it.
+//! A later call's retired pass returns a
 //! counted slot once no right or anchor remains and `reusable` admits its
 //! position: service releases an anchor once the slot's retirement era lies
-//! below the certified era, and a position that names a suffix block is
-//! admitted once the volume's tick stores a prefix past that block or
-//! admission closes. The count reads zero once the
+//! below the certified era. The count reads zero once the
 //! open volume's metadata halts. A stage skipped for a missing clock sample (`clock_unavailable`)
 //! or a poisoned gate (`contended`, `certify_stall`) leaves the call clean,
 //! and the report keeps those observations separate. A call funded
@@ -68,35 +65,23 @@
 //! registration records, Reclaim's [`Storage::service_minimum`] (which includes the
 //! largest visit's return work once per service pass), and the removal minimum the expiry
 //! sweep and eviction share (the selection controls and one visit) plus the
-//! commit bundle, headroom adding its predicate read. A call funded at the
-//! minimum therefore completes one decision in whichever stage its cursor
-//! stands in. A Reclaim visit of a slot that holds an extent sequence
+//! commit bundle, headroom adding its predicate read. A Reclaim visit of a
+//! slot that holds an extent sequence
 //! returns its last held extent; the final visit returns the last extent,
 //! the block and the slot. Zero or less than the minimum refuses
 //! before the root gate with nothing debited and no cursor moved.
 //!
-//! Headroom, in units: a step evicts at most one victim, when the domain has a
-//! member and `low_short` holds (LOW-UNITS), `longest_run < kept_run`
-//! (KEPT-RUN) or `free_slots + filling_slots + in_flight < min_free_slots`
-//! (FREE-SLOTS).
-//! When `policy_keeps_runs` returns true, `low_short` uses `placeable_units`
-//! as its free-unit baseline.
 //! Held capacity never counts as headroom, promised units count as held,
 //! and in-flight evictions count as headroom for LOW-UNITS and FREE-SLOTS.
-//! While grace is blocked, eviction stops when `longest_run >= kept_run` and
-//! LOW-UNITS and FREE-SLOTS both meet their thresholds with in-flight credit.
 //!
 //! KEPT-RUN. The kept run is a high-water mark that starts at zero with the
-//! storage's tables and lives in memory alone. Three operations raise it
+//! storage's tables and lives in memory alone. Operations that raise it
 //! under the pool gate: a claim of one extent that the allocator refuses for
 //! no fit raises it to the claim's units and returns `PayloadFull`, a
 //! builder's placement that finds no free run before moving any units raises
 //! it to the units of the extent it waits for, and a warm load's fold raises
 //! it to the units of the longest one-extent object it installed.
-//! Returned units satisfy KEPT-RUN when they form a
-//! contiguous free run at least as long as the target. After a claim,
-//! KEPT-RUN reads short only if the longest remaining free run is shorter
-//! than the target. Warm loading sets the target before the first claim.
+//! Warm loading sets the target before the first claim.
 //!
 //! FREE-SLOTS. A claim moves one slot from free to `Filling`, which leaves
 //! the reading unchanged, and its publication moves the slot out of the
@@ -137,7 +122,7 @@
 //! roots and never held together; under the root, exactly one of the pool
 //! gate, a shard gate or the grace maintenance gate is held at a time, every one by a
 //! single try, except that a removal's commit makes one pool-gate try under its shard gate when an in-flight pass
-//! needs the member's entry or a required suffix its identity. A panic under the root gate poisons it: later calls refuse
+//! needs the member's entry. A panic under the root gate poisons it: later calls refuse
 //! `Poisoned` until admission closes, after which they delegate to the close
 //! service. A panic between inner gates poisons only the root, and
 //! reservation, close and drain keep working; one under the pool gate or a shard
@@ -152,8 +137,10 @@ use super::attempt::{FILL_SERVICE_PER_RECORD, FillServiceError};
 use super::budget::{BudgetDimension, WorkBudget, WorkKind};
 use super::closing::{CloseError, ClosingReport};
 use super::evict::{
-    Admit, AllowanceRound, Commit, EvictError, EvictReport, SELECT_MIN, SweepWords,
+    Admit, AllowanceRound, BESIDE, Commit, EvictError, EvictReport, HAND_PASS, SELECT_MIN,
+    SweepWords,
 };
+use super::expire::Hands;
 use super::fill;
 use super::finalize::Phase;
 use super::gate::{GateError, RootGate};
@@ -161,7 +148,9 @@ use super::os::Platform;
 use super::owner::Storage;
 use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
+use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
+use super::runs::{Reading, RunWords, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -183,6 +172,13 @@ const SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE: u64 = 2;
 const KEPT_MOST: u32 = 64;
 
 const UNPRESSED_VICTIMS: usize = 2;
+
+/// Evictions owe a mark where the volume lacks more than one part in `OWED_PART` of it.
+pub(crate) const OWED_PART: u64 = 8;
+
+const FIT_MOST: u8 = 16;
+
+const PROBE_EVERY: u64 = 16;
 
 /// The stage the cursor stands in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -236,19 +232,39 @@ pub(super) struct MaintainCursor {
     refused_commits: AtomicUsize,
     pub(super) allowance: AllowanceRound,
     pub(super) sweep: SweepWords,
+    pub(super) horizon: super::horizon::Horizon,
     pub(super) restart_at_tail: std::sync::atomic::AtomicBool,
+    /// After a failed read, a stage runs between attempts to complete the pending eviction.
+    stages_first: std::sync::atomic::AtomicBool,
     /// `kept_limit` holds `1` until the Headroom stage's first reading, then
     /// stores each reading's `min_free_slots` capped at [`KEPT_MOST`].
     pub(super) kept_limit: std::sync::atomic::AtomicU32,
     /// `left_short` holds the [`DomainReport::lacks`] score from the last Headroom selection step.
     left_short: AtomicU64,
+    fit: std::sync::atomic::AtomicU8,
+    probe: AtomicU64,
+    /// [`Preview::next`](super::evict::Preview) of the last preview with
+    /// fewer than `FIT_MOST / 2` fitting candidates, or `u64::MAX`.
+    preview: AtomicU64,
+    pub(super) victims: [AtomicU64; BESIDE],
+    pub(super) victim_at: AtomicUsize,
     /// Saturating totals over every call; they decide nothing.
     pub(super) evicted: AtomicU64,
     pub(super) expired: AtomicU64,
     pub(super) short_stages: AtomicU64,
     pub(super) evicted_units: AtomicU64,
     pub(super) by_place: AtomicU64,
+    pub(super) hand_back: AtomicU64,
+    /// The last oldest member whose commit was refused, as [`hand_back`](Self::hand_back) names one. While it stands
+    /// at the tail the hand selects.
+    pub(super) oldest_refused: AtomicU64,
+    pub(super) refused: AtomicU64,
+    pub(super) hand_backs: AtomicU64,
+    pub(super) expiry_hands: Hands,
+    pub(super) runs: RunWords,
     window: std::sync::Mutex<Window>,
+    /// The inputs as the last open call left them; [`Storage::maintain_due`] compares them.
+    seen: Seen,
 }
 
 impl MaintainCursor {
@@ -262,15 +278,39 @@ impl MaintainCursor {
             refused_commits: AtomicUsize::new(0),
             allowance: AllowanceRound::none(),
             sweep: SweepWords::none(),
+            horizon: super::horizon::Horizon::unknown(),
             restart_at_tail: std::sync::atomic::AtomicBool::new(false),
+            stages_first: std::sync::atomic::AtomicBool::new(false),
             kept_limit: std::sync::atomic::AtomicU32::new(1),
             left_short: AtomicU64::new(0),
+            fit: std::sync::atomic::AtomicU8::new(0),
+            probe: AtomicU64::new(0),
+            preview: AtomicU64::new(u64::MAX),
+            victims: [const { AtomicU64::new(0) }; BESIDE],
+            victim_at: AtomicUsize::new(0),
             evicted: AtomicU64::new(0),
             expired: AtomicU64::new(0),
             short_stages: AtomicU64::new(0),
             evicted_units: AtomicU64::new(0),
             by_place: AtomicU64::new(0),
+            hand_back: AtomicU64::new(super::evict::NO_HAND_BACK),
+            oldest_refused: AtomicU64::new(super::evict::NO_HAND_BACK),
+            refused: AtomicU64::new(0),
+            hand_backs: AtomicU64::new(0),
+            expiry_hands: Hands::none(),
+            runs: RunWords::none(),
             window: std::sync::Mutex::new(Window::idle()),
+            seen: Seen::none(),
+        }
+    }
+
+    pub(super) fn judged_under(&self, frontier: u64) {
+        self.seen.under.store(frontier, Ordering::Relaxed);
+    }
+
+    pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
+        if takes(kept, units) {
+            self.runs.taken.fetch_add(extents, Ordering::Relaxed);
         }
     }
 
@@ -278,6 +318,45 @@ impl MaintainCursor {
         self.window
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn fits(&self) -> bool {
+        self.fit.load(Ordering::Relaxed) > 0
+    }
+}
+
+/// The inputs that move between maintenance calls, each as the last open call left it.
+struct Seen {
+    /// `holds` tracks pool gate holds because the volume's tables change only while the gate is held. Its start,
+    /// `u32::MAX`, marks the gate-hold input as changed for the first maintenance call.
+    holds: std::sync::atomic::AtomicU32,
+    /// Retired slots wait for the journal's durable `prefix`; `halted` ends that wait.
+    under: AtomicU64,
+    halted: std::sync::atomic::AtomicBool,
+    /// The era, which each retirement raises, and the certificate, which releases anchors.
+    era: AtomicU64,
+    certified: AtomicU64,
+    /// Marks that dropped owners parked for the slot service.
+    marks: AtomicUsize,
+    /// Slots the expiry sweep owes the index.
+    owed: AtomicUsize,
+    settled: std::sync::atomic::AtomicBool,
+    more_work: std::sync::atomic::AtomicBool,
+}
+
+impl Seen {
+    fn none() -> Self {
+        Self {
+            holds: std::sync::atomic::AtomicU32::new(u32::MAX),
+            under: AtomicU64::new(0),
+            halted: std::sync::atomic::AtomicBool::new(false),
+            era: AtomicU64::new(0),
+            certified: AtomicU64::new(0),
+            marks: AtomicUsize::new(0),
+            owed: AtomicUsize::new(0),
+            settled: std::sync::atomic::AtomicBool::new(false),
+            more_work: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 }
 
@@ -292,6 +371,8 @@ pub struct MaintainTotals {
     pub evicted_units: u64,
     /// `placed` counts window steps that commit `Evicted`.
     pub placed: u64,
+    pub refused: u64,
+    pub hand_backs: u64,
 }
 
 /// What one stage's unit did in this call.
@@ -356,9 +437,9 @@ pub struct DomainReport {
     /// placement takes its units from the free units and the escrow
     /// together, so headroom counts them as consumed.
     pub escrow_units: u64,
-    /// Units of the extents evictions hold in flight.
+    /// Units of the extents committed removals hold in flight.
     pub in_flight_units: u64,
-    /// Slots evictions hold in flight.
+    /// Slots committed removals hold in flight.
     pub in_flight: usize,
     pub detached: usize,
     pub members: usize,
@@ -366,6 +447,7 @@ pub struct DomainReport {
     pub free_slots: usize,
     /// Slots in the `Filling` state: claimed and unpublished.
     pub filling_slots: usize,
+    /// The fill rate can raise `min_free_slots` above the configured mark.
     pub min_free_slots: usize,
     /// An eviction mark is pending.
     pub pending_mark: bool,
@@ -380,8 +462,16 @@ pub struct DomainReport {
     pub longest_run: u64,
     /// KEPT-RUN's threshold in units.
     pub kept_run: u64,
+    pub unfit_units: u64,
+    pub late_units: u64,
     pub sweep_step: u64,
     pub sweep_taken: u32,
+    pub runs_free: u64,
+    pub runs_out: u64,
+    pub runs_wanted: u64,
+    /// `credit_units` measures the positive increase in `Reading::loose` over `base`. `base` starts at zero and
+    /// records `Reading::loose` from the latest reading with `wanted == 1` or `missing == 0`.
+    pub credit_units: u64,
 }
 
 impl DomainReport {
@@ -391,10 +481,15 @@ impl DomainReport {
         self.counted_units() < self.low_units
     }
 
+    /// Counting all `free_units` can mask a run shortage from LOW-UNITS when free space is fragmented.
     fn counted_units(&self) -> u64 {
-        let free = match self.policy_keeps_runs() {
-            true => (self.placeable_units + self.charge_units - 1).min(self.free_units),
-            false => self.free_units,
+        let whole = self.placeable_units + self.charge_units - 1;
+        let free = if self.policy_keeps_runs() {
+            whole.min(self.free_units)
+        } else if self.runs_wanted > 1 && self.runs_short() {
+            (whole + self.credit_units).min(self.free_units)
+        } else {
+            self.free_units.saturating_sub(self.unfit_units)
         };
         free.saturating_sub(self.escrow_units) + self.in_flight_units
     }
@@ -415,7 +510,12 @@ impl DomainReport {
 
     /// LOW-UNITS treats `escrow_units` as consumed because builders have a claim on those units.
     fn units_short(&self) -> bool {
-        self.low_short() || self.longest_run < self.kept_run
+        self.low_short() || self.runs_short()
+    }
+
+    pub(super) fn runs_short(&self) -> bool {
+        let free = (self.runs_free).max(u64::from(self.longest_run >= self.kept_run));
+        self.kept_run != 0 && free + self.runs_out < self.runs_wanted.max(1)
     }
 
     /// A claim preserves free-slot headroom by moving one slot from free to `Filling`; publication consumes
@@ -424,7 +524,7 @@ impl DomainReport {
         self.free_slots + self.filling_slots + self.in_flight < self.min_free_slots
     }
 
-    pub(super) fn short(&self) -> bool {
+    pub(crate) fn short(&self) -> bool {
         self.members > 0 && (self.units_short() || self.slots_short())
     }
 
@@ -432,6 +532,14 @@ impl DomainReport {
         self.longest_run < self.kept_run
             || 2 * self.free_slots < self.min_free_slots
             || 2 * self.free_units.saturating_sub(self.escrow_units) < self.low_units
+    }
+
+    /// True where the volume lacks more than one part in [`OWED_PART`] of its slots' or its units' mark, with the
+    /// slots being filled and those of the evictions in flight counted as [`lacks`](Self::lacks) counts them.
+    fn owes(&self, slots_mark: usize) -> bool {
+        let slots = self.free_slots + self.filling_slots + self.in_flight;
+        let over = |mark: u64, counted| mark.saturating_sub(counted) > mark.div_ceil(OWED_PART);
+        over(slots_mark as u64, slots as u64) || over(self.low_units, self.counted_units())
     }
 
     /// True when `members * charge_units > 8 * used_units`: the mean member holds under an eighth of
@@ -444,11 +552,41 @@ impl DomainReport {
         if !self.short() {
             return Admit::Rest;
         }
-        let counted = self.low_short() && (self.policy_keeps_runs() || !self.members_small());
-        if self.longest_run >= self.kept_run || self.slots_short() || counted {
+        let ahead = self.runs_wanted > 1 && self.runs_short();
+        let counted =
+            !ahead && self.low_short() && (self.policy_keeps_runs() || !self.members_small());
+        if !self.runs_short() || self.slots_short() || counted {
             return Admit::Policy;
         }
         Admit::Place(u32::try_from(self.kept_run).unwrap_or(u32::MAX))
+    }
+}
+
+/// The runs as one reading and the window stand, all under one hold on the pool gate.
+struct Runs {
+    kept: u64,
+    free: u64,
+    out: u64,
+    wanted: u64,
+    credit: u64,
+    slots: usize,
+}
+
+impl Runs {
+    fn stand(window: &Window, at: Reading) -> Self {
+        let (out, wanted) = window.ahead.stand(&at);
+        let wanted = match window.begun() {
+            true => wanted.max(at.free + out + 1),
+            false => wanted,
+        };
+        Self {
+            kept: at.kept,
+            free: at.free,
+            out,
+            wanted,
+            credit: window.ahead.credit(&at),
+            slots: window.ahead.slots(&at) as usize,
+        }
     }
 }
 
@@ -479,7 +617,6 @@ pub struct MaintainReport {
     pub reclaim: StageReport,
     pub expiry: StageReport,
     pub headroom: StageReport,
-    /// Victims headroom eviction removed, over every pass of the stage.
     pub evicted: usize,
     /// Residents the sweep removed as expired.
     pub expired: usize,
@@ -593,13 +730,42 @@ impl MaintainReport {
             Some(Commit::Absent) | None => {}
         }
     }
+
+    pub(crate) fn lets_turns_pass(&self) -> bool {
+        let stalled = matches!(
+            self.certify_stall,
+            Some(CertifyStall::Busy | CertifyStall::Poisoned | CertifyStall::InProgress)
+        );
+        self.headroom.ran
+            && self.expiry.done
+            && self.expired == 0
+            && !self.budget_exhausted
+            && !self.clock_unavailable
+            && self.contended == 0
+            && !stalled
+            && self.domain.is_some_and(|domain| !domain.runs_short())
+    }
 }
 
 /// An open call's report, or the close service's once admission closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "every maintenance call returns its report by value; a boxed variant would allocate in each call"
+)]
 pub enum Maintained {
     Open(MaintainReport),
     Closed(ClosingReport),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaintainDue {
+    Now,
+    /// The last open call exhausted the work available for its inputs, and each input holds the value that
+    /// call recorded.
+    Settled {
+        more_work: bool,
+    },
 }
 
 /// Why a maintenance call did nothing.
@@ -717,6 +883,7 @@ impl<P: Platform> Storage<P> {
         budget
             .preflight(self.maintain_minimum())
             .map_err(|_| MaintainError::BudgetExhausted)?;
+        let apart = self.apart_steps();
         budget
             .debit(WorkKind::CoordinationAttempt)
             .expect("the preflight covered the root attempt");
@@ -726,9 +893,16 @@ impl<P: Platform> Storage<P> {
         })?;
         let cursor = &self.maintain;
         let io_before = (budget.operations_used(), budget.bytes_used());
+        let mut held = budget.withhold(apart);
         let mut stage = MaintainStage::ALL[cursor.stage.load(Ordering::Relaxed)];
         report.started_in = stage;
+        if !self.readiness.attach_unfinished() {
+            self.leave_stage(budget, report, removed);
+        }
         let mut pressed = false;
+        // Headroom removal steps reuse the expiry stage's last clock sample when available.
+        let mut sampled = None;
+        let mut whole = true;
         for position in 0..MaintainStage::ALL.len() {
             #[cfg(test)]
             if let Some(interpose) = INTERPOSE_BEFORE_STAGE.with(std::cell::Cell::get) {
@@ -742,6 +916,7 @@ impl<P: Platform> Storage<P> {
             // never clears, so a closed read stops correctly.
             if self.closed().load(Ordering::Relaxed) {
                 report.more_work = true;
+                whole = false;
                 break;
             }
             let deferred =
@@ -752,6 +927,7 @@ impl<P: Platform> Storage<P> {
                 report.budget_exhausted = true;
                 report.stopped_by = Some(BudgetDimension::Cpu);
                 report.more_work = true;
+                whole = false;
                 break;
             }
             match stage {
@@ -766,19 +942,31 @@ impl<P: Platform> Storage<P> {
                     self.fill_stage(reserve, budget, report);
                 }
                 MaintainStage::Certify => self.certify_stage(budget, report),
-                MaintainStage::Reclaim => self.reclaim_stage(budget, report),
-                MaintainStage::Expiry => {
-                    pressed = self.expiry_stage(minima[stage as usize], budget, report, removed);
+                MaintainStage::Reclaim => {
+                    budget.restore(held);
+                    whole &= self.reclaim_stage(budget, report);
+                    held = budget.withhold(apart);
                 }
+                MaintainStage::Expiry => {
+                    (pressed, sampled) =
+                        self.expiry_stage(minima[stage as usize], budget, report, removed);
+                }
+                // Headroom evicts to preserve capacity for new fills only while the pool accepts them.
+                MaintainStage::Headroom if self.pool.fills_stopped() => {}
                 MaintainStage::Headroom if deferred => {
                     report.more_work = true;
                 }
                 MaintainStage::Headroom => {
-                    self.headroom_stage(marks, minima[stage as usize], budget, report, removed);
+                    let minimum = minima[stage as usize];
+                    self.headroom_stage(marks, (minimum, sampled), budget, report, removed);
                 }
             }
             stage = stage.next();
             cursor.stage.store(stage as usize, Ordering::Relaxed);
+        }
+        budget.restore(held);
+        if stage == MaintainStage::Headroom && report.headroom.ran {
+            (cursor.stage).store(MaintainStage::Expiry as usize, Ordering::Relaxed);
         }
         // A clean call adds the tables its Fills run covered, one for a
         // storage without an index, and done needs the run to cover every
@@ -796,6 +984,7 @@ impl<P: Platform> Storage<P> {
             .clean_cover
             .store(if done { 0 } else { clean }, Ordering::Relaxed);
         report.more_work = !done;
+        self.see(whole && self.settled(report), !report.reclaim.done);
         saturating_add(&cursor.evicted, report.evicted);
         saturating_add(&cursor.expired, report.expired);
         report.operations = budget.operations_used() - io_before.0;
@@ -804,14 +993,153 @@ impl<P: Platform> Storage<P> {
         Ok(())
     }
 
-    /// The least allowance an open call accepts: the root gate attempt plus
-    /// the largest stage minimum.
+    fn settled(&self, report: &MaintainReport) -> bool {
+        let eras = self.eras();
+        let certified = match report.certify_stall {
+            Some(CertifyStall::NoProgress) => true,
+            None => report.started_in != MaintainStage::Reclaim,
+            Some(_) => false,
+        } && eras.era.load(Ordering::Relaxed)
+            <= eras.certified.load(Ordering::Relaxed);
+        let stages = [
+            report.fills,
+            report.certify,
+            report.reclaim,
+            report.expiry,
+            report.headroom,
+        ];
+        stages.iter().all(|stage| stage.ran)
+            && report.fills.done
+            && report.fill_tables.max(1) >= self.cover()
+            && certified
+            && report.expiry.done
+            && report.expiry.visited == 0
+            && report.headroom.done
+            && report.domain.is_some_and(|domain| !domain.short())
+            && report.evicted + report.expired + report.stale_marks + report.detached_seen == 0
+            && report.contended == 0
+            && !report.clock_unavailable
+            && !self.pool.pending_mark().is_pending()
+    }
+
+    /// The caller's root gate guard serializes writes to the input snapshot.
+    fn see(&self, settled: bool, more_work: bool) {
+        let seen = &self.maintain.seen;
+        seen.settled.store(settled, Ordering::Relaxed);
+        seen.more_work.store(more_work, Ordering::Relaxed);
+        let words = self.pool.journal_words();
+        let eras = self.eras();
+        let pool = &self.pool;
+        let holds = u32::from(pool.holds.load(Ordering::Relaxed));
+        seen.holds.store(holds, Ordering::Relaxed);
+        seen.halted
+            .store(words.halted.load(Ordering::Relaxed), Ordering::Relaxed);
+        seen.era
+            .store(eras.era.load(Ordering::Relaxed), Ordering::Relaxed);
+        seen.certified
+            .store(eras.certified.load(Ordering::Relaxed), Ordering::Relaxed);
+        let marks = pool.telemetry().pending_marks.load(Ordering::Relaxed);
+        seen.marks.store(marks, Ordering::Relaxed);
+        seen.owed
+            .store(pool.sweep_owed.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_large_places(&self, places: u32) {
+        (self.maintain.runs.large_places).store(places, Ordering::Relaxed);
+    }
+
+    /// The fill rate can raise the free-slot mark above its configured value, up to `most` slots.
+    pub(crate) fn follow_fills(&self, most: usize) {
+        (self.maintain.runs.slots_most).store(most as u64, Ordering::Relaxed);
+    }
+
+    pub fn await_runs(&self, waiting: u32, refused: u64, now_us: u64) {
+        self.maintain
+            .runs
+            .refused_run
+            .fetch_max(refused, Ordering::Relaxed);
+        self.maintain
+            .runs
+            .awaited_us
+            .store(now_us, Ordering::Relaxed);
+        self.maintain.runs.waiters.store(waiting, Ordering::Relaxed);
+    }
+
+    /// A waiter waits for a run when the kept run has at least one unit and the body needs more than half its
+    /// units; otherwise the waiter waits for units.
+    pub fn takes_run(&self, units: u64) -> bool {
+        takes(self.pool.telemetry().kept_run(), units)
+    }
+
+    pub(crate) fn names_runs(&self, names: bool) {
+        self.maintain.window().names_runs(names);
+    }
+
+    /// Asks the suffix log to seal early the block of the run that the last of `waiting` uploads waits for
+    /// ([`Ahead::awaited`](super::runs::Ahead::awaited)), once for each block. A call that finds the capture mutex held
+    /// asks nothing, and the next call asks again.
+    pub(crate) fn hasten_returns(&self, waiting: u32) {
+        let ahead = &mut self.maintain.window().ahead;
+        if let Some(block) = ahead.awaited(u64::from(waiting))
+            && self.with_suffix_counted(|log| log.hasten(block)).is_ok()
+        {
+            ahead.hastened(block);
+        }
+    }
+
+    pub fn maintain_due(&self) -> MaintainDue {
+        let Some(pool) = self.live_pool() else {
+            return MaintainDue::Now;
+        };
+        let seen = &self.maintain.seen;
+        if self.closed().load(Ordering::Relaxed)
+            || !seen.settled.load(Ordering::Relaxed)
+            || pool.failed_writes.asks()
+            || pool.tail_units().owed() != 0
+        {
+            return MaintainDue::Now;
+        }
+        let words = pool.journal_words();
+        let eras = self.eras();
+        let moved = u32::from(pool.holds.load(Ordering::Relaxed))
+            != seen.holds.load(Ordering::Relaxed)
+            || (seen.more_work.load(Ordering::Relaxed)
+                && words
+                    .prefix
+                    .load(Ordering::Relaxed)
+                    .min(self.returns.certain.load(Ordering::Relaxed))
+                    != seen.under.load(Ordering::Relaxed))
+            || words.halted.load(Ordering::Relaxed) != seen.halted.load(Ordering::Relaxed)
+            || eras.era.load(Ordering::Relaxed) != seen.era.load(Ordering::Relaxed)
+            || eras.certified.load(Ordering::Relaxed) != seen.certified.load(Ordering::Relaxed)
+            || pool.telemetry().pending_marks.load(Ordering::Relaxed)
+                != seen.marks.load(Ordering::Relaxed)
+            || pool.sweep_owed.load(Ordering::Relaxed) != seen.owed.load(Ordering::Relaxed);
+        match moved {
+            true => MaintainDue::Now,
+            // An eviction that an upload refused is tried again behind a timed rest, which follows `more_work: false`.
+            false => MaintainDue::Settled {
+                more_work: seen.more_work.load(Ordering::Relaxed)
+                    && pool.failed_writes.leaving(0).is_none(),
+            },
+        }
+    }
+
+    /// An open call requires an allowance of at least the root gate attempt plus the largest stage minimum plus
+    /// [`apart_steps`](Self::apart_steps).
     pub fn maintain_minimum(&self) -> usize {
         self.stage_minima()
             .into_iter()
             .fold(0, usize::max)
-            .checked_add(1)
+            .checked_add(1 + self.apart_steps())
             .expect("validation bounds every stage minimum below usize::MAX")
+    }
+
+    pub(crate) fn maintain_steps(&self, multiple: usize) -> usize {
+        let apart = self.apart_steps();
+        (self.maintain_minimum() - apart)
+            .saturating_mul(multiple)
+            .saturating_add(apart)
     }
 
     /// Victims evicted, residents expired, short headroom stages and the
@@ -823,6 +1151,8 @@ impl<P: Platform> Storage<P> {
             short_stages: self.maintain.short_stages.load(Ordering::Relaxed),
             evicted_units: self.maintain.evicted_units.load(Ordering::Relaxed),
             placed: self.maintain.by_place.load(Ordering::Relaxed),
+            refused: self.maintain.refused.load(Ordering::Relaxed),
+            hand_backs: self.maintain.hand_backs.load(Ordering::Relaxed),
         }
     }
 
@@ -863,7 +1193,7 @@ impl<P: Platform> Storage<P> {
         [
             1 + FILL_SERVICE_PER_RECORD,
             CERTIFY_SIGHTING + certify_minimum(self.root_image.registrations.len()),
-            self.service_minimum(),
+            self.service_minimum() - self.apart_steps(),
             removal,
             removal,
         ]
@@ -878,7 +1208,9 @@ impl<P: Platform> Storage<P> {
     /// only while the allowance above `reserve` pays for that shard:
     /// [`ABSENT_TABLE`] for a shard whose `F` is zero, or the table's
     /// [`pass_bound`]. A sighting runs only when that allowance also pays for
-    /// the following pass, so each later shard preserves the reserve.
+    /// the following pass, so each later shard preserves the reserve. A table
+    /// whose header names an occupied record goes straight to its pass, which
+    /// a sighting would find it owes.
     #[inline(never)]
     fn fill_stage(&self, reserve: usize, budget: &mut WorkBudget, report: &mut MaintainReport) {
         report.fills.ran = true;
@@ -896,7 +1228,7 @@ impl<P: Platform> Storage<P> {
         }
         let mut words = self.fill_words(ShardIndex(at));
         while report.fill_tables < shards {
-            let decision = words.map_or(ABSENT_TABLE, |words| pass_bound(words.len()));
+            let decision = words.map_or(ABSENT_TABLE, |(words, _)| pass_bound(words.len()));
             if report.fill_tables > 0 && budget.remaining() < reserve.saturating_add(decision) {
                 break;
             }
@@ -904,18 +1236,18 @@ impl<P: Platform> Storage<P> {
             at = if at + 1 == shards { 0 } else { at + 1 };
             let table = words;
             words = self.fill_words(ShardIndex(at));
-            if let Some(next) = words {
+            if let Some((next, _)) = words {
                 hint_read(next.as_ptr().cast());
             }
             report.fill_tables += 1;
-            let Some(table) = table else {
+            let Some((table, occupied)) = table else {
                 probe::note(Primitive::Load);
                 budget
                     .debit_n(WorkKind::Visit, ABSENT_TABLE)
                     .expect("the stage minimum or the entry check funded the absent table");
                 continue;
             };
-            if let Some(records) = sight_free(table, reserve, budget) {
+            if !occupied && let Some(records) = sight_free(table, reserve, budget) {
                 report.fills.visited += records;
                 continue;
             }
@@ -941,17 +1273,19 @@ impl<P: Platform> Storage<P> {
         report.fills.done = done;
     }
 
-    /// The state words of `shard`'s fill table, or `None` for a shard with
-    /// `F = 0`.
-    fn fill_words(&self, shard: ShardIndex) -> Option<&[AtomicU64]> {
+    /// The state words of `shard`'s fill table and whether its header names an
+    /// occupied record, or `None` for a shard with `F = 0`.
+    fn fill_words(&self, shard: ShardIndex) -> Option<(&[AtomicU64], bool)> {
         let table = self.fill_table(shard)?;
         // SAFETY: the storage is live under the root gate, `table` is one of
         // its root image's tables, and the run reads only the shared words.
-        Some(unsafe { self.fill_view(table) }.states)
+        let view = unsafe { self.fill_view(table) };
+        Some((view.states, view.control.top.load(Ordering::Relaxed) != 0))
     }
 
+    /// The result indicates whether slot service completed the work possible with unchanged inputs.
     #[inline(never)]
-    fn reclaim_stage(&self, budget: &mut WorkBudget, report: &mut MaintainReport) {
+    fn reclaim_stage(&self, budget: &mut WorkBudget, report: &mut MaintainReport) -> bool {
         report.reclaim.ran = true;
         match self.service(budget) {
             Ok(served) => {
@@ -961,23 +1295,34 @@ impl<P: Platform> Storage<P> {
                 // return leaves that slot for a later visit.
                 // A slot the park pass retired while a volume was attached,
                 // or a retired slot with no right or anchor left that
-                // `reusable` refused against the loaded durable prefix,
+                // `reusable` refused,
                 // returns at a later call's retired pass once no right or
                 // anchor remains and `reusable` admits its position, so
                 // it leaves work; the count is zero once the open volume's
                 // metadata halts.
                 let unfinished = (served.budget_exhausted && served.pending)
                     || served.partial != 0
-                    || served.awaiting_journal != 0;
+                    || served.awaiting_journal != 0
+                    || served.tail_units_left != 0;
                 report.reclaim.done = !unfinished;
                 report.reclaimed_bytes = served.reclaimed_bytes;
                 report.more_work |= unfinished;
+                let cut = served.budget_exhausted && served.pending;
+                let waits = served.awaiting_journal == 0 || served.visited == 0;
+                !cut && served.partial == 0
+                    && served.held == 0
+                    && served.tail_units_left == 0
+                    && waits
             }
             Err(ServiceError::Gate(error)) => {
                 report.contended += 1;
                 report.more_work |= error == GateError::Contended;
+                false
             }
-            Err(_) => report.more_work = true,
+            Err(_) => {
+                report.more_work = true;
+                false
+            }
         }
     }
 
@@ -1047,25 +1392,77 @@ impl<P: Platform> Storage<P> {
     }
 
     #[inline(never)]
+    fn leave_stage(
+        &self,
+        budget: &mut WorkBudget,
+        report: &mut MaintainReport,
+        removed: &mut dyn FnMut(RemovedMember),
+    ) {
+        let Some(live) = self.live_pool() else {
+            return;
+        };
+        let stages_first = &self.maintain.stages_first;
+        let tries = !stages_first.swap(false, Ordering::Relaxed);
+        let mut from = 0;
+        while let Some((at, bits, slot, low)) = live.failed_writes.leaving(from) {
+            if !tries {
+                report.more_work |= live.failed_writes.asks();
+                return;
+            }
+            stages_first.store(true, Ordering::Relaxed);
+            from = at + 1;
+            let kept = Retention {
+                held: 0,
+                unpublished: 0,
+                detached_seen: 0,
+                stale_marks: 0,
+            };
+            match self.leave_step((slot, low), budget) {
+                // The owner's rest ends ahead of the next try, which finds an upload that ended.
+                Ok(commit @ Some(Commit::Replacing)) => {
+                    report.tally(kept, commit, true, removed);
+                    live.failed_writes.tried(at, bits, true);
+                }
+                Ok(commit @ Some(Commit::Contended | Commit::History)) => {
+                    report.tally(kept, commit, true, removed);
+                    live.failed_writes.tried(at, bits, false);
+                    report.more_work = true;
+                }
+                Ok(commit) => {
+                    report.tally(kept, commit, true, removed);
+                    live.failed_writes.left(at, bits);
+                }
+                Err(_) => {
+                    live.failed_writes.tried(at, bits, false);
+                    report.more_work = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
     fn expiry_stage(
         &self,
         minimum: usize,
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
-    ) -> bool {
+    ) -> (bool, Option<u64>) {
         report.expiry.ran = true;
         let mut pressed = false;
+        let mut sampled = None;
         loop {
             let swept = match self.expire_step(budget) {
                 Ok(swept) => swept,
                 Err(error) => {
                     report.contended += 1;
                     report.more_work |= error == EvictError::Gate(GateError::Contended);
-                    return pressed;
+                    return (pressed, sampled);
                 }
             };
             pressed |= swept.pressed;
+            sampled = swept.sampled;
             report.expiry.visited += swept.visited;
             report.expiry.done = !swept.budget_exhausted
                 && !swept.clock_unavailable
@@ -1108,19 +1505,17 @@ impl<P: Platform> Storage<P> {
                 && self.queue_admits_repeat() == Ok(true)
                 && budget.remaining() >= minimum;
             if !again {
-                return pressed;
+                return (pressed, sampled);
             }
         }
     }
 
-    /// The stage repeats [`removal_step`](Self::removal_step) after a recorded
-    /// eviction while [`may_repeat`](Self::may_repeat) admits it.
     /// `report.headroom.done` describes the final step.
     #[inline(never)]
     fn headroom_stage(
         &self,
         marks: VolumeWatermarks,
-        minimum: usize,
+        (minimum, sampled): (usize, Option<u64>),
         budget: &mut WorkBudget,
         report: &mut MaintainReport,
         removed: &mut dyn FnMut(RemovedMember),
@@ -1132,6 +1527,7 @@ impl<P: Platform> Storage<P> {
         }
         let left = self.maintain.left_short.load(Ordering::Relaxed);
         let mut first = true;
+        let mut hand_left = HAND_PASS;
         loop {
             report.headroom.done = false;
             // The predicate is read under the selection hold, so an extent or a
@@ -1142,7 +1538,26 @@ impl<P: Platform> Storage<P> {
                 budget
                     .debit(WorkKind::Comparison)
                     .expect("the stage minimum covered the predicate read");
-                let read = self.read_domain(tables, marks);
+                let runs = self.turn_runs(tables, marks);
+                let mut read = self.domain_over(tables, marks, runs);
+                let step = self.inserted();
+                let due =
+                    step.wrapping_sub(self.maintain.probe.load(Ordering::Relaxed)) >= PROBE_EVERY;
+                if !read.ordered && read.late_units > 1 && !self.maintain.fits() && due {
+                    self.maintain.probe.store(step, Ordering::Relaxed);
+                    let from = self.maintain.preview.load(Ordering::Relaxed);
+                    let preview = self.candidates_fit(tables, read.late_units, FIT_MOST, from);
+                    let passed = preview.fit >= FIT_MOST / 2;
+                    if passed {
+                        self.maintain.fit.store(preview.fit, Ordering::Relaxed);
+                        read.unfit_units = tables.short_units(read.late_units);
+                        if preview.first != super::policy::POLICY_NONE {
+                            tables.queue().set_hand(preview.first);
+                        }
+                    }
+                    let next = if passed { u64::MAX } else { preview.next };
+                    self.maintain.preview.store(next, Ordering::Relaxed);
+                }
                 short = read.short();
                 let limit = u32::try_from(marks.min_free_slots).unwrap_or(u32::MAX);
                 let limit = limit.min(KEPT_MOST);
@@ -1151,21 +1566,28 @@ impl<P: Platform> Storage<P> {
                 if met {
                     tables.domain.bound_since = 0;
                 }
-                if read.kept_run != 0 && read.longest_run >= read.kept_run {
+                if read.kept_run != 0 && !read.runs_short() {
                     self.maintain.window().end();
                 } else if read.policy_keeps_runs() {
                     self.maintain.window().leave();
                 }
                 let admit = match read.admit() {
                     Admit::Place(_) if read.low_short() && self.maintain.window().resting() => {
+                        if first {
+                            self.maintain.window().rested();
+                        }
                         Admit::Policy
                     }
+                    admit => admit,
+                };
+                let admit = match admit {
+                    Admit::Policy if read.owes(marks.min_free_slots) => Admit::Owed,
                     admit => admit,
                 };
                 report.domain = Some(read);
                 admit
             };
-            let evicted = match self.removal_step(budget, admit) {
+            let evicted = match self.removal_step(budget, (hand_left, sampled), admit) {
                 Ok(evicted) => evicted,
                 Err(EvictError::Gate(error)) => {
                     // A poisoned pool gate stays poisoned; only a busy one may
@@ -1180,6 +1602,7 @@ impl<P: Platform> Storage<P> {
                     )
                 }
             };
+            hand_left -= evicted.visited.min(hand_left);
             if short && first {
                 saturating_add(&self.maintain.short_stages, 1);
             }
@@ -1205,13 +1628,36 @@ impl<P: Platform> Storage<P> {
                     ..
                 })
             );
-            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
-                saturating_add(&self.maintain.evicted_units, evicted.units);
-            }
             let domain = report
                 .domain
                 .as_ref()
                 .expect("the selection hold read the domain");
+            if matches!(evicted.commit, Some(Commit::Evicted { .. }))
+                && evicted.units as u64 >= domain.kept_run
+            {
+                let tail = self.pool.suffix_tail.load(Ordering::Acquire);
+                let ahead = &mut self.maintain.window().ahead;
+                ahead.made(tail);
+                if domain.runs_wanted > 1 {
+                    ahead.named(tail);
+                }
+            }
+            if matches!(evicted.commit, Some(Commit::Evicted { .. })) {
+                saturating_add(&self.maintain.evicted_units, evicted.units);
+                let before = self.maintain.fit.load(Ordering::Relaxed);
+                if domain.late_units > 1 && before > 0 {
+                    let fit = match evicted.room || evicted.units as u64 >= domain.late_units {
+                        true => (before + 1).min(FIT_MOST),
+                        false => before - 1,
+                    };
+                    self.maintain.fit.store(fit, Ordering::Relaxed);
+                    if fit == 0 {
+                        self.maintain
+                            .probe
+                            .store(self.inserted(), Ordering::Relaxed);
+                    }
+                }
+            }
             // When `claimable_units == 0`, evictions in flight keep `units_short` false
             // and certification stalls, only readers leaving grace can recover capacity.
             let only_in_flight =
@@ -1230,6 +1676,7 @@ impl<P: Platform> Storage<P> {
                 _ => domain.lacks(0, 0),
             };
             self.maintain.left_short.store(lacks, Ordering::Relaxed);
+            let awaited = domain.free_slots == 0 && domain.in_flight > 0;
             // The hold applied any pending mark before the predicate, so its
             // count is tallied whether or not a victim was chosen.
             report.headroom.visited += evicted.visited;
@@ -1249,6 +1696,9 @@ impl<P: Platform> Storage<P> {
             if !short {
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
+                if awaited {
+                    self.ask_suffix();
+                }
                 return;
             }
             if evicted.beyond_allowance {
@@ -1262,7 +1712,6 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if evicted.commit == Some(Commit::History) {
-                // No removal record fits until the suffix writes, certifies, extends or hands off; a later call retries.
                 refused.store(0, Ordering::Relaxed);
                 report.headroom.done = true;
                 return;
@@ -1295,6 +1744,10 @@ impl<P: Platform> Storage<P> {
                 return;
             }
             if !pressed && report.evicted >= UNPRESSED_VICTIMS && (left == 0 || lacks <= left) {
+                return;
+            }
+            if hand_left == 0 {
+                report.headroom.done = false;
                 return;
             }
             if !self.may_repeat(minimum, budget, report) {
@@ -1350,6 +1803,8 @@ impl<P: Platform> Storage<P> {
             Some(Commit::Evicted { .. }) => {
                 saturating_add(&self.maintain.evicted_units, evicted.units);
                 saturating_add(&self.maintain.by_place, 1);
+                let tail = self.pool.suffix_tail.load(Ordering::Acquire);
+                self.maintain.window().ahead.made(tail);
             }
             Some(Commit::Poisoned | Commit::Corrupt) => self.maintain.window().refuse(),
             _ => {}
@@ -1395,12 +1850,87 @@ impl<P: Platform> Storage<P> {
         }
     }
 
+    fn inserted(&self) -> u64 {
+        self.pool.insert_step.load(Ordering::Relaxed)
+    }
+
+    /// Moves the window's goal by one reading of the runs and returns the runs as that reading leaves them, both
+    /// under one hold of the window's lock.
+    fn turn_runs(&self, tables: &mut super::tables::Tables<'_>, marks: VolumeWatermarks) -> Runs {
+        let refused = self.maintain.runs.refused_run.swap(0, Ordering::Relaxed);
+        let (_, charge_units) = tables.payload_and_charge();
+        (self.pool.telemetry()).keep_run(tables, refused.min(charge_units));
+        let mut at = self.read_runs(tables, marks);
+        at.waiting = at.waiting.max(u64::from(refused != 0));
+        let (wanted, runs) = {
+            let mut window = self.maintain.window();
+            let (_, wanted) = window.ahead.read(&at);
+            (wanted, Runs::stand(&window, at))
+        };
+        let pressed = wanted > 1 && 2 * at.free < wanted;
+        (self.maintain.runs.pressed).store(pressed, Ordering::Relaxed);
+        runs
+    }
+
+    fn read_runs(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+    ) -> Reading {
+        let (_, charge_units) = tables.payload_and_charge();
+        let placeable_units = tables.placeable_units();
+        let kept_run = self.pool.telemetry().kept_run();
+        let charge = charge_units.max(1);
+        let free = match kept_run {
+            0 => 0,
+            kept if kept >= charge_units => placeable_units / charge,
+            kept => {
+                let long = tables.free_units().saturating_sub(tables.short_units(kept));
+                (long / (2 * kept - 1)).max(placeable_units / charge * (charge / kept))
+            }
+        };
+        let certified = self.maintain.seen.under.load(Ordering::Relaxed);
+        let first = tables.ordered();
+        let first = first.map(|slot| tables.journal().position(slot) >> LSN_SHIFT);
+        Reading {
+            tail: self.pool.suffix_tail.load(Ordering::Acquire),
+            under: (first.into_iter())
+                .chain(self.returns.held_from())
+                .fold(certified, u64::min),
+            kept: kept_run,
+            taken: self.maintain.runs.taken.load(Ordering::Relaxed),
+            free,
+            loose: tables.free_units().saturating_sub(placeable_units),
+            waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),
+            most: match tables.places() {
+                0 => marks.low_units.min(marks.retired_units) / charge.min(kept_run.max(1)),
+                _ => 1,
+            },
+            large_places: u64::from(self.maintain.runs.large_places.load(Ordering::Relaxed)),
+            now_us: self.maintain.runs.awaited_us.load(Ordering::Relaxed),
+            filled: self.inserted(),
+            slots_most: self.maintain.runs.slots_most.load(Ordering::Relaxed),
+        }
+    }
+
     /// The domain's exact state under the caller's hold on the pool gate.
-    #[inline(always)]
     pub(super) fn read_domain(
         &self,
         tables: &mut super::tables::Tables<'_>,
         marks: VolumeWatermarks,
+    ) -> DomainReport {
+        let at = self.read_runs(tables, marks);
+        let runs = Runs::stand(&self.maintain.window(), at);
+        self.domain_over(tables, marks, runs)
+    }
+
+    /// [`read_domain`](Self::read_domain) with the `runs` that the caller read under the same hold.
+    #[inline(always)]
+    fn domain_over(
+        &self,
+        tables: &mut super::tables::Tables<'_>,
+        marks: VolumeWatermarks,
+        runs: Runs,
     ) -> DomainReport {
         let domain = *tables.domain;
         let free_units = tables.free_units();
@@ -1411,12 +1941,19 @@ impl<P: Platform> Storage<P> {
         // between two reads cannot leave them disagreeing.
         let escrow_units = self.pool.telemetry().escrow();
         let sweep = self.sweep();
+        let ordered = tables.places() != 0;
+        let late_units = tables.late_units();
+        let longest_run = tables.longest_part_run();
+        let unfit_units = match !ordered && self.maintain.fits() {
+            true => tables.short_units(late_units),
+            false => 0,
+        };
         DomainReport {
             free_units,
             placeable_units,
             charge_units,
             used_units: payload_units - free_units,
-            ordered: tables.places() != 0,
+            ordered,
             reserve_units,
             claimable_units: super::reserve::claimable(free_units, reserve_units, escrow_units),
             escrow_units,
@@ -1427,17 +1964,23 @@ impl<P: Platform> Storage<P> {
             low_units: marks.low_units,
             free_slots: tables.state.ledger.free,
             filling_slots: tables.state.ledger.filling,
-            min_free_slots: marks.min_free_slots,
+            min_free_slots: marks.min_free_slots.max(runs.slots),
             pending_mark: self.pool.pending_mark().is_pending(),
             retired_units: domain.retired_units,
             retired_limit: marks.retired_units,
             apart_units: domain.apart_units,
             apart_limit: marks.apart_units,
             read_limit: marks.read_units,
-            longest_run: tables.longest_part_run(),
-            kept_run: self.pool.telemetry().kept_run(),
+            longest_run,
+            kept_run: runs.kept,
+            unfit_units,
+            late_units,
             sweep_step: sweep.start,
             sweep_taken: sweep.victims,
+            runs_free: runs.free,
+            runs_out: runs.out,
+            runs_wanted: runs.wanted,
+            credit_units: runs.credit,
         }
     }
 }

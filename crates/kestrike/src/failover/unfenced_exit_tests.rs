@@ -25,13 +25,16 @@ use super::reconcile::{
     StandbyGate,
 };
 use super::record::{Binding, LocalRecord};
-use super::records::{CoveragePage, ShardRecord, SuccessorRule, VolumeRecord};
+use super::records::{
+    CodecError, CoveragePage, PageFormat, ShardRecord, SuccessorRule, VolumeRecord,
+};
 use super::restart::{self, Failed};
 use super::retire::Target;
 use super::sim::{Plane, layout};
 use crate::failover::evidence::Pair;
 use crate::net::ownership::ShardGeneration;
 use crate::storage::activation::{Activation, RECORD_LEN};
+use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::page_coverage::{
     Entry, FenceRefused, Interval, Progress, Withdraw, decode_entries, encode_entries,
 };
@@ -92,6 +95,7 @@ fn completed() -> Shared {
         fence: EARLIER,
         saturated: false,
         entries: encode_entries(&[entry(OLD)]),
+        ..CoveragePage::default()
     };
     seed.replace(&page, served).unwrap();
     let made = Receipt {
@@ -397,10 +401,15 @@ fn a_fence_and_its_acknowledged_invalidate_land_behind_the_step_s_last_read() {
                     safe(&store, &mut host.plane, &held, &[OLD, NEW]),
                     Err(Broken::Detached)
                 );
-                flips(&store, &read);
+                assert_eq!(
+                    flip(&store, &read),
+                    Err(ReconcileError::Conflict),
+                    "the owner's close moved the record behind the step's reads"
+                );
                 assert_eq!(
                     safe(&store, &mut host.plane, &held, &[OLD, NEW]),
-                    Err(Broken::Displaced)
+                    Err(Broken::Detached),
+                    "with no seal the step detaches the volume of an owner that serves"
                 );
             }
             Sealing::On => {
@@ -437,10 +446,14 @@ fn a_flip_behind_the_bump_is_refused_and_its_retry_stands_behind_the_seal_alone(
                 let again = again.expect("the owner reached its fence write");
                 let mut owner = acquired.unwrap();
                 assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
-                flips(&store, &again);
+                assert_eq!(
+                    flip(&store, &again),
+                    Err(ReconcileError::Conflict),
+                    "the bump refused the first flip and the close refuses its retry"
+                );
                 assert_eq!(
                     safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-                    Err(Broken::Displaced)
+                    Err(Broken::Detached)
                 );
             }
             Sealing::On => {
@@ -501,10 +514,15 @@ fn a_return_behind_the_detach_is_refused_by_the_listing_and_then_by_the_seal() {
                 let again = again.expect("the owner reached its fence write");
                 let mut owner = acquired.unwrap();
                 assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
-                flips(&store, &again);
+                assert_eq!(
+                    flip(&store, &again),
+                    Err(ReconcileError::Conflict),
+                    "the close of the returned owner refuses the step's flip"
+                );
                 assert_eq!(
                     safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-                    Err(Broken::Displaced)
+                    Ok(()),
+                    "the returned owner serves on its attached volume"
                 );
             }
             Sealing::On => {
@@ -564,51 +582,39 @@ fn two_steps_that_both_begin_seal_once_and_flip_once() {
     let first = kept.take().expect("the owner reached its fence write");
     assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
     assert_eq!(seal(&store), Ok(PageZero::Fenced));
-    flips(&store, &first);
+    assert_eq!(
+        flip(&store, &first),
+        Err(ReconcileError::Conflict),
+        "the owner's close refuses the flip of the step that read page 0 ahead of its fence"
+    );
     assert_eq!(
         safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-        Err(Broken::Displaced)
+        Ok(()),
+        "the owner that both steps met serves on"
     );
 }
 
 #[test]
 fn a_flip_that_fails_behind_the_seal_is_retried_until_it_stands() {
-    for sealing in BOTH {
-        let (store, _raised) = replaced();
-        let mut host = Host::new();
-        let read = judged(&store, sealing);
-        let unknown = ReconcileError::Store(StoreError::Unknown);
-        let inner = store.clone();
-        let failing = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
-            inner.schedule(Arm::Timeout { commit: false });
-        });
-        assert_eq!(flip_through(failing, &read), Err(unknown));
-        assert_eq!(shard_now(&store).generation.get(), GENERATION);
-        let (hook, kept) = behind_page_read(&store, sealing);
-        let acquired = host.acquire(hook);
-        let again = kept.take();
-        match sealing {
-            Sealing::Off => {
-                let again = again.expect("the owner reached its fence write");
-                let mut owner = acquired.unwrap();
-                assert_eq!(invalidate(&store, &mut owner, NEW), Ok(Progress::Done));
-                flips(&store, &again);
-                assert_eq!(
-                    safe(&store, &mut host.plane, &[&owner], &[OLD, NEW]),
-                    Err(Broken::Displaced)
-                );
-            }
-            Sealing::On => {
-                assert!(again.is_none());
-                assert_eq!(acquired.unwrap_err(), sealed_refusal());
-                assert_eq!(page_now(&store).fence, seal_over(GENERATION));
-                assert_eq!(flip(&store, &read), Err(ReconcileError::Stale));
-                flips(&store, &witness(&store).unwrap());
-                assert_eq!(safe(&store, &mut host.plane, &[], &[OLD]), Ok(()));
-                served_by_successor(&store);
-            }
-        }
-    }
+    let (store, _raised) = replaced();
+    let mut host = Host::new();
+    let read = judged(&store, Sealing::On);
+    let unknown = ReconcileError::Store(StoreError::Unknown);
+    let inner = store.clone();
+    let failing = hooked(&store, Key::Shard(shard()), Point::BeforeWrite, move || {
+        inner.schedule(Arm::Timeout { commit: false });
+    });
+    assert_eq!(flip_through(failing, &read), Err(unknown));
+    assert_eq!(shard_now(&store).generation.get(), GENERATION);
+    let (hook, kept) = behind_page_read(&store, Sealing::On);
+    let acquired = host.acquire(hook);
+    assert!(kept.take().is_none());
+    assert_eq!(acquired.unwrap_err(), sealed_refusal());
+    assert_eq!(page_now(&store).fence, seal_over(GENERATION));
+    assert_eq!(flip(&store, &read), Err(ReconcileError::Stale));
+    flips(&store, &witness(&store).unwrap());
+    assert_eq!(safe(&store, &mut host.plane, &[], &[OLD]), Ok(()));
+    served_by_successor(&store);
 }
 
 #[test]
@@ -1222,6 +1228,63 @@ fn a_page_0_whose_body_fails_the_form_check_reads_unjudged_and_takes_no_start_se
     assert_eq!(witness(&store).err(), Some(ReconcileError::Conflict));
 }
 
+/// A saturated page 0 that an earlier generation's session fenced, in a shard of two pages. Stored in format 2 it
+/// reads by its fence, unfenced. Stored in format 1 it blocks the keys that format placed on it, which a judge that
+/// places keys by format 2 cannot name, so it reads unjudged. A form check that asks nothing of the format reads both
+/// alike.
+#[test]
+fn a_saturated_page_0_of_format_1_reads_unjudged_where_one_of_format_2_reads_by_its_fence() {
+    let (store, _) = replaced();
+    let record = shard_now(&store);
+    assert_eq!(record.pages.get(), 2, "premise: a shard of two pages");
+    let judged = |format| {
+        let page = CoveragePage {
+            saturated: true,
+            entries: Vec::new(),
+            format,
+            ..page_now(&store)
+        };
+        PageZero::judge(&page, &record)
+    };
+    assert_eq!(judged(PageFormat::Hashed), PageZero::Unfenced);
+    assert_eq!(judged(PageFormat::Prefix), PageZero::Unjudged);
+}
+
+/// The seal of a page 0 that stands in format 1 ends in the store client's refusal of that format, ahead of the page's
+/// write: the step reads page 0 once and sends no other request of it, the page keeps its version and its bytes, and
+/// the receipt's write-back is the one write the step made. The page is empty, so the table of the formats takes it
+/// and it reads unfenced by its fence. A seal that stored the page in format 2 would write a format that no gate holds
+/// the zone's hosts to read.
+#[test]
+fn a_seal_of_a_format_1_page_0_is_refused_by_the_store_client_and_writes_no_page() {
+    use crate::storage::store::Write;
+    let (store, _raised) = replaced();
+    let planted = crate::storage::store_tests::stored_page(1, EARLIER, false, &[]);
+    let expect = store.0.borrow().current(&page_key()).unwrap().version;
+    let value = planted.clone();
+    let written = store
+        .clone()
+        .write(&page_key(), &Write::Exact { expect, value });
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    assert_eq!(
+        PageZero::judge(&page_now(&store), &shard_now(&store)),
+        PageZero::Unfenced,
+        "premise: the empty page of format 1 reads by its fence"
+    );
+    let asked = |key: &Key| store.0.borrow().requests(key);
+    let receipt = Key::Replacement(shard());
+    let before = (versions(&store), asked(&page_key()), asked(&receipt));
+    let refused = ReconcileError::Store(StoreError::Codec(CodecError::Version));
+    assert_eq!(seal(&store), Err(refused));
+    let held = store.0.borrow().current(&page_key()).cloned().unwrap();
+    assert_eq!(held.value, planted, "page 0 stands as stored");
+    assert_eq!(
+        (versions(&store), asked(&page_key()), asked(&receipt)),
+        (before.0, before.1 + 1, before.2 + 2),
+        "one read of page 0 and no write of it, behind the receipt's read and its write-back"
+    );
+}
+
 #[test]
 fn the_seal_writes_under_the_cause_s_write_ceiling_and_for_the_spare_its_caller_names() {
     let (gate, release) = (StandbyGate::qualified(), OperatorRelease::diagnosed());
@@ -1281,4 +1344,100 @@ fn an_open_exit_ends_as_a_volume_loss_only_behind_a_fence_or_under_another_owner
         (lost.value().phase, lost.value().cause),
         (Phase::Open, Cause::Loss)
     );
+}
+
+fn past_its_bump() -> (Shared, Option<WriterHeld>) {
+    let (store, raised) = replaced();
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    owner.bump(&read).unwrap();
+    super::takeover::tests::rewrite_volume(&store, |held| {
+        let bounds = bounds_of(limits());
+        let pair = super::fresh::tests::own();
+        *held = held.enroll(holder().host, pair, &bounds).unwrap().unwrap();
+    });
+    let record = shard_now(&store);
+    assert_eq!((record.attempts, record.standby), (1, None));
+    assert_eq!(page_now(&store).fence, EARLIER);
+    (store, raised)
+}
+
+#[test]
+fn no_seal_and_no_start_is_written_over_a_record_that_names_a_standby() {
+    use super::takeover::tests::{d_host, designate};
+    let (store, _raised) = past_its_bump();
+    designate(&store, Some(d_host()));
+    let before = (receipt_now(&store), versions(&store));
+    assert_eq!(seal(&store), Err(ReconcileError::Conflict));
+    assert_eq!((receipt_now(&store), versions(&store)), before);
+    designate(&store, None);
+    assert_eq!(seal(&store), Ok(PageZero::Sealed));
+
+    let unstarted = completed();
+    let mut owner = client(&unstarted);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    owner.bump(&read).unwrap();
+    designate(&unstarted, Some(d_host()));
+    let before = (receipt_now(&unstarted), versions(&unstarted));
+    assert_eq!(start(&unstarted), Ok(None));
+    assert_eq!((receipt_now(&unstarted), versions(&unstarted)), before);
+    designate(&unstarted, None);
+    let started = start(&unstarted).unwrap().expect("a start");
+    assert_eq!(started.phase, Phase::Open);
+}
+
+fn enrolls(store: &Shared, standby: super::records::Host) {
+    use super::records::{ERA, EventKind};
+    use super::takeover::tests::{instance_of, rewrite_volume, successor_record};
+    rewrite_volume(store, |held| {
+        held.push(EventKind::Attach, standby, ERA).unwrap();
+        held.events.last_mut().unwrap().instance = Some(instance_of(standby));
+        let key = held.attach_key(standby).unwrap().encode();
+        let pair = successor_record(standby, key, 0x5d).pair();
+        let bounds = bounds_of(limits());
+        *held = held.enroll(standby, pair, &bounds).unwrap().unwrap();
+    });
+}
+
+fn names(store: &Shared, standby: super::records::Host) {
+    use super::standbys::{Population, Zone, tests::roomy};
+    use crate::storage::store_tests::target_now;
+    let gate = StandbyGate::qualified();
+    let target = target_now(store, shard());
+    let slot = reconciler(store).reserve(
+        &gate,
+        &Population { cap: 1 },
+        &bounds_of(limits()),
+        Zone(1),
+        shard(),
+        target,
+        &roomy(standby),
+        |_| None,
+        |_, _, host| host != standby,
+    );
+    let active = shard_now(store).active;
+    let named = reconciler(store).designate(&gate, &slot.unwrap(), active);
+    assert_eq!(named.unwrap().value().standby, Some(standby));
+}
+
+#[test]
+fn the_fence_that_lets_a_standby_be_named_refuses_the_seal_that_read_page_0_ahead_of_it() {
+    use super::takeover::tests::{d_host, fence_page_zero_of};
+    for behind in [page_key(), Key::Shard(shard())] {
+        let (store, _raised) = past_its_bump();
+        enrolls(&store, d_host());
+        let inner = store.clone();
+        let hook = hooked(&store, behind, Point::AfterRead, move || {
+            fence_page_zero_of(&inner, shard(), GENERATION);
+            names(&inner, d_host());
+        });
+        let sealed = seal_through(hook, &store);
+        let refused = match behind {
+            Key::Shard(_) => ReconcileError::Store(StoreError::Refused(Refusal::Condition)),
+            _ => ReconcileError::Conflict,
+        };
+        assert_eq!(sealed, Err(refused), "{behind:?}");
+        assert_eq!(shard_now(&store).standby, Some(d_host()), "{behind:?}");
+        assert_eq!(page_now(&store).fence, OWN, "{behind:?}");
+    }
 }

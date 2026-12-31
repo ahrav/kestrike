@@ -17,19 +17,21 @@
 //! records under the tree's, the base's under those of the merge base.
 //! [`base_contract`] uses tree-entry object ids for catalog and inventory reads.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
 
+use super::admit::{limited, read_strict};
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
 use super::register::{Files, try_strict_json};
 use super::report::Refusal;
 use super::shared::{Crash, READ_LIMIT, nonblank};
+use super::values::{member, members};
 use crate::environ::{Environ, get, remove, set};
-use crate::json::{Object, Text, Unfit, Value};
+use crate::json::{self, Object, Text, Unfit, Value};
 use crate::research_artifacts::{Entry, tree_entries};
 use crate::selector::qualified_lanes;
 use crate::text::{strip_str, text};
@@ -48,6 +50,11 @@ const TRACE_TARGETS: [&str; 3] = ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_
 const CATALOG: &str = "verification/obligations.json";
 const INVENTORY: &str = "scripts/test-inventory.json";
 const REGISTER: &str = "verification/intake";
+/// `NUMBERED` lists the host report and reconciler status contracts that [`schema_judgment`] compares.
+const NUMBERED: [&str; 2] = [
+    "crates/kestrike/src/failover/report/contract.json",
+    "crates/kestrike/src/failover/report/status_contract.json",
+];
 
 /// The caller writes `UNCOMPARED` to standard error when [`contract_command`] returns it as the
 /// notice.
@@ -168,14 +175,59 @@ pub fn contract_judgment(
     Ok((refusals, changes))
 }
 
+fn coded(contract: &Object) -> BTreeSet<String> {
+    let mut rows = BTreeSet::new();
+    for member in ["labels", "label_first_code", "wire"] {
+        let Some(Value::Object(tables)) = contract.get(member) else {
+            continue;
+        };
+        for (name, table) in tables.iter() {
+            let items = match table {
+                Value::Array(items) => &items[..],
+                Value::Integer(_) => std::slice::from_ref(table),
+                _ => &[],
+            };
+            let row = |(at, item)| format!("{member}.{name}[{at}] {}", json::line_sorted(item));
+            rows.extend(items.iter().enumerate().map(row));
+        }
+    }
+    rows
+}
+
+/// Changes to [`coded`] rows require `tree.schema > base.schema`. A violation produces a
+/// `contract-schema` [`Refusal`].
+fn schema_judgment(name: &str, base: &Value, tree: &Value) -> Result<Option<Refusal>, Fault> {
+    let (from, to) = (member(base, "schema")?, member(tree, "schema")?);
+    let (held, now) = (coded(members(base)?), coded(members(tree)?));
+    if held == now || python::less(from, to) == Some(true) {
+        return Ok(None);
+    }
+    let gone = held.difference(&now).map(|row| format!(" -{row}"));
+    let new = now.difference(&held).map(|row| format!(" +{row}"));
+    let (rows, from, to) = (
+        gone.chain(new).collect::<String>(),
+        json::line(from),
+        json::line(to),
+    );
+    Ok(Some(Refusal {
+        code: "contract-schema",
+        record: Value::String(name.into()),
+        reason: format!(
+            "{name} states schema {to}, no number above the base's {from}, and differs in{rows}"
+        )
+        .into(),
+    }))
+}
+
 /// `Base` holds what [`base_contract`] read: the whole id of the commit compared, the `invariant`
-/// of each record of that commit's catalog under its id, and the stems of the `*.json` names
-/// directly under that commit's register.
+/// of each record of that commit's catalog under its id, the stems of the `*.json` names
+/// directly under that commit's register, and each contract of [`NUMBERED`] that the commit holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Base {
     pub commit: Text,
     pub invariants: HashMap<Text, Value>,
     pub rows: HashSet<Text>,
+    contracts: Vec<(&'static str, Value)>,
 }
 
 /// `untraced` sets each of [`TRACE_TARGETS`] that `environ` leaves unset or empty to `0`: a
@@ -490,6 +542,7 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
     let files: Vec<&OsStr> = files
         .into_iter()
         .chain([CATALOG, INVENTORY])
+        .chain(NUMBERED)
         .map(OsStr::new)
         .collect();
     let entries = tree_entries(&git_read(top, environ, &files)?.ok_or_else(unlisted)?);
@@ -523,6 +576,10 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         invariants = base_invariants(&catalog, &fuzz)
             .map_err(|reason| Crash::new(text!(unreadable(CATALOG), ": ", reason)))?;
     }
+    let mut contracts = Vec::new();
+    for name in NUMBERED {
+        contracts.extend(held(name)?.map(|contract| (name, contract)));
+    }
     let rows = listed
         .split(|&byte| byte == 0)
         .filter_map(|name| {
@@ -535,6 +592,7 @@ pub fn base_contract(top: &Path, base: &OsStr, environ: &Environ) -> Result<Base
         commit: Text::from(commit),
         invariants,
         rows,
+        contracts,
     })
 }
 
@@ -554,8 +612,8 @@ pub struct Compared {
 ///
 /// # Errors
 ///
-/// `contract_command` propagates a [`Fault`] from [`base_contract`]
-/// and from [`contract_judgment`].
+/// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`contract_judgment`]
+/// and from [`read_strict`] for a contract of [`NUMBERED`] that the base holds.
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
@@ -575,7 +633,12 @@ pub fn contract_command(
         });
     };
     let base = base_contract(top, base, environ)?;
-    let (refusals, changes) = contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
+    let (mut refusals, changes) =
+        contract_judgment(catalog, rows, &base.invariants, &base.rows, fuzz)?;
+    for (name, held) in &base.contracts {
+        let tree = read_strict(top, name, limited)?;
+        refusals.extend(schema_judgment(name, held, &tree)?);
+    }
     let changes = changes
         .into_iter()
         .map(|change| {

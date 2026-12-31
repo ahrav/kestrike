@@ -1,14 +1,15 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::supervise::{Supervised, Timed, supervise, timed};
+use super::supervise::{Supervised, Timed, output, supervise, timed};
 use super::{Package, REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths;
 use crate::process::Interrupt;
 use crate::python::truthy;
@@ -16,7 +17,7 @@ use crate::red_green::runner::leg_directory;
 use crate::text::{Text, newlines, text};
 
 /// The names of the variables `open` records beside each `KESTRIKE_` variable.
-const ENVIRONMENT: [&str; 21] = [
+const ENVIRONMENT: [&str; 22] = [
     "RUSTFLAGS",
     "CARGO_ENCODED_RUSTFLAGS",
     "RUST_BACKTRACE",
@@ -27,6 +28,7 @@ const ENVIRONMENT: [&str; 21] = [
     "CARGO_PROFILE_DEV_DEBUG",
     "SPDK_PKG_CONFIG_PATH",
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS",
+    "CARGO_PROFILE_RELEASE_LTO",
     "RUSTC",
     "RUSTC_WRAPPER",
     "RUSTC_WORKSPACE_WRAPPER",
@@ -44,18 +46,29 @@ const ISOLATION: &str =
     "one test by exact ID in one executable, attempts run serially in fresh processes";
 
 /// Release runs use the codegen-unit count that `LIBRARY_TEST_UNITS` in `scripts/rust-lane.sh` gives
-/// the loom lane's release build of the library test target. [`release_units`] sets
+/// the loom lane's release build of the library test target. [`release_settings`] sets
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` to this value, and [`Run::open`] checks a release run's
 /// first value of that variable against it.
 pub const LIBRARY_TEST_UNITS: &str = "16";
 
-const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+/// Release runs use the LTO setting that `LIBRARY_TEST_LTO` in `scripts/rust-lane.sh` gives the same
+/// build, set and checked as [`LIBRARY_TEST_UNITS`] is, under `CARGO_PROFILE_RELEASE_LTO`.
+pub const LIBRARY_TEST_LTO: &str = "false";
 
-/// `release_units` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
-/// as [`LIBRARY_TEST_UNITS`]. Release runs use that copy.
-pub fn release_units(environ: &Environ) -> Environ {
+const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
+const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
+
+/// The variables of a release run's build, each with the value the loom lane gives it.
+const RELEASE: [(&str, &str); 2] = [(UNITS, LIBRARY_TEST_UNITS), (LTO, LIBRARY_TEST_LTO)];
+
+/// `release_settings` returns a copy of `environ` that names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` once,
+/// as [`LIBRARY_TEST_UNITS`], and `CARGO_PROFILE_RELEASE_LTO` once, as [`LIBRARY_TEST_LTO`]. Release runs
+/// use that copy.
+pub fn release_settings(environ: &Environ) -> Environ {
     let mut given = environ.clone();
-    environ::set(&mut given, UNITS, OsString::from(LIBRARY_TEST_UNITS));
+    for (name, value) in RELEASE {
+        environ::set(&mut given, name, OsString::from(value));
+    }
     given
 }
 
@@ -119,10 +132,9 @@ impl<'a> Run<'a> {
         Self::recording(request, target, attempts, None, false, interrupt, environ)
     }
 
-    /// `reproducing` records the four values of `reproduction` as given. A release
-    /// run's `environ`
-    /// must supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`;
-    /// [`Run::open`] checks that value.
+    /// `reproducing` records the four values of `reproduction` as given. A release run's `environ` must
+    /// supply [`LIBRARY_TEST_UNITS`] as the first value of `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and
+    /// [`LIBRARY_TEST_LTO`] as the first value of `CARGO_PROFILE_RELEASE_LTO`; [`Run::open`] checks both.
     pub fn reproducing(
         request: Request,
         reproduction: Reproduction,
@@ -311,23 +323,26 @@ impl<'a> Run<'a> {
     /// # Errors
     ///
     /// A release run whose environment names `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` first as another value
-    /// than [`LIBRARY_TEST_UNITS`], or not at all, is a fault before the directory is made. A directory
+    /// than [`LIBRARY_TEST_UNITS`] or `CARGO_PROFILE_RELEASE_LTO` first as another value than
+    /// [`LIBRARY_TEST_LTO`], or names either not at all, is a fault before the directory is made. A directory
     /// that cannot be made is a fault, and so is a failed read of a probe's files or a failed
     /// save. A probe's refusal leaves the record as it was when `open` began.
     pub fn open(&mut self, fallback: &Text, host: Host) -> Result<(), Stop> {
-        let units = environ::get(self.environ, UNITS).map(OsString::as_os_str);
-        if self.release && units != Some(OsStr::new(LIBRARY_TEST_UNITS)) {
-            return Err(Stop::Fault(text!(
-                "open: a release run's environment names ",
-                UNITS,
-                " as ",
-                units.map_or_else(
-                    || "no value".to_owned(),
-                    |units| Text::from_os(units).repr()
-                ),
-                ", where release_units names ",
-                LIBRARY_TEST_UNITS
-            )));
+        for (name, value) in RELEASE {
+            let named = environ::get(self.environ, name).map(OsString::as_os_str);
+            if self.release && named != Some(OsStr::new(value)) {
+                return Err(Stop::Fault(text!(
+                    "open: a release run's environment names ",
+                    name,
+                    " as ",
+                    named.map_or_else(
+                        || "no value".to_owned(),
+                        |named| Text::from_os(named).repr()
+                    ),
+                    ", where release_settings names ",
+                    value
+                )));
+            }
         }
         let run_id = [self.request.run_id.clone(), self.variable("GITHUB_RUN_ID")]
             .into_iter()
@@ -485,13 +500,16 @@ impl<'a> Run<'a> {
 
     /// `save` writes the record to `artifact.json` of the run directory by truncation: JSON formatted like
     /// `json.dumps(record, indent=2, sort_keys=True)`, including `NaN`, `Infinity` and `-Infinity`, and a
-    /// line feed. Before [`Run::open`] creates the run directory, `save` returns `Ok(())` immediately. The
+    /// line feed. It opens the file as the run opens each of its output files, through `output` of
+    /// `supervise.rs`: the open waits for no reader of a FIFO, follows no link at the name and gives
+    /// a regular file alone. Before [`Run::open`] creates the run directory, `save` returns `Ok(())` immediately. The
     /// caller ignores or catches SIGXFSZ, so a write past the soft file size limit returns `EFBIG`; under
     /// the signal's default action that write ends the process.
     ///
     /// # Errors
     ///
-    /// `save` returns a fault if opening, writing or closing `artifact.json` fails. A failed write can
+    /// `save` returns a fault if opening, writing or closing `artifact.json` fails, and where the
+    /// entry at that name is no regular file. A failed write can
     /// leave the file empty or partially written. When `save` cannot reserve memory for the record's
     /// text, it returns the fault `save: <path>: the record does not fit in memory` before it opens
     /// `artifact.json`, preserving any existing file contents. `save` clones the record before
@@ -511,7 +529,7 @@ impl<'a> Run<'a> {
         let mut written = rendered.map_err(|_| unfit())?;
         written.try_reserve_exact(1).map_err(|_| unfit())?;
         written.push('\n');
-        let mut file = fs::File::create(&path).map_err(|error| failed(&error))?;
+        let mut file = output(&path).map_err(|error| failed(&error))?;
         let wrote = file.write_all(written.as_bytes());
         let closed = crate::fixtures::close(file);
         wrote.and(closed).map_err(|error| failed(&error))
@@ -527,17 +545,18 @@ impl<'a> Run<'a> {
 /// # Errors
 ///
 /// `probe` propagates the refusals and faults of [`supervise()`], and returns a fault before
-/// [`Run::open`] and for a file it cannot read.
+/// [`Run::open`] and for a file it cannot read: one that is no regular file, and one longer than
+/// [`OUTPUT_BYTES`].
 pub fn probe(run: &Run<'_>, name: &str, argv: &[OsString]) -> Result<Text, Stop> {
     let (supervised, out, err) = started(run, name, argv)?;
     if let Supervised::Unstarted(error) = supervised {
         return Ok(text!("unavailable: ", error.to_string()));
     }
-    let stdout = decoded(&read("probe", &out)?);
+    let stdout = decoded(&read("probe", &out, OUTPUT_BYTES)?);
     if !stdout.is_empty() {
         return Ok(stdout.strip());
     }
-    Ok(decoded(&read("probe", &err)?).strip())
+    Ok(decoded(&read("probe", &err, OUTPUT_BYTES)?).strip())
 }
 
 fn started(
@@ -556,10 +575,44 @@ pub(super) fn decoded(bytes: &[u8]) -> Text {
     Text::from(newlines(String::from_utf8_lossy(bytes).into_owned()))
 }
 
-/// The caller supplies a trusted `path`. If `fs::read(path)` fails, `read` returns a fault containing
-/// `step`, `path`, and the I/O error.
-pub(super) fn read(step: &str, path: &Path) -> Result<Vec<u8>, Stop> {
-    fs::read(path).map_err(|error| Stop::Fault(text!(step, ": ", path, ": ", error.to_string())))
+/// The most bytes the run reads of one output of a step: a probe's standard output or standard
+/// error, `metadata.stdout`, `build.stdout` and an attempt's standard output. Each is the
+/// transcript of one supervised child, and the number is the one the hardware lane reads of a
+/// case's transcript. It is a guard of the run's memory, which holds an output and its decoded
+/// text together, and no model of a run: a probe prints some lines, `cargo metadata` one JSON
+/// document of the workspace's packages, and the build one JSON line for each unit and each
+/// diagnostic.
+pub(super) const OUTPUT_BYTES: usize = 64 << 20;
+
+/// The bytes of the output file at `path`, which a step of the run named `step` wrote, where the
+/// file holds at most `most` bytes. The open goes through the crate's opener,
+/// [`open_regular`], so it waits for no writer of a FIFO and gives a regular file alone, and the
+/// read stops one byte past `most`: no part of a longer file is returned.
+///
+/// # Errors
+///
+/// `read` returns a fault containing `step`, `path` and the cause: the sentence of a missing
+/// file where no entry stands at `path`, `the entry is no regular file`, the opener's or the
+/// read's own error, and `longer than <most> bytes`.
+pub(super) fn read(step: &str, path: &Path, most: usize) -> Result<Vec<u8>, Stop> {
+    let fault = |cause: &dyn std::fmt::Display| {
+        Stop::Fault(text!(step, ": ", path, ": ", cause.to_string()))
+    };
+    let file = match open_regular(path) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent) => return Err(fault(&io::Error::from_raw_os_error(libc::ENOENT))),
+        Ok(Opened::Other) => return Err(fault(&"the entry is no regular file")),
+        Err(error) => return Err(fault(error.error())),
+    };
+    let past = u64::try_from(most).unwrap_or(u64::MAX).saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(past)
+        .read_to_end(&mut bytes)
+        .map_err(|error| fault(&error))?;
+    if bytes.len() > most {
+        return Err(fault(&format!("longer than {most} bytes")));
+    }
+    Ok(bytes)
 }
 
 fn words(words: &[&str]) -> Vec<OsString> {

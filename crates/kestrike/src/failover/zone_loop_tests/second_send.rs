@@ -77,6 +77,10 @@ impl Store for Scripted {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 impl Scripted {
@@ -435,8 +439,8 @@ struct Clocked<'a> {
 }
 
 impl ReportSource for Clocked<'_> {
-    fn latest(&mut self, host: Host) -> Result<Option<Vec<u8>>, Unreachable> {
-        self.world.latest(host)
+    fn latest(&mut self, hosts: &[Host]) -> Vec<Result<Option<Vec<u8>>, Unreachable>> {
+        self.world.latest(hosts)
     }
 }
 

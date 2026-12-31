@@ -81,11 +81,12 @@ use crate::failover::evidence::{Census, NotSole, Pair, Report, find_from};
 use crate::failover::flip::volume_state;
 use crate::failover::identity::Key;
 use crate::failover::records::{
-    EventKind, Host, MAX_ATTACHED, ShardRecord, VolumeId, VolumeRecord, VolumeState,
+    EventKind, Host, MAX_ATTACHED, Registration, ShardRecord, VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::retire::{Retirement, Role, Target, Trigger};
 use crate::net::ownership::Shard;
 use crate::storage::EndedPreempt;
+use crate::storage::device::EndedRecords;
 
 /// A volume, the host the shard record names for it, and that host's instance. The caller supplies `instance` as
 /// the verified instance identity of `host`. These checks trust the caller's binding.
@@ -307,6 +308,22 @@ pub(crate) struct Reclaim {
     /// The recorded pairs of ended entries whose keys no registrant of the Report carries, in record order.
     /// Each pair is a candidate: the caller drops the pair once the ordering condition of [`reclaim`] holds.
     pub(crate) dropped: Vec<Pair>,
+}
+
+/// What the volume record says of an ended attach's key, which [`EndedPreempt::resolve`] and [`EndedPreempt::target`]
+/// take beside the Report.
+impl EndedRecords for VolumeRecord {
+    /// A recorded pair that pins no ended entry carries `key` ([`VolumeRecord::carries_unended`]), or KEY-PER-ATTACH
+    /// gives it to a live attach or to a number at or past `next` ([`VolumeRecord::derives_unended`]).
+    fn unended(&self, key: Key) -> bool {
+        self.carries_unended(key) || self.derives_unended(key)
+    }
+
+    /// `registrant` is a recorded pair or one the record classes [`Registration::Ended`]. With no unended recorded
+    /// pair under its key, a recorded one pins an ended entry.
+    fn ended(&self, registrant: &Pair) -> bool {
+        self.registrant(registrant) != Registration::Unknown
+    }
 }
 
 /// The owner's reclaim decision over `report` and `volume`. Precondition: `report` is the Report of a poll whose

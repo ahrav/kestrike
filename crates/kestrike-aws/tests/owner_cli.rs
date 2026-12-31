@@ -81,9 +81,13 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The six command lines a lab build answers, `init --config FILE`,
-    /// `reset --config FILE`, `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
-    /// `supervise --config FILE`, `status --config FILE` and `format-set`, are
+    /// started in, and named, stays empty. The fourteen command lines a lab build answers, `init --config FILE`,
+    /// `reset --config FILE`, `retire --config FILE --shard ID --volume ID`,
+    /// `abandon --config FILE --shard ID --volume ID --others N`,
+    /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
+    /// `supervise --config FILE`, `status --config FILE`, `launch --config FILE`, `format-set`,
+    /// `start --config FILE -- BIND-PROGRAM`, `kill --config FILE`, `supervised-restart --config FILE`,
+    /// `stop --config FILE` and `page --config FILE --run NAME --at open|close`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -102,14 +106,26 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 13] = [
+        let invocations: [&[&str]; 21] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
             &["reset", "--config", named],
+            &[
+                "retire", "--config", named, "--shard", "1", "--volume", "vol-0a",
+            ],
+            &[
+                "abandon", "--config", named, "--shard", "1", "--volume", "vol-0a", "--others", "0",
+            ],
             &["supervise", "--config", named],
             &["status", "--config", named],
+            &["launch", "--config", named],
             &["format-set"],
+            &["start", "--config", named, "--", "/bin/true"],
+            &["kill", "--config", named],
+            &["supervised-restart", "--config", named],
+            &["stop", "--config", named],
+            &["page", "--config", named, "--run", "span-1", "--at", "open"],
             &serving,
             &["run"],
             &["--version"],

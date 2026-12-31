@@ -206,6 +206,50 @@ fn at_its_bound_the_sweep_rests_and_a_lookup_refuses_each_expired_resident() {
         "the sweep goes on once units returned"
     );
 }
+
+/// The address-ordered sweep checks the `S` bound before scanning the queue.
+#[test]
+fn at_its_bound_the_sweep_by_place_reads_no_member_and_takes_the_oldest_once_units_returned() {
+    let storage = storage_changed(|config| {
+        config.volume.maintenance = Some(marks(1, 2, 1));
+        config.volume.write_join = IO_UNIT as u32;
+    });
+    let buffers = arena_with(4, 9);
+    let mut dev = tenure(&storage, &buffers, 16);
+    let slots: Vec<usize> = (1..=4)
+        .map(|n| expiring(&storage, &mut dev, n, SECOND).id().slot_index())
+        .collect();
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    storage.platform.ticks(&[Some(SECOND)]);
+    let free = charges(&storage).2;
+    let step = || {
+        storage.pool().ask_sweep();
+        let report = storage.expire_step(&mut generous()).unwrap();
+        let victim = match report.commit {
+            Some(Commit::Evicted { victim, .. }) => Some(victim.slot_index()),
+            _ => None,
+        };
+        (victim, report.visited, report.at_bound)
+    };
+    assert_eq!(step(), (Some(slots[0]), 1, false));
+    assert_eq!(step(), (Some(slots[1]), 1, false));
+    assert_eq!(
+        step(),
+        (None, 0, true),
+        "S = 2 units is used up: the step reads no member"
+    );
+    assert_eq!(charges(&storage), (0, 2, free));
+    settle(&storage, &mut dev.volume, &dev.control);
+    serve(&storage);
+    assert_eq!(
+        charges(&storage),
+        (0, 0, free + 2),
+        "premise: both units returned"
+    );
+    assert_eq!(step(), (Some(slots[2]), 1, false));
+    assert_eq!(step(), (Some(slots[3]), 1, false));
+}
 #[test]
 fn a_claim_at_the_bound_refuses_clean_reserve_and_succeeds_once_the_removals_return() {
     const RESERVE: u64 = 60;

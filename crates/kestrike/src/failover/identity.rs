@@ -6,6 +6,8 @@
 
 use core::fmt;
 
+use crate::storage::AttachShape;
+
 /// The 128-bit extended host identifier of one attachment. The fresh path draws it unless a valid local record of the same binding and key incarnation has landed, and every later run and restart of the attachment uses the recorded value while that record decodes. The all-zero value refuses, because the device reports it for a controller with no identifier.
 /// `VolumeRecord::enroll` keeps the host IDs of a volume record's enrolled pairs distinct.
 /// The 8-byte alignment pads a Report [`Registrant`](super::evidence::Registrant) to 32 bytes, four whole 8-byte words.
@@ -142,9 +144,9 @@ pub fn is_az(name: &str) -> bool {
 }
 
 /// Number of lowercase hexadecimal digits after `vol-` in a split range's drive name.
-pub const DRIVE_DIGITS: usize = 15;
+pub const DRIVE_DIGITS: usize = 14;
 
-/// One range of a drive split into `count` equal ranges: `count` is 2 to 4 and `index` is below it.
+/// One range of a drive split into `count` equal ranges: `count` is 2 to [`Split::MOST`] and `index` is below it.
 ///
 /// A range name starts with `vol-` and [`DRIVE_DIGITS`] lowercase hexadecimal digits, followed by `count` and
 /// `index` as one decimal digit each.
@@ -155,8 +157,10 @@ pub struct Split {
 }
 
 impl Split {
+    pub const MOST: u8 = AttachShape::NVME_OWNERS;
+
     pub fn new(count: u8, index: u8) -> Option<Self> {
-        ((2..=4).contains(&count) && index < count).then_some(Self { count, index })
+        ((2..=Self::MOST).contains(&count) && index < count).then_some(Self { count, index })
     }
 
     pub fn count(self) -> u8 {
@@ -236,21 +240,8 @@ impl Key {
 }
 
 #[cfg(kani)]
-pub(crate) mod verification {
+mod verification {
     use super::{Field, IdentityError, Key, MAX_VOLUME_LEN, is_volume_field};
-
-    /// The volume grammar one byte at a time, separate from the lane arithmetic.
-    pub(crate) fn grammar(len: u8, name: &[u8; MAX_VOLUME_LEN]) -> bool {
-        let used = usize::from(len);
-        let mut bytewise = (5..=MAX_VOLUME_LEN).contains(&used) && name[..4] == *b"vol-";
-        for (at, &c) in name.iter().enumerate().skip(4) {
-            bytewise &= match at < used {
-                true => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
-                false => c == 0,
-            };
-        }
-        bytewise
-    }
 
     /// Over a symbolic length byte and 21 symbolic name bytes: the lane check admits exactly the fields whose first
     /// `len` bytes, `len` in `5..=21`, are `vol-` and lowercase hexadecimal digits and whose later bytes are zero.
@@ -259,21 +250,17 @@ pub(crate) mod verification {
     fn the_volume_field_check_admits_exactly_the_volume_grammar() {
         let (len, name): (u8, [u8; MAX_VOLUME_LEN]) = (kani::any(), kani::any());
         let used = usize::from(len);
-        let bytewise = grammar(len, &name);
+        let mut bytewise = (5..=MAX_VOLUME_LEN).contains(&used) && name[..4] == *b"vol-";
+        for (at, &c) in name.iter().enumerate().skip(4) {
+            bytewise &= match at < used {
+                true => c.is_ascii_digit() || (b'a'..=b'f').contains(&c),
+                false => c == 0,
+            };
+        }
         kani::cover!(bytewise && used == 5);
         kani::cover!(bytewise && used == MAX_VOLUME_LEN);
         kani::cover!(!bytewise && (5..=MAX_VOLUME_LEN).contains(&used) && name[..4] == *b"vol-");
         assert_eq!(is_volume_field(len, &name), bytewise);
-    }
-
-    /// What the field rule answers for a raw key: the first malformed field's refusal, or none.
-    pub(crate) fn refusal(raw: u64) -> Option<IdentityError> {
-        let refusal = |field, value: u32| match value {
-            0 => Some(IdentityError::Zero(field)),
-            u32::MAX => Some(IdentityError::Reserved(field)),
-            _ => None,
-        };
-        refusal(Field::Epoch, (raw >> 32) as u32).or(refusal(Field::Incarnation, raw as u32))
     }
 
     /// Over two symbolic raw keys: decode admits exactly the keys whose fields both lie in `1..=0xFFFF_FFFE`, round-trips each admitted key, names the epoch field first when both fields are out of range, and orders admitted keys as their raw values.
@@ -281,7 +268,12 @@ pub(crate) mod verification {
     fn the_key_codec_admits_exactly_the_usable_fields_and_keeps_raw_order() {
         let (raw, other): (u64, u64) = (kani::any(), kani::any());
         let (epoch, incarnation) = ((raw >> 32) as u32, raw as u32);
-        let expected = refusal(raw);
+        let refusal = |field, value: u32| match value {
+            0 => Some(IdentityError::Zero(field)),
+            u32::MAX => Some(IdentityError::Reserved(field)),
+            _ => None,
+        };
+        let expected = refusal(Field::Epoch, epoch).or(refusal(Field::Incarnation, incarnation));
         kani::cover!(expected.is_none());
         kani::cover!(expected == Some(IdentityError::Reserved(Field::Epoch)));
         kani::cover!(expected == Some(IdentityError::Zero(Field::Incarnation)));

@@ -11,7 +11,7 @@ use super::forms::setting;
 #[cfg(target_os = "linux")]
 use super::stepped::Stepped;
 use super::{
-    Case, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
+    Case, CaseFields, Command, InputTexts, Mutant, Projection, Refusal, Settings, Traces, forms,
     projection_cases,
 };
 use crate::classes;
@@ -23,12 +23,18 @@ mod tests;
 const BOUND: &str = "12";
 const CONSTANTS: &[(&str, &str)] = &[("BOUND", BOUND)];
 
+/// The searches that declare a deadline of their own, in seconds, in the place of the runner's.
+const LARGER: &[(&str, u64)] = &[
+    ("join-pass-publication-safety", 5400),
+    ("join-coverage-replacement-safety", 5400),
+];
+
 type Changes = &'static [(&'static str, &'static str)];
 
 struct Row {
     name: &'static str,
     module: &'static str,
-    sources: [&'static str; 2],
+    sources: &'static [&'static str],
     reductions: &'static [(&'static str, &'static str, &'static str)],
     prefix: &'static [&'static str],
     step: &'static str,
@@ -37,22 +43,27 @@ struct Row {
     mutants: &'static [(&'static str, &'static str, &'static str, Changes)],
 }
 
+/// The root and the reduction that `capture-suffix` and `pass-publication` share: two published entries whose INSERT
+/// blocks are durable, under a capture whose walk saves one removed entry at most.
+const TWO_PUBLISHED: &[&str] = &[
+    "bind(0, 1)",
+    "publish(0)",
+    "seal",
+    "blockDone",
+    "bind(1, 2)",
+    "publish(1)",
+    "seal",
+    "blockDone",
+];
+const CAP_ONE: &[(&str, &str, &str)] = &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")];
+
 const PROJECTIONS: &[Row] = &[
     Row {
         name: "capture-suffix",
         module: "captureSuffix",
-        sources: ["capture.qnt", "suffix.qnt"],
-        reductions: &[("capture.qnt", "pure val CAP = 2", "pure val CAP = 1")],
-        prefix: &[
-            "bind(0, 1)",
-            "publish(0)",
-            "seal",
-            "blockDone",
-            "bind(1, 2)",
-            "publish(1)",
-            "seal",
-            "blockDone",
-        ],
+        sources: &["capture.qnt", "suffix.qnt"],
+        reductions: CAP_ONE,
+        prefix: TWO_PUBLISHED,
         step: "step",
         bound: "24",
         witnesses: &[
@@ -90,7 +101,7 @@ const PROJECTIONS: &[Row] = &[
     Row {
         name: "coverage-preserve",
         module: "coveragePreserve",
-        sources: ["coverage.qnt", "preserve.qnt"],
+        sources: &["coverage.qnt", "preserve.qnt"],
         reductions: &[],
         prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
         step: "step",
@@ -99,7 +110,7 @@ const PROJECTIONS: &[Row] = &[
             "witnessAckedExcludedRetained",
             "witnessSuccessorRefusesAcked",
             "witnessFailedCasRetained",
-            "witnessLostReplyRetained",
+            "witnessLostReplyExcluded",
             "witnessFallbackKeepsAcked",
         ],
         mutants: &[
@@ -151,12 +162,27 @@ const PROJECTIONS: &[Row] = &[
                     ),
                 )],
             ),
+            (
+                "recover-reads-acks-alone",
+                "CoveredExcluded",
+                "witnessLostReplyExcluded",
+                &[("P::cover(r.k - 1)", "keepP")],
+            ),
+            (
+                "cover-at-submission",
+                "ExclusionCovered",
+                "witnessFailedCasRetained",
+                &[(
+                    "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), keepP,",
+                    "joint(\"invalidate\"), C::invalidate(P::st.srv, k + 1, 1), P::cover(k),",
+                )],
+            ),
         ],
     },
     Row {
         name: "prefix-saturation",
         module: "prefixSaturation",
-        sources: ["prefix.qnt", "saturation.qnt"],
+        sources: &["prefix.qnt", "saturation.qnt"],
         reductions: &[],
         prefix: &[],
         step: "step",
@@ -188,6 +214,164 @@ const PROJECTIONS: &[Row] = &[
             ),
         ],
     },
+    Row {
+        name: "coverage-replacement",
+        module: "coverageReplacement",
+        sources: &["coverage.qnt", "preserve.qnt"],
+        // The projection drives its own step and reads its own witnesses. Its copies of the coverage
+        // and the preservation model hold each model's two steps and its witnesses as comments: with
+        // them the case compiles to more than the 20,000,000 characters that Apalache's reader takes.
+        reductions: &[
+            (
+                "coverage.qnt",
+                "pure val REQUESTS = 6",
+                "pure val REQUESTS = 13",
+            ),
+            (
+                "coverage.qnt",
+                "  action step = any {\n",
+                "  /* action step = any {\n",
+            ),
+            (
+                "coverage.qnt",
+                "    any { fill(t, WIDE, v), answer(t, WIDE, v) },\n  }\n",
+                "    any { fill(t, WIDE, v), answer(t, WIDE, v) },\n  } */\n",
+            ),
+            (
+                "coverage.qnt",
+                "  val witnessFencedAll = ",
+                "  /* val witnessFencedAll = ",
+            ),
+            (
+                "coverage.qnt",
+                "  val witnessSaturated = PAGES.exists(p => pages.get(p).sat)\n",
+                "  val witnessSaturated = PAGES.exists(p => pages.get(p).sat) */\n",
+            ),
+            (
+                "preserve.qnt",
+                "  action step = any {\n",
+                "  /* action step = any {\n",
+            ),
+            (
+                "preserve.qnt",
+                "    corrupt(u),\n  }\n",
+                "    corrupt(u),\n  } */\n",
+            ),
+            (
+                "preserve.qnt",
+                "  val witnessWarm = ",
+                "  /* val witnessWarm = ",
+            ),
+            (
+                "preserve.qnt",
+                "    and KEYS.exists(k => st.live.get(k) != 0)\n",
+                "    and KEYS.exists(k => st.live.get(k) != 0) */\n",
+            ),
+        ],
+        prefix: &["fill(0)", "fill(1)", "capture", "publish", "settle"],
+        step: "step",
+        bound: "51",
+        witnesses: &[
+            "witnessOldDiskReopened",
+            "witnessNewDiskReopened",
+            "witnessReturnThenServes",
+            "witnessReturnBehindLabel",
+            "witnessLateReply",
+            "witnessLateReplyBehindReturn",
+            "witnessUnknownCommit",
+        ],
+        mutants: &[
+            (
+                "generation-write-clears-the-pages",
+                "NoCoveredBytes",
+                "witnessReturnThenServes",
+                &[(
+                    "keepC, base' = P::st.ten,",
+                    concat!(
+                        "keepRequests, C::pages' = C::PAGES.mapBy(p => ",
+                        "{ ...C::pages.get(p), entries: Set(), sat: false }), base' = P::st.ten,"
+                    ),
+                )],
+            ),
+            (
+                "warm-load-keeps-covered-entries",
+                "NoCoveredBytes",
+                "witnessOldDiskReopened",
+                &[(
+                    "acked: P::st.acked.union(omitted(P::st, C::extend(C::cov.get(r.t), r.page, r.value))) }",
+                    "acked: P::st.acked }",
+                )],
+            ),
+            (
+                "refused-write-acknowledged",
+                "NoCoveredBytes",
+                "witnessLateReply",
+                &[(
+                    "all { due(r), joined, C::replyId(i),",
+                    concat!(
+                        "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                        "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+                    ),
+                )],
+            ),
+            (
+                "generation-write-keeps-the-label",
+                "OldDiskStaysClosed",
+                "witnessReturnThenServes",
+                &[("label' = 0, disk' = 2,", "label' = label, disk' = 2,")],
+            ),
+            (
+                "label-compare-admits-any-disk",
+                "OldDiskStaysClosed",
+                "witnessReturnBehindLabel",
+                &[("label == d or (label == 0 and d == 2)", "true")],
+            ),
+            (
+                "displaced-fill-ignores-coverage",
+                "NoCoveredBytes",
+                "witnessLateReply",
+                &[(
+                    "not(C::covered(C::cov.get(away.srv), k + 1, 1)), joint,",
+                    "joint,",
+                )],
+            ),
+        ],
+    },
+    Row {
+        name: "pass-publication",
+        module: "passPublication",
+        sources: &["capture.qnt", "suffix.qnt", "prefix.qnt"],
+        reductions: CAP_ONE,
+        prefix: TWO_PUBLISHED,
+        step: "step",
+        bound: "27",
+        witnesses: &[
+            "witnessLostBeforeCommit",
+            "witnessUnknownPublishRecovered",
+            "witnessLostAfterCommit",
+            "witnessAppliedBehindLoss",
+        ],
+        mutants: &[
+            (
+                "publish-before-read-back",
+                "NamedCutGivesOneMembership",
+                "witnessLostAfterCommit",
+                &[(
+                    "pub == 0, back == STAGE, joint(\"submit\"),",
+                    "pub == 0, joint(\"submit\"),",
+                )],
+            ),
+            (
+                "replay-from-earlier-cut",
+                "NamedCutGivesOneMembership",
+                "witnessLostAfterCommit",
+                &[(
+                    "if (not(commits)) keepS else if (waits) S::publishPass else S::landAsked,",
+                    "keepS,",
+                )],
+            ),
+        ],
+    },
 ];
 
 fn projection(row: &Row) -> Projection {
@@ -215,13 +399,29 @@ fn projection(row: &Row) -> Projection {
 fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     let mut cases = Vec::new();
     for row in PROJECTIONS {
-        cases.extend(projection_cases("join", row.name, &projection(row))?);
+        cases.extend(generated(row)?);
     }
     Ok(cases)
 }
 
+/// The cases of `row`'s projection, each search of [`LARGER`] under its own deadline.
+fn generated(row: &Row) -> Result<Vec<Case>, Refusal> {
+    let cases = projection_cases("join", row.name, &projection(row))?;
+    let cases = cases.into_iter().map(|case| {
+        let name = &case.fields().name;
+        let Some(&(_, seconds)) = LARGER.iter().find(|search| search.0 == name) else {
+            return Ok(case);
+        };
+        Case::try_from(CaseFields {
+            deadline: Some(seconds.into()),
+            ..case.fields().clone()
+        })
+    });
+    cases.collect()
+}
+
 fn sources(rows: &[Row]) -> Vec<&'static str> {
-    let mut names: Vec<_> = rows.iter().flat_map(|row| row.sources).collect();
+    let mut names: Vec<_> = rows.iter().flat_map(|row| row.sources).copied().collect();
     names.sort_unstable();
     names.dedup();
     names
@@ -243,8 +443,7 @@ pub(crate) fn projection_module(case: &Case) -> Result<&'static str, Refusal> {
 /// a row whose projection is refused holds none, so that [`stepped`] states nothing of it.
 #[cfg(target_os = "linux")]
 static GENERATED: LazyLock<Vec<(&str, Vec<Case>)>> = LazyLock::new(|| {
-    let cases = |row: &Row| projection_cases("join", row.name, &projection(row));
-    let named = |row: &'static Row| (row.name, cases(row).unwrap_or_default());
+    let named = |row: &'static Row| (row.name, generated(row).unwrap_or_default());
     PROJECTIONS.iter().map(named).collect()
 });
 
@@ -303,7 +502,7 @@ fn texts(
     }
     let row = row_of(case, rows)?;
     let mut texts = Vec::new();
-    for name in row.sources {
+    for &name in row.sources {
         texts.push((name.to_owned(), source(name)?));
     }
     for &(file, old, new) in row.reductions {

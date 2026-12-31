@@ -13,7 +13,8 @@ use super::binder_tests::{
     untouched,
 };
 use super::fixture::{
-    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME,
+    BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
+    record_at,
 };
 use super::identity::IdentityError;
 use super::kind::{DeviceKind, DeviceRequest};
@@ -385,8 +386,8 @@ fn a_bind_over_an_earlier_record_refuses_a_controller_that_another_owner_s_recor
     let binder = new_binder(&fixture);
     let stale = rebooted(&fixture, &binder, (true, false));
     let other = fixture.root.join("owner-2");
-    fs::create_dir_all(&other).unwrap();
-    fs::write(mappings_path(&other), &stale).unwrap();
+    owner_dir(&other).unwrap();
+    record_at(mappings_path(&other), &stale).unwrap();
     let manifest = Fixture::manifest_of(&binder.host);
     let others = [other.clone()];
     let beside = BindRequest {
@@ -763,7 +764,7 @@ fn the_earlier_record_s_write_runs_under_the_lock_of_the_device_it_names() {
             "{step}: the device's lock is held at the write"
         );
         assert!(
-            DeviceLock::acquire(&fixture.device_locks(), BDF).is_ok(),
+            super::fixture::device_acquired_once_free(&fixture.device_locks(), BDF).is_ok(),
             "{step}, premise: the lock is free behind the call"
         );
     }

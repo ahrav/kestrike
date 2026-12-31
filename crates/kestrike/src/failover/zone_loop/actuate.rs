@@ -14,6 +14,10 @@
 //!   plan `actuate` runs is the plan the loop made over that survey's observation. Any other call returns a
 //!   [`Discard`] before its first effect. `actuate` reads its clock once on entry, for `now_us`, and again
 //!   before each provider call (CALL-IN-TICK).
+//! - LATE-RUN: [`LateRun`] counts late ticks since the last reset. `actuate` counts the survey's tick on
+//!   `Discard::Overrun` and resets `run` on admission. Both counting paths skip a tick equal to the stored `tick`,
+//!   which survives a reset. `LateRun::surveyed` keeps `run` through a survey under `tick_us` when the `actuate`
+//!   before it returned `Discard::Overrun`, and resets `run` at every other such survey.
 //! - CALL-IN-TICK: the loop spends a call only if the clock reads less than `tick_us` past the survey's `now_us`.
 //!   Each spend of a call reads the clock first: the spend before an attach request, a detach request, a
 //!   fence's detach request, and a create or settling read. On a reading `tick_us` or more past the survey's
@@ -117,7 +121,7 @@
 //!   on each tick whose row omits an attachment its step lists loses its mark at each survey and yields on none
 //!   of those ticks.
 //!   While the mark and the survey both read the correlated hold due, the mark stands on the receipt's request alone.
-//! - CALL-ROTATION: the steps run in plan order, except that the `Attach` and `Detach` steps are permuted among
+//! - CALL-ROTATION: `ZoneLoop::order` permutes the `Attach` and `Detach` steps among
 //!   their own positions, in three bands: a fresh need's attach that was never requested; then a fresh need's
 //!   retry and every detach that was never requested; then every other attach, every detach the loop requested
 //!   before, and each fresh need's retry that the loop sent after the last request of a detach of the plan that
@@ -296,6 +300,44 @@ pub enum Discard {
     Overrun,
     /// The clock returned no reading on entry.
     Unread,
+}
+
+/// LATE-RUN: `run` counts late ticks since the last reset.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct LateRun {
+    run: u32,
+    tick: u64,
+    refused: bool,
+}
+
+impl LateRun {
+    pub(super) fn run(self) -> u32 {
+        self.run
+    }
+
+    pub(super) fn surveyed(&mut self, tick: u64, spent_us: Option<u64>, tick_us: u64) {
+        let refused = std::mem::take(&mut self.refused);
+        match spent_us.is_some_and(|spent_us| spent_us >= tick_us) {
+            true => self.count(tick),
+            false if refused => {}
+            false => self.run = 0,
+        }
+    }
+
+    fn refused(&mut self, tick: u64) {
+        self.count(tick);
+        self.refused = true;
+    }
+
+    fn admitted(&mut self) {
+        (self.run, self.refused) = (0, false);
+    }
+
+    fn count(&mut self, tick: u64) {
+        if self.tick != tick {
+            (self.run, self.tick) = (self.run.saturating_add(1), tick);
+        }
+    }
 }
 
 /// The condition a step's `Wait` or `Alarm` names.
@@ -1153,8 +1195,13 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     ) -> Result<Vec<Outcome>, Discard> {
         let now_us = clock.elapsed_us().ok_or(Discard::Unread)?;
         let admitted = self.admits(survey, now_us);
-        if admitted == Err(Discard::Overrun) {
-            self.survey.slots.overran();
+        match admitted {
+            Err(Discard::Overrun) => {
+                self.survey.slots.overran();
+                self.late.refused(survey.status().tick);
+            }
+            Ok(_) => self.late.admitted(),
+            Err(_) => {}
         }
         let (surveyed_us, started_us) = admitted?;
         self.actuated = survey.status().tick;
@@ -1204,6 +1251,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // `stopped` holds each shard's lowest plan index among executed steps that returned a stopping verdict,
         // excluding `Step::Replace`.
         let mut stopped: BTreeMap<Shard, usize> = BTreeMap::new();
+        let mut unreserved: BTreeSet<Shard> = BTreeSet::new();
         let mut overdue: BTreeMap<(Shard, Host), usize> = BTreeMap::new();
         let mut raced = BTreeSet::new();
         let steps = &survey.plan().steps;
@@ -1289,7 +1337,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 let own = lane(&step).is_some_and(|(_, own)| own == host);
                 of == shard && own && first < at
             };
-            let stops = stopped.get(&shard).is_some_and(|&first| first < at);
+            let enrolls = matches!(
+                step,
+                Step::RecordAttach { .. } | Step::Attach { .. } | Step::Designate { .. }
+            );
+            let stops = stopped.get(&shard).is_some_and(|&first| first < at)
+                || (enrolls && unreserved.contains(&shard));
             let held = !holds && (stops || overdue.iter().any(behind));
             let ran = !held && !spent;
             let (verdict, reply, reclaim, replaced) = if held {
@@ -1327,6 +1380,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             if let Step::RecordAttach { shard, host, .. } | Step::Attach { shard, host, .. } = step
             {
                 self.survey.slots.stepped(shard, host, verdict);
+            }
+            if matches!(step, Step::Reserve { .. }) && verdict != Verdict::Advance {
+                unreserved.insert(shard);
             }
             let mismatched = verdict == Verdict::Alarm(Reason::RowMismatch);
             if matches!(step, Step::Replace { .. }) && mismatched && self.loss_overdue(&tick, shard)
@@ -1393,8 +1449,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        self.unplanned_barriers(gate, &tick, &mut budget);
-        let unheld = self.held_barriers(gate, &tick);
+        let mut unheld = self.unplanned_barriers(gate, &tick, &mut budget);
+        unheld.extend(self.held_barriers(gate, &tick));
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.
         budget.kept = 0;
@@ -1716,6 +1772,27 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         }
         last.sort_by_key(|&(turn, _)| turn);
         run.extend(last.into_iter().map(|(_, turn)| turn));
+        let reserves = |turn: &Turn, shard: Shard| match *turn {
+            Turn::Step(at) => matches!(steps[at], Step::Reserve { shard: of, .. } if of == shard),
+            Turn::Retire(..) => false,
+        };
+        let mut at = 0;
+        while at < run.len() {
+            let reserve = match run[at] {
+                Turn::Step(step) => match steps[step] {
+                    Step::Attach { shard, .. } => run.iter().position(|turn| reserves(turn, shard)),
+                    _ => None,
+                },
+                Turn::Retire(..) => None,
+            };
+            match reserve.filter(|&reserve| reserve > at) {
+                Some(reserve) => {
+                    let attach = run.remove(at);
+                    run.insert(reserve, attach);
+                }
+                None => at += 1,
+            }
+        }
         run.extend(released.into_iter().map(Turn::Step));
         run
     }

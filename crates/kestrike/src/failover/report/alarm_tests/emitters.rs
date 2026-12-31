@@ -1,8 +1,9 @@
 //! Emitter tests: for each row whose deciding code this tree holds, one injected history through that code produces
 //! the row's shared control value and its matched clean history the clean value. The rows read through the owner's
 //! entry assert their values in `net::owner_entry_tests`, which compares the entry's values with the rows' control
-//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due` and
-//! `publication-stuck` in `host::duties::status_tests`, `enumeration-unlisted` in `host::duties::observed_tests`, and
+//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due`,
+//! `publication-stuck` and `command-unanswered` in `host::duties::status_tests`, `enumeration-unlisted` in
+//! `host::duties::observed_tests`, and
 //! the planned-exit labels of `exit-restarting` in `host::duties::transfer_tests`. `attach-failed` asserts its count
 //! in `zone_loop::tests::actuate`. The duties' tests and `attach-failed` judge what the deciding code published with
 //! [`super::fired_on_entries`] or [`super::fired_on_parts`].
@@ -174,7 +175,8 @@ fn a_force_detach_gives_the_retirement_request() {
 /// restart that stops at each of its six device commands holds the volume with that command's check, and each such
 /// recovery part, sealed in an owner entry, fires `hold-device` once; those checks are the row's labels.
 /// Truncating Report #1 or #2 or exceeding the registrant bound produces `Hold`; each resulting owner entry fires
-/// `hold-device` once. A foreign registrant's refusal requests the flip and leaves `hold-device` silent. The restart
+/// `hold-device` once, and so does the entry of a restart whose driver start read a size other than the recorded
+/// one, the row's last label. A foreign registrant's refusal requests the flip and leaves `hold-device` silent. The restart
 /// holds `recorded-holder` through a failed step of its lineage arm: the enrolled standby holds at Report #1, the arm
 /// preempts it after the own bump, and the standby takes the reservation back before Report #2, which refuses the
 /// arm inside its hold. It refuses `Unheld` when its preempt leaves nobody
@@ -232,6 +234,7 @@ fn the_restart_refusals_give_the_hold_rows() {
     let stop = |at: usize| run(&|_, card| card.stop_at = Some(at));
     let truncated =
         |nth| run(&|_, card| card.fault = Some(restart_tests::Fault::ReportTruncated(nth)));
+    let mismatch = crate::failover::restart::Driver::GeometryMismatch;
     let holds = [
         stop(0),
         stop(1),
@@ -242,6 +245,7 @@ fn the_restart_refusals_give_the_hold_rows() {
         stop(5),
         truncated(2),
         unobserved,
+        run(&|_, card| card.fault = Some(restart_tests::Fault::Start(mismatch))),
     ];
     let mut labels = Vec::new();
     for (at, stopped) in holds.into_iter().enumerate() {
@@ -514,6 +518,7 @@ fn the_load_guard_gives_the_load_refusal() {
         n_max: 8,
         record_chunk_len: 8192,
         extents: 1,
+        tails: false,
     };
     let empty = LoadLimits {
         payload_end: 0,
@@ -878,6 +883,7 @@ mod survey {
                 store: true,
             },
             unnamed: Some(0),
+            unjudged: 0,
             gate: None,
             owed: 0,
             tick: 1,
@@ -1173,6 +1179,16 @@ fn the_status_builder_gives_the_status_rows() {
         part(status, Vec::new(), Vec::new()).unnamed_volumes
     };
     assert_eq!(twin(unnamed(1), unnamed(0)), controls::volume_unnamed());
+    let unjudged = |health| {
+        let records = survey::records(|r| r.judgement.health = health);
+        let part = one(protected, Some(records));
+        assert!(part.flags.volumes);
+        part.volumes[crate::failover::report::status::health_at(None)]
+    };
+    assert_eq!(
+        twin(unjudged(None), unjudged(Some(Health::Available))),
+        controls::volume_unjudged()
+    );
     let mut unread = survey::zone(Some(0));
     unread.unnamed = None;
     assert_eq!(
@@ -1636,6 +1652,16 @@ fn a_lapsed_deferral_gives_the_unverified_withdrawal_row() {
     assert_eq!(twin(fault, None), controls::withdrawn_unverified());
 }
 
+/// `withdrawn-regression`: the two causes for which a coverage page withdraws the serving machine read the row's label
+/// and the label of its clean twin.
+#[test]
+fn a_coverage_page_s_two_causes_give_the_withdrawn_regression_row() {
+    let fault = Some(Withdrawal::from(serving::Cause::Regression));
+    let newer = serving::Cause::NewerFence { page: 0, fence: 9 };
+    let clean = Some(Withdrawal::from(newer));
+    assert_eq!(twin(fault, clean), controls::withdrawn_regression());
+}
+
 /// `owner-attach-ended`, `fresh-held-zone-host`, `fresh-held-operator` and `warm-up-unended`: the status builder
 /// counts a shard whose record names an owner whose attach of the active volume reads ended, and carries the survey's
 /// zone host, operator and warm-up holds; the clean inputs read zero and the holds clear.
@@ -1888,10 +1914,54 @@ fn the_volume_s_command_errors_give_the_two_failed_rows_and_stand_at_254() {
     use crate::failover::report::command_errors;
     let counted = |errors: [u64; 2]| errors.map(command_errors);
     let rows = twin(counted([0, 1]), counted([0, 0]));
-    assert_eq!(rows, controls::read_failed());
-    assert_eq!(rows, controls::write_failed());
+    assert_eq!(rows, controls::read_failed_byte());
+    assert_eq!(rows, controls::write_failed_byte());
     let most = [253, 254, 255, 256, u64::MAX].map(command_errors);
     assert_eq!(most, [253, 254, 254, 254, 254]);
+}
+
+#[test]
+fn the_wide_count_of_a_volume_s_counter_gives_the_three_wide_rows_and_stands_at_4_294_967_294() {
+    use crate::failover::report::wide_count;
+    let counted = |counts: [u64; 2]| counts.map(wide_count);
+    let rows = twin(counted([0, 1]), counted([0, 0]));
+    assert_eq!(rows, controls::read_failed());
+    assert_eq!(rows, controls::write_failed());
+    assert_eq!(rows, controls::holds_refused());
+    let most = [255, 4_294_967_293, 4_294_967_294, 4_294_967_295, u64::MAX].map(wide_count);
+    assert_eq!(
+        most,
+        [
+            255,
+            4_294_967_293,
+            4_294_967_294,
+            4_294_967_294,
+            4_294_967_294
+        ]
+    );
+}
+
+#[test]
+fn a_domain_whose_free_slots_stand_at_their_floor_gives_the_slot_bound_row() {
+    use crate::failover::report::Holdings;
+    use crate::storage::DomainReport;
+    let read = crate::storage::owner_fixture::storage(8).domain_report();
+    let held = |free_slots: usize, free_units: u64| {
+        Holdings::of(&DomainReport {
+            members: 131_008,
+            free_slots,
+            min_free_slots: 64,
+            free_units,
+            used_units: 1_000_000 - free_units,
+            ..read.expect("a storage with watermarks")
+        })
+    };
+    assert_eq!(
+        twin(held(64, 100_000), held(64, 99_999)),
+        controls::volume_slot_bound()
+    );
+    let floors = [0, 63, 64, 65].map(|free_slots| held(free_slots, 100_000).slots_floor);
+    assert_eq!(floors, [Some(true), Some(true), Some(true), Some(false)]);
 }
 
 #[test]
@@ -1906,4 +1976,114 @@ fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
         twin([first, first + counted(1)], [first, first + counted(0)]),
         controls::statuses_other_version()
     );
+}
+
+#[test]
+fn the_cell_s_run_of_starts_that_sent_no_status_gives_the_unstarted_row() {
+    let ended = |starts: u32| {
+        let cell = crate::host::link::StatusCell::default();
+        (0..starts).for_each(|_| cell.start_ended_unsent());
+        u64::from(cell.unstarted())
+    };
+    assert_eq!(twin(ended(3), ended(2)), controls::owner_unstarted());
+}
+
+#[derive(Clone, Copy)]
+enum Period {
+    Unsent(usize),
+    Sent(usize),
+    Quiet,
+    Unknown,
+    Boot,
+}
+
+fn unstarted_firings(periods: &[Period]) -> Vec<(usize, &'static str)> {
+    use crate::host::agent::Inputs;
+    use crate::host::agent::tests::{REPORT_US, agent, reader_key};
+    use crate::host::link::StatusCell;
+    let mut agent_of_boot = agent();
+    let mut cells = [StatusCell::default(), StatusCell::default()];
+    let mut reader = crate::failover::report::Reader::default();
+    let mut elapsed = 0;
+    let mut inputs = Vec::new();
+    for (at, period) in periods.iter().enumerate() {
+        match *period {
+            Period::Unsent(owner) => cells[owner].start_ended_unsent(),
+            Period::Sent(owner) => cells[owner].start_sent(),
+            Period::Quiet | Period::Unknown => {}
+            Period::Boot => {
+                agent_of_boot = agent();
+                cells = [StatusCell::default(), StatusCell::default()];
+                elapsed = 0;
+            }
+        }
+        let counted = cells.iter().filter(|cell| cell.unstarted()).count() as u64;
+        let at_us = at as u64;
+        let out = agent_of_boot.turn(
+            elapsed,
+            Inputs {
+                unstarted_owners: (!matches!(period, Period::Unknown)).then_some(counted),
+                wall_us: at_us + 1,
+                ..Inputs::NONE
+            },
+        );
+        elapsed += REPORT_US;
+        let report = reader.accept(&out.report.expect("a report each period"), reader_key);
+        inputs.push(super::Input::Record {
+            at_us,
+            source: "report",
+            view: crate::failover::report::tests::view(&report.unwrap()),
+        });
+    }
+    let row = super::row(&super::catalog(), "owner-unstarted");
+    (super::evaluate(&row, &inputs, super::Deltas::ResetAware).iter())
+        .map(|fired| (fired.at_us as usize, fired.severity))
+        .collect()
+}
+
+#[test]
+fn a_third_start_in_a_row_that_sent_no_status_tickets_its_host_and_a_boot_clears_it() {
+    use Period::{Boot, Quiet, Sent, Unknown, Unsent};
+    let ticket = |at: usize| (at, "ticket");
+    assert_eq!(unstarted_firings(&[Unsent(0), Sent(0), Quiet]), []);
+    assert_eq!(
+        unstarted_firings(&[Unsent(0), Unsent(0), Sent(0), Quiet]),
+        []
+    );
+    let refused = [Quiet, Unsent(0), Unsent(0), Unsent(0), Unsent(0), Unsent(0)];
+    assert_eq!(unstarted_firings(&refused), [ticket(3)]);
+    let booted = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Boot,
+        Quiet,
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+    ];
+    assert_eq!(unstarted_firings(&booted[..7]), [ticket(2)]);
+    assert_eq!(unstarted_firings(&booted), [ticket(2), ticket(7)]);
+    let second = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Unsent(1),
+        Unsent(1),
+        Unsent(1),
+        Quiet,
+    ];
+    assert_eq!(unstarted_firings(&second), [ticket(2), ticket(5)]);
+    let again = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Sent(0),
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+    ];
+    assert_eq!(unstarted_firings(&again), [ticket(2), ticket(6)]);
+    let unknown = [Unsent(0), Unsent(0), Unknown, Unknown];
+    assert_eq!(unstarted_firings(&unknown), []);
 }

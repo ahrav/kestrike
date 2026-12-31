@@ -75,6 +75,11 @@ names no option.
   refused directory names its failed condition, as in
   `the state directory is refused: its permission bits are 0755, and the
   store takes 0700`.
+  A `sweep` makes its root with the root's missing parents, and a `sim`
+  command its `--artifacts` directory with that directory's.
+  `sim archive` makes the archive's directory and none above it: where the
+  directory that is to hold the archive is absent, the command exits 2
+  ahead of its build with a line that names that parent directory.
 - **Delegated cgroup.** A user-owned cgroup-v2 directory whose
   `cgroup.controllers` lists `cpu`, `memory` and `pids`. Pass it as
   `--cgroup-root` or set `CAMPAIGN_CGROUP_ROOT`. Each command moves itself
@@ -96,7 +101,17 @@ names no option.
   below its own limit. `sweep`, `confirm` and `fuzz` make their own scope
   when they are given neither `--cgroup-root` nor `CAMPAIGN_CGROUP_ROOT`:
   each runs itself again in a new systemd user scope with `Delegate=yes`.
+  Where `systemd-run` starts no scope, as from a shell that reaches no
+  systemd user manager, the command exits 4 and its line names both ways
+  to give it a root.
   Every other command that runs attempts needs the root named.
+  A host that can give no delegated cgroup runs none of `sweep`,
+  `confirm`, `fuzz`, `admit`, `calibrate`, `dispatch`, `triage` and
+  `corpus add`. The `sim` commands take no cgroup, so such a host builds
+  an archive, lists its worker, and runs and replays a run from a
+  manifest. It derives no manifest, since each command that derives one
+  is among those eight: its `sim run` takes a manifest that a sweep of
+  the same archive wrote under `manifests/` of its root.
 
 One way to get a delegated cgroup from systemd:
 
@@ -148,7 +163,7 @@ updates it.
 cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
 ROOT=/data/dst/sweep        # meets the state directory requirements above
-ARCHIVE=/data/dst/archive-1 # must not exist yet
+ARCHIVE=/data/dst/archive-1 # must not exist yet, in a directory that does
 
 # Optimized worker with debug assertions on. The archive records the setting.
 # A sweep whose --profiles include `upload` raises the alarm on a worker
@@ -162,6 +177,10 @@ campaign sweep-status --root "$ROOT"
 campaign sweep-status --root "$ROOT" --summary
 campaign confirm --root "$ROOT" --archive "$ARCHIVE"
 ```
+
+`sim archive` builds the worker with a quiet Cargo: while it builds it
+prints the compiler's diagnostics and no progress, and then one JSON line
+with the archive's path and its pins.
 
 `sweep` verifies the archive before the first run and after the last, and
 starts `--workers` worker processes, 1 to 1024. It holds five descriptors
@@ -572,12 +591,15 @@ acknowledgment arrives.
 
 The three ordering controls run the `cluster-broad` shape with no minima.
 Each watches the first upload (version 0) of the run's hot key and the GETs
-of that key, through results the client sessions return: I(c), client c's
-session accepts a GET of the key; R(c), client c's session returns the
-outcome of a GET of the key; P, client 0's session reports version 0
-published. The plant changes the last byte of one complete read of version
+of that key, through what the clients' drivers take and what the turns
+collect from them: I(c), client c's driver takes a GET of the key, which
+numbers it whether or not an engine has admitted it yet; R(c), a read turn
+collects the terminal of a GET of the key by client c, behind the turn of
+the driver that wrote it; P, an outcome turn collects client 0's upload of
+version 0 as published. The plant changes the last byte of one complete read of version
 0, and the same turn's check fails it. At every depth the changed read is
-decided after P; a read decided before P is never changed. That order is
+decided after P; a read decided before P is never changed, where a read is
+decided at its collection. That order is
 common to the three controls and the depth column leaves it out:
 
 | Control | Premise: every order holds | Plant | Rule | Depth | n | k |
@@ -601,14 +623,16 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 4 and the default counts, the plant acted in 14, 5
-and 3 runs, and each of those runs was caught under the rule.
+at generator version 5 and the default counts, the plant acted in 44, 22
+and 13 runs, and each of those runs was caught under the rule; at
+generator version 4 it acted in 14, 5 and 3 runs, and each of those was
+caught under the rule as well.
 
 One order of the cache code was observed in no run of this controller: a
 read of version 0 that completes before P. Earlier plants, whose premise
 was that order and which this tree does not hold, acted in 0 of 300
-`cluster-broad` roots and in 0 of 60,000 runs at the same generator
-version and counts. That is a measurement over those roots, not a proof
+`cluster-broad` roots and in 0 of 60,000 runs at generator version 4
+and the same counts. That is a measurement over those roots, not a proof
 that no selection reaches the order. The reason offered is the clock
 rule: the clock moves only when nothing is runnable, and the collection
 of an upload's outcome is runnable from the client poll that took the
@@ -2057,7 +2081,7 @@ updates it.
 cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"
 STATE=/data/dst/state       # on xfs or ext4
-ARCHIVE=/data/dst/archive-1 # must not exist yet
+ARCHIVE=/data/dst/archive-1 # must not exist yet, in a directory that does
 SIM=/data/dst/sim           # run artifacts of sim commands
 ```
 

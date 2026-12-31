@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -276,6 +276,15 @@
   until the loop reads it lost, as the incumbent that list names (`Zone::incumbent`, same file): count no other
   host for it, and prove it as that list proves an incumbent that the shard record names standby. A shard with no
   such candidate stays without a standby after the raise, under its own blocker.
+  No fence is in flight: the restart of this step starts each one again, 620 s from the new run's first survey at
+  the default configuration, and the lost owner's shards stay down for that time. Read `part.owners_ended` in a
+  `status.json` whose `part.flags.store` reads `true`, and wait where it is above 0;
+  [what a restart costs](RB-control-plane.md#what-the-code-does) states what such a count asks on a tree whose
+  reconciler takes no step of a fence.
+  Read it again at each new document. A fence that does not end is the page of its own alarm, `fence-overdue`
+  ([RB-retirement](RB-retirement.md)), and this step waits for it. Read the count once more directly ahead of the restart: where it
+  stands above 0 there, make no restart, restore the previous file under the locks as the Rollback does beside a
+  standing hold, release what this step took, and return to this line.
   No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
   phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
   ([the reconciler guide](../../agents/reconciler.md#status-output)). The check passes on `gate` null; on
@@ -336,7 +345,7 @@
   admitted: under `{directory_lock}`, held until the first document after the restart, the target proof of
   [editing the directory file](README.md#editing-the-directory-file) holds, by that section's reading, baseline
   and deadline and by no file time. A restart starts the directory succession chain again from the file on disk
-  ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file the running loop refuses. The
+  ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file with no comparison, but for the bytes that the run ahead of it refused by succession. The
   document shows what the running process loaded and nothing of what the restart
   loads, which is `{config}` as it stands. So ahead of this step's edit, between the two replies that bracket
   the document, show that `{config}` is unchanged since the unit's start, by the comparison that
@@ -346,7 +355,11 @@
   which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
   root's umask cuts. A restart that
   returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
-  recorded owner, group and mode. Where one of these is
+  recorded owner, group and mode. Make the copy ahead of the comparison's last readings: behind that step's readings
+  ahead of a read, make the copy, read `directory` from the copy, show by `sudo cmp -- {config} COPY`, which exits 0,
+  that `{config}` equals it, and then take the two change times and the resolution of the path once more. A file
+  put at `{config}` ahead of the copy shows in those last readings, and one put there behind the copy in the
+  `cmp` or in them. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.
@@ -381,10 +394,11 @@
   Take the unit's lock and read its holds, by the rule of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1,
   ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
-  the rename, the restart and each restore of the previous file. Under the lock and ahead of the rename, read
+  the rename and the restart. Under the lock and ahead of the rename, read
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
-  differ, rename nothing, remove the proposed file and stop. Take the lock the same way ahead of each later
-  start of this step and keep it through that start. The lock excludes its holders alone: the service
+  differ, rename nothing, remove the proposed file and stop. Release it, `exec 8<&-`, once the restart's
+  command has returned. Take the lock the same way ahead of each later
+  restore of the previous file and each later start of this step, and keep it through both. The lock excludes its holders alone: the service
   manager's automatic restart takes none. The holder of a lock that is not taken is found by the listing of
   [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), which goes into
   the record of the stop. Where the lock is not taken, rename nothing over `{config}`,
@@ -459,8 +473,15 @@
   entries leaves by the census's own rule.
 - **Expected invariant:** the new value is above 0 and at most 4096 (`ZoneConfig::validate`); `cap` in the next
   document reads it.
-- **Timeout:** two ticks after the restart.
-- **Deviation:** the unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
+- **Timeout:** ten tick periods (`tick_us`, default 10 s) after the restart. The first document comes within two
+  where the first tick does not run over
+  ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)).
+- **Deviation:** the unit reads `active` at the Timeout's end and no document of the new run stands: that is no
+  failure of the raise. Restart nothing, stop nothing and take no Rollback. Release `{directory_lock}`, leave
+  the deploy dispatch stopped, and go to
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service), which the ticket
+  `status-absent` opens as well. Behind the first document of the new run read `cap` and resume the dispatch
+  from the stop this step set. The unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
   stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
   The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
   from the stop that this step set. The proof's baseline is the first document read under `{directory_lock}` whose

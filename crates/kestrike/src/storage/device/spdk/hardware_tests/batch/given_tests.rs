@@ -1,4 +1,4 @@
-//! The inputs of `measure`: what `given` takes of the variables and of the workload file, and each variable it refuses ahead of any act.
+//! The inputs of `measure`: what `given` takes of the variables, of the workload file and of a named shape record, and each variable it refuses ahead of any act.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -14,10 +14,11 @@ use super::super::cell::measure_tests::{filter_premise, unread_affinity};
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{Cpus, cpus_of};
 use super::super::cell::pattern::Pattern;
+use super::super::cell::shape::Record;
 use super::super::cell::tools::sha256_of;
 use super::given::{Given, given, held_inputs};
 use super::kept;
-use super::requests::{Batch, Row};
+use super::requests::{Batch, Hits, Row};
 use super::run_tests::Scratch;
 use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
 use crate::bind::fixture::{not_run, run_body};
@@ -26,6 +27,14 @@ use crate::storage::CpuSet;
 /// The cell's fixture workload: two classes with the weights 1 and 3, 8 objects and 2 requests in flight.
 const WORKLOAD: &str = include_str!("../cell/fixtures/workload.json");
 const BYTES: u64 = 64 << 20;
+
+/// The six values of `AttachShape::EBS` as a shape file holds them: one line with no line feed. The shape the product selects for the kind `ebs` also states a `write_join`, `best_fit` and `hold_full`, which this record leaves off.
+pub(super) const EBS: &str = r#"{"read_ops":8,"read_commands":8,"read_ahead":0,"buffer_bytes":262144,"table_depth":16,"metadata_commands":1}"#;
+/// The SHA-256 of the bytes of [`EBS`], as `sha256sum` gives it.
+pub(super) const EBS_SHA256: &str =
+    "89df6c4d7186a127934b9b8432639457d5137b92fb19e836a3611d2b71d697aa";
+/// The members of the harness's default shape at the fixture workload's concurrency of 2, as a shape file holds them.
+const DEFAULT: &str = r#"{"read_ops":2,"read_commands":4,"read_ahead":0,"buffer_bytes":16384,"table_depth":8,"metadata_commands":1}"#;
 
 /// The variables of one run beside a scratch directory that holds the workload file and the manifest. The state directory they name is yet to be made.
 pub(super) struct Inputs {
@@ -52,6 +61,7 @@ impl Inputs {
             ("SEED", "7".into()),
             ("FILLS", "8".into()),
             ("HITS", "20".into()),
+            ("ADMITTED_SERIAL", "vol0123456789abcdef0".into()),
             ("WORKLOAD", workload.into()),
         ];
         Self { scratch, pairs }
@@ -66,6 +76,13 @@ impl Inputs {
     pub(super) fn without(mut self, name: &str) -> Self {
         self.pairs.retain(|(held, _)| *held != name);
         self
+    }
+
+    /// The inputs with `text` as the shape file `shape.json` beside the workload file, and the shape's variable naming that file.
+    pub(super) fn shaped(self, text: &str) -> Self {
+        let path = self.dir().join("shape.json");
+        std::fs::write(&path, text).unwrap();
+        self.with("SHAPE", path)
     }
 
     pub(super) fn var(&self) -> impl Fn(&str) -> Option<OsString> + '_ {
@@ -118,7 +135,7 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
     let batch = &given.batch;
     assert_eq!(
         (batch.row, batch.pattern.keys, batch.hits),
-        (Row::Hit, 8, 20)
+        (Row::Hit, 8, Hits::Drawn(20))
     );
     assert_eq!((batch.pattern.seed, batch.count()), (u64::MAX, 20));
     let class = |metadata, body| Class { metadata, body };
@@ -287,7 +304,7 @@ fn swept_file(inputs: &Inputs, name: &str) -> PathBuf {
     file
 }
 
-/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the first gate, ahead of the lock, and keeps its entry. The file stands in the state directory ahead of the gate, as one the sweep removes: of the case's own user, with one link and no byte, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The first gate names the manifest's variable, and the entry stands with its inode and its bytes. The listing reserves the entry's device and inode as it does for the other kept names: a second name of the file outside the state directory is refused as well. A gate that knew the cell's names alone would take the manifest, and the admission's lock would unlink it. The other side: a file of the same making at a name the binder's rule does not hold, the staging name of no owner record, a digest of 63 digits and the suffix in another case, which the sweep keeps, stands at a free name and passes.
+/// A manifest at a staging name that the acquisition of the owner lock sweeps is refused by the first gate, ahead of the lock, and keeps its entry. The file stands in the state directory ahead of the gate, as one the sweep removes: of the case's own user, with one link and no byte, at `authority.tmp` and at a refused and an unconfirmed record's staging name. The first gate names the manifest's variable, and the entry stands with its inode and its bytes. The listing reserves the entry's device and inode as it does for the other kept names: a second name of the file outside the state directory is refused as well. A gate whose kept names left out the binder's rule of the swept staging names, which the cell's `owned` rule asks, would take the manifest, and the admission's lock would unlink it. The other side: a file of the same making at a name the binder's rule does not hold, the staging name of no owner record, a digest of 63 digits and the suffix in another case, which the sweep keeps, stands at a free name and passes.
 #[test]
 fn a_manifest_at_a_staging_name_that_the_owner_lock_sweeps_is_refused_at_the_first_gate() {
     use std::os::unix::fs::MetadataExt;
@@ -499,11 +516,12 @@ fn locked(inputs: &Inputs) -> (OwnerLock, PathBuf) {
     (lock, held)
 }
 
-/// One of the two inputs of a run: its variable's short name and the path [`Inputs::new`] gives it.
+/// One of the inputs of a run: its variable's short name and the path it has beside the workload file. The first two are the paths [`Inputs::new`] gives; the third is the shape file of [`Inputs::shaped`], which a run names or not.
 fn input(inputs: &Inputs, index: usize) -> (&'static str, PathBuf) {
     let (short, name) = [
         ("WORKLOAD", "workload.json"),
         ("WC_MANIFEST", "wc-manifest"),
+        ("SHAPE", "shape.json"),
     ][index];
     (short, inputs.dir().join(name))
 }
@@ -531,12 +549,12 @@ fn second(read: &Given, held: &Path, short: &str, path: &Path) -> Result<(), Str
     held_inputs(&read, held)
 }
 
-/// An input is known at the second gate by the file the first gate opened, by device and inode, and no path name stands in for it. An input that is moved to the name of the run's record behind the first gate is refused at the second, where its old name is left absent and where another file of the same bytes stands there: the retirement would unlink the last name of the file that was read. The unchanged input passes, and so does the input put back at its name.
+/// An input is known at the second gate by the file the first gate opened, by device and inode, and no path name stands in for it. An input that is moved to the name of the run's record behind the first gate is refused at the second, where its old name is left absent and where another file of the same bytes stands there: the retirement would unlink the last name of the file that was read. The unchanged input passes, and so does the input put back at its name. The shape file a run names is held as the workload file and the manifest are.
 #[test]
 fn an_input_moved_to_the_record_s_name_behind_the_first_gate_is_refused_at_the_second() {
-    for index in 0..2 {
+    for index in 0..3 {
         for replaced in [false, true] {
-            let inputs = Inputs::new("ebs");
+            let inputs = Inputs::new("ebs").shaped(EBS);
             let (short, path) = input(&inputs, index);
             let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
@@ -556,12 +574,12 @@ fn an_input_moved_to_the_record_s_name_behind_the_first_gate_is_refused_at_the_s
     }
 }
 
-/// An input stands as a regular file whose last name is no symbolic link, at both gates. An input that is absent, a directory at its name, and a symbolic link at its name are each refused by the first gate, and by the second where the name changed behind the first. The link leads to the very file that was read, moved to a free name beside it, so the file and its route are free and the link at the last name alone refuses it.
+/// An input stands as a regular file whose last name is no symbolic link, at both gates. An input that is absent, a directory at its name, and a symbolic link at its name are each refused by the first gate, and by the second where the name changed behind the first. The link leads to the very file that was read, moved to a free name beside it, so the file and its route are free and the link at the last name alone refuses it. The shape file a run names is held as the workload file and the manifest are.
 #[test]
 fn an_input_that_is_absent_no_regular_file_or_a_link_at_its_last_name_is_refused_at_both_gates() {
-    for index in 0..2 {
+    for index in 0..3 {
         for change in ["absent", "a directory", "a link"] {
-            let inputs = Inputs::new("ebs");
+            let inputs = Inputs::new("ebs").shaped(EBS);
             let (short, path) = input(&inputs, index);
             let read = given(&inputs.var(), pair()).unwrap();
             let (_lock, held) = locked(&inputs);
@@ -579,13 +597,13 @@ fn an_input_that_is_absent_no_regular_file_or_a_link_at_its_last_name_is_refused
     }
 }
 
-/// Both gates refuse the same routes. An input that is moved into the soak store behind the first gate, with a symbolic link to it left at its old name, is refused at the second gate as a fresh `given` refuses it. So is an input whose directory is replaced, behind the first gate, by a link to a directory of the store that holds the file by then: its path still leads to the file that was read, through a name the state directory keeps.
+/// Both gates refuse the same routes. An input that is moved into the soak store behind the first gate, with a symbolic link to it left at its old name, is refused at the second gate as a fresh `given` refuses it. So is an input whose directory is replaced, behind the first gate, by a link to a directory of the store that holds the file by then: its path still leads to the file that was read, through a name the state directory keeps. The shape file a run names is held as the workload file and the manifest are.
 #[test]
 fn an_input_moved_into_the_store_with_a_link_at_its_old_name_is_refused_at_both_gates() {
     use std::os::unix::fs::symlink;
-    for index in 0..2 {
+    for index in 0..3 {
         for above in [false, true] {
-            let inputs = Inputs::new("ebs");
+            let inputs = Inputs::new("ebs").shaped(EBS);
             let (short, plain) = input(&inputs, index);
             let dir = inputs.dir().join("in");
             std::fs::create_dir(&dir).unwrap();
@@ -1394,7 +1412,7 @@ fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     assert_eq!(shaped(&first), shaped(&second));
 }
 
-/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory.
+/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory. The hits are a count from 1 to 16777216 in digits alone or the word `each` as it is spelled: a count of 0 or past the bound, a count with a sign, the word in another case, with a space ahead of it or behind it, twice, or cut short, and the empty value are each refused in words that hold the variable's name, the value and both forms. The word gives a batch whose hits are each fill: a row `hit` of it counts the fills. A value that is no UTF-8 is refused in the same words, with its bytes shown as text, and not by a rule of its encoding. The variable is read once: where it reads one count at its first read and another at each later one, the batch holds the first. The admitted serial is a needed variable held to no form: unset, it is refused by its name, the empty word is refused by the name and the rule of a word that is not empty, and a word with a space, with an `=` or of 21 characters, which no serial of the cell's form is, is taken as stated, for the probe's comparison to refuse.
 #[test]
 fn a_missing_or_refused_variable_is_named() {
     let named = |short: &str| format!("KESTRIKE_CELL_{short}");
@@ -1410,6 +1428,7 @@ fn a_missing_or_refused_variable_is_named() {
         "SEED",
         "FILLS",
         "HITS",
+        "ADMITTED_SERIAL",
         "WORKLOAD",
     ];
     for short in all {
@@ -1419,6 +1438,7 @@ fn a_missing_or_refused_variable_is_named() {
     }
     let number = "a whole number of digits alone, at most 18446744073709551615";
     let rows = "fill or hit";
+    let hits = "1 to 16777216, or the word each";
     let route = "a path that leads to the file the input check opened, by no entry the state directory keeps";
     let refused = [
         ("ROW", "load", Some(rows)),
@@ -1431,8 +1451,21 @@ fn a_missing_or_refused_variable_is_named() {
         ("SEED", "18446744073709551616", Some(number)),
         ("FILLS", "0", Some("1 to 16777216")),
         ("FILLS", "9", Some("at most 8, the workload's population")),
-        ("HITS", "0", Some("1 to 16777216")),
-        ("HITS", "16777217", Some("1 to 16777216")),
+        ("HITS", "0", Some(hits)),
+        ("HITS", "16777217", Some(hits)),
+        ("HITS", "+20", Some(hits)),
+        ("HITS", "EACH", Some(hits)),
+        ("HITS", "Each", Some(hits)),
+        ("HITS", "each ", Some(hits)),
+        ("HITS", " each", Some(hits)),
+        ("HITS", "eacheach", Some(hits)),
+        ("HITS", "eac", Some(hits)),
+        ("HITS", "", Some(hits)),
+        (
+            "ADMITTED_SERIAL",
+            "",
+            Some("the serial of the admitted volume, not empty"),
+        ),
         ("WORKLOAD", "workload.json", Some("an absolute path")),
         ("WORKLOAD", "/nowhere/workload.json", Some(route)),
     ];
@@ -1442,7 +1475,33 @@ fn a_missing_or_refused_variable_is_named() {
         assert_eq!(refused.err(), worded, "{short}={value}");
     }
     let most = given_of(Inputs::new("ebs").with("HITS", "16777216")).unwrap();
-    assert_eq!(most.hits, 1 << 24);
+    assert_eq!(most.hits, Hits::Drawn(1 << 24));
+    let each = given_of(Inputs::new("ebs").with("HITS", "each")).unwrap();
+    assert_eq!(
+        (each.hits, each.row, each.count()),
+        (Hits::Each, Row::Hit, 8)
+    );
+    let fewer = Inputs::new("ebs").with("HITS", "each").with("FILLS", "5");
+    assert_eq!(given_of(fewer).unwrap().count(), 5, "the fills' own count");
+    let raw = Inputs::new("ebs").with("HITS", OsStr::from_bytes(b"each\xff"));
+    let worded = format!("{}: each\u{fffd}: {hits}", named("HITS"));
+    assert_eq!(given_of(raw).err(), Some(worded), "a value of no UTF-8");
+    let inputs = Inputs::new("ebs");
+    let (fixed, reads) = (inputs.var(), std::cell::Cell::new(0u32));
+    let changing = |name: &str| match name {
+        "KESTRIKE_CELL_HITS" => {
+            reads.set(reads.get() + 1);
+            Some(OsString::from(if reads.get() == 1 { "7" } else { "9" }))
+        }
+        other => fixed(other),
+    };
+    let once = given(&changing, pair()).unwrap().batch.hits;
+    assert_eq!((once, reads.get()), (Hits::Drawn(7), 1), "one read");
+    for word in ["vol0123456789abcdef0 ", "vol=0", "vol0123456789abcdef01"] {
+        let inputs = Inputs::new("ebs").with("ADMITTED_SERIAL", word);
+        let taken = given(&inputs.var(), pair()).map(|given| given.admitted_serial);
+        assert_eq!(taken.as_deref(), Ok(word), "a word of no serial's form");
+    }
 
     // The fills' own bound, over a workload whose population is past it, so the population's rule refuses no such count: one fill above the most keys of a pattern is refused by the count's rule alone.
     let inputs = Inputs::new("ebs");
@@ -1551,6 +1610,106 @@ fn a_missing_or_refused_variable_is_named() {
     std::fs::write(&unparsed, "{}").unwrap();
     let refused = given_of(inputs.with("WORKLOAD", unparsed)).unwrap_err();
     assert!(refused.starts_with("KESTRIKE_CELL_WORKLOAD: "), "{refused}");
+}
+
+/// A shape record that a run names is used or refused, and no refusal falls back to the default. `given` refuses a path that is relative or empty by the path's rule; a file that is absent, or whose last name starts as a batch record's does, in the words of the walk; a file that holds no shape record under the shape's variable, with the ends the cell's reader gives; a file of one byte past 1 MiB under the shape's variable, where the workload's reader would name the workload's; and a record that the build's attach checks refuse, in the words of the cell's input check. The row of `read_ops` 0 holds the place at which the record enters the shape: the storage's plan refuses that value, so a record that entered ahead of the prefix check would be refused there under the workload's variable, and the row asks the attach checks' words. Each refusal leaves the state directory unmade. The case gathers every row that is not refused as stated and names them together. A file of exactly 1 MiB is read whole, by the digest of its bytes, and the record of the `ebs` members is taken: the shape then holds its values and the digest of the file's bytes.
+#[test]
+fn a_named_shape_record_is_used_or_refused_ahead_of_any_act() {
+    let variable = "KESTRIKE_CELL_SHAPE";
+    let mut faults: Vec<String> = Vec::new();
+    let mut refused = |what: &str, inputs: Inputs, stated: &dyn Fn(&str) -> bool| {
+        let read = given(&inputs.var(), pair()).map(drop);
+        let held = read.as_ref().is_err_and(|reason| stated(reason));
+        if !held || inputs.state().exists() {
+            faults.push(format!("{what}: {read:?}"));
+        }
+    };
+    for value in ["shape.json", ""] {
+        let rule = format!("{variable}: {value}: an absolute path");
+        let inputs = Inputs::new("ebs").with("SHAPE", value);
+        refused(&format!("the path {value:?}"), inputs, &|reason| {
+            reason == rule
+        });
+    }
+    let inputs = Inputs::new("ebs");
+    let absent = inputs.dir().join("absent.json");
+    let route = held_refusal("SHAPE", &absent).unwrap_err();
+    let inputs = inputs.with("SHAPE", &absent);
+    refused("an absent file", inputs, &|reason| reason == route);
+    let inputs = Inputs::new("ebs");
+    let record = inputs.dir().join("cell-batch.shape");
+    std::fs::write(&record, EBS).unwrap();
+    let route = held_refusal("SHAPE", &record).unwrap_err();
+    let inputs = inputs.with("SHAPE", &record);
+    refused("a record's name", inputs, &|reason| reason == route);
+
+    let cut = DEFAULT.replace(r#","table_depth":8"#, "");
+    assert_ne!(cut, DEFAULT, "premise: the member is cut");
+    let unread = [
+        ("[]", "is not an object"),
+        (cut.as_str(), "table_depth: the key is missing"),
+    ];
+    for (text, end) in unread {
+        let stated = |reason: &str| {
+            let rest = reason.strip_prefix("KESTRIKE_CELL_SHAPE: ");
+            rest.is_some_and(|rest| rest.ends_with(end))
+        };
+        refused(text, Inputs::new("ebs").shaped(text), &stated);
+    }
+    let padded = |len: usize| format!("{DEFAULT}{}", " ".repeat(len - DEFAULT.len()));
+    let inputs = Inputs::new("ebs").shaped(&padded((1 << 20) + 1));
+    let path = inputs.dir().join("shape.json");
+    let long = format!(
+        "{variable}: {}: a regular file of at most 1048576 bytes",
+        path.display()
+    );
+    refused("a file of 1048577 bytes", inputs, &|reason| reason == long);
+    let attach = [
+        (
+            r#""table_depth":8"#,
+            r#""table_depth":7"#,
+            "shape-record: BurstAboveDepth",
+        ),
+        (
+            r#""read_ops":2"#,
+            r#""read_ops":1"#,
+            "shape-record: read_ops 1 is below rates.concurrency 2",
+        ),
+        (
+            r#""read_ops":2"#,
+            r#""read_ops":0"#,
+            "shape-record: read_ops 0 is below rates.concurrency 2",
+        ),
+    ];
+    for (from, to, reason) in attach {
+        assert_eq!(DEFAULT.matches(from).count(), 1, "premise: {from}");
+        let inputs = Inputs::new("ebs").shaped(&DEFAULT.replace(from, to));
+        refused(to, inputs, &|said| said == reason);
+    }
+    assert!(faults.is_empty(), "not refused as stated: {faults:#?}");
+
+    let digest = |read: &Given| {
+        let record = read.batch.shape.record.as_ref().map(Record::json);
+        record.map(|record| record["sha256"].clone())
+    };
+    let whole = padded(1 << 20);
+    let edge = Inputs::new("ebs").shaped(&whole);
+    let read = given(&edge.var(), pair()).unwrap();
+    assert_eq!(digest(&read), Some(sha256_of(whole.as_bytes()).into()));
+    let inputs = Inputs::new("ebs").shaped(EBS);
+    let read = given(&inputs.var(), pair()).unwrap();
+    let stated = read.batch.shape.record.as_ref().map(Record::json);
+    let members = serde_json::json!({
+        "read_ops": 8,
+        "read_commands": 8,
+        "read_ahead": 0,
+        "buffer_bytes": 262144,
+        "table_depth": 16,
+        "metadata_commands": 1,
+        "sha256": EBS_SHA256,
+    });
+    assert_eq!(stated, Some(members));
+    assert!(!inputs.state().exists(), "the state directory is not made");
 }
 
 /// Row `hit` takes a shape with a warm guard alone, since its second open must read warm: a volume whose payload gives no guard is refused by `KESTRIKE_CELL_BYTES` ahead of any act, and row `fill`, which opens cold alone, takes it.

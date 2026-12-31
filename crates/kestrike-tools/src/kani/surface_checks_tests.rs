@@ -1633,7 +1633,13 @@ fn a_tracked_link_at_or_below_a_path_the_build_read_refuses_by_its_name() {
 #[test]
 fn an_input_at_the_top_under_a_name_a_receipt_gives_an_evidence_file_refuses() {
     let none = declared(&[], &[]);
-    for name in ["Cargo.lock", "kani-list.d", "kani-2.txt", "report.json"] {
+    for name in [
+        "Cargo.lock",
+        "kani-list.d",
+        "kani-2.txt",
+        "kani-2.d",
+        "report.json",
+    ] {
         let top = checkout(&[(name, "held\n"), ("crates/other/Cargo.lock", "held\n")]);
         assert!(check_surface_in(&top, &none, &isolated(), &[]).is_ok());
         let nested = ["crates/other/Cargo.lock".to_owned()];

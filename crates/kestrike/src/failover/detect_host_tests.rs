@@ -40,6 +40,7 @@ pub(crate) fn bounds() -> WatchBounds {
         shards: 16,
         per_tick: 4,
         self_suspect: 3,
+        sync: None,
     }
 }
 
@@ -2876,7 +2877,7 @@ thread_local! {
 /// removes the brake on correlated declarations, `stale-declared` keeps a declared reading fresh across a healthy
 /// heartbeat, `gray-unread-after-quorum` reads no vote past the quorum's `k`-th counted one for gray evidence, and
 /// `stale-gray-counts` reads gray evidence from votes that do not count.
-const DEFECTS: [&str; 10] = [
+const DEFECTS: [&str; 11] = [
     "declared-as-gray",
     "declared-counts",
     "unbraked",
@@ -2887,6 +2888,7 @@ const DEFECTS: [&str; 10] = [
     "unconfirmed",
     "returning-reads-dead",
     "read-by-last-sent",
+    "held-silent",
 ];
 
 /// Whether the running control planted `defect`.
@@ -3949,3 +3951,6 @@ fn a_gray_suspicion_that_reads_silent_behind_a_cut_stands_again_from_the_close_b
 
 #[path = "detect_attempt_tests.rs"]
 mod attempt;
+
+#[path = "detect_answers_tests.rs"]
+mod answers;

@@ -6,9 +6,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::time::{Duration, Instant};
 
 use crate::building::{
-    LINE_LIMIT, LINK, Link, NAMES, NATIVE, RECIPE_LIMIT, Rename, Said, Staged, TURN, artifact,
-    bounded, built, built_by, finish_by, lines, measure_words, passed, refused, regulars,
-    sync_directory, withdraw,
+    CHECK_NAME, LINE_LIMIT, LINK, Link, NAMES, NATIVE, OUT, RECIPE_LIMIT, Rename, Said, Staged,
+    TURN, artifact, bounded, built, built_by, finish_by, lines, measure_words, passed, refused,
+    regulars, sync_directory, withdraw,
 };
 use crate::custody::Lock;
 use crate::custody_tests::Scratch;
@@ -474,8 +474,7 @@ fn a_build_withdraws_the_earlier_executables_ahead_of_a_sync_that_fails() {
 }
 
 /// Mode 0300 lets a non-root owner remove entries but denies the read access needed to open the
-/// directory for a sync. A process with CAP_DAC_OVERRIDE can open the directory despite mode 0300,
-/// and the case then cannot detect an early sync.
+/// directory for a sync.
 #[test]
 fn a_build_withdraws_the_earlier_executables_where_no_directory_can_be_opened_for_a_sync() {
     let scratch = Scratch::new("unreadable");
@@ -1023,7 +1022,21 @@ impl StandIn {
         fs::write(scratch.0.join("driver.body"), b"driver\n").expect("written");
         fs::write(scratch.0.join("kestrike-tools.body"), TOOLS_BODY).expect("written");
         fs::write(scratch.0.join("mode"), mode).expect("written");
-        let ran = Command::new(std::env::current_exe().expect("the test executable"))
+        let own = std::env::current_exe().expect("the test executable");
+        let started = match mode {
+            "published" => {
+                let out = top.join(OUT);
+                fs::create_dir_all(&out).expect("made");
+                // Only the `cp` child opens the destination for writing; `status()` waits for its exit, so its write
+                // descriptor is closed before this branch returns the executable path.
+                let mut copy = Command::new("cp");
+                copy.arg(&own).arg(out.join(CHECK_NAME));
+                assert!(copy.status().expect("cp starts").success());
+                out.join(CHECK_NAME)
+            }
+            _ => own,
+        };
+        let ran = Command::new(started)
             .args([
                 "building_tests::a_build_over_stand_ins_for_cargo_publishes_what_the_recipe_s_line_builds",
                 "--exact",
@@ -1179,6 +1192,20 @@ target/campaign-perf [true, true, true]
     let cause = "campaign-perf/bench/Cargo.lock is no regular file";
     assert!(undriven.result.contains(cause), "{}", undriven.result);
     assert_eq!(undriven.published(), NAMES[..3]);
+}
+
+#[test]
+fn a_build_that_runs_from_the_published_check_publishes_that_check_again() {
+    let again = StandIn::build("stand-in-published", "published", &[]);
+    assert_eq!(again.result, "built");
+    assert_eq!(again.published(), NAMES);
+    let published = again.scratch.0.join("top").join(OUT).join(CHECK_NAME);
+    let own = std::env::current_exe().expect("the test executable");
+    let bytes = |path: &Path| fs::read(path).expect("reads");
+    assert!(
+        bytes(&published) == bytes(&own),
+        "the published check holds the bytes of the program that ran the build"
+    );
 }
 
 #[test]

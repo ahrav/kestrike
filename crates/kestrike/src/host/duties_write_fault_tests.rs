@@ -13,7 +13,7 @@ use super::step_tests::{
     Choices, Held, KEYS, NEVER, STEP_US, fill, tick_fills, warm_objects, wide,
 };
 use super::tests::{Filling, TEST_VIEW_US as VIEW_US, periods, records_for};
-use super::{Duties, Linked};
+use super::{Duties, Linked, StoppedFills};
 use crate::failover::planned::Kind;
 use crate::failover::records::{FIRST_SLOT_UNIT, ShardRecord};
 use crate::failover::report::{
@@ -22,6 +22,7 @@ use crate::failover::report::{
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::fallback::{Fallback, fall_back};
+use crate::host::inputs_tests::Windowed;
 use crate::host::lane::Lane;
 use crate::host::link::{Incarnation, Link, Status};
 use crate::host::recover_tests::{Identity, own_holds};
@@ -47,7 +48,7 @@ use crate::storage::page_coverage::Interval;
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_sim::{layout, object_key, region};
+use crate::storage::warm_sim::{layout, object_key, on_case_threads, region};
 use crate::storage::{
     CacheVersion, EngineBudget, IO_UNIT, MetadataOutcome, Readiness, Storage, WorkBudget,
 };
@@ -80,6 +81,7 @@ fn class_of(start: u64) -> Class {
 enum Span {
     Block { results: u64 },
     Burst { turns: u64 },
+    Unit(u64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,6 +119,8 @@ struct Plan {
     /// Each mutating turn attempts `removes` REMOVE appends before its own mutation.
     removes: u64,
     once: bool,
+    stop: Option<u64>,
+    aged: bool,
 }
 
 impl Plan {
@@ -139,7 +143,13 @@ impl Plan {
             covered: 0,
             removes: 0,
             once: false,
+            stop: None,
+            aged: false,
         }
+    }
+
+    const fn aged(self) -> Self {
+        Self { aged: true, ..self }
     }
 
     const fn once(self) -> Self {
@@ -197,6 +207,7 @@ struct Ran {
     pass_at_end: Option<&'static str>,
     named_at_end: Option<(ShardRecord, u64)>,
     failed: u64,
+    fault_unit: Option<u64>,
     first_failed: Option<u64>,
     sooner_behind: u64,
     writes: BTreeMap<Class, u64>,
@@ -204,6 +215,9 @@ struct Ran {
     before: ShardRecord,
     after: ShardRecord,
     left: Option<Left>,
+    stopped: Option<StoppedFills>,
+    left_by_the_stop: u64,
+    asked: Option<([u64; 2], (u32, u64))>,
 }
 
 impl Ran {
@@ -256,7 +270,7 @@ fn duties_of<'w>(
     let client = Client::open(stage.store.clone(), MemLog::default()).unwrap();
     let bounds = SuffixBounds {
         limits: SuffixLimits {
-            flush_ns: plan.flush_ns,
+            flush_ns: u32::try_from(plan.flush_ns).expect("the interval fits 32 bits"),
             ..wide().limits
         },
         step: plan.step,
@@ -389,6 +403,8 @@ impl<'w> Mutations<'w> {
                 }
             }
             Entry::Vacant(object) => match fill(owner, storage, &mut self.filling, (n, &payload)) {
+                // A fill refused for room while a retired slot awaits its return waits for the next round.
+                None if self.filling.is_none() && storage.awaits_certified() => {}
                 None if self.filling.is_none() => {
                     self.refused("fill begin or reservation".to_owned());
                 }
@@ -498,8 +514,13 @@ fn tenure(
         let (mut entries, mut statuses) = (Vec::new(), Vec::new());
         let (mut roll_due, mut roll_active, mut planted) = (None, false, false);
         let (mut ended_at, mut exit_turn) = (None, None);
+        let (mut stopped, mut asked) = (None, None);
         let (mut behind_end, mut writes_at_end, mut covers_acked) = (0_u64, 0_usize, 0_usize);
         let (mut pass_at_end, mut named_at_end) = (None, None);
+        let skips = Cell::new(false);
+        if plan.stop.is_some() {
+            stage.patience = 80 * WINDOW_US;
+        }
         let (mut turn, mut serial) = (0_u64, 0_u64);
         let (ending, _) = stage.serve_until(
             |rounds, _, stop| {
@@ -528,6 +549,7 @@ fn tenure(
                             *fault_unit.get_or_insert(unit) == unit && failed < results
                         }
                         Span::Burst { turns } => at < fault.from + turns,
+                        Span::Unit(bad) => unit == bad,
                     };
                     let status = Fault::Status(fault.status);
                     if due && rounds.control.try_fault(token, status).is_ok() {
@@ -544,7 +566,7 @@ fn tenure(
                         pending = Some((n, rounds.get(n), Vec::new()));
                     }
                     if let Some((n, id, bytes)) = pending.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         match outcome {
                             Fetched::Complete => {
@@ -575,7 +597,7 @@ fn tenure(
                         }
                     }
                     if let Some((n, id, bytes)) = probing.as_mut()
-                        && let Some(outcome) = rounds.fetched(*id, bytes)
+                        && let Some(outcome) = rounds.fetched_late(*id, bytes)
                     {
                         let got = match outcome {
                             Fetched::Complete => Ok(Some(std::mem::take(bytes))),
@@ -599,6 +621,9 @@ fn tenure(
                     ended.set(true);
                 }
                 if ended.get() {
+                    if skips.get() {
+                        rounds.skip.set(rounds.skip.get() + 2 * WINDOW_US);
+                    }
                     stop.store(true, Ordering::Release);
                 }
             },
@@ -639,14 +664,26 @@ fn tenure(
                     }
                 }
                 let (early, at) = (now < duties.step_at, duties.step_at);
+                if plan.aged && asked.is_none() && storage.kept_units() != 0 {
+                    let from = duties.open_from.expect("a tenure that fills is open");
+                    duties.kept_place_roll(owner, from + HOUR_US - 1);
+                    let younger = duties.kept_roll_at.take();
+                    assert_eq!(younger, Some(u64::MAX), "one microsecond under the hour");
+                    duties.kept_place_roll(owner, from + HOUR_US);
+                    let at = duties.kept_roll_at.expect("the request's time");
+                    let tenure = owner.tenure();
+                    asked = Some(([from + HOUR_US, at], (tenure.shard().get(), tenure.get())));
+                    duties.kept_roll_at = Some(now + ASKED_US);
+                }
                 let exit = duties.turn(owner, now);
+                stopped = duties.stopped_fills(owner).or(stopped);
                 sooner_behind += u64::from(failing.get() && early && duties.step_at != at);
                 tick_fills(storage, now);
                 if let Some(status) = link.status.take() {
                     entries.extend(status.entry);
                     statuses.push(status);
                 }
-                if owner.held_invalidations() == 0 {
+                if owner.held_invalidations() == 0 && owner.authority_state() == State::Serving {
                     covers_acked = mutations.covers.len();
                 }
                 let log = storage.with_suffix(|log| {
@@ -698,6 +735,15 @@ fn tenure(
                 }
                 if plan.cut.is_some_and(|(at, _)| turn == at) {
                     cut_now.set(true);
+                } else if plan.stop == Some(turn) {
+                    ended.set(true);
+                    match plan.meeting {
+                        Some(Meeting::Withdraws(cause)) => {
+                            owner.authority_event(Event::Withdraw(cause), now);
+                        }
+                        Some(Meeting::Closes) => skips.set(true),
+                        _ => {}
+                    }
                 } else if turn <= plan.mutating_turns {
                     serial += 1;
                     for _ in 0..plan.removes {
@@ -721,6 +767,9 @@ fn tenure(
         if probing.is_some() {
             *probes.entry("unanswered".to_owned()).or_insert(0_u64) += 1;
         }
+        let left_by_the_stop = storage
+            .with_suffix_counted(|log| log.pending_records())
+            .unwrap_or(u64::MAX);
         let accepted = control.accepted(Operation::Write);
         assert!(
             ending.exit != Exit::Rerun(Rerun::Metadata)
@@ -760,6 +809,7 @@ fn tenure(
             pass_at_end,
             named_at_end,
             failed,
+            fault_unit,
             first_failed,
             sooner_behind,
             writes,
@@ -767,6 +817,9 @@ fn tenure(
             before,
             after: shard_record(&stage.store),
             left,
+            left_by_the_stop,
+            stopped,
+            asked,
         }
     })
 }
@@ -809,6 +862,7 @@ impl World {
         let kept = (self.volume.0.clone(), self.volume.1.clone());
         let registry = self.registry.clone();
         let ledger = (&mut self.held, &mut self.choices);
+        let _reserve = super::step_tests::plan_reserve_in_small();
         inline(|| tenure(identity, (kept, registry), ledger, plan))
     }
 
@@ -878,6 +932,16 @@ fn prefix_behind(
 const ROLLS: Plan = Plan::of(NEVER, true, 3_000);
 
 const NONE: [String; 0] = [];
+
+const HOUR_US: u64 = 3_600_000_000;
+
+const ASKED_US: u64 = 50_000;
+
+const WINDOW_US: u64 = 2_000_000;
+
+const EVERY_PAYLOAD_WRITE: Span = Span::Burst {
+    turns: u64::MAX / 2,
+};
 
 fn failing_journal(results: u64) -> Plan {
     ROLLS.failing(Class::Journal, 5, Span::Block { results })
@@ -961,11 +1025,15 @@ fn a_key_under_unacknowledged_coverage_restarts_absent_or_at_the_value_of_its_pr
     }
 }
 
+/// The control is a tenure whose first journal write failed once, which ended its second use; a tenure with no
+/// failed write takes its blocks again and has no bound to roll at. A block that fails inside its retry budget
+/// persists, the tenure rolls as the control does, and it writes that block once more for each failure past the
+/// first.
 #[test]
 fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with_no_fault() {
     let mut clean = World::seeded(1);
     let warm = clean.held.clone();
-    let control = clean.run(Identity::owner(), ROLLS);
+    let control = clean.run(Identity::owner(), ROLLS.once());
     assert_eq!(control.exit, Exit::Rerun(Rerun::Planned));
     assert_eq!(control.rose, Some(State::Serving));
     assert!(control.applied() > 20, "{}", control.applied());
@@ -979,7 +1047,7 @@ fn a_journal_block_inside_its_retry_budget_persists_and_the_tenure_rolls_as_with
         assert_eq!(ran.applied(), control.applied(), "{results}");
         assert_eq!(ran.marks, NONE, "{results}");
         let journal = |ran: &Ran| ran.writes.get(&Class::Journal).copied();
-        let written = journal(&control).map(|writes| writes + results);
+        let written = journal(&control).map(|writes| writes + results - 1);
         assert_eq!(journal(&ran), written, "{results}");
         let (_, kept) = world
             .restart(Identity::owner(), (&ran, ran.durable), &warm)
@@ -1356,7 +1424,11 @@ fn a_withdrawal_that_waits_beside_the_ended_metadata_keeps_the_tenure_polling_wi
     assert_eq!(held.fills[1] + held.removals[1], 0);
     assert_eq!(refused_behind_the_end(&held), held.behind_end);
     let unheld = met(Meeting::Withdraws(Cause::Unheld));
-    assert_eq!(unheld.exit, Exit::Stopped);
+    assert!(
+        matches!(&unheld.exit, Exit::Fault(fault) if fault.starts_with(crate::host::serve::TAIL_LEFT)),
+        "the withdrawn tenure seals no block, so the stop leaves its pending records: {:?}",
+        unheld.exit
+    );
     assert!(unheld.behind_end >= 400, "{}", unheld.behind_end);
     assert_eq!(unheld.fills[1] + unheld.removals[1], 0);
 }
@@ -1372,14 +1444,14 @@ fn a_block_that_fails_past_its_budget_under_a_capture_names_no_partial_checkpoin
     let (mut covered, mut given_up) = (0_usize, 0_usize);
     const LAST: u64 = 29;
     let behind = capturing.failing(Class::Journal, LAST + 1, Span::Block { results: 3 });
-    let behind = World::seeded(1).run(Identity::owner(), behind);
+    let behind = World::seeded(11).run(Identity::owner(), behind);
     assert_eq!(
         (behind.failed, behind.exit),
         (0, Exit::Stopped),
         "premise: the tenure submits its last journal write at turn {LAST}"
     );
     for from in 1..=LAST {
-        let mut world = World::seeded(1);
+        let mut world = World::seeded(11);
         let warm = world.held.clone();
         let plan = capturing.failing(Class::Journal, from, Span::Block { results: 3 });
         let ran = world.run(Identity::owner(), plan);
@@ -1693,13 +1765,15 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         rebase: true,
         ..Plan::of(1_000, false, 3_000)
     };
-    let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
-        (0_usize, 0_u64, 0_u64, 0_u64);
-    let mut classes = BTreeSet::new();
-    let rows = [false, true]
+    let rows: Vec<(bool, u64)> = [false, true]
         .into_iter()
-        .flat_map(|rolling| (1..=4_u64).map(move |seed| (rolling, seed)));
-    for (rolling, seed) in rows {
+        .flat_map(|rolling| (1..=4).map(move |seed| (rolling, seed)))
+        .collect();
+    let ran = on_case_threads(rows.len(), |at| {
+        let (rolling, seed) = rows[at];
+        let (mut purges, mut hits, mut refused_fills, mut refused_removals) =
+            (0_usize, 0_u64, 0_u64, 0_u64);
+        let (mut refused_holds, mut classes) = (0_usize, BTreeSet::new());
         let mut world = World::seeded(seed);
         let media = world.volume.1.borrow().clone();
         let start = shard_record(&world.volume.0);
@@ -1772,8 +1846,25 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
                 let stands = (Some(Metadata::Open), Some(Readiness::Live));
                 assert_eq!((last.metadata, last.readiness), stands, "{row}");
             }
+            let set_aside = ran.entries.iter().filter_map(|entry| entry.holds_refused);
+            let set_aside = set_aside
+                .max()
+                .expect("an entry that states its refused holds");
+            let sent = ran.writes.get(&Class::Payload).copied().unwrap_or(0);
+            assert!(
+                u64::from(set_aside) <= sent,
+                "{row}: {set_aside} refused holds behind {sent} failed payload writes"
+            );
+            if firing(&ran.entries)
+                .iter()
+                .any(|(id, _)| *id == "holds-refused")
+            {
+                assert!(set_aside >= 1, "{row}");
+                refused_holds += 1;
+            }
             let refused = |label: &str| ran.refusals.get(label).copied().unwrap_or(0);
             refused_fills += refused("live fill write failed");
+            refused_fills += refused("live fill begin or reservation");
             refused_removals += refused("live invalidate History");
             hits += ran.probed("live restored hit");
             classes.extend(ran.writes.keys().copied());
@@ -1787,7 +1878,18 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
             *world.volume.1.borrow() == media,
             "rolling {rolling}, seed {seed}: a write moved a byte of the medium"
         );
-    }
+        let counts = [
+            purges as u64,
+            hits,
+            refused_fills,
+            refused_removals,
+            refused_holds as u64,
+        ];
+        (counts, classes)
+    });
+    let [purges, hits, refused_fills, refused_removals, refused_holds] =
+        std::array::from_fn(|at| ran.iter().map(|(counts, _)| counts[at]).sum::<u64>());
+    let classes: BTreeSet<Class> = ran.into_iter().flat_map(|(_, classes)| classes).collect();
     assert_eq!(
         classes,
         BTreeSet::from([Class::Unit, Class::Journal, Class::Payload])
@@ -1797,10 +1899,14 @@ fn a_disk_that_refuses_every_write_serves_its_pool_through_each_restart_and_ends
         "{purges} acknowledged purges, {hits} hits, {refused_fills} refused fills, \
          {refused_removals} removals refused at the bound"
     );
+    assert!(
+        refused_holds >= 1,
+        "no tenure whose payload writes failed fired holds-refused"
+    );
 }
 
 type Named = Option<(ShardGeneration, ActivatedEpoch)>;
-type Carried = Option<(Named, Option<u8>)>;
+type Carried = Option<(Named, Option<u32>)>;
 
 /// `Heard` pairs tenure-end observations with sealed reports to check which failed-command counts reach their
 /// alarm row.
@@ -1813,14 +1919,23 @@ struct Heard {
 /// A turn gives the agent the newest status due, since a status cell holds one status. The loop runs one tenure
 /// more than it returns ends for, so a start follows each returned end.
 fn heard(tenures: usize, life_us: u64, period_us: u64) -> Heard {
-    heard_of(tenures, life_us, period_us, false)
+    heard_of(tenures, life_us, period_us, Count::Writes, 0)
 }
 
-fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard {
+/// The count that each tenure's last status carries: the failed writes the tenure counted, or that count moved to
+/// the failed reads or to the unanswered commands.
+#[derive(Clone, Copy)]
+enum Count {
+    Writes,
+    Reads,
+    Unanswered,
+}
+
+fn heard_of(tenures: usize, life_us: u64, period_us: u64, counted: Count, past: u32) -> Heard {
     use crate::failover::detect::tests::clock;
-    use crate::failover::report::Reader;
     use crate::failover::report::alarm_tests::controls::Step;
     use crate::failover::report::alarm_tests::{catalog, firing_times, row};
+    use crate::failover::report::{Reader, command_errors};
     use crate::host::agent::Inputs;
     use crate::host::agent::tests::{OWN, agent_reporting_each, reader_key};
 
@@ -1883,9 +1998,23 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard 
         now = at_us;
     }
     let (stop, _) = ends.pop().expect("the tenure behind the last end");
-    for (_, status) in feed.iter_mut().filter(|_| reads) {
-        if let Some(entry) = &mut status.entry {
-            std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
+    for (_, status) in &mut feed {
+        let Some(entry) = &mut status.entry else {
+            continue;
+        };
+        let wide = entry.write_failed.map(|count| count + past);
+        entry.write_failed = wide;
+        entry.write_errors = wide.map(|count| command_errors(count.into()));
+        match counted {
+            Count::Writes => {}
+            Count::Reads => {
+                std::mem::swap(&mut entry.read_errors, &mut entry.write_errors);
+                std::mem::swap(&mut entry.read_failed, &mut entry.write_failed);
+            }
+            Count::Unanswered => {
+                (entry.write_failed, entry.write_errors) = (wide.map(|_| 0), wide.map(|_| 0));
+                entry.unanswered = wide;
+            }
         }
     }
     let volume = feed[0].1.volume;
@@ -1912,9 +2041,10 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard 
         };
         let report = reader.accept(&sealed, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.volume == volume);
-        let count = |entry: &VolumeEntry| match reads {
-            true => entry.read_errors,
-            false => entry.write_errors,
+        let count = |entry: &VolumeEntry| match counted {
+            Count::Writes => entry.write_failed,
+            Count::Reads => entry.read_failed,
+            Count::Unanswered => entry.unanswered,
         };
         reports.push((now, entry.map(|entry| (entry.tenure, count(entry)))));
         steps.push(Step::Report {
@@ -1923,9 +2053,10 @@ fn heard_of(tenures: usize, life_us: u64, period_us: u64, reads: bool) -> Heard 
             entries: report.entries,
         });
     }
-    let id = match reads {
-        true => "read-failed",
-        false => "write-failed",
+    let id = match counted {
+        Count::Writes => "write-failed",
+        Count::Reads => "read-failed",
+        Count::Unanswered => "command-unanswered",
     };
     let (fired, _) = firing_times(&row(&catalog(), id), &steps);
     Heard {
@@ -1975,13 +2106,46 @@ fn each_tenure_of_165_s_that_ends_on_failed_writes_fires_write_failed_once_at_a_
 #[test]
 fn each_tenure_of_165_s_whose_last_status_counts_failed_reads_fires_read_failed_once() {
     const S: u64 = 1_000_000;
-    let heard = heard_of(12, 165 * S, 30 * S, true);
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Reads, 0);
     assert_eq!(once_a_tenure(&heard), Ok(12));
 }
 
+/// A command that goes unanswered in a tenure's last seconds stands in that tenure's last status alone. The agent
+/// keeps that status for the next sealed report, which carries the tenure's count once, and the row fires once a
+/// tenure. An agent that keeps a last status for its other counts alone seals the next tenure's zero in its
+/// place, and the row stays silent.
+#[test]
+fn each_tenure_of_165_s_whose_last_status_counts_unanswered_commands_fires_command_unanswered_once()
+{
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Unanswered, 0);
+    assert_eq!(once_a_tenure(&heard), Ok(12));
+}
+
+#[test]
+fn each_tenure_whose_failed_writes_rise_behind_a_report_that_read_300_stands_once_with_303() {
+    const S: u64 = 1_000_000;
+    let heard = heard_of(12, 165 * S, 30 * S, Count::Writes, 300);
+    let running = |(_, entry): &&(u64, Carried)| matches!(entry, Some((_, Some(300))));
+    assert!(
+        heard.reports.iter().filter(running).count() >= heard.ends.len(),
+        "each tenure's reports ahead of its end read 300: {:?}",
+        heard.reports
+    );
+    assert_eq!(carried_once(&heard, 303), Ok(()));
+}
+
 fn once_a_tenure(heard: &Heard) -> Result<usize, String> {
+    carried_once(heard, 3)?;
+    match heard.fired == heard.ends.len() {
+        true => Ok(heard.fired),
+        false => Err(format!("the row fired {} times", heard.fired)),
+    }
+}
+
+fn carried_once(heard: &Heard, count: u32) -> Result<(), String> {
     for (end, tenure) in &heard.ends {
-        let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(3)));
+        let counted = |(_, entry): &&(u64, Carried)| *entry == Some((*tenure, Some(count)));
         let carrying: Vec<u64> = (heard.reports.iter())
             .filter(counted)
             .map(|(at, _)| *at)
@@ -1995,10 +2159,7 @@ fn once_a_tenure(heard: &Heard) -> Result<usize, String> {
             ));
         }
     }
-    match heard.fired == heard.ends.len() {
-        true => Ok(heard.fired),
-        false => Err(format!("the row fired {} times", heard.fired)),
-    }
+    Ok(())
 }
 
 /// The `refused-alone` plant retains a tenure's last status only for refused capture starts.
@@ -2018,7 +2179,234 @@ fn the_control_that_keeps_a_last_status_for_refused_capture_starts_alone_seals_f
     let long = planted("refused-alone", || heard(12, 165 * S, 30 * S));
     let carrying = long.reports.iter().filter(counted).count();
     assert_eq!((carrying, long.fired), (0, 0), "{:?}", long.reports);
-    let reads = planted("refused-alone", || heard_of(12, 165 * S, 30 * S, true));
+    let reads = planted("refused-alone", || {
+        heard_of(12, 165 * S, 30 * S, Count::Reads, 0)
+    });
     let carrying = reads.reports.iter().filter(counted).count();
     assert_eq!((carrying, reads.fired), (0, 0), "{:?}", reads.reports);
+    let heard = planted("refused-alone", || {
+        heard_of(12, 165 * S, 30 * S, Count::Unanswered, 0)
+    });
+    let carrying = heard.reports.iter().filter(counted).count();
+    assert_eq!((carrying, heard.fired), (0, 0), "{:?}", heard.reports);
+}
+
+fn stopped_behind(ran: &Ran) -> u64 {
+    let count = |label: &str| ran.refusals.get(label).copied().unwrap_or(0);
+    assert_eq!((&ran.odd, &ran.marks), (&Vec::new(), &NONE.to_vec()));
+    assert!(count("live fill write failed") >= 1, "{:?}", ran.refusals);
+    assert!(
+        count("live fill begin or reservation") >= 1,
+        "a fill behind the stop is refused: {:?}",
+        ran.refusals
+    );
+    let paged = firing(&ran.entries);
+    assert!(paged.contains(&("holds-refused", 1)), "{paged:?}");
+    ran.stopped
+        .expect("the tenure stopped its fills")
+        .kept_units
+}
+
+#[test]
+fn a_tenure_that_stops_its_fills_inside_its_first_hour_serves_and_purges_and_asks_for_no_roll() {
+    let mut world = World::seeded(1);
+    let warm = world.held.clone();
+    let quiet = Plan::of(NEVER, true, 200);
+    for again in [false, true] {
+        let first = world.held.clone();
+        let ran = world.run(
+            Identity::owner(),
+            quiet.failing(Class::Payload, 1, EVERY_PAYLOAD_WRITE),
+        );
+        assert!(stopped_behind(&ran) > 0, "again {again}");
+        assert_eq!(ran.stopped.map(|stopped| stopped.rolls), Some(false));
+        assert_eq!(
+            (ran.roll_due, ran.roll_active),
+            (None, false),
+            "again {again}"
+        );
+        assert_eq!(ran.exit, Exit::Stopped, "again {again}");
+        assert_eq!(ran.fills, [0, 0], "again {again}");
+        assert!(ran.probed("live restored hit") > 0, "{:?}", ran.probes);
+        assert_eq!(
+            ran.removals[0] as usize,
+            first.len(),
+            "every INVALIDATE in the state is applied: again {again}"
+        );
+        let filling = world.run(
+            Identity::owner(),
+            Plan {
+                label: Some(Ended::from(&ran.exit)),
+                ..quiet
+            },
+        );
+        prefix_behind((&ran, ran.durable), &first, &filling).unwrap();
+        assert_eq!((&filling.marks, filling.stopped), (&NONE.to_vec(), None));
+        assert!(filling.fills[0] > 0, "{:?}", filling.refusals);
+        assert!(
+            !world.held.is_empty(),
+            "premise: the next tenure has objects to purge"
+        );
+    }
+    assert_ne!(world.held, warm);
+}
+
+#[test]
+fn a_transfer_request_to_a_young_tenure_that_stopped_its_fills_raises_its_roll_and_the_next_one_fills_again()
+ {
+    let mut world = World::seeded(3);
+    let warm = world.held.clone();
+    let plan = Plan {
+        request: Some((Trigger::Transfer, 100)),
+        ..Plan::of(NEVER, true, 3_000)
+    };
+    let ran = world.run(
+        Identity::owner(),
+        plan.failing(Class::Payload, 1, EVERY_PAYLOAD_WRITE),
+    );
+    assert!(stopped_behind(&ran) > 0);
+    assert_eq!(ran.stopped.map(|stopped| stopped.rolls), Some(false));
+    assert_eq!(ran.exit, Exit::Rerun(Rerun::Planned));
+    let next = world.run(
+        Identity::owner(),
+        Plan {
+            label: Some(Ended::from(&ran.exit)),
+            ..Plan::of(NEVER, true, 60)
+        },
+    );
+    prefix_behind((&ran, ran.durable), &warm, &next).unwrap();
+    assert_eq!((&next.marks, next.stopped), (&NONE.to_vec(), None));
+    assert!(next.fills[0] > 0, "{:?}", next.refusals);
+}
+
+#[test]
+fn a_tenure_an_hour_old_that_stops_its_fills_rolls_at_its_drawn_time_and_the_next_one_fills_again()
+{
+    let mut world = World::seeded(2);
+    let warm = world.held.clone();
+    let plan = Plan::of(NEVER, true, 3_000).aged();
+    let ran = world.run(
+        Identity::owner(),
+        plan.failing(Class::Payload, 1, EVERY_PAYLOAD_WRITE),
+    );
+    assert!(stopped_behind(&ran) > 0);
+    assert_eq!(ran.stopped.map(|stopped| stopped.rolls), Some(true));
+    let ([now, at], (shard, session)) = ran.asked.expect("the tenure asked");
+    assert_eq!(
+        at - now,
+        super::roll::kept_wait_us(shard, session),
+        "shard {shard}, session {session}"
+    );
+    assert!(ran.roll_due.is_some() && ran.roll_active);
+    assert_eq!(ran.exit, Exit::Rerun(Rerun::Planned));
+    assert!(
+        ran.turns < 3_000,
+        "the roll ends the tenure ahead of its journal's bound"
+    );
+    let next = world.run(
+        Identity::owner(),
+        Plan {
+            label: Some(Ended::from(&ran.exit)),
+            ..Plan::of(NEVER, true, 60)
+        },
+    );
+    prefix_behind((&ran, ran.durable), &warm, &next).unwrap();
+    assert_eq!((&next.marks, next.stopped), (&NONE.to_vec(), None));
+    assert!(next.fills[0] > 0, "{:?}", next.refusals);
+}
+
+#[test]
+fn a_journal_block_that_takes_no_write_ends_each_tenure_that_reaches_it_once_the_journal_came_round()
+ {
+    let mut world = World::seeded(1);
+    let first = world.run(Identity::owner(), failing_journal(u64::MAX));
+    assert_eq!(first.exit, Exit::Rerun(Rerun::Metadata));
+    let bad = first.fault_unit.expect("the unit of the failed block");
+    for again in 0..3 {
+        let plan = Plan {
+            rebase: true,
+            ..ROLLS.failing(Class::Journal, 0, Span::Unit(bad))
+        };
+        let ran = world.run(Identity::owner(), plan);
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{again}");
+        let journal = ran.writes[&Class::Journal];
+        assert_eq!(ran.failed, 3, "{again}: {journal} journal writes");
+        assert!(
+            journal > region() / 2 && ran.applied() > 10,
+            "{again}: the tenure wrote its journal past the block: {:?}",
+            ran.writes
+        );
+        assert_eq!(firing(&ran.entries).last(), Some(&("write-failed", 1)));
+        assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED), "{again}");
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Lost {
+    Block,
+    Authority,
+    Window,
+}
+
+#[test]
+fn a_stop_that_leaves_its_last_block_names_the_count_and_the_next_start_serves_no_acknowledged_invalidate()
+ {
+    let _window = Windowed::of(WINDOW_US);
+    for lost in [Lost::Block, Lost::Authority, Lost::Window] {
+        let (mut named, mut acknowledged) = (0, 0);
+        for (cover, stop) in [false, true]
+            .into_iter()
+            .flat_map(|cover| (2..=14).map(move |stop| (cover, stop)))
+        {
+            let row = format!("{lost:?} cover {cover} stop {stop}");
+            let mut world = World::seeded(1);
+            let warm = world.held.clone();
+            let plan = Plan {
+                stop: Some(stop),
+                cover,
+                ..ROLLS
+            };
+            let plan = match lost {
+                Lost::Block => plan.failing(Class::Journal, stop, Span::Burst { turns: 1 << 40 }),
+                Lost::Authority => Plan {
+                    meeting: Some(Meeting::Withdraws(Cause::Unheld)),
+                    ..plan
+                },
+                Lost::Window => Plan {
+                    meeting: Some(Meeting::Closes),
+                    ..plan
+                },
+            };
+            let ran = world.run(Identity::owner(), plan);
+            let kept = ran.left_by_the_stop;
+            let exit = match kept {
+                0 => Exit::Stopped,
+                left => Exit::Fault(format!("{} {left}", crate::host::serve::TAIL_LEFT)),
+            };
+            assert_eq!(ran.exit, exit, "{row}");
+            named += u32::from(kept > 0);
+            let durable = ran
+                .states
+                .iter()
+                .filter(|(at, _)| *at < ran.durable)
+                .count();
+            let acked = &ran.covers[..ran.covers_acked];
+            let gone = |held: &Held| acked.iter().any(|n| !held.contains_key(n));
+            let there = |held: &Held| acked.iter().any(|n| held.contains_key(n));
+            let ahead = durable
+                .checked_sub(1)
+                .map_or(&warm, |last| &ran.states[last].1);
+            acknowledged +=
+                u32::from(there(ahead) && ran.states.last().is_some_and(|(_, held)| gone(held)));
+            let restarted = world.restart(Identity::owner(), (&ran, ran.durable), &warm);
+            restarted.unwrap_or_else(|wrong| panic!("{row}: {wrong}"));
+        }
+        assert!(named > 0, "{lost:?}: no stop left a block");
+        if !matches!(lost, Lost::Authority) {
+            assert!(
+                acknowledged > 0,
+                "{lost:?}: no acknowledged INVALIDATE stood in a lost block"
+            );
+        }
+    }
 }

@@ -18,7 +18,7 @@ mod watermark;
 #[cfg(test)]
 mod watermark_presence_tests;
 #[cfg(test)]
-mod watermark_tests;
+test_module! { mod watermark_tests; }
 
 pub(crate) use client::Naming;
 #[cfg(test)]
@@ -31,18 +31,18 @@ pub use client::{
 };
 pub(crate) use client::{Relost, Resends};
 pub use contract::{
-    AT_ONCE, ITEM_LIMIT, Instance, Item, Key, Outcome, ReadFailure, Refusal, Store, Unavailable,
-    Version, Write,
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Instance, Item, Key, Outcome, Pace, ReadFailure, Refusal,
+    SLOW_CALL_US, Store, Unavailable, Version, Write,
 };
-#[cfg(any(test, feature = "measure"))]
+#[cfg(any(test, feature = "measure", kestrike_lab))]
 pub(crate) use watermark::Admitted;
 pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 #[cfg(test)]
 pub(crate) use watermark::LOAD_LIMIT;
 pub(crate) use watermark::READS as WATERMARK_READS;
 #[cfg(test)]
-pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED};
+pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED, in_own_group};
 pub use watermark::{
     FileLog, LogReading, Regression, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
-pub(crate) use watermark::{Linked, unshared};
+pub(crate) use watermark::{Linked, private, unshared};

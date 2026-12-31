@@ -1,6 +1,6 @@
 use super::rules::{gate_with, handoff};
 use super::*;
-use crate::failover::sim::instance_of_host;
+use crate::failover::sim::{instance_of_host, on_threads};
 use crate::failover::zone_loop::directory::MAX_HOSTS;
 
 pub(crate) const EXCLUSION: &str =
@@ -37,7 +37,8 @@ fn judged(gate: &Gate, world: &mut World, caps: usize, out: &mut Vec<&'static st
     if !apart && !out.contains(&EXCLUSION) {
         out.push(EXCLUSION);
     }
-    if flight.hosts.len() > caps && !out.contains(&CAPS) {
+    let charged = flight.hosts.len() - flight.rolls.len();
+    if charged > caps && !out.contains(&CAPS) {
         out.push(CAPS);
     }
 }
@@ -163,6 +164,7 @@ fn room_refuses_each_cap_and_each_partner_in_flight() {
     let flight = |hosts: &[u64], transfers| Flight {
         hosts: hosts.iter().copied().map(host).collect(),
         transfers,
+        rolls: Vec::new(),
     };
     let cases = [
         (flight(&[4], 0), host(2), false, 1, Err(Reason::HostCap)),
@@ -681,6 +683,90 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
+/// This build places a key's coverage page by format 2, writes that format alone and reads format 1 beside it, so
+/// its table declares page reads of 1 to 2 over writes of 2. The gate refuses it beside a build that reads and
+/// writes page format 1 alone, which cannot read a format-2 page: as the target of a release over that build, and
+/// as the present build where the older binary returns. Its range rule admits it, in both directions, beside a
+/// build that reads both formats and writes format 1. Those two rows state what the comparison of ranges answers
+/// and not that the pair serves: a tenure of this build takes a format-1 page only where the page keeps its
+/// meaning, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so the tenure's check
+/// and not the gate is what refuses the pages such a writer leaves with an entry or a saturation in a shard of
+/// several pages. No build of this tree is that writer, and the staged way across the page's format step needs a
+/// gate rule of its own from the work on format-step migrations.
+#[test]
+fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let with_page = |reads, writes| {
+        let mut rows = Family::ALL.map(|family| current.versions(family));
+        rows[Family::CoveragePage.position()] = Versions { reads, writes };
+        FormatSet::new(rows).unwrap()
+    };
+    assert_eq!(
+        current.versions(Family::CoveragePage),
+        Versions {
+            reads: (1, 2),
+            writes: (2, 2)
+        },
+        "this build declares page reads of 1 to 2 over writes of 2"
+    );
+    let older = with_page((1, 1), (1, 1));
+    let reader = with_page((1, 2), (1, 1));
+    let unread = Family::CoveragePage;
+    let cases = [
+        (
+            "this build over a build that reads page format 1 alone",
+            older,
+            current,
+            Err(FormatRefusal::PresentReads(unread)),
+        ),
+        (
+            "the older binary returning over this build",
+            current,
+            older,
+            Err(FormatRefusal::TargetReads(unread)),
+        ),
+        (
+            "this build over a reader of both formats",
+            reader,
+            current,
+            Ok(()),
+        ),
+        (
+            "this build rolled back to that reader",
+            current,
+            reader,
+            Ok(()),
+        ),
+        ("this build beside itself", current, current, Ok(())),
+    ];
+    for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
+        assert_eq!(compatible(&present, &target, false), expected, "{what}");
+        let mut world = solo();
+        let mut gate = gate();
+        let mut release = release(id as u64 + 2, NEW);
+        release.formats = vec![(OLD, present), (NEW, target)];
+        let command = Command::Rollback {
+            order: mint(),
+            authorization: Authorization {
+                wave: Wave {
+                    zone: ZONE,
+                    color: A,
+                },
+                target: NEW,
+                until_us: u64::MAX,
+            },
+            release,
+        };
+        let outcome = tick(&mut gate, &mut world, vec![command]);
+        let decision = match expected {
+            Ok(()) => Decision::Accepted,
+            Err(_) => Decision::Refused(Reason::Incompatible),
+        };
+        assert_eq!(outcome.decisions, [decision], "{what}");
+        assert_eq!(outcome.admitted.is_empty(), expected.is_err(), "{what}");
+    }
+}
+
 fn status_schema_lines(source: &str) -> Vec<&str> {
     (source.lines())
         .map(|line| line.split("//").next().unwrap_or_default())
@@ -974,7 +1060,7 @@ fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
     let versions = current.versions(forms);
-    assert_eq!((versions.reads, versions.writes), ((0, 3), (3, 3)));
+    assert_eq!((versions.reads, versions.writes), ((0, 4), (3, 3)));
     let (form_0, both_forms, reader) = checkpoint_builds(current);
     let (keyed, marked) = (keyed_build(current), marked_reader(current));
     let (present, target) = (
@@ -1082,7 +1168,7 @@ fn this_build_declares_writes_of_checkpoint_version_3_and_is_refused_beside_each
 fn a_peer_that_writes_family_version_1_is_refused_beside_this_build_in_both_orders() {
     let current = FormatSet::current();
     let forms = Family::CheckpointUnit;
-    assert_eq!(current.versions(forms).reads, (0, 3));
+    assert_eq!(current.versions(forms).reads, (0, 4));
     let peer = Versions {
         reads: (0, 1),
         writes: (1, 1),
@@ -1168,13 +1254,14 @@ fn a_wave_onto_a_build_one_link_version_ahead_and_its_rollback_verify_where_the_
  {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let report = current.versions(Family::Report);
-    let ahead = |low: u32| Versions {
-        reads: (low, low + 1),
-        writes: (low + 1, low + 1),
+    let ahead = Versions {
+        reads: (link, next),
+        writes: (next, next),
     };
-    let sealing = with_row(current, Family::Link, ahead(link));
-    let apart = with_row(current, Family::Link, Versions::one(link + 1));
+    let sealing = with_row(current, Family::Link, ahead);
+    let apart = with_row(current, Family::Link, Versions::one(next));
     let earlier = Versions {
         reads: report.reads,
         writes: (report.writes.0 - 1, report.writes.0 - 1),
@@ -1301,13 +1388,14 @@ fn a_rollback_whose_target_leaves_the_present_link_unread_is_refused_while_a_hos
  {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
-    let both = (link, link + 1);
+    let next = current.versions(Family::Link).reads.1 + 1;
+    let both = (link, next);
     let sealing = with_row(
         current,
         Family::Link,
         Versions {
             reads: both,
-            writes: (link + 1, link + 1),
+            writes: (next, next),
         },
     );
     let bridge = with_row(
@@ -1374,9 +1462,10 @@ fn a_rollback_whose_target_leaves_the_present_link_unread_is_refused_while_a_hos
 fn a_restart_is_admitted_beside_a_standby_that_reports_the_other_build_of_a_link_read_one_way() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = Versions {
-        reads: (link, link + 1),
-        writes: (link + 1, link + 1),
+        reads: (link, next),
+        writes: (next, next),
     };
     let sealing = with_row(current, Family::Link, later);
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1406,9 +1495,10 @@ fn a_restart_is_admitted_beside_a_standby_that_reports_the_other_build_of_a_link
 fn a_restart_s_target_is_read_by_the_wave_s_command_where_the_install_s_format_check_is_unread() {
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = Versions {
-        reads: (link, link + 1),
-        writes: (link + 1, link + 1),
+        reads: (link, next),
+        writes: (next, next),
     };
     let sealing = with_row(current, Family::Link, later);
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1438,9 +1528,10 @@ fn an_installed_wave_reads_a_later_host_s_build_by_the_kind_of_the_command_that_
     const THIRD: [u8; 32] = [0x3C; 32];
     let current = FormatSet::current();
     let link = current.versions(Family::Link).writes.0;
+    let next = current.versions(Family::Link).reads.1 + 1;
     let later = Versions {
-        reads: (link, link + 1),
-        writes: (link + 1, link + 1),
+        reads: (link, next),
+        writes: (next, next),
     };
     let third = with_row(current, Family::Link, later);
     let (onto, back): (Make, Make) = (|release| start(A, release), super::baseline::rollback_of);
@@ -1848,9 +1939,11 @@ fn each_row_of_the_format_table_holds_its_codec_s_version() {
         assert_eq!(Family::ALL[at], family);
         let versions = current.versions(family);
         let reads = match family {
+            Family::CoveragePage => (records::PREFIX_PAGE_VERSION.into(), range.1),
             Family::RecoveryBlock => (range.0, crate::storage::RECOVERY_SEALED_VERSION.into()),
             Family::Receipt => (range.0, crate::failover::loss::RECEIPT_CAUSE_VERSION.into()),
-            Family::CheckpointUnit => (0, crate::storage::CHECKPOINT_MARKED_VERSION),
+            Family::RecordHeader => (range.0, 4),
+            Family::CheckpointUnit => (0, 4),
             Family::Watermark => wide(crate::storage::store::WATERMARK_READS),
             Family::Link => wide(crate::host::link::READS),
             Family::Report => wide(report::READS),
@@ -2255,8 +2348,11 @@ fn each_admission_clause_refuses_alone_and_its_hold_clears_with_no_operator_acti
             Reason::Roll,
         ),
         (
-            "another host in an active roll",
-            |world| world.entry(2).roll_active = Some(true),
+            "another host in the restart that a request asked for",
+            |world| {
+                world.entry(2).roll_active = Some(true);
+                world.entry(2).exit = exit(operation(9), ExitStatus::Exited);
+            },
             State::Verifying,
             Reason::HostCap,
         ),
@@ -4181,16 +4277,19 @@ fn each_names_case_answers_alike_with_the_names_taken_once_a_tick_and_by_each_ch
         super::reopen::a_resume_and_a_reopen_end_the_refusal_of_a_name_past_the_bound_on_a_halted_gate,
         super::names::a_wave_past_the_name_bound_answers_its_first_candidate_s_own_refusal,
     ];
-    let (mut once, mut by_check) = (0, 0);
-    for &(name, case) in cases {
+    let walked = on_threads(cases.len(), |at| {
+        let (name, case) = cases[at];
         walks();
         let plain = super::names::answers(case);
-        once += walks();
+        let once = walks();
         let planted = with_plant(Plant::NamesByCheck, || super::names::answers(case));
-        by_check += walks();
+        let by_check = walks();
         assert!(!plain.is_empty(), "{name} gives no answer to compare");
         assert_eq!(plain, planted, "{name}");
-    }
+        (once, by_check)
+    });
+    let once = walked.iter().map(|walks| walks.0).sum::<usize>();
+    let by_check = walked.iter().map(|walks| walks.1).sum::<usize>();
     assert!(
         by_check > once,
         "{by_check} walks by each check, {once} once a tick"
@@ -4250,7 +4349,7 @@ fn an_abandoned_action_frees_its_slot() {
 }
 
 #[test]
-fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window() {
+fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_or_hold_alarm_bound_within_the_window() {
     assert_eq!(
         Bounds::new(0, 1, 1, 2, 1, 1, 0, u64::MAX),
         Err(BoundsError::Hosts)
@@ -4269,6 +4368,10 @@ fn the_bounds_refuse_a_zero_cap_or_time_and_a_progress_bound_within_the_window()
     );
     assert_eq!(
         Bounds::new(1, 1, 1, 2, 0, 1, 0, u64::MAX),
+        Err(BoundsError::HoldAlarm)
+    );
+    assert_eq!(
+        Bounds::new(1, 1, 2, 3, 1, 1, 0, u64::MAX),
         Err(BoundsError::HoldAlarm)
     );
     assert_eq!(Bounds::new(1, 1, 1, 2, 1, 0, 0, 0), Err(BoundsError::Retry));

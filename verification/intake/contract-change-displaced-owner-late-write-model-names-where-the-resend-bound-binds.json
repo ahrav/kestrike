@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-displaced-owner-late-write-model-names-where-the-resend-bound-binds",
+  "kind": "contract-change",
+  "changed": "The limits in the invariant of displaced-owner-late-write-model say that the bound on resends binds in no search that sends a block again. They said that it binds in no search. The searches payload and payload-no-end set the bound to 0 and refuse a resend, so it binds there.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "displaced-owner-late-write-model",
+    "reason": "The record keeps its searches and its controls. The clause states which searches reach the bound."
+  }
+}

@@ -10,6 +10,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use crate::index::ShardIndex;
+use crate::storage::device::identify_fixture::StatedHdd;
 use crate::storage::owner_fixture::{
     Device, Shape, SimControl, TestPlatform, arena, publish, storage_sharing_reads,
 };
@@ -101,10 +102,16 @@ fn turn<'m>(
 ///
 /// When a GET ends other than `Complete` with its object's exact bytes, or a key's GET stays live for the bound's turns.
 fn stream(keys: u8, read_commands: u32, step: u64) -> Vec<u32> {
-    stream_visited(keys, read_commands, step, 0).0
+    stream_visited(keys, read_commands, step, 0, LEN).0
 }
 
-fn stream_visited(keys: u8, read_commands: u32, step: u64, read_ahead: u8) -> (Vec<u32>, u64) {
+fn stream_visited(
+    keys: u8,
+    read_commands: u32,
+    step: u64,
+    read_ahead: u8,
+    len: usize,
+) -> (Vec<u32>, u64, u64) {
     let storage = storage_sharing_reads(
         Shape {
             units: 256,
@@ -118,8 +125,8 @@ fn stream_visited(keys: u8, read_commands: u32, step: u64, read_ahead: u8) -> (V
     let receive = pool();
     let client_pool = super::packet::test_pool(8 * u32::from(keys) + 32, 8).unwrap();
     let releases = Releases::new(u32::from(keys), &mut EngineBudget::new(1 << 20)).unwrap();
-    let (client_end, owner_end, net) = network(64, 8384, 1, [Faults::default(); 2]);
-    let objects: Vec<Vec<u8>> = (0..keys).map(|n| payload(LEN, 40 + u64::from(n))).collect();
+    let (client_end, owner_end, net) = network(64, 8400, 1, [Faults::default(); 2]);
+    let objects: Vec<Vec<u8>> = (0..keys).map(|n| payload(len, 40 + u64::from(n))).collect();
     let slots = u32::from(keys);
     let caps = Caps { slots, ..CAPS };
     let config = OwnerConfig {
@@ -165,7 +172,7 @@ fn stream_visited(keys: u8, read_commands: u32, step: u64, read_ahead: u8) -> (V
                 let id = client
                     .get(key(n as u8 + 1), 0, 1 << 20, at * 100, WAIT_US)
                     .unwrap();
-                *get = Some((id, at, Vec::with_capacity(LEN)));
+                *get = Some((id, at, Vec::with_capacity(len)));
             }
         }
         turn(&mut client, &mut owner, &control, &nets[0], at, step);
@@ -198,7 +205,11 @@ fn stream_visited(keys: u8, read_commands: u32, step: u64, read_ahead: u8) -> (V
             }
         }
     }
-    (completed, owner.pass_visits().1)
+    (
+        completed,
+        owner.pass_visits().1,
+        owner.volume_report().reads_submitted,
+    )
 }
 
 #[test]
@@ -235,7 +246,7 @@ fn shares_above_one_under_eight_read_operations_serve_every_key() {
 #[test]
 fn a_read_that_waits_for_a_command_is_visited_for_its_own_events() {
     let (keys, step) = (8, 8);
-    let (completed, visits) = stream_visited(keys, 1, step, 1);
+    let (completed, visits, _) = stream_visited(keys, 1, step, 1, LEN);
     let gets: u64 = completed.iter().map(|&n| u64::from(n)).sum();
     assert!(
         gets >= 100,
@@ -249,5 +260,19 @@ fn a_read_that_waits_for_a_command_is_visited_for_its_own_events() {
         visits <= bound,
         "the grant pass visited reads {visits} times for {gets} GETs, above seven visits a GET ({bound}): a read \
          that waits for the one command is visited in turns that bring it no event"
+    );
+}
+
+#[test]
+fn a_read_past_its_wait_on_a_disk_takes_the_free_command_beside_it_in_the_same_turn() {
+    let _stated = StatedHdd::hold();
+    let (keys, share, step) = (3, 2, 2);
+    let (completed, _, submitted) = stream_visited(keys, share, step, 1, 20_000);
+    let full = TURNS / step * u64::from(share);
+    assert!(
+        submitted >= full,
+        "three live GETs of two commands each leave work for both commands of the share at each of the {} device \
+         ticks, {full} commands in all: {submitted} left, GETs completed per key {completed:?}",
+        TURNS / step
     );
 }

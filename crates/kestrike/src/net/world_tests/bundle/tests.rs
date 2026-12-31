@@ -1783,7 +1783,7 @@ fn collections_encode_as_declared_and_a_second_is_multiple() {
             assert_eq!(twice, then);
         }
     }
-    assert!(Status::from_wire(29).is_none() && Status::from_wire(0).is_none());
+    assert!(Status::from_wire(31).is_none() && Status::from_wire(0).is_none());
     let mut multiple = Collected::Multiple;
     multiple.add(Collected::Absent);
     assert_eq!(multiple, Collected::Multiple);
@@ -2065,9 +2065,8 @@ fn the_test_executable_links_the_control_mark() {
         Ok(Vec::new()),
         "these files spell the control mark whole"
     );
-    let executable = std::fs::read("/proc/self/exe").unwrap();
     assert!(
-        memchr::memmem::find(&executable, needle.as_bytes()).is_some(),
+        super::super::executable_holds(needle.as_bytes()).unwrap(),
         "the test executable holds the control mark"
     );
 }

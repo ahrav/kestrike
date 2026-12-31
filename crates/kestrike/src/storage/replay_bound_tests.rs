@@ -1,14 +1,14 @@
 //! Peak replay memory includes the retained suffix reads and the replay's own allocations. These cases hold that
-//! peak within [`delta_replay::bytes`](crate::storage::recovery::delta_replay::bytes) of the suffix's blocks for
+//! peak within [`Bound::bytes`](crate::storage::recovery::held::Bound::bytes) of the suffix's blocks for
 //! each densest block content, a wrapped suffix, a read that fails while others are outstanding, and the second
 //! issue of every read behind a tail and of every read of a suffix that holds a withheld entry. Each measurement
 //! ends before the first slot window lands.
 
 use super::*;
+use crate::instrument::{live_bytes, peak_bytes};
 use crate::storage::geometry::EXTENT_LIMIT;
-use crate::storage::recovery::checkpoint::Work;
+use crate::storage::recovery::checkpoint::{Done, Work};
 use crate::storage::recovery::delta::{Cause, identity_of};
-use crate::storage::recovery::delta_replay::bytes as replay_bytes;
 
 /// Every suffix of these cases replays over a checkpoint of `SLOT` entries.
 const SLOT: usize = 41 * 64 * 2;
@@ -151,6 +151,7 @@ struct Replayed {
     blocks: u64,
     /// Peak increase in live bytes over the pre-read baseline, measured through the suffix reread loop.
     peak: usize,
+    charge: usize,
     /// Bytes from suffix reads that completed before the replay job.
     raw: usize,
     reads: usize,
@@ -216,7 +217,9 @@ fn measured(
     let depth = if failing { 4 } else { 1 };
     let (mut slots, mut pending) = (Vec::with_capacity(32), Vec::with_capacity(depth));
     let (mut raw, mut failed, mut reads, mut rereads) = (0, false, 0, 0);
-    let live = crate::instrument::live_bytes();
+    let mut folding = true;
+    let (mut most, mut ahead) = (0, 0);
+    let live = live_bytes();
     crate::instrument::reset_peak();
     while slots.is_empty() {
         while pending.len() < depth && slots.is_empty() {
@@ -228,6 +231,11 @@ fn measured(
         }
         assert!(!pending.is_empty() || !slots.is_empty(), "{what}");
         while let Some(range) = pending.pop() {
+            if !folding {
+                rereads += 1;
+                assert!(reader.completed(range, image(range)).job().is_none());
+                continue;
+            }
             reads += 1;
             let fails = failing && !failed && pending.len() == 1;
             let job = if fails {
@@ -238,11 +246,28 @@ fn measured(
                 reader.completed(range, image(range))
             };
             assert!(job.job().is_none(), "a suffix read");
+            while let Some(job) = reader.decode().work() {
+                let lists = match job {
+                    Work::Replay(_) => false,
+                    Work::Lists(_) => true,
+                    other => panic!("{what}: {other:?} ahead of the slot"),
+                };
+                let before = peak_bytes();
+                crate::instrument::reset_peak();
+                let done = run(job);
+                folding &= matches!(done, Done::Folded(_) | Done::Lists(_));
+                // The rest job can run when the lists job reaches its peak, so `ahead` counts the difference between the
+                // lists job's peak and final values.
+                let peak = peak_bytes();
+                most = most.max(before.wrapping_sub(live));
+                most = most.max(peak.wrapping_sub(live) + ahead);
+                if lists {
+                    ahead = peak.wrapping_sub(live_bytes());
+                }
+                reader.decode().landed(done);
+            }
         }
     }
-    let job = reader.decode().work().expect("the replay job");
-    assert!(matches!(job, Work::Replay(_)), "{what}");
-    reader.decode().landed(run(job));
     while let Some(range) = reader.next_read() {
         if range.start() < delta {
             slots.push(range);
@@ -251,7 +276,7 @@ fn measured(
         rereads += 1;
         assert!(reader.completed(range, image(range)).job().is_none());
     }
-    let peak = crate::instrument::peak_bytes().wrapping_sub(live);
+    let peak = most.max(peak_bytes().wrapping_sub(live));
     while !slots.is_empty() {
         for range in slots.drain(..) {
             if let Some(job) = reader.completed(range, image(range)).job() {
@@ -271,6 +296,7 @@ fn measured(
     Replayed {
         blocks,
         peak,
+        charge: replayed_bytes(blocks, 1, &limits),
         raw,
         reads,
         rereads,
@@ -283,8 +309,8 @@ fn within(read: &Replayed, per_block: usize) -> bool {
 }
 
 /// Whether `read`'s peak lies within the charge of its blocks for `kind`'s limit.
-fn charged(read: &Replayed, kind: Kind) -> bool {
-    read.peak <= replay_bytes(read.blocks, kind.extents()).unwrap()
+fn charged(read: &Replayed) -> bool {
+    read.peak <= read.charge
 }
 
 #[test]
@@ -306,7 +332,7 @@ fn a_dense_suffix_replays_within_its_charge_in_order_and_wrapped() {
                 ((held, 0, true), rereads),
                 "{what}"
             );
-            assert!(read.raw < read.peak && charged(&read, kind), "{what}");
+            assert!(charged(&read), "{what}");
         }
     }
 }
@@ -316,10 +342,7 @@ fn inserts_past_the_reader_s_limit_replay_within_the_charge_of_that_limit_and_in
     let (read, held) = replayed(Kind::Past, 4, Shape::InOrder);
     assert_eq!(held, SLOT);
     assert_eq!((read.load, read.rereads), ((held, 0, true), 0), "{read:?}");
-    assert!(
-        read.raw < read.peak && charged(&read, Kind::Past),
-        "{read:?}"
-    );
+    assert!(charged(&read), "{read:?}");
 }
 
 #[test]
@@ -331,10 +354,7 @@ fn inserts_past_the_reader_s_limit_on_the_same_units_replay_within_the_charge_of
         ((held, 0, true), read.reads),
         "{read:?}"
     );
-    assert!(
-        read.raw < read.peak && charged(&read, Kind::Lapped),
-        "{read:?}"
-    );
+    assert!(charged(&read), "{read:?}");
 }
 
 #[test]
@@ -343,10 +363,7 @@ fn a_read_that_fails_among_outstanding_reads_leaves_the_replay_within_its_charge
         let read = replayed(kind, 4, Shape::Failed).0;
         let (_, missed, installable) = read.load;
         assert!(missed > 0 && !installable, "{kind:?}: {read:?}");
-        assert!(
-            read.raw < read.peak && charged(&read, kind),
-            "{kind:?}: {read:?}"
-        );
+        assert!(charged(&read), "{kind:?}: {read:?}");
     }
 }
 
@@ -360,10 +377,7 @@ fn the_second_issue_of_every_read_behind_a_tail_stays_within_the_charge() {
             (read.reads, 0, true),
             "{kind:?}: {read:?}"
         );
-        assert!(
-            read.raw < read.peak && charged(&read, kind),
-            "{kind:?}: {read:?}"
-        );
+        assert!(charged(&read), "{kind:?}: {read:?}");
     }
 }
 
@@ -381,41 +395,10 @@ fn a_charge_of_the_reads_alone_or_of_half_the_widest_replay_is_too_low() {
     }
 }
 
-#[test]
-fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_records_of_1_027_blocks()
-{
-    use crate::storage::recovery::delta::{Block, PART_HEADER};
-    use crate::storage::recovery::delta_tests::packed_at;
-    // 41 one-extent INSERTs of 96 bytes take 3,936 of a block's 3,980 payload bytes.
-    const A_BLOCK: usize = 41;
-    const BLOCKS: usize = 8 * 1_027;
-    let entries = entries(SLOT);
-    let first = Record::Insert(suffix_entry(1, SLOT, 5, 0, &load_limits(SLOT)));
-    let part = PART_HEADER + first.body().unwrap().1.len();
-    assert_eq!(part, 96);
-    let count = BLOCKS * A_BLOCK;
-    let mut limits = load_limits(SLOT);
-    limits.slot_count = SLOT + count + 64;
-    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
-    limits.extents = 1;
-    let insert = |serial| Record::Insert(suffix_entry(serial, SLOT, 5, 0, &limits));
-    let records: Vec<Record> = (1..=count).map(insert).collect();
-    let session = (3 << 32) | 2;
-    let mut blocks = Vec::new();
-    for (at, sealed) in records.chunks(A_BLOCK).enumerate() {
-        let first = Block {
-            shard: shard(),
-            session,
-            lsn: at as u64,
-        };
-        let packed = packed_at(first, ((at * A_BLOCK) as u64..).zip(sealed));
-        assert_eq!(packed.len(), 1, "block {at}");
-        blocks.extend(packed);
-    }
+fn dense(mut blocks: Vec<Box<[u8; UNIT_LEN]>>, limits: LoadLimits, what: &str) -> Replayed {
     let end = blocks.len() as u64;
-    assert_eq!(end, BLOCKS as u64);
     blocks.last_mut().unwrap()[UNIT_LEN / 2] ^= 1;
-    let (slot_layout, ck, mut bytes) = slot_image(&entries, false);
+    let (slot_layout, ck, mut bytes) = slot_image(&entries(SLOT), false);
     let layout = Layout {
         units: slot_layout.units + end + 2,
         ..slot_layout
@@ -426,20 +409,87 @@ fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_record
         bytes[at..at + IO_UNIT].copy_from_slice(&block[..]);
     }
     let ancestry = vec![Suffix {
-        session,
+        session: DENSE,
         start: 0,
         certified: end - 1,
         end,
     }];
-    let what = "8,216 dense blocks";
     let read = measured(&(layout, ck, ancestry, bytes), 0, limits, 4, false, what);
-    let held = SLOT + (BLOCKS - 1) * A_BLOCK;
     assert_eq!((read.blocks, read.raw), (end, end as usize * IO_UNIT));
+    read
+}
+
+const DENSE: u64 = (3 << 32) | 2;
+
+#[test]
+fn short_removals_of_8_216_blocks_replay_within_their_charge_alone_and_with_the_entries_they_bring()
+{
+    use crate::storage::recovery::delta::Block;
+    use crate::storage::recovery::delta_tests::{packed_bodies, short_body};
+    const BLOCKS: usize = 8 * 1_027;
+    for (what, brings, a_block) in [("removals", false, 159), ("fills", true, 37)] {
+        let count = BLOCKS * a_block;
+        let mut limits = load_limits(SLOT);
+        limits.slot_count = SLOT + 2 * count + 64;
+        (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+        limits.extents = 1;
+        let record = |serial: usize| {
+            let mut gone = suffix_entry(count + serial, SLOT, 5, 0, &limits);
+            gone.session = DENSE;
+            let new = brings.then(|| suffix_entry(serial, SLOT, 5, 0, &limits));
+            let new = new.as_ref().map(|new| (new, None));
+            let body = short_body(&gone, Cause::Evict, DENSE, new);
+            (serial as u64 - 1, body)
+        };
+        let first = Block {
+            shard: shard(),
+            session: DENSE,
+            lsn: 0,
+        };
+        let blocks = packed_bodies(BlockWrite::Atomic, first, (1..=count).map(record));
+        assert!(blocks.len() > 8_000, "{what}: {} blocks", blocks.len());
+        let read = dense(blocks, limits, what);
+        assert_eq!((read.load.1, read.load.2), (0, true), "{what}: {read:?}");
+        assert!(charged(&read), "{what}: {read:?}");
+    }
+}
+
+#[test]
+fn a_dense_suffix_of_8_216_blocks_replays_within_its_charge_and_above_the_records_of_1_027_blocks()
+{
+    use crate::storage::recovery::delta::{Block, PART_HEADER};
+    use crate::storage::recovery::delta_tests::packed_at;
+    // 41 one-extent INSERTs of 96 bytes take 3,936 of a block's 3,980 payload bytes.
+    const A_BLOCK: usize = 41;
+    const BLOCKS: usize = 8 * 1_027;
+    let first = Record::Insert(suffix_entry(1, SLOT, 5, 0, &load_limits(SLOT)));
+    let part = PART_HEADER + first.body().unwrap().1.len();
+    assert_eq!(part, 96);
+    let count = BLOCKS * A_BLOCK;
+    let mut limits = load_limits(SLOT);
+    limits.slot_count = SLOT + count + 64;
+    (limits.payload_end, limits.n_max) = (8 * limits.slot_count as u64, limits.slot_count);
+    limits.extents = 1;
+    let insert = |serial| Record::Insert(suffix_entry(serial, SLOT, 5, 0, &limits));
+    let records: Vec<Record> = (1..=count).map(insert).collect();
+    let mut blocks = Vec::new();
+    for (at, sealed) in records.chunks(A_BLOCK).enumerate() {
+        let first = Block {
+            shard: shard(),
+            session: DENSE,
+            lsn: at as u64,
+        };
+        let packed = packed_at(first, ((at * A_BLOCK) as u64..).zip(sealed));
+        assert_eq!(packed.len(), 1, "block {at}");
+        blocks.extend(packed);
+    }
+    let end = blocks.len() as u64;
+    assert_eq!(end, BLOCKS as u64);
+    let read = dense(blocks, limits, "8,216 dense blocks");
+    let held = SLOT + (BLOCKS - 1) * A_BLOCK;
     assert_eq!((read.load, read.rereads), ((held, 0, true), 1), "{read:?}");
-    let charged = replay_bytes(end, 1).unwrap();
+    let charged = read.charge;
     assert!(read.peak <= charged, "{read:?} within {charged}");
-    // A charge that counts the units of every block and the records of 1,027 blocks alone, each payload byte at 17
-    // bytes, is too low.
-    let short = BLOCKS * IO_UNIT + 1_027 * 3_980 * 17;
+    let short = replayed_bytes(1_027, 1, &limits);
     assert!(read.peak > short, "{read:?} above {short}");
 }

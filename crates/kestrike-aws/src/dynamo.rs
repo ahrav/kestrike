@@ -52,6 +52,7 @@
 //!   namespace, and a `Table` opened afterwards reads the new one.
 
 use std::fmt;
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -59,12 +60,15 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::records::Namespace;
 use kestrike::net::{EntropyError, boot_nonce};
-use kestrike::storage::store::dynamo::{Exchange, Fault};
-use kestrike::storage::store::{AT_ONCE, ITEM_LIMIT, Item, Version, Write};
+use kestrike::storage::store::dynamo::{Exchange, Fault, classify};
+use kestrike::storage::store::{
+    AT_ONCE, Ask, CallTimes, ITEM_LIMIT, Item, Outcome, Pace, SLOW_CALL_US, Version, Write,
+};
 use serde_json::{Map, Value, json};
 
 use crate::client::{Call, Client, Fault as CallFault, Stage};
 use crate::clock::{Clock, SystemClock};
+use crate::config::ASK;
 use crate::wire::{IDLE_CONNECTIONS, Reply, Wire};
 
 const CONTENT_TYPE: &str = "application/x-amz-json-1.0";
@@ -107,6 +111,51 @@ pub struct Table<W, C = SystemClock> {
     writes: u64,
     faults: Faults,
     opened: Instant,
+    asked: Option<Instant>,
+    calls: Calls,
+}
+
+const MINUTE_US: u64 = 60_000_000;
+
+/// `slow` counts the calls that took longer than `SLOW_CALL_US`. Each entry of `minutes` holds a minute's
+/// number since `Table::open`, plus one, and the longest call that ended in that minute, in microseconds.
+struct Calls {
+    slow: u64,
+    minutes: [(u64, u64); 60],
+}
+
+impl Calls {
+    const NONE: Self = Self {
+        slow: 0,
+        minutes: [(0, 0); 60],
+    };
+
+    fn note(&mut self, ended_us: u64, took_us: u64) {
+        if took_us > SLOW_CALL_US {
+            self.slow = self.slow.saturating_add(1);
+        }
+        let minute = ended_us / MINUTE_US;
+        let kept = &mut self.minutes[(minute % 60) as usize];
+        if kept.0 != minute + 1 {
+            *kept = (minute + 1, 0);
+        }
+        kept.1 = kept.1.max(took_us);
+    }
+
+    /// `slow` covers all minutes; `longest_us` covers calls that ended in the minute containing `now_us` or the
+    /// preceding 59 minutes.
+    fn times(&self, now_us: u64) -> CallTimes {
+        let minute = now_us / MINUTE_US;
+        let recent = (self.minutes.iter()).filter(|(at, _)| *at != 0 && at + 59 > minute);
+        CallTimes {
+            slow: self.slow,
+            longest_us: recent.map(|&(_, took_us)| took_us).max().unwrap_or(0),
+        }
+    }
+}
+
+fn micros(span: Duration) -> u64 {
+    u64::try_from(span.as_micros()).unwrap_or(u64::MAX)
 }
 
 impl<W, C> fmt::Debug for Table<W, C> {
@@ -126,10 +175,13 @@ pub enum OpenError {
     /// `DescribeTable` returned a 4xx or 5xx with this string `__type`,
     /// including any `#` namespace.
     Code(String),
-    /// The reply is not a 4xx or 5xx with a well-formed string `__type`, and
-    /// it fails `open`'s checks: HTTP 200, a JSON object without `__type`
-    /// or another action's result member, a `Table` keyed by one `HASH` key
-    /// `pk` of type `S` with no `Replicas`, and a nonzero UUID at `TableId`.
+    /// `DescribeTable` returned this non-200 status. A 4xx or 5xx reply with
+    /// a well-formed string `__type` yields `Code` instead.
+    Status(u16),
+    /// The reply is an HTTP 200 that fails one of `open`'s checks: a JSON
+    /// object without `__type` or another action's result member, a `Table`
+    /// keyed by one `HASH` key `pk` of type `S` with no `Replicas`, and a
+    /// nonzero UUID at `TableId`.
     Reply,
     /// The operating system's entropy failed to supply a write-ID nonce.
     Entropy(EntropyError),
@@ -140,6 +192,9 @@ impl fmt::Display for OpenError {
         match self {
             Self::Call(fault) => write!(f, "DescribeTable call failed: {fault:?}"),
             Self::Code(code) => write!(f, "DescribeTable returned {code:?}"),
+            Self::Status(status) => {
+                write!(f, "DescribeTable answered HTTP {status} with no code")
+            }
             Self::Reply => f.write_str("DescribeTable reply is unusable"),
             Self::Entropy(error) => write!(f, "write-ID nonce draw failed: {error:?}"),
         }
@@ -180,7 +235,23 @@ enum Failure {
     Code(String),
     /// A 5xx reply's error code.
     Server(String),
+    /// A non-200 reply's status. A 4xx or 5xx reply with a well-formed
+    /// string `__type` is `Code` or `Server` instead.
+    Status(u16),
     Unparsed,
+}
+
+impl Failure {
+    /// Whether `Table::open` sends `DescribeTable` a second time after its
+    /// first call ended with this failure.
+    fn asks_again(&self) -> bool {
+        match self {
+            Self::Call(_) | Self::Server(_) => true,
+            Self::Status(status) => (500..=599).contains(status),
+            Self::Code(code) => classify(code) == Outcome::Throttled,
+            Self::Unparsed => false,
+        }
+    }
 }
 
 /// A call that ends at `Stage::Credentials` or `Stage::Connect` maps to `Fault::Unsent` because both stages
@@ -195,7 +266,7 @@ impl From<Failure> for Fault {
                 Stage::Credentials | Stage::Connect => Fault::Unsent,
                 Stage::Exchange => Fault::Transport,
             },
-            Failure::Server(_) | Failure::Unparsed => Fault::Transport,
+            Failure::Server(_) | Failure::Status(_) | Failure::Unparsed => Fault::Transport,
         }
     }
 }
@@ -205,6 +276,7 @@ impl From<Failure> for OpenError {
         match failure {
             Failure::Call(fault) => OpenError::Call(fault),
             Failure::Code(code) | Failure::Server(code) => OpenError::Code(code),
+            Failure::Status(status) => OpenError::Status(status),
             Failure::Unparsed => OpenError::Reply,
         }
     }
@@ -215,12 +287,19 @@ impl<W: Wire, C: Clock> Table<W, C> {
     /// a recreated, restored or repointed table, the holder opens a new
     /// `Table`.
     ///
+    /// `open` sends `DescribeTable` at most twice. It sends the second
+    /// request when the first call ends before a complete reply, with a 5xx
+    /// reply, or with a 4xx reply whose code `classify` maps to
+    /// `Outcome::Throttled`. If the second call succeeds, `open` continues
+    /// with its reply.
+    ///
     /// # Errors
     ///
     /// `open` returns `OpenError::Call` when the call ends before a reply,
-    /// `OpenError::Code` for a coded 4xx or 5xx reply, `OpenError::Reply`
-    /// for any other unusable reply, key schema, replica list or `TableId`,
-    /// and `OpenError::Entropy` when the nonce draw fails.
+    /// `OpenError::Code` for a coded 4xx or 5xx reply, `OpenError::Status`
+    /// for any other non-200 reply, `OpenError::Reply` for an HTTP 200 reply
+    /// that fails a check of its body, key schema, replica list or
+    /// `TableId`, and `OpenError::Entropy` when the nonce draw fails.
     pub fn open(client: Client<W, C>, name: &str) -> Result<Self, OpenError> {
         Self::open_with(client, name, boot_nonce)
     }
@@ -236,13 +315,11 @@ impl<W: Wire, C: Clock> Table<W, C> {
         draw: impl FnOnce() -> Result<[u8; 16], EntropyError>,
     ) -> Result<Self, OpenError> {
         let request = json!({ "TableName": name });
-        let reply = crate::client::once_more(
-            || call(&mut client, "DescribeTable", "Table", &request),
-            |failure| match failure {
-                Failure::Call(fault) => Some(*fault),
-                _ => None,
-            },
-        )?;
+        let mut describe = || call(&mut client, "DescribeTable", "Table", &request);
+        let reply = match describe() {
+            Err(failure) if failure.asks_again() => describe(),
+            ended => ended,
+        }?;
         let namespace = reply
             .get("Table")
             .filter(|table| keyed_by_pk(table) && single_region(table))
@@ -262,6 +339,8 @@ impl<W: Wire, C: Clock> Table<W, C> {
             writes: 0,
             faults: Faults::default(),
             opened: Instant::now(),
+            asked: None,
+            calls: Calls::NONE,
         })
     }
 
@@ -281,7 +360,10 @@ impl<W: Wire, C: Clock> Table<W, C> {
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         let body = self.key_body(key);
-        got(&self.faults, self.client.send(&get_call(&body)), key)
+        let start = Instant::now();
+        let sent = self.client.send(&get_call(&body));
+        self.ended(start);
+        got(&self.faults, sent, key)
     }
 
     fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
@@ -289,7 +371,10 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         for group in keys.chunks(IDLE_CONNECTIONS) {
             let bodies: Vec<_> = group.iter().map(|key| self.key_body(key)).collect();
             let calls: Vec<Call<'_>> = bodies.iter().map(|body| get_call(body)).collect();
-            let mut sent = self.client.send_all(&calls).into_iter();
+            let start = Instant::now();
+            let sent = self.client.send_all(&calls);
+            self.ended(start);
+            let mut sent = sent.into_iter();
             read.extend(group.iter().map(|key| match sent.next() {
                 Some(reply) => got(&self.faults, reply, key),
                 None => Err(Fault::Transport),
@@ -303,15 +388,63 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
         let (_, body) = self.put(key, write, OLD_ITEM)?;
-        committed(&self.faults, self.client.send(&put_call(&body)), key)
+        let start = Instant::now();
+        let sent = self.client.send(&put_call(&body));
+        self.ended(start);
+        committed(&self.faults, sent, key)
     }
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
         let mut written = Vec::with_capacity(writes.len());
         for group in writes.chunks(IDLE_CONNECTIONS) {
-            written.extend(self.write_group(group));
+            written.extend(self.write_group(group, None).0);
         }
         written
+    }
+
+    /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts. `Ask::Rest` measures the
+    /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
+    /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
+    /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
+    fn write_asked(
+        &mut self,
+        writes: &[(String, &Write)],
+        ask: Ask,
+    ) -> (Vec<Result<Version, Fault>>, Pace) {
+        let start = Instant::now();
+        let full = self.client.deadline_from_now();
+        let saved = self.asked.take().filter(|_| ask == Ask::Rest);
+        let lead = match ask {
+            Ask::Short => start + ASK,
+            Ask::Rest => saved.map_or(full, |asked| asked + (full - start)),
+            Ask::Full => full,
+        };
+        let (written, timed_out) = match writes {
+            [(key, write)] => self.write_until(key, write, lead),
+            writes => {
+                let split = writes.len().saturating_sub(1) / IDLE_CONNECTIONS * IDLE_CONNECTIONS;
+                let (beside, led) = writes.split_at(split);
+                let mut written = self.write_all(beside);
+                let (group, timed_out) = self.write_group(led, Some(lead));
+                written.extend(group);
+                (written, timed_out)
+            }
+        };
+        let committed = written.last().is_some_and(Result::is_ok);
+        let throttled = matches!(written.last(), Some(Err(Fault::Error(code)))
+            if classify(code) == Outcome::Throttled);
+        if throttled {
+            self.asked = Some(saved.unwrap_or(start));
+        }
+        let pace = match (ask, timed_out) {
+            (Ask::Short, true) => {
+                self.asked = Some(start);
+                Pace::Silent
+            }
+            _ if committed && start.elapsed() < ASK / 2 => Pace::Brisk,
+            _ => Pace::Slow,
+        };
+        (written, pace)
     }
 
     fn namespace(&self) -> Namespace {
@@ -322,9 +455,24 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         budget(key).unwrap_or(0)
     }
 
+    /// `pause` returns `None` before sleeping if `asked` is set and the requested nonzero delay would reach or
+    /// exceed the `Ask::Rest` deadline measured from `asked`.
     fn pause(&mut self, us: u64) -> Option<u64> {
-        std::thread::sleep(Duration::from_micros(us));
-        Some(u64::try_from(self.opened.elapsed().as_micros()).unwrap_or(u64::MAX))
+        let pause = Duration::from_micros(us);
+        let now = Instant::now();
+        let full = self.client.deadline_from_now();
+        let spent = (self.asked).is_some_and(|asked| {
+            (now.checked_add(pause)).is_none_or(|end| end >= asked + (full - now))
+        });
+        if us > 0 && spent {
+            return None;
+        }
+        std::thread::sleep(pause);
+        Some(micros(self.opened.elapsed()))
+    }
+
+    fn call_times(&self) -> Option<CallTimes> {
+        Some(self.calls.times(micros(self.opened.elapsed())))
     }
 
     fn at_once(&self) -> usize {
@@ -334,9 +482,18 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn call_bytes(&self) -> usize {
         CALL_BYTES
     }
+
+    fn request_us(&self) -> Option<u64> {
+        Some(micros(self.client.deadline()))
+    }
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
+    fn ended(&mut self, start: Instant) {
+        let ended_us = micros(self.opened.elapsed());
+        self.calls.note(ended_us, micros(start.elapsed()));
+    }
+
     fn key_body(&self, key: &str) -> Vec<u8> {
         let request = json!({
             "TableName": self.name,
@@ -346,7 +503,13 @@ impl<W: Wire, C: Clock> Table<W, C> {
         request.to_string().into_bytes()
     }
 
-    fn write_group(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
+    /// `lead` applies only if the group's last write produced a request. The flag is true only when `lead`
+    /// applies and that write's call timed out at `Stage::Exchange`.
+    fn write_group(
+        &mut self,
+        writes: &[(String, &Write)],
+        lead: Option<Instant>,
+    ) -> (Vec<Result<Version, Fault>>, bool) {
         let puts: Vec<_> = writes
             .iter()
             .map(|(key, write)| self.put(key, write, CAPACITY))
@@ -356,15 +519,42 @@ impl<W: Wire, C: Clock> Table<W, C> {
             .filter_map(|put| put.as_ref().ok())
             .map(|(_, body)| put_call(body))
             .collect();
-        let mut sent = self.client.send_all(&calls).into_iter();
-        puts.iter()
+        let lead = lead.filter(|_| puts.last().is_some_and(Result::is_ok));
+        let start = Instant::now();
+        let sent = match lead {
+            Some(lead) => self.client.send_led(&calls, lead),
+            None => self.client.send_all(&calls),
+        };
+        self.ended(start);
+        let timed_out = lead.is_some() && sent.last().is_some_and(timed_out);
+        let mut sent = sent.into_iter();
+        let written = puts
+            .iter()
             .map(|put| {
                 let (version, _) = put.as_ref().map_err(Clone::clone)?;
                 sent.next().map_or(Err(Fault::Transport), |reply| {
                     charged(&self.faults, reply, &self.name, *version)
                 })
             })
-            .collect()
+            .collect();
+        (written, timed_out)
+    }
+
+    fn write_until(
+        &mut self,
+        key: &str,
+        write: &Write,
+        lead: Instant,
+    ) -> (Vec<Result<Version, Fault>>, bool) {
+        let body = match self.put(key, write, OLD_ITEM) {
+            Ok((_, body)) => body,
+            Err(fault) => return (vec![Err(fault)], false),
+        };
+        let start = Instant::now();
+        let reply = self.client.send_until(&put_call(&body), lead);
+        self.ended(start);
+        let timed_out = timed_out(&reply);
+        (vec![committed(&self.faults, reply, key)], timed_out)
     }
 
     fn put(
@@ -443,6 +633,10 @@ fn put_call(body: &[u8]) -> Call<'_> {
     }
 }
 
+fn timed_out(reply: &Result<Reply, CallFault>) -> bool {
+    matches!(reply, Err(fault) if fault.stage == Stage::Exchange && fault.kind == io::ErrorKind::TimedOut)
+}
+
 fn committed(
     faults: &Faults,
     reply: Result<Reply, CallFault>,
@@ -517,16 +711,20 @@ fn parsed(reply: &Reply, member: &str) -> Result<Map<String, Value>, Failure> {
 
 /// A body that parses whole as a JSON object is a success at HTTP 200
 /// without `__type`, and a coded failure at 4xx or 5xx with a well-formed
-/// string `__type`. Every other reply is unparsed.
+/// string `__type`.
 fn answer(reply: &Reply) -> Result<Map<String, Value>, Failure> {
+    let uncoded = || match reply.status {
+        200 => Failure::Unparsed,
+        status => Failure::Status(status),
+    };
     let Ok(Value::Object(mut object)) = serde_json::from_slice::<Value>(&reply.body) else {
-        return Err(Failure::Unparsed);
+        return Err(uncoded());
     };
     match (reply.status, object.remove("__type")) {
         (200, None) => Ok(object),
         (400..=499, Some(Value::String(code))) if well_formed(&code) => Err(Failure::Code(code)),
         (500..=599, Some(Value::String(code))) if well_formed(&code) => Err(Failure::Server(code)),
-        _ => Err(Failure::Unparsed),
+        _ => Err(uncoded()),
     }
 }
 
