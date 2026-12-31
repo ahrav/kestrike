@@ -422,6 +422,13 @@ fn a_refused_tick_follows_a_member_to_the_host_of_its_color_that_took_it_over() 
     assert_eq!(owing(&gate, 5), Some((host(2), false)));
 }
 
+/// Host 1's report shows the restart that its shard's tenure ran, and no takeover.
+pub(super) fn shows_a_restart(world: &mut World) {
+    let entry = world.entry(1);
+    entry.recovery = completed_by(Some(RecoveryKind::Restart));
+    assert_eq!(entry.encode().err(), None);
+}
+
 /// The canary's restart completes, and its host's report shows a takeover recovery at the new tenure on one tick
 /// alone. The record names the same owner before and behind, so no later tick reads the takeover. The gate halts
 /// on that tick, whether it refuses the tick at its bound or not, and admits nothing behind it.
@@ -438,7 +445,7 @@ fn a_refused_tick_latches_a_takeover_that_a_restart_s_report_alone_shows() {
         }
         let shown = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(read(&shown), TAKEOVER, "refused {refused}");
-        world.entry(1).recovery.kind = None;
+        shows_a_restart(&mut world);
         world.omitted.clear();
         let (reads, order) = run(&mut gate, &mut world, Vec::new(), 3);
         assert_eq!(reads, [TAKEOVER; 3], "refused {refused}");
@@ -503,7 +510,7 @@ fn a_refused_tick_under_another_halt_notes_a_takeover_that_a_restart_s_report_al
             (standing, vec![Decision::Refused(Reason::Inventory)]),
             "{row}: the gate refuses the tick at its bound, so it refuses the resume and keeps the store halt"
         );
-        world.entry(1).recovery.kind = None;
+        shows_a_restart(&mut world);
         world.omitted.clear();
         if later {
             world.later(1);
@@ -578,7 +585,7 @@ fn halts_once_behind_a_rebuild_and_a_refused_tick(first_refused: bool) {
     world.omitted.clone_from(&extra);
     let over = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(read(&over), TAKEOVER, "a tick refused at the bound");
-    world.entry(1).recovery.kind = None;
+    shows_a_restart(&mut world);
     world.omitted.clear();
     world.later(1);
     let resumed = tick(&mut gate, &mut world, vec![resumption()]);

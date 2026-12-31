@@ -2198,7 +2198,7 @@ fn a_takeover_by_a_wave_restart_s_own_host_above_the_admitted_tenure_halts_and_k
         record.attempts += above;
         let record = *record;
         world.entries.insert(shard(1), serving_entry(&record));
-        world.entry(1).recovery.kind = kind;
+        world.entry(1).recovery = completed_by(kind);
         world.renew(host(1));
         let read = tick(&mut gate, &mut world, Vec::new());
         let kept = gate.unreleased().any(|held| held.id == action.id);
@@ -2225,7 +2225,7 @@ fn a_wave_restart_s_takeover_is_read_from_its_host_s_entry_at_the_record_s_tenur
         record.attempts += above;
         let record = *record;
         world.entries.insert(shard(1), serving_entry(&record));
-        world.entry(1).recovery.kind = kind;
+        world.entry(1).recovery = completed_by(kind);
         world.renew(host(1));
     }
     let healthy = Grade::Healthy { full: false };
@@ -2350,7 +2350,7 @@ fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halt
         world.hosts.get_mut(&host(1)).unwrap().fresh = false;
         world.records.get_mut(&shard(1)).unwrap().attempts = admitted + above - 1;
         taken_over_by_target(&mut world);
-        world.entry(1).recovery.kind = kind;
+        world.entry(1).recovery = completed_by(kind);
         enrolled_again(&mut world);
         let read = tick(&mut gate, &mut world, Vec::new());
         (name, (read.state, read.reason, gate.unreleased().count()))
@@ -2371,7 +2371,7 @@ fn served_by_target(
     record.attempts = admitted + above;
     let record = *record;
     let mut entry = serving_entry(&record);
-    entry.recovery.kind = kind;
+    entry.recovery = completed_by(kind);
     world.entries.insert(shard(1), entry);
     world.renew(host(3));
     enrolled_again(world);
@@ -2438,8 +2438,9 @@ fn a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_
 /// The gate keeps the lineage reading where it comes ahead of the owner's exit. Host 1's report is not fresh on the
 /// tick that reads its target at the count of the target's own bump after a completed lineage recovery, so that
 /// tick holds the lineage fact alone and releases nothing. The target then restarts one attempt higher, and a
-/// fresh report of host 1 shows the action's exit `exited` beside its planned withdrawal for the first time: the
-/// transfer is released on that tick, on a record and an entry that show no lineage recovery.
+/// fresh report of host 1 shows the action's exit `exited`, first beside no cause and beside a cause other than the
+/// plan, which releases nothing, and then beside its planned withdrawal: the transfer is released on that tick, on a
+/// record and an entry that show no lineage recovery.
 #[test]
 fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_reported_exit() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart};
@@ -2461,10 +2462,21 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         (first.state, first.reason, gate.unreleased().count()),
         (State::Verifying, None, 1)
     );
-    world.later(20);
-    world.departed.push((host(1), departed(owned, action.id)));
     world.hosts.get_mut(&host(1)).unwrap().fresh = true;
     served_by_target(&mut world, admitted, 3, Some(Restart));
+    for cause in [None, Some(Withdrawal::Flipped)] {
+        world.later(20);
+        let unplanned = left_by_owner(owned, 7, ExitStatus::Exited, cause);
+        world.departed = vec![(host(1), unplanned)];
+        let read = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (read.state, read.reason, gate.unreleased().count()),
+            (State::Verifying, None, 1),
+            "{cause:?}"
+        );
+    }
+    world.later(20);
+    world.departed = vec![(host(1), departed(owned, action.id))];
     let second = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (second.state, second.reason, gate.unreleased().count()),
@@ -2600,7 +2612,8 @@ fn a_target_s_takeover_is_read_from_the_record_s_owner_at_the_record_s_tenure_al
     world.later(20);
     taken_over_by_target(&mut world);
     world.entry(1).serving = Some(Serving::Recovering);
-    world.entry(1).recovery.kind = None;
+    world.entry(1).recovery = Recovery::UNAVAILABLE;
+    assert_eq!(world.entry(1).encode().err(), None);
     ticked("neither serving nor a takeover", world, gate);
 
     let waiting = (State::Verifying, None, 1);
@@ -4876,38 +4889,99 @@ fn an_abandon_of_a_verified_action_keeps_its_verification() {
     assert_eq!(admitted_pairs(&outcome), [(1, 5)]);
 }
 
-/// Each row plays the handoff of shard 1 under operation 7 over three ticks behind its admission. The first reads
-/// the serving owner's entry with the request pending. The second reads the record the transfer's write leaves,
-/// which names the target one attempt above the admitted count while the target recovers and reports no kind: every
-/// row keeps its slot there and halts nothing. The third, past the window, reads the target at the count of its own
-/// bump behind a completed lineage recovery with a standby enrolled again, so the owner's reported exit is the one
-/// reading the release waits on. On the second and third ticks the departed owner's entry of the shard holds the
-/// row's operation and label beside the row's cause, with the authority state that cause leaves: withdrawn, with
-/// the flip requested beside a retirement trigger, and no state beside no cause. The report's decoder accepts each
-/// such entry. The last two rows put the planned cause on a second entry of the same report for the shard: behind
-/// the label's entry on another volume, where it tracks the request as draining, and ahead of it on the record's
-/// volume, where it tracks another operation's exit, with the label's entry on the other. Each row runs twice: its
-/// first tick reads the request `received`, then `draining`. A label at or past the withdrawal releases the
-/// transfer only beside the planned cause on its own entry. Under any other cause, under none and under the planned
-/// cause of another entry the action keeps its slot, and no row halts the gate.
+/// Whether a withdrawal for `cause` requests the flip: the retirement triggers do. The match names every label of the
+/// cause, so a label the report gains does not compile until it stands here.
+fn flips(cause: Withdrawal) -> bool {
+    use Withdrawal::*;
+    match cause {
+        Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
+        RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
+        Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
+        Suspend => false,
+    }
+}
+
+/// The entry a departed owner leaves for its shard, over `owned`, its serving one: the exit of operation `id` reads
+/// `status` beside `cause`, with the authority state that cause leaves: withdrawn, with the flip requested beside a
+/// retirement trigger, and no state beside no cause.
+fn left_by_owner(
+    owned: VolumeEntry,
+    id: u8,
+    status: ExitStatus,
+    cause: Option<Withdrawal>,
+) -> VolumeEntry {
+    VolumeEntry {
+        role: None,
+        exit: exit(operation(id), status),
+        withdrawal: cause,
+        serving: cause.map(|_| Serving::Withdrawn),
+        flip: cause.is_some_and(flips),
+        recovery: Recovery::UNAVAILABLE,
+        ..owned
+    }
+}
+
+/// Plays the handoff of shard 1 under operation 7 over three ticks behind its admission. The first reads the serving
+/// owner's entry with the exit at `first`. The second reads the record the transfer's write leaves, which names the
+/// target one attempt above the admitted count while the target recovers and reports no kind. The third, past the
+/// window, reads the target at the count of its own bump behind a completed lineage recovery with a standby enrolled
+/// again, so the owner's reported exit is the one reading the release waits on. On the second and third ticks the
+/// reports of the hosts of `left` hold its entries, which the report's decoder accepts, and host 1's report is fresh
+/// where `fresh` reads true. Returns the unreleased actions and the halt behind the second tick and behind the third.
+fn played(
+    first: ExitStatus,
+    fresh: bool,
+    left: impl FnOnce(VolumeEntry) -> Vec<(Host, VolumeEntry)>,
+) -> [(usize, Option<Reason>); 2] {
+    let mut world = World::new();
+    let mut gate = gate();
+    let command = handoff(&world, 1, 7);
+    let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+    world.later(1);
+    world.entry(1).exit = exit(action.id, first);
+    tick(&mut gate, &mut world, Vec::new());
+    world.later(1);
+    for (at, entry) in left(world.entries[&shard(1)]) {
+        assert_eq!(entry.encode().err(), None, "{entry:?}");
+        world.departed.push((at, entry));
+    }
+    world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
+    // The transfer's write leaves the record as a takeover's write does: the target named one attempt up with no
+    // standby.
+    taken_over_by_target(&mut world);
+    let target = world.entry(1);
+    target.serving = Some(Serving::Recovering);
+    target.recovery = Recovery::UNAVAILABLE;
+    assert_eq!(target.encode().err(), None, "the target's entry");
+    tick(&mut gate, &mut world, Vec::new());
+    let written = (gate.unreleased().count(), gate.halt());
+    world.later(20);
+    let lineage = Some(RecoveryKind::Lineage);
+    served_by_target(&mut world, action.shard.2, 2, lineage);
+    tick(&mut gate, &mut world, Vec::new());
+    [written, (gate.unreleased().count(), gate.halt())]
+}
+
+/// Each row plays the ticks of [`played`]: on the second and third the departed owner's entry of the shard holds the
+/// row's operation and label beside the row's cause. The last two rows put the planned cause on a second entry of the
+/// same report for the shard: behind the label's entry on another volume, where it tracks the request as draining,
+/// and ahead of it on the record's volume, where it tracks another operation's exit, with the label's entry on the
+/// other. Each row runs twice: its first tick reads the request `received`, then `draining`. A label at or past the
+/// withdrawal releases the transfer only beside the planned cause on its own entry. Under any other cause, under none
+/// and under the planned cause of another entry the action keeps its slot, and no row halts the gate.
 ///
 /// The gate releases the transfer when the second entry for shard 1 records the request as `withdrawn` with the
 /// planned cause and the first entry tracks another operation's exit with no cause.
 ///
 /// Behind the rows the case sweeps the cause over the same three ticks and both first reports: no cause and every
-/// label of a withdrawal's cause, each beside each label at or past the withdrawal on the departed owner's one
+/// cause of the report's own table, each beside each label at or past the withdrawal on the departed owner's one
 /// entry of the shard, with the state that cause leaves. The planned cause alone releases the transfer. Three more
 /// plays hold the planned cause beside each of those labels on a report of the owner that is not fresh from the
 /// second tick on: each keeps its slot, since the gate takes the owner's exit from a fresh report alone.
 #[test]
 fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_withdrawal() {
-    use crate::failover::report::RecoveryKind::Lineage;
     use ExitStatus::{Draining, Exited, Received, Waiting, Withdrawn};
-    use Withdrawal::{
-        ActivationRecord, Attachment, Conflict, Exhausted, Flipped, ForceDetach, HolderVolume,
-        LaterTenure, Modification, NewerFence, Planned, PreemptAborted, RecordedHolder, Regression,
-        Report, RestartCheck, Suspend, Unheld, Unverified,
-    };
+    use Withdrawal::{Flipped, Planned, RecordedHolder, Report, Unheld, Unverified};
     let [planned, flipped, unverified, unheld, held, report] =
         [Planned, Flipped, Unverified, Unheld, RecordedHolder, Report].map(Some);
     // The planned entry of a row whose report holds two entries of the shard: its place among the two, and the
@@ -4932,38 +5006,9 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         ("planned on an entry behind", 7, Exited, None, behind, 1),
         ("planned on an entry ahead", 7, Exited, None, ahead, 1),
     ];
-    // Whether a withdrawal for the cause requests the flip: the retirement triggers do (`Cause::requests_flip`).
-    // The match names every label of the cause, so a label the report gains does not compile until it stands
-    // here, beside the list the sweep plays.
-    let flips = |cause| match cause {
-        Report | ForceDetach | Attachment | Modification | RestartCheck | Exhausted => true,
-        RecordedHolder | Unheld | Conflict | PreemptAborted | ActivationRecord | Planned => false,
-        Flipped | NewerFence | LaterTenure | Regression | Unverified | HolderVolume => false,
-        Suspend => false,
-    };
-    let every = [
-        Report,
-        RecordedHolder,
-        Unheld,
-        Conflict,
-        PreemptAborted,
-        ForceDetach,
-        Attachment,
-        Modification,
-        RestartCheck,
-        ActivationRecord,
-        Exhausted,
-        Planned,
-        Flipped,
-        NewerFence,
-        LaterTenure,
-        Regression,
-        Unverified,
-        HolderVolume,
-        Suspend,
-    ];
     let past = [Withdrawn, Waiting, Exited];
-    let swept = (std::iter::once(None).chain(every.map(Some))).flat_map(|cause| {
+    let causes = (crate::failover::report::WITHDRAWALS.iter()).map(|&cause| Some(cause));
+    let swept = (std::iter::once(None).chain(causes)).flat_map(|cause| {
         let kept = usize::from(cause != planned);
         past.map(|status| (("the sweep", 7, status, cause, None, kept), true))
     });
@@ -4975,55 +5020,21 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
-    // 15 named rows; 20 cause cases (19 labels and no cause) for each of 3 exit labels; 3 stale-report plays.
-    assert_eq!(rows.len(), 15 + 20 * 3 + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
         for &((name, id, status, cause, beside, unreleased), fresh) in &rows {
-            let mut world = World::new();
-            let mut gate = gate();
-            let command = handoff(&world, 1, 7);
-            let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
-            world.later(1);
-            world.entry(1).exit = exit(action.id, first);
-            tick(&mut gate, &mut world, Vec::new());
-            world.later(1);
-            let owned = world.entries[&shard(1)];
-            let reported = |id, status, cause: Option<Withdrawal>| VolumeEntry {
-                role: None,
-                exit: exit(operation(id), status),
-                withdrawal: cause,
-                serving: cause.map(|_| Serving::Withdrawn),
-                flip: cause.is_some_and(flips),
-                recovery: Recovery::UNAVAILABLE,
-                ..owned
-            };
-            let mut left = vec![reported(id, status, cause)];
-            if let Some((at, of, tracked)) = beside {
-                left.insert(at, reported(of, tracked, planned));
-                left[1].volume = volume("vol-0f");
-            }
-            for entry in left {
-                assert_eq!(entry.encode().err(), None, "{name}, {status:?}, {cause:?}");
-                world.departed.push((host(1), entry));
-            }
-            world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
-            // The transfer's write leaves the record as a takeover's write does: the target named one attempt up
-            // with no standby. The target recovers there and reports no kind.
-            taken_over_by_target(&mut world);
-            let target = world.entry(1);
-            target.serving = Some(Serving::Recovering);
-            target.recovery = Recovery::UNAVAILABLE;
-            assert_eq!(target.encode().err(), None, "the target's entry, {name}");
-            tick(&mut gate, &mut world, Vec::new());
-            let written = (gate.unreleased().count(), gate.halt());
-            world.later(20);
-            served_by_target(&mut world, action.shard.2, 2, Some(Lineage));
-            tick(&mut gate, &mut world, Vec::new());
-            let slot = gate.unreleased().count();
-            read.push((name, status, cause, first, written, slot, gate.halt()));
-            expected.push((name, status, cause, first, (1, None), unreleased, None));
+            let ticks = played(first, fresh, |owned| {
+                let mut left = vec![(host(1), left_by_owner(owned, id, status, cause))];
+                if let Some((at, of, tracked)) = beside {
+                    left.insert(at, (host(1), left_by_owner(owned, of, tracked, planned)));
+                    left[1].1.volume = volume("vol-0f");
+                }
+                left
+            });
+            read.push((name, status, cause, first, ticks));
+            let ends = [(1, None), (unreleased, None)];
+            expected.push((name, status, cause, first, ends));
         }
     }
     // Each play that reads another end than its row gives, as the pair of what it read and what the row gives.
@@ -5031,6 +5042,61 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .filter(|(read, expected)| read != expected)
         .collect();
     assert_eq!(differing, []);
+}
+
+/// The first of a transfer's two kept readings is of one entry: the action's exit as withdrawn, waiting or exited
+/// beside the planned cause, on an entry of the action's shard in the outgoing owner's report. Each row plays the
+/// ticks of [`played`] and departs from that entry in one part: the pair stands in the report of a host other than
+/// the owner, or on the owner's entry of another shard, or the label stands beside no cause on an entry whose
+/// authority is closed, or a restarting label stands beside the planned cause. Each keeps its slot, and none halts the
+/// gate but the restart behind a refused transfer: such a transfer explains no owner change, so the tick that reads
+/// the record under the target halts `Takeover`.
+#[test]
+fn a_transfer_s_first_kept_reading_takes_no_exit_of_another_host_shard_state_or_restart() {
+    use crate::failover::report::Restart::{
+        Deadline, Planned, Refused, TransferRefused, TransferUnknown,
+    };
+    use crate::failover::retire::Stale;
+    use ExitStatus::{Draining, Exited, Restarting, Waiting, Withdrawn};
+    let planned = Some(Withdrawal::Planned);
+    let kept = [(1, None); 2];
+    let read = |entry: &dyn Fn(VolumeEntry) -> (Host, VolumeEntry)| {
+        played(Draining, true, |owned| vec![entry(owned)])
+    };
+    for status in [Withdrawn, Waiting, Exited] {
+        let elsewhere = read(&|owned| (host(2), left_by_owner(owned, 7, status, planned)));
+        assert_eq!(elsewhere, kept, "{status:?} in host 2's report");
+        let beside = read(&|owned| {
+            let entry = VolumeEntry {
+                shard: shard(5),
+                volume: volume("vol-0f"),
+                ..left_by_owner(owned, 7, status, planned)
+            };
+            (host(1), entry)
+        });
+        assert_eq!(beside, kept, "{status:?} on the entry of shard 5");
+        let closed = read(&|owned| {
+            let entry = VolumeEntry {
+                serving: Some(Serving::Closed),
+                ..left_by_owner(owned, 7, status, None)
+            };
+            (host(1), entry)
+        });
+        assert_eq!(closed, kept, "{status:?} beside a closed authority");
+    }
+    let restarts = [
+        (Deadline, None),
+        (Refused(Stale::Target), None),
+        (Refused(Stale::Volume), None),
+        (Planned, None),
+        (TransferUnknown, None),
+        (TransferRefused, Some(Reason::Takeover)),
+    ];
+    for (restart, halt) in restarts {
+        let status = Restarting(restart);
+        let restarting = read(&|owned| (host(1), left_by_owner(owned, 7, status, planned)));
+        assert_eq!(restarting, [(1, halt); 2], "{restart:?}");
+    }
 }
 
 #[test]
