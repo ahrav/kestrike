@@ -880,7 +880,7 @@ pub(super) struct Wake {
 ///
 /// The core requires the `ClientRequests` namespace used at construction; a pairing mismatch panics.
 ///
-/// [`begin`](Self::begin), [`tick`](Self::tick), [`fetch`](Self::fetch) and [`start`](Self::start) set the core's time for a turn. [`complete`](Self::complete), [`error`](Self::error), [`cancel`](Self::cancel) and [`end_session`](Self::end_session) use that time for outcome decisions.
+/// [`begin`](Self::begin), [`expire`](Self::expire), [`tick`](Self::tick) and [`fetch`](Self::fetch) set the core's time for a turn. [`error`](Self::error), [`cancel`](Self::cancel), [`cancel_all`](Self::cancel_all) and [`end_session`](Self::end_session) decide outcomes at that time, as do the timers and a DATA frame whose manifest exceeds the request's caps. A completion is decided at the time its DATA frame is handed in with.
 pub struct FetchCore<'p> {
     config: FetchConfig,
     /// Each request slot's window of held fragments, `window` entries at `slot * window`.
