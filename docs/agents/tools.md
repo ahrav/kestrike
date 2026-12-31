@@ -24,7 +24,7 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, coverage, creation,
-detect, detect-witness, keyops, loss, prefix, preserve, route, standbys, suffix and tenure start the binary that
+detect, detect-witness, join, keyops, loss, prefix, preserve, route, standbys, suffix and tenure start the binary that
 `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
@@ -735,15 +735,17 @@ counts.
 A model file can hold a second module behind its first, as `quint/suffix.qnt` holds `suffixClosed`.
 `opening_end` of `crates/kestrike-tools/src/quint_check/forms.rs` gives the end of the first one: behind the
 first line that is `}` where a later line opens with `module `, and the file's end where none does. The
-text up to there is the copy that every case over the first module takes and that a join takes of each
+text up to there is the copy that every case over the first module takes and that a join typecheck or search takes of each
 source, and it is what the replay traces' `model_sha256` and the recordings' pins digest. The writer
 `suffix_fixtures` puts that text into a new directory under `TMPDIR`, hands it to the shared trace
-writer as the model and removes the directory. So a change of the second module moves none of them. The cases over the second module copy the
+writer as the model and removes the directory. An edit confined to the second module that leaves its column-zero `module `
+opening recognizable does not move those first-module copies or digests. The cases over the second module copy the
 whole file. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
 and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
 and they look a property up over the whole file, so no value of the second module takes the name of one of
-the first. `quint/joins.qnt` is read apart from this: its typecheck copies the whole file, and each other case
-one projection. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+the first. `quint/joins.qnt` is read apart from this: its typecheck and its replay copy the whole file, and each other case
+one projection. A trace of the joins pins `joins.qnt` and its two source models by their whole files, so a change of the
+second module of `quint/suffix.qnt` moves it too. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
 whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
 look a family's properties up in the file of the family's name, credit none of its own.
 

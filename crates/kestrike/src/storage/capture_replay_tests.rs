@@ -88,10 +88,11 @@ use super::held::Held;
 use super::keyops_replay_tests::{altered, n, plain, text};
 use super::lenses::SlotFact;
 use super::owner_fixture::Commit;
-use super::publication_tests::payload;
+use super::portable::scripted::TEST_EARLIEST;
 use super::publish_tests::{TRIES, budget, index_config, key, storage};
 use super::recovery::CutIntact;
 use super::recovery::capture_tests::try_observed_completed;
+use super::recovery::checkpoint::SideList;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::TestPlatform;
 use super::volume_fixture::Device;
@@ -312,6 +313,12 @@ impl Names {
         named.then_some(entry)
     }
 
+    /// The model unit whose reservation took the extents `words`.
+    fn unit(&self, words: &[u64]) -> Option<i64> {
+        let mut units = self.units.iter();
+        units.find_map(|(unit, taken)| (*taken == words).then_some(*unit))
+    }
+
     /// Whether `held` is the set of checkpoint entries the model's set `name` stands for: both in slot order,
     /// and a model entry that names no reservation stands for nothing.
     fn stands(&self, st: &Value, name: &str, held: &[CaptureEntry]) -> bool {
@@ -436,13 +443,6 @@ impl<'s, 'a> Replay<'s, 'a> {
                 let id = lease.map_err(|error| format!("publish {error:?}"))?.id();
                 let serviced = self.storage.service_fills(ShardIndex(0), 1, &mut budget());
                 serviced.map_err(|error| format!("publish service {error:?}"))?;
-                // The publication derives the entry's portable expiry from the volume's clock.
-                let mut access = self.storage.pool().lock().ok_or("the pool gate")?;
-                let expiry = access.tables().expiry(slot);
-                access.release();
-                let entry = self.names.entries.get_mut(&named);
-                let entry = entry.ok_or("publish of no entry")?;
-                (entry.deadline_ns, entry.lifetime_ms) = (expiry.deadline_ns, expiry.lifetime_ms);
                 id
             }
             _ => return Err("publish of an owner of another tenure".into()),
@@ -533,7 +533,8 @@ impl<'s, 'a> Replay<'s, 'a> {
         let storage = self.storage;
         match step {
             Step::Bind { slot, unit } => {
-                self.bind((slot, unit), |key| streamed(storage, dev, key))?;
+                let turn = self.turn + 1;
+                self.bind((slot, unit), |key| streamed(storage, dev, (key, turn)))?;
             }
             Step::Publish(slot) => self.publish(slot, Some(dev))?,
             Step::Remove(slot) => {
@@ -561,9 +562,36 @@ impl<'s, 'a> Replay<'s, 'a> {
     /// The checkpoint entry that stands for model id `id`, and its model unit.
     pub(super) fn entry(&self, id: i64) -> Option<(&CaptureEntry, i64)> {
         let entry = self.names.entries.get(&id)?;
-        let mut units = self.names.units.iter();
-        let unit = units.find_map(|(unit, words)| (*words == entry.extents).then_some(*unit));
-        Some((entry, unit?))
+        Some((entry, self.names.unit(&entry.extents)?))
+    }
+
+    /// The model unit of each retired slot, with the position that the slot's own word waits for.
+    pub(super) fn retired(&self) -> Result<Vec<(i64, u64)>, String> {
+        let pool = self.storage.pool();
+        let mut access = pool.lock().ok_or("the pool gate")?;
+        let mut tables = access.tables();
+        let slots = (0..SLOTS).filter(|slot| pool.gate_state(*slot).0 == SlotState::Retired);
+        let retired: Option<Vec<_>> = slots
+            .map(|slot| match tables.held(slot) {
+                Held::Direct(extent) => {
+                    let unit = self.names.unit(&[extent.bits()])?;
+                    Some((unit, tables.journal().position(slot)))
+                }
+                _ => None,
+            })
+            .collect();
+        access.release();
+        retired.ok_or_else(|| "a retired slot of no unit".into())
+    }
+
+    /// Whether the side list that the pass in flight holds is, entry by entry, the set `side` of the model state `st`,
+    /// which holds one entry at most: the list keeps an order that the set has not.
+    pub(super) fn side_stands(&self, st: &Value) -> bool {
+        let side = entries(st, "side");
+        let side: Option<Vec<_>> = side.iter().map(|e| self.names.entry(e).cloned()).collect();
+        let capture = self.storage.pool().capture_lock();
+        let capture = capture.expect("no other holder");
+        side.is_some_and(|side| side.len() < 2 && *capture.side_kept() == SideList::from(side))
     }
 
     /// The model id that `slot` is bound under, from its `bind` to its `publish`.
@@ -759,19 +787,28 @@ impl<'s, 'a> Replay<'s, 'a> {
     }
 }
 
-/// The bytes of body that a fill of the replay streams, each its key's first byte.
+/// The bytes of metadata and of body that a fill of the replay streams.
+const METADATA: usize = 4;
 const BODY: usize = 20;
 
-/// A fill of `key` that the volume of `dev` has written whole, and the checkpoint entry it stands for.
+/// The metadata and behind it the body of the fill of `key` that the model binds at `turn`: the first bytes of a digest
+/// of both, so a later fill of the same key differs from an earlier one in either part.
+fn content(key: &crate::index::Key, turn: i64) -> [u8; METADATA + BODY] {
+    let bytes = Sha256::digest([&key[..], &turn.to_le_bytes()].concat());
+    std::array::from_fn(|at| bytes[at])
+}
+
+/// A fill of `key` that the volume of `dev` has written whole with the [`content`] of `turn`, and the checkpoint entry it
+/// stands for once it is published. Its pair is the one that the fixture's inputs give a deadline of `u64::MAX`: the
+/// lifetime at its cap, and the deadline that cap past the earliest bound of the volume's one clock reading.
 fn streamed<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     dev: &mut Device<'s, 'a>,
-    key: crate::index::Key,
+    (key, turn): (crate::index::Key, i64),
 ) -> Result<(Owner<'s, 'a>, CaptureEntry), String> {
-    let body = [key[0]; BODY];
-    let reserved = reserve(storage, &key, 4, body.len());
+    let reserved = reserve(storage, &key, METADATA, BODY);
     let mut fill = reserved.map_err(|error| format!("reserve {error:?}"))?;
-    dev.fill(&mut fill, &payload(&key, &body));
+    dev.fill(&mut fill, &content(&key, turn));
     let mut access = storage.pool().lock().ok_or("the pool gate")?;
     let held = access.tables().held(fill.id().slot_index());
     access.release();
@@ -783,8 +820,8 @@ fn streamed<'s, 'a>(
         allocation: fill.id().record_tag(),
         session: dev.pair().1,
         version: 0,
-        deadline_ns: 0,
-        lifetime_ms: 0,
+        deadline_ns: TEST_EARLIEST + u64::from(u32::MAX) * 1_000_000,
+        lifetime_ms: u32::MAX,
         tail: (fill.layout().record().record_len() % IO_UNIT as u64) as u16,
         extents: vec![locator.bits()],
     };
@@ -792,11 +829,11 @@ fn streamed<'s, 'a>(
 }
 
 /// Whether `media`, from the first byte of the extent that `entry` names on, holds the record that [`streamed`] wrote for
-/// it: its header, read by the record's own reader as a reader of session `reader`, names the entry's key, allocation,
-/// session and version, and its metadata and its body are the bytes that were streamed.
+/// it at `turn`: its header, read by the record's own reader as a reader of session `reader`, names the entry's key,
+/// allocation, session and version, and its metadata and its body are the [`content`] of that turn.
 pub(super) fn recorded(
     storage: &Storage<TestPlatform>,
-    entry: &CaptureEntry,
+    (entry, turn): (&CaptureEntry, i64),
     reader: u64,
     media: &[u8],
 ) -> bool {
@@ -810,21 +847,20 @@ pub(super) fn recorded(
         device_unit: extent.start_unit(),
         len_units: extent.len_units(),
     };
-    let (metadata, len_units) = (&entry.key[..4], extent.len_units());
+    let len_units = extent.len_units();
     let extent = media.get(..len_units as usize * IO_UNIT);
     let read = extent.and_then(|extent| {
         // The volume's read of a whole direct extent refuses a compact header, which the lens admits.
-        let lengths = Some((metadata.len() as u32, BODY as u32));
+        let lengths = Some((METADATA as u32, BODY as u32));
         let whole = storage
             .record
             .claimed_whole(extent, (0, len_units), lengths);
         whole.ok()?;
         storage.record_payload(extent, entry.allocation, &fact, reader)
     });
+    let content = content(&entry.key, turn);
     read.is_some_and(|(key, len, payload)| {
-        let (held, body) = payload.split_at(metadata.len().min(payload.len()));
-        (key, len as usize, held) == (entry.key, metadata.len(), metadata)
-            && *body == [entry.key[0]; BODY]
+        (key, len as usize, payload) == (entry.key, METADATA, &content[..])
     })
 }
 

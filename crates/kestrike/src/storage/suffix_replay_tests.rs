@@ -166,7 +166,7 @@ use crate::failover::retire::Target;
 
 #[path = "suffix_manifest_replay_tests.rs"]
 mod manifest;
-pub(super) use manifest::{activated, loaded};
+pub(super) use manifest::{DESTINATIONS, activated, loaded};
 
 /// One run of the model, its committed trace and how far the replay drives it.
 pub(super) struct Run {
@@ -413,12 +413,12 @@ pub(super) struct State {
     region: BTreeMap<String, Block>,
     pending: Vec<Block>,
     pub(super) durable: u64,
-    certified: u64,
+    pub(super) certified: u64,
     chain: Vec<Earlier>,
     cut: u64,
     pub(super) base: Vec<Mutation>,
     named: bool,
-    held: BTreeSet<u64>,
+    pub(super) held: BTreeSet<u64>,
     pub(super) phase: String,
     pub(super) ev: String,
 }
