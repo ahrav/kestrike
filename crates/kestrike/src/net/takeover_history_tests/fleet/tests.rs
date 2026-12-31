@@ -4828,7 +4828,10 @@ fn a_saturated_page_excludes_a_captured_object_at_every_version() {
         let page = cell.world.page_key(1);
         let mut client = crate::storage::store_tests::client(&cell.world.records);
         let read = client.read::<CoveragePage>(page).expect("a seeded page");
-        let entries = encode_entries(&[(object_key(1), super::super::interval())]);
+        let entries = match saturated {
+            true => Vec::new(),
+            false => encode_entries(&[(object_key(1), super::super::interval())]),
+        };
         let value = CoveragePage {
             fence: super::degraded::fence_of(T),
             saturated,
