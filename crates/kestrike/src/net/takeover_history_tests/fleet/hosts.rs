@@ -7215,7 +7215,7 @@ impl<'c> Fleet<'c> {
         let recovery = serving.owner.recovery_report();
         let (peak_bytes, saturated) = (recovery.io_peak_bytes, recovery.io_saturated_windows);
         let share = share_of(serving.storage);
-        let (mut read_bytes, pass_bytes) = super::device_reads(serving);
+        let (mut read_bytes, pass_bytes, slot_reads) = super::device_reads(serving);
         if after_loss
             && self.config.planted_at(Plant::RestoredEntryMiss, at)
             && let Some(n) = first
@@ -7343,6 +7343,7 @@ impl<'c> Fleet<'c> {
             pass_bytes,
             saturated,
         });
+        self.cells[at].slot_reads.push(slot_reads);
         self.brought_up(at, tenure, super::BringUp::Served);
         Ok(())
     }

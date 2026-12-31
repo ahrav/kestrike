@@ -217,7 +217,8 @@ fn a_host_with_no_serving_tenure_counts_each_live_attach_unbound_and_its_roles_o
     }
 }
 
-/// A host lost in several roles hands its three shards to their named standbys warm, on roots 1 and 2. Root 2's
+/// A host lost in several roles hands its three shards to their named standbys warm, on roots 1 and 2, and each
+/// takeover's load reads, of the checkpoint slots, the units of the checkpoint its record named alone. Root 2's
 /// report is the shared run that `host_loss_under_the_4_mib_share_fails_the_limiter_check_with_no_refused_charge`
 /// reads, so the second root adds no fleet run to the fast tier. The scheduled case runs root 2 as well.
 #[test]
@@ -231,7 +232,59 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
     root: u64,
 ) {
     let report = passing(&Config::host_loss(root));
-    assert_eq!(taken(&report), [(1, H3), (2, H3), (3, H5)]);
+    the_lost_host_s_shards_are_served_warm_by_their_standbys(&report);
+    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
+}
+
+/// The check of the takeovers' checkpoint reads in a host loss: for each of the three lost shards, the units of the
+/// checkpoint slots that the reads of its takeover's load touched ([`ShardReport::slot_reads`]) are the units of the
+/// checkpoint that the shard's record named in the version which first names the taker owner. The device double's own
+/// capture tells the reads, so a load that reads a unit of another slot fails here whatever it installs, and a
+/// capture that overflowed tells nothing and fails too.
+fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    for (at, (shard, versions)) in report.evidence.histories.iter().take(3).enumerate() {
+        let row = &report.shards[at];
+        let last = row.recoveries.last().expect("a takeover");
+        let taken = versions.iter().find(|version| version.owner == last.host);
+        let named = taken.and_then(|version| version.checkpoint);
+        let named = named.expect("a takeover's record names a checkpoint");
+        let first = FIRST_SLOT_UNIT as u32 + named.slot * layout().slot_units;
+        assert_eq!(row.slot_reads.len(), row.recoveries.len());
+        assert_eq!(
+            row.slot_reads.last(),
+            Some(&Some((first..first + named.units).collect())),
+            "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard {}",
+            shard.get()
+        );
+    }
+}
+
+/// The control of [`each_takeover_s_load_reads_its_named_checkpoint_alone`]: the host loss on root 1 in which each
+/// device double built for a process of s0 accepts one read more, of the first unit of the slot beside the one s0's
+/// record names ([`Cell::stray_read`](super::Cell)). H3's takeover of s0 runs on such a double, and the read stands
+/// ahead of every write of that attach, so it is no read-back. The run keeps its credit and every other assertion of
+/// the case under that read, and the check fails.
+#[test]
+#[should_panic(
+    expected = "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard 1"
+)]
+fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_fails_the_check_of_its_reads() {
+    use crate::failover::records::FIRST_SLOT_UNIT;
+    let config = Config::host_loss(1);
+    let (mut fleet, draws) = hosted_unstarted(&config);
+    let named = fleet.record_now(0).checkpoint.expect("a seeded checkpoint");
+    let other = (named.slot + 1) % layout().slots;
+    fleet.cells[0].stray_read = Some(FIRST_SLOT_UNIT as u32 + other * layout().slot_units);
+    let _guards = super::guards(&config);
+    let report = fleet.play_script(draws).expect("a run inside the limits");
+    assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
+    the_lost_host_s_shards_are_served_warm_by_their_standbys(&report);
+    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
+}
+
+fn the_lost_host_s_shards_are_served_warm_by_their_standbys(report: &Report) {
+    assert_eq!(taken(report), [(1, H3), (2, H3), (3, H5)]);
     assert_eq!((report.takeovers, report.crashes), (3, 1));
     for attempt in &report.hosts.takeovers {
         let at = |command| attempt.commands.iter().position(|c| *c == command);

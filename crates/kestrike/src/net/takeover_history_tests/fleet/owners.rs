@@ -16,6 +16,7 @@
 //! Each bring-up's recovery is accounted once its client session is active.
 
 use std::cell::{Cell as Slot, RefCell};
+use std::ptr::NonNull;
 use std::rc::Rc;
 
 use crate::bind::NvmeBinding;
@@ -40,7 +41,8 @@ use crate::host::{self, Exit, HostGate, Role};
 use crate::oracle::Tenure;
 use crate::storage::SpdkAttachError;
 use crate::storage::device::connect::ConnectError;
-use crate::storage::device::sim::{SimControl, sim_attached};
+use crate::storage::device::sim::{SimControl, SimDisk, sim_attached};
+use crate::storage::device::{CommandToken, CompletionSink, DeviceRange, Disk, DmaRange, IO_UNIT};
 use crate::storage::gate_fixture::{OwnerClock, Reserving, limits, reserving_as};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{
@@ -176,10 +178,14 @@ pub(super) fn commands_since(
 
 /// The device double of the host issuing as `pair` on `cell`'s media and reservation table. A pair the table holds
 /// keeps its controller ID; another takes the next. While the volume is stalled or lost, the table delivers no
-/// reservation completion, so a sequence's first command times out.
+/// reservation completion, so a sequence's first command times out. Under [`Cell::stray_read`](super::Cell) the double
+/// accepts and ends that one read ahead of every command of the process.
 fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
     let world = &cell.world;
-    let (disk, control) = sim_attached(config_for(7), Rc::clone(&world.a.media), facts(BUFFER));
+    let (mut disk, control) = sim_attached(config_for(7), Rc::clone(&world.a.media), facts(BUFFER));
+    if let Some(unit) = cell.stray_read {
+        read_unit(&mut disk, &control, unit);
+    }
     let mut table = world.reservation.borrow_mut();
     let held = table.entries.iter().find(|entry| entry.pair == pair);
     let next = (table.entries.iter())
@@ -196,6 +202,26 @@ fn device(cell: &Cell, pair: Pair) -> (Reserving, SimControl) {
     }
     control.state_single_reach(pair, cell.reach);
     (disk.without_reservations(), control)
+}
+
+/// One read of device unit `unit`, submitted to `disk`, executed and picked before the driver is handed on.
+fn read_unit(disk: &mut SimDisk, control: &SimControl, unit: u32) {
+    const LEN: u32 = IO_UNIT as u32;
+    let mut page = vec![0_u8; IO_UNIT];
+    let memory = DmaRange::new(NonNull::from(&mut page[..]).cast(), 0, LEN);
+    let range = DeviceRange::new(u64::from(unit) * u64::from(LEN), LEN);
+    let token = CommandToken::from_raw(u64::MAX);
+    // SAFETY: `page` outlives the command, whose completion is picked below, and no reference to its bytes is formed
+    // meanwhile. The two ranges have one length, a multiple of the block size, and the new driver holds no other
+    // token.
+    let read = unsafe { disk.submit_read(token, range.expect("a whole unit"), memory) };
+    assert_eq!(read, Ok(()), "the device accepts the read");
+    control.execute(token);
+    control.post(token);
+    let mut picked = Vec::with_capacity(1);
+    disk.pick_completions(&mut CompletionSink::new(&mut picked, 1));
+    let tokens: Vec<CommandToken> = picked.iter().map(|completion| completion.token).collect();
+    assert_eq!(tokens, [token], "the read ended");
 }
 
 /// What an incarnation is started with: the fleet's round, the run its supervisor's core gave it, the exit

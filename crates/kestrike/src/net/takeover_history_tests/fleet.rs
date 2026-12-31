@@ -120,6 +120,7 @@ use super::super::client::{GetRefused, SessionState};
 use super::super::fetch::{Decider, Outcome as Fetched};
 use super::super::requests::RequestId;
 use super::cycles::{Plant as CyclePlant, Verdict, hex};
+use super::deposed_commands::slot_units_read;
 use super::{
     FleetDuties, GetEnd, GetRecord, Grounds, Inline, Pools, ROUND_US, Serving, Source, WINDOW,
     World, accepted_by, activate, closed, commands_step, content, first, honest, release_clock,
@@ -1622,7 +1623,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later";
+    b"fleet-v128-a-shard-s-report-names-the-checkpoint-slot-units-that-each-recovery-s-load-read";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -1695,6 +1696,10 @@ pub(crate) struct ShardReport {
     pub(crate) owner: Host,
     pub(crate) standby: Host,
     pub(crate) recoveries: Vec<Recovered>,
+    /// For each of `recoveries`, in their order, the units of the checkpoint slots that the reads of the tenure's load
+    /// touched, by its device double's own capture from the attach to the start of the sweep ([`device_reads`]).
+    /// `None` stands for a capture that overflowed: it can lack a read, so it tells no set of units.
+    pub(crate) slot_reads: Vec<Option<BTreeSet<u32>>>,
     pub(crate) blockers: Vec<String>,
     pub(crate) attempts: u32,
     pub(crate) neighbour: Neighbour,
@@ -3025,6 +3030,11 @@ struct Cell {
     /// The coverage pages the seeded shard record declares.
     pages: u16,
     recoveries: Vec<Recovered>,
+    /// [`ShardReport::slot_reads`].
+    slot_reads: Vec<Option<BTreeSet<u32>>>,
+    /// The device unit that each device double built for a process of the cell reads once where it is built, ahead of
+    /// every command of that process (`owners::device`): a control's read. A seeded cell holds none.
+    stray_read: Option<u32>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
     looks: Vec<(Tenure, crate::failover::records::VolumeId, u64)>,
@@ -3343,6 +3353,8 @@ impl Cell {
             lost_at: None,
             pages: record.pages.get(),
             recoveries: Vec::new(),
+            slot_reads: Vec::new(),
+            stray_read: None,
             unserved: Vec::new(),
             looks: Vec::new(),
             charges: Vec::new(),
@@ -4694,21 +4706,22 @@ impl<'w> Slots<'w> {
     }
 }
 
-/// `device_reads` returns two sums of the read bytes the tenure's device double accepted since its attach: the
-/// load's reads, then the read-backs of a capture pass. A read-back is a read of a range that one earlier write
-/// of the same attach covers whole.
-fn device_reads(serving: &Serving<'_>) -> (u64, u64) {
+/// `device_reads` returns two sums of the read bytes the tenure's device double accepted since its attach, the
+/// load's reads and then the read-backs of a capture pass, and the units of the checkpoint slots that the load's
+/// reads touch ([`slot_units_read`]), `None` where the double's capture overflowed. A read-back is a read of a range
+/// that one earlier write of the same attach covers whole.
+fn device_reads(serving: &Serving<'_>) -> (u64, u64, Option<BTreeSet<u32>>) {
     use crate::storage::Operation;
     use crate::storage::device::sim::Captured;
-    let capture = serving.control.capture();
+    let mut capture = serving.control.capture();
     let mut written = Vec::new();
     let (mut load, mut back) = (0_u64, 0_u64);
-    for event in &capture.events {
+    capture.events.retain(|event| {
         let Captured::Submitted {
             operation, device, ..
         } = event
         else {
-            continue;
+            return true;
         };
         let bytes = u64::from(device.byte_len());
         let within = |write: &crate::storage::DeviceRange| {
@@ -4716,11 +4729,16 @@ fn device_reads(serving: &Serving<'_>) -> (u64, u64) {
         };
         match operation {
             Operation::Write => written.push(*device),
-            Operation::Read if written.iter().any(within) => back = back.saturating_add(bytes),
+            Operation::Read if written.iter().any(within) => {
+                back = back.saturating_add(bytes);
+                return false;
+            }
             Operation::Read => load = load.saturating_add(bytes),
         }
-    }
-    (load, back)
+        true
+    });
+    let slots = (!capture.overflow).then(|| slot_units_read(&capture));
+    (load, back, slots)
 }
 
 type Live<'w> = Vec<Option<Serving<'w>>>;
@@ -6325,7 +6343,7 @@ impl<'c> Fleet<'c> {
         if outcome != MetadataOutcome::Open || short.is_some() {
             let serving = live[at].take().expect("the recovered tenure");
             let cell = &mut self.cells[at];
-            let (read, pass) = device_reads(&serving);
+            let (read, pass, _) = device_reads(&serving);
             let charge = Charge {
                 host,
                 share: share_of(serving.storage),
@@ -7355,6 +7373,7 @@ impl<'c> Fleet<'c> {
                     owner: cell.owner,
                     standby: cell.standby,
                     recoveries: cell.recoveries.clone(),
+                    slot_reads: cell.slot_reads.clone(),
                     blockers: cell.blockers.clone(),
                     attempts: history.last().map_or(0, |record| record.attempts),
                     neighbour: Neighbour {
