@@ -1248,6 +1248,62 @@ fn a_failed_call_is_followed_by_a_call_for_the_datagrams_after_its_first() {
     );
 }
 
+/// A failed call charges its leading datagram alone. Nine GETs leave one poll as datagrams of eight and of one; the
+/// first call fails, and the call for the ninth GET is refused. The eight GETs of the lost datagram count as sent and
+/// lost, so each of their requests owes a CANCEL where it is cancelled and waits for it; the ninth GET was put back,
+/// so its request owes none and retires at once. The next poll sends eight CANCELs, which name the eight requests of
+/// the lost datagram by their wire IDs.
+///
+/// The case rejects a client that counts every datagram of a failed batch as sent, which sends a CANCEL for the ninth
+/// request as well, and one that puts the lost datagram's GETs back, which sends none for the eight.
+#[test]
+fn a_failed_call_behind_which_the_next_is_refused_owes_cancels_for_the_lost_datagram_alone() {
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (mut client, limits, _owner_end, net, turn) =
+        throttled(&pool, &releases, Box::default(), &mut owner, 33);
+    let now = turn * 100;
+    let ids = gets(&mut client, 9, now);
+    limits.offered.borrow_mut().clear();
+    limits.fail_next.set(true);
+    limits.allowance.set(Some(0));
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, true, Some(Some(libc::EIO))),
+        "premise: the first call failed and the next was refused"
+    );
+    assert_eq!(
+        *limits.offered.borrow(),
+        [vec![1536, 192], vec![192]],
+        "premise: the failed call led with the datagram of eight, and the next call carried the ninth GET alone"
+    );
+    limits.allowance.set(None);
+    assert!(sent(&net).is_empty(), "premise: no GET left");
+    for id in &ids {
+        client.cancel(*id);
+    }
+    let retired: Vec<bool> = ids.iter().map(|id| client.retire(*id)).collect();
+    assert_eq!(
+        retired,
+        [false, false, false, false, false, false, false, false, true],
+        "the requests of the lost datagram wait for their CANCELs, and the ninth retires at once"
+    );
+    let report = client.poll(now);
+    assert!(!report.blocked, "{report:?}");
+    let mut cancels: Vec<(Kind, u64)> = sent(&net)
+        .iter()
+        .flat_map(|(_, frames)| frames.iter().map(|frame| (frame.0, frame.1)))
+        .collect();
+    cancels.sort_by_key(|frame| frame.1);
+    let owed: Vec<(Kind, u64)> = (0..8u64).map(|n| (Kind::Cancel, n << 48 | n)).collect();
+    assert_eq!(
+        cancels, owed,
+        "one CANCEL for each request of the lost datagram, and none for the ninth"
+    );
+    assert!(ids[..8].iter().all(|id| client.retire(*id)));
+}
+
 /// A poll whose hand-out is GET, 22 CANCELs of other requests, GET holds the 22 CANCELs and sends them after the two
 /// GETs, packed, in hand-out order, each under the sequence it took when staged, and allocates nothing: the 24 frames
 /// fill the batch, and the hold scratch holds every CANCEL. The hand-out starts at the cursor, slot 23, where the
