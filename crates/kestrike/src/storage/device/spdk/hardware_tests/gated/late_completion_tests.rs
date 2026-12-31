@@ -28,7 +28,7 @@ use super::crash::{
     Handed, Interrupted, Reads, Reused, Stream, admitted, checking, filled, judged, late_marked,
     reusing, reusing_with, ruled, unreached, voided,
 };
-use super::crash_tests::{Cycle, WORKLOAD, check, fill, tagged};
+use super::crash_tests::{Cycle, WORKLOAD, check, entries, fill, tagged, unreserved};
 use super::instant_tests::heard;
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
@@ -4739,6 +4739,7 @@ fn a_settled_cycle_counts_its_late_terminals_inside_the_tenure_and_its_check_jud
             let missing = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                 commands::remote(exercise, acts, opening).map(Missing)
             };
+            unreserved(dir, 2);
             let unread = reusing(exercise, own_euid(), missing, &mut clock_us);
             let none: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
             let lost = (unread, none, check_through(exercise, missing));
@@ -5416,6 +5417,7 @@ fn behind_late_a_medium_damaged_below_an_acknowledged_refill_fails_the_cycle_and
                 .unwrap()
                 .expect("the settle record");
             state::publish(dir, &settle, b"no record\n").unwrap();
+            unreserved(dir, 2);
             let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             state::publish(dir, &settle, stated.as_bytes()).unwrap();
             let named: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
@@ -5547,6 +5549,7 @@ fn the_same_damage_behind_a_start_that_was_given_no_instant_is_answered_with_the
             // The get above was the first read of the damaged object. Behind the volume's own second read
             // the object is evicted, and the round reads `key` as a miss and goes on to `next`.
             let further = damaged(&book, &payload_of(acts, next));
+            unreserved(dir, 1);
             let again = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let named: Reused = recorded(dir, "reuse", 1, base).unwrap().unwrap();
             let third = damaged(&book, &payload_of(acts, last));
@@ -8032,6 +8035,7 @@ fn swapped_reuse(exercise: &Exercise) -> (i32, bool, bool) {
     let dir = exercise.base.state.as_path();
     let (moved, name) = (dir.with_extension("moved"), record_name("reuse", 2));
     std::fs::remove_file(dir.join(&name)).unwrap();
+    unreserved(dir, 2);
     let swapping = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
         assert_eq!(displaced(dir), moved);
         commands::remote(exercise, acts, opening)
@@ -9098,6 +9102,67 @@ fn every_other_reuse_asks_nothing_prints_nothing_and_states_no_form_whatever_the
             "{what}: a row behind each acknowledged refill, under the start's session"
         );
     }
+}
+
+/// One attempt of `reuse` for each start, in the form `killed`. The first tenure's `reuse` takes the owner's
+/// record, is cut at a refill as a kill cuts it, and states the form; a second `reuse` behind start 1 exits 2,
+/// its round takes no call and no entry of the state directory changes. The `reuse` of the second tenure,
+/// behind the next start, runs its pass whole, and a second `reuse` behind that start is refused the same
+/// way. So each tenure's `reuse` runs once.
+#[test]
+fn in_the_form_killed_the_reuse_of_each_tenure_runs_once_and_a_second_one_behind_either_start_sends_nothing()
+ {
+    let given = late(TIMEOUT_US);
+    let cycle = filled_by_no_owner(&given);
+    let dir = cycle.dir();
+    let killed = Some(Form::Killed);
+    let cut = vec![((Op::Fill, 3), Answer::Ends("the channel ended"))];
+    let first = first_owner(&cycle, &[(1, 0, 1)]);
+    let left = reused_by(&cycle, &first, killed, (&cut, None), &mut clock_us);
+    assert_eq!(
+        (
+            left.exit,
+            left.took.len(),
+            left.settled.map(|settled| settled.settle)
+        ),
+        (0, 8, Some(Form::Killed)),
+        "the first tenure's reuse runs, is cut at the refill of its fourth key and states the form"
+    );
+    let stood = entries(dir);
+    assert!(
+        stood.contains_key(&record_name("reuse-attempt", 1)),
+        "the pass left its reservation: {:?}",
+        stood.keys()
+    );
+    let again = reused_by(&cycle, &first, killed, (&[], None), &mut clock_us);
+    assert_eq!(
+        (again.exit, again.took.len(), again.out.as_str()),
+        (2, 0, ""),
+        "a second reuse behind start 1 exits 2, and its round takes no call"
+    );
+    assert_eq!(entries(dir), stood, "and it changes no entry");
+    cycle.started(2, &given);
+    opened(&cycle, 2, NEXT_SESSION);
+    let second = Holding::of(dir, (2, NEXT_SESSION), &[(1, 0, 1)]);
+    let left = reused_by(&cycle, &second, killed, (&[], None), &mut clock_us);
+    assert_eq!(
+        (left.exit, left.took.len(), left.out.as_str()),
+        (0, 10, ""),
+        "the reuse behind the next start runs its pass whole: a read and a refill of each of five keys"
+    );
+    let stood = entries(dir);
+    assert!(
+        stood.contains_key(&record_name("reuse-attempt", 2)),
+        "{:?}",
+        stood.keys()
+    );
+    let again = reused_by(&cycle, &second, killed, (&[], None), &mut clock_us);
+    assert_eq!(
+        (again.exit, again.took.len(), again.out.as_str()),
+        (2, 0, ""),
+        "a second reuse behind start 2 exits 2, and its round takes no call"
+    );
+    assert_eq!(entries(dir), stood, "and it changes no entry");
 }
 
 /// The command `reuse` reads the late form's word behind the takeover's and ahead of the exercise's variables,

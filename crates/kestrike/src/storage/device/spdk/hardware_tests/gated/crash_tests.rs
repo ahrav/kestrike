@@ -1398,6 +1398,7 @@ fn a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_ju
         let grown = rows().lines.len() as u64 - before;
         let trace = (sent.take(), tried);
         let ahead = (filled(&rows()), rows().lines.len() as u64);
+        unreserved(dir, 2);
         let reused = reusing(
             exercise,
             own_euid(),
@@ -4039,8 +4040,33 @@ fn an_open_record_that_leaves_its_name_behind_the_listing_refuses_the_list_of_in
     );
 }
 
+/// `unreserved` takes away the reservation of the `reuse` of start `start`, as a case does that runs one more
+/// first attempt behind that start: `reuse` reserves one attempt for each start.
+pub(super) fn unreserved(dir: &Path, start: u64) {
+    std::fs::remove_file(dir.join(record_name("reuse-attempt", start))).unwrap();
+}
+
+/// Each entry of `dir` that is a regular file, by its name, with its bytes.
+pub(super) fn entries(dir: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let listed = std::fs::read_dir(dir).unwrap().map(Result::unwrap);
+    let files = listed.filter(|entry| entry.file_type().unwrap().is_file());
+    files
+        .map(|entry| {
+            let name = entry.file_name().into_string().unwrap();
+            (name, std::fs::read(entry.path()).unwrap())
+        })
+        .collect()
+}
+
+/// One attempt of `reuse` for each start. The first `reuse` behind start 2 reserves its attempt and runs its
+/// pass. Each further `reuse` behind that start exits 2, connects to no owner, appends no row and leaves
+/// every entry of the state directory as it stands: behind a record of exact hits, behind a record of a hit
+/// with other bytes, and behind a record that it could not read. Where the case takes the reservation away,
+/// the next `reuse` is a first attempt again, and the record that stands decides as before: a record of a
+/// hit with other bytes stays with exit 0 and nothing sent, a record of another start or of a key outside
+/// the ledger's filled keys is replaced by the pass, and bytes that are no record refuse the reuse.
 #[test]
-fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_sends_nothing() {
+fn a_second_reuse_behind_one_start_exits_2_sends_nothing_and_changes_no_entry() {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
     let name = record_name("reuse", 2);
@@ -4051,9 +4077,10 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
     let (runs, judged, key) = behind_a_kill(&cycle, || {
         let key = filled(&rows())[0].0;
         // One reuse over a connection that answers the read of `other` with other bytes: its exit, whether it
-        // connected, the record that stands behind it and the count of rows it appended.
+        // connected, the record that stands behind it, the count of rows it appended and whether it left
+        // every entry of the state directory as it stood.
         let run = |other: Option<u64>| {
-            let (made, before) = (Cell::new(false), rows().lines.len());
+            let (made, before, stood) = (Cell::new(false), rows().lines.len(), entries(dir));
             let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
                 made.set(true);
                 let call = commands::remote(exercise, acts, opening)?;
@@ -4066,15 +4093,22 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
             };
             let exit = reusing(exercise, own_euid(), connect, &mut clock_us);
             let record = state::read(dir, &name).unwrap();
-            (exit, made.get(), record, rows().lines.len() - before)
+            let grown = rows().lines.len() - before;
+            (exit, made.get(), record, grown, entries(dir) == stood)
         };
         let (first, again) = (run(None), run(None));
+        unreserved(dir, 2);
         let (met, kept) = (run(Some(key)), run(None));
         let judged = check_with(exercise, None, 2);
+        // The record of the hit with no reservation beside it: the reuse is a first attempt, and the record
+        // stays as it stands.
+        unreserved(dir, 2);
+        let standing = run(None);
         // The same hit in a record of another interrupted start, which the reuse does not admit.
         let mut foreign: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         foreign.earlier = Some(3);
         state::publish(dir, &name, line(&foreign).as_bytes()).unwrap();
+        unreserved(dir, 2);
         let replaced = run(None);
         // The hit of the earlier run at a key that is no filled key of the ledger, which no pass over that
         // ledger reads: the reuse does not admit the record either.
@@ -4082,11 +4116,15 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         let mut outside: Reused = serde_json::from_str(stood.trim_end()).unwrap();
         (outside.keys, outside.other) = (vec![99], vec![99]);
         state::publish(dir, &name, line(&outside).as_bytes()).unwrap();
+        unreserved(dir, 2);
         let unfilled = run(None);
         state::publish(dir, &name, b"{}\n").unwrap();
-        let refused = run(None);
+        unreserved(dir, 2);
+        let (refused, unread) = (run(None), run(None));
         (
-            [first, again, met, kept, replaced, unfilled, refused],
+            [
+                first, again, met, kept, standing, replaced, unfilled, refused, unread,
+            ],
             judged,
             key,
         )
@@ -4095,16 +4133,30 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         let record = record.as_deref().expect("a reuse record");
         serde_json::from_str::<Reused>(record.trim_end()).unwrap()
     };
-    let [first, again, met, kept, replaced, unfilled, refused] = runs;
-    for (row, (exit, connected, record, grown)) in [("first", &first), ("second", &again)] {
-        let tally = tally(record);
-        assert_eq!(
-            (*exit, *connected, tally.other.len(), *grown as u64),
-            (0, true, 0, tally.exact),
-            "the {row} reuse behind no record of other bytes runs its pass and writes its record: {tally:?}"
-        );
-    }
-    let (exit, connected, record, grown) = &met;
+    let [
+        first,
+        again,
+        met,
+        kept,
+        standing,
+        replaced,
+        unfilled,
+        refused,
+        unread,
+    ] = runs;
+    let (exit, connected, record, grown, _) = &first;
+    let written = tally(record);
+    assert_eq!(
+        (*exit, *connected, written.other.len(), *grown as u64),
+        (0, true, 0, written.exact),
+        "the first reuse behind start 2 runs its pass and writes its record: {written:?}"
+    );
+    assert_eq!(
+        again,
+        (2, false, record.clone(), 0, true),
+        "a second reuse behind start 2 exits 2, connects to no owner, appends no row and changes no entry"
+    );
+    let (exit, connected, record, grown, _) = &met;
     assert_eq!(
         (*exit, *connected, &tally(record).other, *grown),
         (0, true, &vec![key], 0),
@@ -4112,9 +4164,9 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
     );
     assert_eq!(
         kept,
-        (0, false, record.clone(), 0),
-        "a reuse behind that record exits 0, connects to no owner, appends no row and leaves the record's \
-         bytes"
+        (2, false, record.clone(), 0, true),
+        "a second reuse behind the record of a hit with other bytes exits 2 as every second attempt does: \
+         it connects to no owner, appends no row and changes no entry"
     );
     let (exit, result, _) = judged;
     assert_eq!(
@@ -4122,7 +4174,14 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         (0, Some(false), Some("check:1")),
         "the check behind both reuses fails the cycle on the record that stayed"
     );
-    let (exit, connected, record, grown) = &replaced;
+    let (exit, connected, stood, grown, _) = &standing;
+    assert_eq!(
+        (*exit, *connected, stood, *grown),
+        (0, false, record, 0),
+        "a first attempt behind that record, which stands with no reservation, exits 0, connects to no owner, \
+         appends no row and leaves the record's bytes"
+    );
+    let (exit, connected, record, grown, _) = &replaced;
     let rewritten = tally(record);
     assert_eq!(
         (*exit, *connected, rewritten.earlier, rewritten.other.len()),
@@ -4130,7 +4189,7 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         "a record of another interrupted start is no record of this reuse: the pass runs and replaces it"
     );
     assert_eq!(*grown as u64, rewritten.exact, "{rewritten:?}");
-    let (exit, connected, record, _) = &unfilled;
+    let (exit, connected, record, ..) = &unfilled;
     let rewritten = tally(record);
     assert_eq!(
         (
@@ -4143,10 +4202,139 @@ fn a_second_reuse_leaves_the_record_of_a_hit_with_other_bytes_as_it_stands_and_s
         "a record whose hit lies at a key outside the ledger's filled keys is no record of a pass: the pass \
          runs and replaces it"
     );
+    let (exit, connected, record, grown, _) = &refused;
     assert_eq!(
-        refused,
-        (2, false, Some("{}\n".to_owned()), 0),
+        (*exit, *connected, record.as_deref(), *grown),
+        (2, false, Some("{}\n"), 0),
         "a reuse record that cannot be read refuses the reuse ahead of its connection and stays"
+    );
+    assert_eq!(
+        unread,
+        (2, false, Some("{}\n".to_owned()), 0, true),
+        "and the reuse behind that refusal is a second attempt: it changes no entry"
+    );
+}
+
+/// `cut_pass` lodges the reservation of a `reuse` behind start `start` as that command lodges it, beside no
+/// reuse record: what a pass leaves that a signal cut.
+fn cut_pass(dir: &Path, start: u64) {
+    let name = record_name("reuse-attempt", start);
+    let line = json!({"form": 1, "run": RUN, "cycle": CYCLE, "ordinal": start});
+    state::lodged_first(dir, &name, format!("{line}\n").as_bytes()).unwrap();
+}
+
+/// A pass of `reuse` that a signal cut leaves its reservation and no reuse record, and `check` says so. Start 1
+/// fills and is killed, start 2 is killed with no command sent, and start 3 is judged. A reservation at start
+/// 3 beside no reuse record is no result, and the miss of an owed fill stands beside it. A reservation at
+/// start 2, an earlier start that was given no `late`, leaves the verdict as it reads without it, and the
+/// report names the start. Where start 2 was armed with `late`, whose owner answers the read of a damaged
+/// object once, the same reservation is no result.
+#[test]
+fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_start_and_is_named_at_an_earlier_one()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (plain, cut, lost, earlier, late) = behind_two_kills(&cycle, || {
+        let key = first_filled(exercise);
+        let plain = check_with(exercise, None, 3);
+        cut_pass(dir, 3);
+        let cut = check_with(exercise, None, 3);
+        let lost = check_with(exercise, Some(key), 3);
+        unreserved(dir, 3);
+        cut_pass(dir, 2);
+        let earlier = check_with(exercise, None, 3);
+        arm(dir, base, 2, Instant::Late);
+        (plain, cut, lost, earlier, check_with(exercise, None, 3))
+    });
+    let (exit, result, report) = &plain;
+    assert_eq!(
+        (*exit, result["ok"].as_bool(), report.get("reuse_cut")),
+        (0, Some(true), None),
+        "premise: with no reservation the cycle passes, and its report names no cut pass: {report}"
+    );
+    let (exit, result, report) = cut;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "a reservation at the judged start beside no reuse record: the pass was cut, and the cycle is no \
+         result: {report}"
+    );
+    assert!(
+        told.contains("start 3 holds the reservation of a reuse and no reuse record"),
+        "{report}"
+    );
+    let (exit, result, report) = lost;
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result["reason_code"], &report["no_result"]),
+        (0, &json!("check:missed-fill"), &Value::Null),
+        "the miss of a fill that start 1 owes stands beside the cut pass: {report}"
+    );
+    assert!(
+        named.contains("start 3 holds the reservation of a reuse and no reuse record"),
+        "{report}"
+    );
+    let (exit, result, report) = earlier;
+    assert_eq!(
+        (exit, &result, &report["reuse_cut"], &report["no_result"]),
+        (plain.0, &plain.1, &json!([2]), &Value::Null),
+        "a reservation at an earlier start that was given no late leaves the verdict as it reads without \
+         it, and the report names the start: {report}"
+    );
+    let (exit, result, report) = late;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "the same reservation at an earlier start that was armed with late is no result: {report}"
+    );
+    assert!(
+        told.contains("start 2 holds the reservation of a reuse and no reuse record")
+            && told.contains("given late"),
+        "{report}"
+    );
+}
+
+/// The same at a judged start that stands behind no interrupted start, whose check passes the standing lines
+/// through. Start 1 fills and stops clean, and start 2 is judged. A reservation at start 1 beside no reuse
+/// record leaves the standing verdict as it reads, and the report, the standing one, names the start.
+#[test]
+fn a_reservation_at_an_earlier_start_behind_a_clean_stop_is_named_in_the_report_of_the_standing_verdict()
+ {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (&first.stopped, sent),
+        (&Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    cycle.ended(1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (_, (plain, named), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        let plain = check_with(exercise, None, 2);
+        cut_pass(dir, 1);
+        (plain, check_with(exercise, None, 2))
+    });
+    let (exit, result, report) = &plain;
+    assert_eq!(
+        (*exit, result["ok"].as_bool(), report.get("reuse_cut")),
+        (0, Some(true), None),
+        "premise: with no reservation the standing verdict passes through: {report}"
+    );
+    let (exit, result, report) = named;
+    assert_eq!(
+        (exit, &result, &report["reuse_cut"], result_of(&report)),
+        (plain.0, &plain.1, &json!([1]), &plain.1),
+        "the standing verdict reads as without the reservation, and the report names start 1: {report}"
     );
 }
 
@@ -6807,6 +6995,7 @@ fn a_hit_with_other_bytes_in_an_earlier_recovery_s_reuse_record_fails_the_check_
             };
             let exact = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
             let whole: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+            unreserved(dir, 2);
             let met = reusing(exercise, own_euid(), changing, &mut clock_us);
             (exact, whole, met)
         });
@@ -7007,6 +7196,7 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
         std::fs::write(dir.join(&second), [0xff, b'\n']).unwrap();
         let unread = check_with(exercise, None, 3);
         // Beside it the reuse of start 3 meets other bytes, and its record is the start's own.
+        unreserved(dir, 3);
         let hit = reuse_meeting(exercise, Some(key));
         let proven = check_with(exercise, None, 3);
         std::fs::remove_file(dir.join(&third)).unwrap();
@@ -8713,6 +8903,7 @@ fn a_reuse_exits_1_with_no_row_behind_a_refill_not_acknowledged_under_the_open_s
         let refused = reusing(exercise, own_euid(), unacked(true), &mut clock_us);
         let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
         let between = rows();
+        unreserved(dir, 2);
         let foreign = reusing(exercise, own_euid(), unacked(false), &mut clock_us);
         let refused = (refused, between - before, tally.read, tally.exact);
         (refused, (foreign, rows() - between))
@@ -8785,6 +8976,7 @@ fn a_reuse_takes_no_read_under_another_session_and_counts_no_hit_the_owner_judge
         };
         let strayed = reusing(exercise, own_euid(), misread(true), &mut clock_us);
         let strayed = (strayed, rows() - before, tally());
+        unreserved(dir, 2);
         let judged = reusing(exercise, own_euid(), misread(false), &mut clock_us);
         let judged = (judged, rows() - before, tally());
         (first, strayed, judged)
@@ -9105,6 +9297,7 @@ fn a_reuse_exits_1_with_no_request_where_a_later_start_opens_between_its_selecti
             for name in planted.borrow().iter() {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
+            unreserved(dir, 2);
             (exit, made.get(), sent.get(), rows() - before, last)
         })
     });
