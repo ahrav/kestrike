@@ -539,3 +539,47 @@ fn a_late_format_1_write_fails_the_converting_write_and_keeps_its_entry() {
     assert!(fencing.coverage().is_none(), "the tenure serves nothing");
     assert_eq!(held(&store, 1), (late, 2));
 }
+
+fn assert_the_next_fence_finds_an_invalidate(store: &Shared, record: &ShardRecord, on: [u16; 2]) {
+    let [prefix_page, hashed_page] = on;
+    assert_ne!(prefix_page, hashed_page);
+    let (mut client, _) = counted(store);
+    let opened = Fencing::fenced(&mut client, record, &later(), INTERVALS, ROUNDS);
+    let mut fencing = opened.unwrap();
+    let covered = [entry(MOVES, 3, 5)];
+    let acknowledged = fencing.cover_page(&mut client, &covered);
+    assert_eq!(acknowledged, Ok(Progress::Done));
+
+    let next = session_at(3, 2);
+    let (mut client, _) = counted(store);
+    let fenced = Fencing::fenced(&mut client, record, &next, INTERVALS, ROUNDS);
+    let fencing = fenced.unwrap();
+    assert!((3..=5).all(|version| !fencing.admits(&MOVES, CacheVersion(version))));
+    assert!(fencing.admits(&MOVES, CacheVersion(6)));
+    for at in 0..record.pages.get() {
+        let entries: &[Entry] = if at == hashed_page { &covered } else { &[] };
+        let expected = stored(2, next.get(), false, entries);
+        assert_eq!(held(store, at).0, expected, "page {at}");
+    }
+}
+
+#[test]
+fn a_creation_taken_up_half_way_opens_and_the_next_fence_finds_its_invalidate() {
+    let blank = |version| stored(version, 0, false, &[]);
+    let (store, half) = planted(&[blank(1), blank(1)]);
+    let record = ShardRecord {
+        pages: NonZeroU16::new(4).unwrap(),
+        ..half
+    };
+    let created = counted(&store).0.create_shard(record);
+    assert_eq!(created.map(|read| *read.value()), Ok(record));
+    let stand = [0, 1, 2, 3].map(|at| held(&store, at).0);
+    assert_eq!(stand, [1, 1, 2, 2].map(blank));
+    assert_the_next_fence_finds_an_invalidate(&store, &record, [0, 3]);
+}
+
+#[test]
+fn a_shard_of_256_empty_format_1_pages_opens_and_the_next_fence_finds_its_invalidate() {
+    let (store, record) = planted(&vec![stored(1, 0, false, &[]); 256]);
+    assert_the_next_fence_finds_an_invalidate(&store, &record, [0, 215]);
+}
