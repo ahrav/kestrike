@@ -722,6 +722,15 @@ fn plan(targets: &[Target], failed: &[&str], status: i32) -> Plan {
     Plan { steps }
 }
 
+/// The plan of a run whose streams all start and print nothing: the listing ahead of the streams names one
+/// test for each share, and every other call but the build step's writes no line.
+fn silent() -> Plan {
+    let mut planned = plan(&[], &[], 0);
+    let listed = ["c", "a", "abc"].map(str::to_owned).to_vec();
+    planned.step(AHEAD).chunks = listing(&[(SPLIT.to_owned(), listed, Vec::new())], false);
+    planned
+}
+
 /// The plan of a run that the judge credits over the committed inventory.
 fn passing() -> Plan {
     plan(&workspace(committed()), &[], 0)
@@ -3016,7 +3025,7 @@ fn a_listing_s_call_that_leaves_its_footer_open_gets_one_line_feed_ahead_of_the_
 #[test]
 fn a_line_feed_between_two_calls_that_cannot_be_written_ends_the_tool_1_behind_the_file_s_name() {
     let case = Case::new();
-    let mut planned = plan(&[], &[], 0);
+    let mut planned = silent();
     let limit = usize::try_from(FILE_LIMIT).expect("the limit is a length");
     planned.step("library").chunks.push(out("z".repeat(limit)));
     let ended = case.ended(case.start_after(&planned, Stdio::piped(), limit_file_size));
@@ -3031,7 +3040,7 @@ fn a_line_feed_between_two_calls_that_cannot_be_written_ends_the_tool_1_behind_t
 #[test]
 fn a_last_byte_between_two_calls_that_cannot_be_read_ends_the_tool_1_behind_the_file_s_name() {
     let case = Case::new();
-    let mut planned = plan(&[], &[], 0);
+    let mut planned = silent();
     planned
         .step("library")
         .chunks
@@ -5576,10 +5585,7 @@ fn a_write_past_the_file_size_limit_ends_the_tool_1_with_its_directory_removed()
 fn a_failed_write_to_the_judge_s_text_ends_the_tool_1_and_starts_no_listing() {
     let line = format!("{}\n", "x".repeat(999));
     let filled = |thousands: [usize; STREAMS.len()]| {
-        let mut planned = plan(&[], &[], 0);
-        // One test for each share, so each of the three starts its call.
-        let listed = ["c", "a", "abc"].map(str::to_owned).to_vec();
-        planned.step(AHEAD).chunks = listing(&[(SPLIT.to_owned(), listed, vec![])], false);
+        let mut planned = silent();
         for ((stream, _), times) in STREAMS.into_iter().zip(thousands) {
             planned.step(stream).chunks = vec![Chunk {
                 writer: Writer::Out,
