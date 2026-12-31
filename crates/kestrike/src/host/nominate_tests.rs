@@ -178,7 +178,8 @@ impl<S: Store> Store for Behind<'_, S> {
 }
 
 /// What a nomination did beside its store: the witnesses it wrote, the clock's reading at each listing
-/// it asked for and at that listing's return, how often it waited, how often it looked for the
+/// it asked for and at that listing's return, each reading that it took of the clock, how often it
+/// waited, how often it looked for the
 /// service, the local record the fixture's standby persisted at its enrollment, and the clock's reading
 /// at the nomination's end.
 #[derive(Debug, Default)]
@@ -186,6 +187,7 @@ struct Beheld {
     witnesses: Vec<Revalidated>,
     listed_us: Vec<u64>,
     returned_us: Vec<u64>,
+    read_us: Vec<u64>,
     waits: usize,
     looks: usize,
     local: Option<LocalRecord>,
@@ -262,7 +264,11 @@ fn nominated_failing<S: Store>(
         &mut reconciler,
         &standby(&bounds),
         Beside {
-            now_us: &mut || (!fail("clock")).then(|| now.get()),
+            now_us: &mut || {
+                let read = (!fail("clock")).then(|| now.get());
+                beheld.borrow_mut().read_us.extend(read);
+                read
+            },
             pause: &mut || {
                 if fail("wait") {
                     return Err(failed());
@@ -640,7 +646,9 @@ fn a_target_that_moves_inside_the_fence_asks_a_second_witness_and_both_settle_ti
 /// The second half moves the target inside the fence, as the case above does, and holds the same
 /// distance in the first round and in the retried one. A nomination that dated the first listing ahead
 /// of its request asks the second 300 s behind that request, 289 s behind the first's return, and fails
-/// each half.
+/// each half. The two dates that the fence is given are readings of the clock: the first listing's is
+/// held by that distance, and the second's by the readings, of which one stands at its request and none
+/// at its return. A nomination that dated the second listing behind its return reads the clock there.
 #[test]
 fn the_second_listing_of_the_mark_is_asked_a_settle_time_behind_the_first_s_return() {
     const LISTING_US: u64 = 11_000_000;
@@ -655,6 +663,8 @@ fn the_second_listing_of_the_mark_is_asked_a_settle_time_behind_the_first_s_retu
     );
     assert_eq!(beheld.returned_us[1], 334_001_000);
     assert_eq!(beheld.listed_us[2] - beheld.returned_us[1], 300_000_000);
+    let read = |at: u64| beheld.read_us.iter().filter(|read| **read == at).count();
+    assert_eq!((read(634_001_000) > 0, read(645_001_000)), (true, 0));
     assert!(volume_now(&store).deposed(owner_host()).is_some());
 
     let store = served();
