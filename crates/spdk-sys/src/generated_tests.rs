@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::string::String;
@@ -648,13 +649,14 @@ fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
         .into_iter()
         .chain(cflags.iter().map(String::as_str))
         .collect();
-    let other = crate::generators_tests::output().join("cdpath");
-    fs::create_dir_all(other.join("native")).unwrap();
+    let other = crate::generators_tests::scratch("cdpath");
+    fs::create_dir(other.join("native")).unwrap();
+    let decoy = crate::select_tests::one_entry("CDPATH", &other);
     let scripts: [(&str, &[&str], &str); 2] = [
         ("native/header-digest.sh", &header_args, header),
         ("native/generator-digest.sh", &[], generator),
     ];
-    for cdpath in [Path::new("."), other.as_path()] {
+    for cdpath in [OsStr::new("."), &decoy] {
         for (script, args, digest) in scripts {
             let output = Command::new("bash")
                 .arg(script)
@@ -674,6 +676,7 @@ fn each_digest_script_prints_its_one_digest_under_a_cdpath() {
             );
         }
     }
+    fs::remove_dir_all(&other).unwrap();
 }
 
 /// Every generated output, not only the one this host selects, carries the

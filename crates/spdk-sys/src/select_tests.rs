@@ -2169,7 +2169,7 @@ fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
 /// The search path of the one entry `directory`, as the value of `variable`. A colon in the
 /// directory's path would split it into entries that name other directories than the case does, so
 /// `one_entry` panics on one.
-fn one_entry(variable: &str, directory: &Path) -> OsString {
+pub(crate) fn one_entry(variable: &str, directory: &Path) -> OsString {
     std::env::join_paths([directory]).unwrap_or_else(|error| {
         std::panic!(
             "{} cannot stand in {variable}: {error}",
@@ -3311,14 +3311,19 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
 /// the root.
 fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
+    // The build's copy stands in the output directory, which the case takes as the judgment
+    // resolved it.
+    let copy = Path::new(env!("SPDK_SYS_GENERATED")).file_name().unwrap();
+    let copy = crate::generators_tests::output().join(copy);
+    let mut generated = OsString::from("-I");
+    generated.push(copy);
     let kept = ["PATH", "HOME", "TMPDIR"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
     let listed = Command::new("cc")
         .env_clear()
         .envs(kept)
-        .args(["-Inative", &generated])
+        .args([OsStr::new("-Inative"), &generated])
         .args(cflags)
         .args(["-M", "-MT", "x"])
         .arg(Path::new("native").join(source))

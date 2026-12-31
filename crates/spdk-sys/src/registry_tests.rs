@@ -174,6 +174,12 @@ pub(crate) fn link(
         |t| format!("{t}:{HUGE_PAGE_MALLOC}"),
     );
     let mut rustc = Command::new(env!("SPDK_SYS_RUSTC"));
+    // `rustc` takes no argument that is not UTF-8, so a search path of another form ends here by
+    // its name.
+    let searched = |directory: &Path| match directory.to_str() {
+        Some(directory) => format!("-Lnative={directory}"),
+        None => panic!("rustc cannot search {directory:?}, whose path is not UTF-8"),
+    };
     // The build script's target and sanitizer flags, so the probe links the
     // configuration the archives were built for.
     rustc.args(env!("SPDK_SYS_PROBE_FLAGS").split('\x1f'));
@@ -184,9 +190,9 @@ pub(crate) fn link(
         .arg(binary)
         .arg("-Cstrip=debuginfo")
         .args(["-Cprefer-dynamic", "-Crpath"])
-        .arg(format!("-Lnative={}", objects.display()))
-        .arg(format!("-Lnative={}", out.display()))
-        .arg(format!("-Lnative={}", out.join("archives").display()))
+        .arg(searched(objects))
+        .arg(searched(out))
+        .arg(searched(&out.join("archives")))
         .arg(format!("-lstatic:+verbatim={object}"))
         .args(
             wrapped

@@ -567,24 +567,29 @@ fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_stick
     }
 }
 
-/// [`output`] holds the one read of `OUT_DIR` under the crate's `src`, so no case compiles, runs
-/// or writes below the output directory as the variable spells it, which no judgment read. The
-/// case lists each `.rs` file directly under `src` that reads the variable: one that hands its
-/// name to `env!`, `option_env!`, `var` or `var_os`, whatever white space stands between. A line
-/// that sets the variable for a child process or removes it is no read.
+/// [`output`] holds the one read of `OUT_DIR` under the crate's `src`, so no case takes the output
+/// directory from the variable, whose spelling no judgment read. The case names each `.rs` file
+/// directly under `src` once for each read it holds: each place that hands the variable's name to
+/// `env!`, `option_env!`, `var` or `var_os`, whatever white space stands between. A line that
+/// sets the variable for a child process or removes it is no read. The case passes over a name
+/// that opens with a dot, as an editor's lock has, and an entry that is no regular file, and it
+/// sees no path that another variable carries.
 #[test]
 fn the_output_directory_is_read_by_the_judged_helper_alone() {
     let mut readers = Vec::new();
     for entry in fs::read_dir(crate_dir().join("src")).unwrap() {
-        let file = entry.unwrap().path();
-        if file.extension() != Some(OsStr::new("rs")) {
+        let entry = entry.unwrap();
+        let (file, name) = (entry.path(), entry.file_name());
+        let source = file.extension() == Some(OsStr::new("rs"));
+        let hidden = name.as_bytes().starts_with(b".");
+        if !source || hidden || !entry.file_type().unwrap().is_file() {
             continue;
         }
         let text = fs::read_to_string(&file).unwrap();
         let text: String = text.split_whitespace().collect();
-        let read = ["env!", "var", "var_os"].map(|reader| format!("{reader}(\"OUT_DIR\""));
-        if read.iter().any(|read| text.contains(read)) {
-            readers.push(file.file_name().unwrap().to_os_string());
+        for reader in ["env!", "var", "var_os"] {
+            let reads = text.matches(&format!("{reader}(\"OUT_DIR\"")).count();
+            readers.extend(std::iter::repeat_n(name.clone(), reads));
         }
     }
     readers.sort();
@@ -623,6 +628,7 @@ pub unsafe extern "C" fn statx(
     status: *mut u32,
 ) -> c_int {
     let next = unsafe { dlsym(-1isize as *mut c_void, c"statx".as_ptr()) };
+    assert!(!next.is_null(), "the C library has no statx for the child to read a status by");
     let next: unsafe extern "C" fn(c_int, *const c_char, c_int, c_uint, *mut u32) -> c_int =
         unsafe { std::mem::transmute(next) };
     let read = unsafe { next(dir, path, flags, mask, status) };
@@ -648,10 +654,11 @@ pub unsafe extern "C" fn statx(
 ///   standard error and removes it. On one test thread the harness writes the case's start line
 ///   to standard output with no line feed, so a path on standard output would stand behind it and
 ///   start no line.
-/// - `standing` does the same behind directories that already stand at the two next names of that
-///   label, each with a file in it: the directory it takes is empty and each standing one keeps
-///   its file. The maker's count is one of the process, and no other case runs in this one, so
-///   the next names are known.
+/// - `standing` takes a directory from [`made`] in a directory of its own from [`scratch`], where
+///   directories already stand at the two next names of the label, each with a file in it: the
+///   directory it takes is empty and each standing one keeps its file. It writes the path and
+///   removes all of them. The maker's count is one of the process, and no other case runs in
+///   this one, so the next names are known, and no earlier run left an entry at one.
 /// - `build-script` compiles the build script, `probe` links and runs the registry probe, and
 ///   `tree` and `warm` make the two fixtures of `select_tests` under the label `child`.
 #[test]
@@ -666,23 +673,23 @@ fn a_scratch_child_does_what_its_kind_names() {
             fs::remove_dir(&dir).unwrap();
         }
         "standing" => {
-            let first = scratch("child");
-            let (stem, count) = first.to_str().unwrap().rsplit_once('-').unwrap();
+            let root = scratch("child");
+            let first = made(&root, "standing");
+            let name = first.file_name().unwrap().to_str().unwrap();
+            let (stem, count) = name.rsplit_once('-').unwrap();
             let count: u32 = count.parse().unwrap();
-            let standing = [1, 2].map(|next| PathBuf::from(format!("{stem}-{}", count + next)));
+            let standing = [1, 2].map(|next| root.join(format!("{stem}-{}", count + next)));
             for dir in &standing {
-                fs::create_dir(dir).unwrap();
-                fs::write(dir.join("kept"), "").unwrap();
+                fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+                fs::File::create_new(dir.join("kept")).unwrap();
             }
-            let dir = scratch("child");
+            let dir = made(&root, "standing");
             assert_eq!(fs::read_dir(&dir).unwrap().count(), 0, "{}", dir.display());
             for dir in &standing {
                 assert!(dir.join("kept").is_file(), "{}", dir.display());
-                fs::remove_dir_all(dir).unwrap();
             }
             std::eprintln!("{}", dir.display());
-            fs::remove_dir(&dir).unwrap();
-            fs::remove_dir(&first).unwrap();
+            fs::remove_dir_all(&root).unwrap();
         }
         "build-script" => drop(crate::select_tests::compiled_build_script()),
         "probe" => drop(crate::registry_tests::probe(None)),
@@ -705,8 +712,8 @@ fn a_scratch_child_does_what_its_kind_names() {
 ///   refused by `/`: the walk reads the write bits of a directory of root as it reads any
 ///   other's, sticky or not. This row also shows that the walk reads `/` through the library.
 ///   The same holds for a child that compiles the build script, one that links and runs the
-///   registry probe and one that makes either fixture of `select_tests`: none of them compiles,
-///   runs or writes below an output directory that the judgment refuses.
+///   registry probe and one that makes either fixture of `select_tests`: each reaches the
+///   judgment and fails with its refusal. The rows read no order of a child's own steps.
 /// - As `user` plus one, the child is refused by the first directory, from `/` down to the
 ///   resolved output directory, that neither that id nor root owns. Where root owns every
 ///   directory of that lineage, as in a run by root, the rule refuses no id and the child takes
@@ -716,8 +723,8 @@ fn a_scratch_child_does_what_its_kind_names() {
 ///   user's own.
 ///
 /// A refused child fails with the refusal's text on a line of its own, and the output directory
-/// then holds no directory of the child's label, which is `probe` for the probe and `child` for
-/// every other kind, and process id.
+/// then holds no directory of the child's label and process id that did not stand ahead of the
+/// child. The label is `probe` for the probe and `child` for every other kind.
 #[test]
 fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses() {
     use std::process::Stdio;
@@ -732,9 +739,19 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         ![other, 0].contains(&its)
     });
     let slash_refused = Some(Path::new("/"));
-    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap();
-    let overflow: u32 = overflow.trim_end().parse().unwrap();
-    for (kind, id, slash, refused) in [
+    // The row that needs the host's overflow id comes last and reads it there, so a host that
+    // hides the file fails at that row, behind every other.
+    let unmapped = std::iter::once_with(|| {
+        let id = fs::read_to_string("/proc/sys/kernel/overflowuid")
+            .expect("the row of the overflow id reads the host's");
+        (
+            "scratch",
+            id.trim_end().parse().unwrap(),
+            "user",
+            slash_refused,
+        )
+    });
+    let rows = [
         ("scratch", user, "", None),
         ("standing", user, "", None),
         ("scratch", user, "group", None),
@@ -745,8 +762,13 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         #[cfg(not(spdk_sys_asan))]
         ("warm", user, "root", slash_refused),
         ("scratch", other, "", first),
-        ("scratch", overflow, "user", slash_refused),
-    ] {
+    ];
+    for (kind, id, slash, refused) in rows.into_iter().chain(unmapped) {
+        let entries = || {
+            let entries = fs::read_dir(out).unwrap();
+            entries.map(|entry| entry.unwrap().file_name().into_encoded_bytes())
+        };
+        let ahead: Vec<Vec<u8>> = entries().collect();
         let child = Command::new(std::env::current_exe().unwrap())
             .current_dir(&dir)
             .args(["--exact", "--nocapture"])
@@ -783,10 +805,8 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
             !output.status.success() && said.lines().any(|line| line == refusal),
             "the child was not refused {row}"
         );
-        let left = fs::read_dir(out).unwrap().filter(|entry| {
-            let entry = entry.as_ref().unwrap().file_name();
-            entry.to_string_lossy().starts_with(&name)
-        });
+        let left =
+            entries().filter(|entry| entry.starts_with(name.as_bytes()) && !ahead.contains(entry));
         assert_eq!(left.count(), 0, "the refused child left a directory {row}");
     }
     fs::remove_dir_all(&dir).unwrap();
