@@ -120,7 +120,7 @@ commands of its passes alone. For a sizing that the plan refuses it prints the p
 exits 1. It holds every other key of an owner's configuration at the values
 of an owner of one client, so its exit status 0 judges the three values
 alone. Without `--kind` its plan is of a volume of kind `ebs`, with no mapped
-device. An owner's start plans on the kind that its host's mappings file records
+device where `--layout` is not given. An owner's start plans on the kind that its host's mappings file records
 (`Plan::of` in `crates/kestrike/src/host/plan.rs`), whose command table and
 queue pairs are that kind's, so for an owner of kind `nvme` or `hdd` give
 `--kind` with that word: the command then prints the figures of a start on
@@ -923,7 +923,8 @@ a smaller `engine_bytes` the plan can choose a layout of fewer entries: the
 `--layout`, `plan` plans a new volume, and its exit says nothing of one that
 stands. With it, and the words that `kestrike-record` prints behind `layout:`
 of the volume's record, it plans as the owner's start does, by the record:
-the charge and the start's allowance are those of the recorded layout, and a
+the charge and the start's allowance are those of the recorded layout, the
+objects at rest are those of a start on a mapped device, and a
 `keys_max`, an `object_bytes` or an `engine_bytes` that does not hold that
 layout is refused. Leave
 1,048,576 bytes above the `requested` that a refusal printed: that holds

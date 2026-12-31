@@ -112,6 +112,40 @@ fn a_sizing_s_figures_are_those_worked_by_hand_and_the_charge_of_its_initialized
     assert_eq!(units_bind.rest, 3852 - 1_638 / 63);
 }
 
+/// A start over a volume that stands plans on its mapped device, on `ebs` as on the other kinds, whether the words name
+/// the kind or leave it out. A command that plans such a volume with no mapped device prints more objects at rest than
+/// the start leaves room for.
+#[test]
+fn a_plan_over_a_recorded_ebs_layout_rests_what_a_start_on_its_mapped_device_rests() {
+    let new = sized(GIB, 8192, 253_888);
+    let ebs = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
+    let config = configured(GIB, 8192, 253_888, ENGINE_BYTES).unwrap();
+    let start = Plan::recorded(&config, CpuSet::empty(), Some(&ebs), &new.layout);
+    let start = rest(&start.expect("the start plans by the record").storage);
+    // By hand: a mapped `ebs` device with no stated rate keeps one part in 16 of so small a payload, and an object of
+    // 253,888 bytes takes 62 units and one of its metadata.
+    let payload = GIB / 4_096 - new.layout.units as u64;
+    let rests = (payload - payload / 16) / 63;
+    assert_eq!(start, Some(rests));
+    assert!(new.rest > rests, "premise: the units bind");
+    for kind in [None, Some(&ebs)] {
+        let over = Sizing::over(
+            GIB,
+            8192,
+            253_888,
+            ENGINE_BYTES,
+            None,
+            (kind, Some(&new.layout)),
+        );
+        assert_eq!(
+            over.expect("the record plans").rest,
+            rests,
+            "{}",
+            kind.is_some()
+        );
+    }
+}
+
 #[test]
 fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_owner() {
     let other = Config {

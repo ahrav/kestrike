@@ -102,7 +102,12 @@ impl Sizing {
             volume_bytes_per_sec,
             ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
         };
-        let mapped = kind.filter(|entry| entry.kind != AttachShape::UNMAPPED);
+        // A start over a volume that stands has mapped its device, on `ebs` as on the other kinds.
+        let standing = NvmeBinding::of_kind(AttachShape::UNMAPPED.name());
+        let mapped = match recorded {
+            Some(_) => kind.or(standing.as_ref()),
+            None => kind.filter(|entry| entry.kind != AttachShape::UNMAPPED),
+        };
         let plan = match recorded {
             Some(recorded) => Plan::recorded(&config, CpuSet::empty(), mapped, recorded)?,
             None => Plan::starting(&config, CpuSet::empty(), mapped)?,
