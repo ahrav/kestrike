@@ -744,6 +744,9 @@
     "x86-crc-narrow": [
       "isa: crc-narrow ran 2000 times; x86_64 sse4.2=true pclmulqdq=true"
     ],
+    "x86-witness-control": [
+      "isa: kernel unreached; test host"
+    ],
     "x86-crc-wide": [
       "isa: crc-wide ran 1408 times; x86_64 sse4.2=true pclmulqdq=true avx512f=true vpclmulqdq=true"
     ],
