@@ -4,21 +4,24 @@
 //! reader that asks whether such a target holds a cited case asks this table for the case
 //! itself, and not the source for the same spelling.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
 
 use crate::classes::{SPACE, compiled, word_edges};
 use crate::rust_text::code;
 
 use super::declarations::{blank, inline_modules, visibility};
 use super::generated::{KEYWORDS, attributed, starts_item};
-use super::items::listed_name;
+use super::items::{identifier, listed_name};
 use super::roots::LIMIT;
 
-/// The head of the table's declaration in masked code, through its name.
+/// The head of the table's declaration in masked code, through its name, in the one
+/// spelling the reader takes a table in. [`table`] counts the tables by their tokens.
 static TABLE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\bconst{SPACE}+CASES\b")));
 
 /// A visibility that ends a text of masked code: the one ahead of the table's `const`, with
@@ -36,14 +39,16 @@ const IDENTIFIER: &str = "[A-Za-z_][A-Za-z0-9_]*";
 static NAME: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A{IDENTIFIER}\z")));
 
 /// The head of a `const` or `static` declaration in masked code, from its visibility through
-/// its name. Group 1 holds the keyword and group 2 the name. The blanks between a visibility
-/// and the keyword are the lexer's, so the item starts at its visibility in each spelling
-/// the build reads as one.
+/// the blanks ahead of its name. Group 1 holds the keyword, and the name is the identifier
+/// behind the match, which [`declared`] takes as a token. The blanks between a
+/// visibility and the keyword, behind the keyword and behind `mut` are the lexer's, so the
+/// item starts at its visibility, and its name follows its keyword, in each spelling the
+/// build reads as one.
 static DECLARED: LazyLock<Regex> = LazyLock::new(|| {
+    let blank = blank();
     compiled(&format!(
-        r"(?:\b{}{}*)?\b(const|static){SPACE}+(?:mut{SPACE}+)?({IDENTIFIER})\b",
-        visibility(),
-        blank()
+        r"(?:\b{}{blank}*)?\b(const|static){blank}+(?:mut{blank}+)?",
+        visibility()
     ))
 });
 
@@ -153,13 +158,53 @@ enum Declared<'a> {
     Bound(Option<&'a str>),
 }
 
-/// `Constants` indexes one scope's `const` and `static` declarations by name.
+/// Each `const` or `static` declaration of `masked`, a text's masked code, in source order:
+/// the name the compiler gives it, the identifier behind the keyword without its `r#` and
+/// in NFC, the offset its item starts at, at its visibility, and its keyword. So
+/// `static r#NAME` and a name that U+212A spells for `K` are declarations of the plain name.
+fn declared(masked: &str) -> impl Iterator<Item = (Cow<'_, str>, usize, regex::Match<'_>)> {
+    DECLARED.captures_iter(masked).filter_map(|declared| {
+        let head = declared.get_match();
+        let (_, word) = identifier(&masked[head.end()..])?;
+        let name = match is_nfc(word) {
+            true => Cow::Borrowed(word),
+            false => Cow::Owned(word.nfc().collect()),
+        };
+        Some((name, head.start(), declared.get(1)?))
+    })
+}
+
+/// The head of the one table of `masked`, a text's masked code, as [`TABLE`] matches it:
+/// the one `const` that the compiler names `CASES`, among the declarations of [`declared`],
+/// where it stands in the plain spelling. A second one under the raw name, or behind a
+/// blank of the lexer's that is no space, is a second table.
+///
+/// # Errors
+///
+/// A sentence for a text with no such table or with two.
+fn table(masked: &str) -> Result<regex::Match<'_>, String> {
+    let constants = declared(masked).filter(|(_, _, keyword)| keyword.as_str() == "const");
+    let mut tables = constants.filter(|(name, ..)| name == "CASES");
+    let plain = match (tables.next(), tables.next()) {
+        (Some((_, _, keyword)), None) => {
+            let at = keyword.start();
+            TABLE
+                .find_at(masked, at)
+                .filter(|table| table.start() == at)
+        }
+        _ => None,
+    };
+    plain.ok_or_else(|| "declares no one table `const CASES`".to_owned())
+}
+
+/// `Constants` indexes one scope's `const` and `static` declarations by the name the
+/// compiler gives each ([`declared`]).
 struct Constants<'a> {
     text: &'a str,
     masked: &'a str,
     /// The delimiter group open at the table's `const`.
     group: usize,
-    named: HashMap<&'a str, Declared<'a>>,
+    named: HashMap<Cow<'a, str>, Declared<'a>>,
 }
 
 /// `groups_at` returns one group id for each offset: the offset of the innermost opener
@@ -202,11 +247,8 @@ impl<'a> Constants<'a> {
         #[cfg(test)]
         SCANNED.with(|read| read.set(read.get() + masked.len()));
         let mut found = Vec::new();
-        for declared in DECLARED.captures_iter(masked) {
-            if let (Some(keyword), Some(name)) = (declared.get(1), declared.get(2)) {
-                let item = declared.get_match().start();
-                found.push((name.as_str(), item, keyword.start()));
-            }
+        for (name, item, keyword) in declared(masked) {
+            found.push((name, item, keyword.start()));
         }
         let slot = found.partition_point(|&(_, _, at)| at < table);
         let mut offsets: Vec<usize> = found.iter().map(|&(_, _, at)| at).collect();
@@ -274,10 +316,7 @@ pub(crate) struct Place {
 /// ([`starts_item`]), such as a qualifier that hides an attribute ahead of it.
 pub(crate) fn table_place(text: &str) -> Result<Place, String> {
     let masked = code(text);
-    let mut tables = TABLE.find_iter(&masked);
-    let (Some(table), None) = (tables.next(), tables.next()) else {
-        return Err("declares no one table `const CASES`".to_owned());
-    };
+    let table = table(&masked)?;
     let ahead = &masked[..table.start()];
     let item = VISIBLE.find(ahead).map_or(ahead.len(), |seen| seen.start());
     if attributed(&masked[..item]) {
@@ -422,7 +461,9 @@ pub(crate) fn table_dispatch(main: &str, modules: &[String]) -> Result<String, S
 /// literal, cooked with no escape or raw, or the name of a string constant,
 /// `const <name>: &str = "<text>";`, that stands in the table's own scope with no attribute
 /// of its own, starts where an item may start ([`starts_item`]) and is the one `const` or
-/// `static` of that name in `text`. For a table inside an inline module a reader hands in
+/// `static` of that name in `text`. A declaration counts under the name the compiler reads
+/// behind its keyword: `static r#NAME` is one of `NAME`, and so is a name in another
+/// spelling of its normal form. For a table inside an inline module a reader hands in
 /// the module's body as `text`, so the declarations of a name are counted in that body, a
 /// module nested in it among them, and a namesake outside the module is not counted. An
 /// entry behind an
@@ -443,10 +484,7 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
 /// `String` and the bytes of its name before the name is copied.
 fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {
     let masked = code(text);
-    let mut tables = TABLE.find_iter(&masked);
-    let (Some(table), None) = (tables.next(), tables.next()) else {
-        return Err("declares no one table `const CASES`".to_owned());
-    };
+    let table = table(&masked)?;
     // The array stands behind the `=` that follows the type, outside the type's own brackets.
     let mut depth = 0_usize;
     let assigned = masked
@@ -1112,5 +1150,73 @@ mod tests {
         });
         let expected = names.map(|(_, listed)| Ok(vec![listed.to_owned()]));
         assert_eq!(found, expected);
+    }
+
+    /// A declaration counts among those of a constant's name as the compiler names it: by
+    /// the identifier behind the keyword, across the lexer's blanks, without its `r#` and in
+    /// its normal form. A `static` or a second `const` written `r#NAME`, one whose name
+    /// U+200E or U+200F parts from its keyword or from `mut`, and one whose name U+212A
+    /// spells, which the normal form reads as `K`, each stand beside the plain constant as a
+    /// second declaration: the compiler refuses such a text for the name defined twice, so
+    /// the constant binds no case. A reader that takes the name as ASCII letters behind a
+    /// space reads `r`, or no name, behind those keywords and binds the constant beside
+    /// them. A raw declaration of another name leaves the constant bound.
+    #[test]
+    fn a_declaration_counts_under_the_name_the_compiler_reads_behind_its_keyword() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let plain = "const NAME: &str = \"plain::case\";\n";
+        for second in [
+            "static r#NAME: &str = \"raw::case\";\n",
+            "static mut r#NAME: usize = 2;\n",
+            "const r#NAME: usize = 2;\n",
+            "static\u{200e}NAME: usize = 2;\n",
+            "static mut\u{200f}NAME: usize = 2;\n",
+            "pub(crate) static /* a note */ r#NAME: usize = 2;\n",
+            "mod other {\n    static r#NAME: usize = 2;\n}\n",
+        ] {
+            for text in [
+                format!("{plain}{second}{table}"),
+                format!("{second}{plain}{table}"),
+            ] {
+                let read = table_cases(&text);
+                let unbound = |words: &String| words.contains("by `NAME`");
+                assert!(read.as_ref().is_err_and(unbound), "{text}: {read:?}");
+            }
+        }
+        let spelled = "static \u{212a}EY: usize = 2;\nconst KEY: &str = \"plain::case\";\n";
+        let read = table_cases(&format!(
+            "{spelled}const CASES: [Case; 1] = [(KEY, run)];\n"
+        ));
+        let unbound = |words: &String| words.contains("by `KEY`");
+        assert!(read.as_ref().is_err_and(unbound), "{read:?}");
+        let other = "static r#NAMED: usize = 2;\n";
+        let beside = table_cases(&format!("{plain}{other}{table}"));
+        assert_eq!(beside.unwrap(), ["plain::case"]);
+    }
+
+    /// The table is the one `const` of the name `CASES` as the compiler reads names. A second
+    /// one written `const r#CASES`, or with U+200E between the keyword and the name, is a
+    /// second table, for which the compiler refuses the name defined twice: the text has no
+    /// one table and gives no case. A reader that finds the table by the letters
+    /// `const CASES` reads the first and passes over the second. A table under the raw name
+    /// alone stays unread, since the reader takes the table in its plain spelling.
+    #[test]
+    fn a_second_table_counts_under_the_name_the_compiler_reads_behind_its_keyword() {
+        let table = "const CASES: [Case; 1] = [(\"the::first\", run)];\n";
+        let none = Err("declares no one table `const CASES`".to_owned());
+        for second in [
+            "const r#CASES: [Case; 1] = [(\"the::second\", run)];\n",
+            "const\u{200e}CASES: [Case; 1] = [(\"the::second\", run)];\n",
+            "pub(crate) const /* a note */ r#CASES: [Case; 0] = [];\n",
+        ] {
+            for text in [format!("{table}{second}"), format!("{second}{table}")] {
+                assert_eq!(table_cases(&text), none, "{text}");
+                assert_eq!(modules(&text), none, "{text}");
+            }
+            assert_eq!(table_cases(second), none, "{second}");
+            assert_eq!(modules(second), none, "{second}");
+        }
+        assert_eq!(table_cases(table).unwrap(), ["the::first"]);
+        assert_eq!(modules(table), Ok(Vec::new()));
     }
 }
