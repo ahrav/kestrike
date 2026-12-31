@@ -5652,6 +5652,16 @@ fn processes(proc: &std::path::Path) -> std::io::Result<Vec<Process>> {
     Ok(found)
 }
 
+/// The text of an executable's link with the ending ` (deleted)` taken off, which the kernel sets behind
+/// the path once the file was replaced or removed. A file whose own name ends so reads as the file
+/// ahead of the ending: the look cannot tell the two apart, and counts the process.
+fn linked(exe: &std::path::Path) -> &std::path::Path {
+    use std::os::unix::ffi::OsStrExt;
+    let text = exe.as_os_str().as_bytes();
+    let text = text.strip_suffix(b" (deleted)").unwrap_or(text);
+    std::path::Path::new(std::ffi::OsStr::from_bytes(text))
+}
+
 /// Whether `cgroup`, the text of a process's `cgroup` file, places the process in the control group
 /// `group` or beneath it: the path of one of its lines is `group`, or opens with `group` and a `/`.
 /// `group` is the unit's `ControlGroup` as the service manager states it. An empty one, as of a unit
@@ -5858,9 +5868,9 @@ impl Exclusive<'_> {
         }
         let this = processes.iter().find(|process| process.pid == pid);
         let this = this.and_then(|process| process.exe.as_deref());
-        let this = this.ok_or("this process's executable does not read")?;
+        let this = linked(this.ok_or("this process's executable does not read")?);
         for process in processes.iter().filter(|process| process.pid != pid) {
-            let (other, exe) = (process.pid, process.exe.as_deref());
+            let (other, exe) = (process.pid, process.exe.as_deref().map(linked));
             if exe == Some(this) {
                 return Err(format!(
                     "process {other} executes this case's test executable"
@@ -7900,6 +7910,8 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     // A unit of the same name under a user's manager is no part of the case's own unit.
     let named = "0::/user.slice/user-0.slice/user@0.service/app.slice/kestrike-owner@lab.service\n";
     let namesake = beside(process(64, "/root/kestrike-owner", named, None));
+    // The kernel ends an executable's link ` (deleted)` once its file was replaced or removed.
+    let replaced = beside(process(65, "/root/kestrike-owner (deleted)", outside, None));
     let holder = beside(process(
         61,
         "/usr/bin/cat",
@@ -8002,6 +8014,13 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
                 ..shown
             },
             "process 64 executes the owner program outside kestrike-owner@lab.service",
+        ),
+        (
+            Exclusive {
+                processes: (&replaced, 4_300, program),
+                ..shown
+            },
+            "process 65 executes the owner program outside kestrike-owner@lab.service",
         ),
         (
             Exclusive { group: "", ..shown },
