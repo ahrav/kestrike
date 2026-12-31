@@ -27,10 +27,17 @@ use super::volume_tests::{
     CHUNK, SESSION, TICK, arena_with_reads, attach, place, record, storage_reading_ahead_by,
 };
 use super::{ReadEvent, ReadOp};
+use crate::replay_trace;
 use crate::storage::device::sim::{Event, Fault, SimControl};
 use crate::storage::device::{CommandToken, DeviceStatus, Operation};
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/read.qnt");
+/// The model's `step`, whose four choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet k = 1.to(COMMANDS).oneOf()
+    nondet ok = Set(true, false).oneOf()
+    any {admit, grant, terminal(k, ok), cancel}
+  }";
 const STATE: &str = "readCase::read::st";
 /// The chunk range, in chunks, each of the read's three commands hands off.
 const RANGES: [std::ops::Range<u64>; 3] = [0..1, 1..3, 3..5];
@@ -384,11 +391,9 @@ fn committed_read_traces_replay_and_reach_every_step_choice() {
         );
     }
     // `init` and every choice of the model's `step`.
-    assert!(
-        std::str::from_utf8(MODEL)
-            .unwrap()
-            .contains("    any {admit, grant, terminal(k, ok), cancel}\n"),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, _, _)| act.as_str()).collect();
     assert_eq!(
@@ -411,6 +416,13 @@ fn committed_read_traces_replay_and_reach_every_step_choice() {
             "{act} {result} {done}"
         );
     }
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_read_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver changes one thing the model's step stands for, and the
