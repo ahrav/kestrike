@@ -733,6 +733,7 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         last_status_us: Some(last),
         serving_us,
         custody: false,
+        withdrawal: None,
         end,
     };
     let earlier = run(
@@ -852,4 +853,26 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
     let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
     assert_eq!(runs(short.as_bytes()), []);
     assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);
+}
+
+/// A child holds the withdrawal label of its own last `Withdrawn` status and no other child's. Behind a
+/// first child that withdrew under a label and ended, a child that served with no such status reads no
+/// label, where [`read`] gives the first child's beside the record's newest end. A reader that carried
+/// the label across a `start` line gives the second child the first's.
+#[test]
+fn a_child_holds_the_withdrawal_label_of_its_own_status_and_no_earlier_child_s() {
+    let record = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
+        "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn withdrawal=Conflict\n",
+        "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n",
+        "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=run\n",
+        "status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n",
+        "end volume=vol-0a incarnation=8 at_us=150 exit=3 label=rerun\n",
+    );
+    let labels: Vec<_> = (runs(record.as_bytes()).iter())
+        .map(|run| run.withdrawal)
+        .collect();
+    assert_eq!(labels, [Some(Withdrawal::Conflict), None]);
+    let newest = read(record.as_bytes()).withdrawal;
+    assert_eq!(newest, Some(Withdrawal::Conflict));
 }

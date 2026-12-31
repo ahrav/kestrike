@@ -1595,23 +1595,37 @@ impl Former {
     }
 
     /// The line `check` prints behind its result where it was given the former owner's record: the
-    /// withdrawal label that the record's reader returns for that owner, or `none`. `None` where no input
-    /// names a record.
+    /// withdrawal label that the record's reader returns for that owner, or `none`. Under the form of a
+    /// former owner that ran it is the label of the run that the rule judges ([`Former::own_label`]).
+    /// `None` where no input names a record.
     fn withdrawal(&self) -> Option<String> {
         let reading = crate::bind::supervise::read(self.record.as_deref()?);
-        let label = reading.withdrawal;
+        let label = match self.ran {
+            Some(_) => self.own_label(),
+            None => reading.withdrawal,
+        };
         Some(label.map_or_else(|| "none".to_owned(), |label| format!("{label:?}")))
+    }
+
+    /// The withdrawal label of the newest run of the former open's volume and incarnation in the
+    /// former owner's record, as that run's own `Withdrawn` status carried it. `None` with no record,
+    /// no former open or no such run, and for a run with no label of its own: an earlier child's
+    /// label is none of this run's.
+    fn own_label(&self) -> Option<crate::failover::report::Withdrawal> {
+        let (was, record) = self.opens[0].as_ref().zip(self.record.as_deref())?;
+        let runs = crate::bind::supervise::runs(record);
+        (runs.iter().rfind(|run| is_child(run, (&was.0, was.1)))?).withdrawal
     }
 
     /// The fact of the first rule that fails under the form of a former owner that ran at the nomination,
     /// behind the rules of [`Former::fact`]: the former owner's record is required, with a withdrawal
-    /// label of its newest end, and the two carried lines show the store's order of this takeover
+    /// label of the judged run's own ([`Former::own_label`]), and the two carried lines show the store's
+    /// order of this takeover
     /// ([`store_ordered`]), which needs both opens. `None` where each holds, and for a check of another
     /// form.
     fn ran_fact(&self) -> Option<&'static str> {
         let [nominated, shard] = self.ran.as_ref()?;
-        let withdrew = |record: &Vec<u8>| crate::bind::supervise::read(record).withdrawal.is_some();
-        if !self.record.as_ref().is_some_and(withdrew) {
+        if self.own_label().is_none() {
             return Some("former-owner");
         }
         let [Some(was), Some(is)] = &self.opens else {
@@ -4066,6 +4080,20 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
     assert_eq!(
         (found(&texts(whole, held)), refused),
         (passes.clone(), fails)
+    );
+    // The label is the former open's run's own: behind an earlier child that withdrew under a label,
+    // a former child with no `Withdrawn` status fails, and the `WITHDRAWAL` line reads `none`.
+    let earlier = "start volume=vol-0a incarnation=6 at_us=50 pid=40 started=9 command=owner run\n\
+                   status volume=vol-0a incarnation=6 at_us=60 phase=Withdrawn withdrawal=Conflict\n\
+                   end volume=vol-0a incarnation=6 at_us=70 exit=5 label=deposed\n";
+    let own = record_of(&end("rerun")).expect("a record");
+    let borrowed = [earlier.as_bytes(), &own].concat();
+    let borrowed = ran(Some(borrowed), Some(line), Some(read));
+    let unlabeled = ((false, "check:former-owner".to_owned()), "none");
+    let label = borrowed.withdrawal();
+    assert_eq!(
+        (found(&borrowed), label.as_deref()),
+        (unlabeled.0, Some(unlabeled.1))
     );
     assert_eq!(found(&former()), passes);
 }
@@ -8359,13 +8387,12 @@ fn is_child(run: &crate::bind::supervise::Run, child: (&str, u64)) -> bool {
 /// The words of the end and of the withdrawal label of `child`, a child of `record`, an owner host's
 /// supervisor record, once that child stood down beside a nomination; `Ok(None)` while it has no end.
 /// `Err` by name for an end that is no standing down: one by a signal, an exit under another label than
-/// `rerun` or `deposed`, and one whose run the reader gives no withdrawal label, which it gives for the
-/// record's newest end alone.
+/// `rerun` or `deposed`, and a child whose own `Withdrawn` status carried no label, or that has none.
 fn stood_down(record: &[u8], child: (&str, u64)) -> Result<Option<[String; 2]>, String> {
-    use crate::bind::supervise::{EndLabel, Waited, read, runs};
+    use crate::bind::supervise::{EndLabel, Waited, runs};
     use crate::failover::report::Ended as Exit;
     let own = runs(record).into_iter().find(|run| is_child(run, child));
-    let Some(end) = own.and_then(|run| run.end) else {
+    let Some((end, withdrawal)) = own.and_then(|run| Some((run.end?, run.withdrawal))) else {
         return Ok(None);
     };
     let label = match (end.waited, &end.label) {
@@ -8373,9 +8400,6 @@ fn stood_down(record: &[u8], child: (&str, u64)) -> Result<Option<[String; 2]>, 
         (Waited::Exit(_), EndLabel::Known(Some(Exit::Deposed))) => "deposed",
         (waited, label) => return Err(format!("the serving child ended {waited} under {label:?}")),
     };
-    let reading = read(record);
-    let newest = (reading.end).is_some_and(|newest| newest.incarnation.get() == child.1);
-    let withdrawal = reading.withdrawal.filter(|_| newest);
     let withdrawal =
         withdrawal.ok_or("the record gives the serving child's run no withdrawal label")?;
     let end = format!(
@@ -8714,8 +8738,10 @@ fn the_owner_that_runs_holds_behind_its_proof_that_no_later_child_served() {
 /// `stood_down` gives nothing while the child that served has no end, and its two lines for an exit
 /// under `rerun` or `deposed` behind a withdrawal that carries a label. Each row of `refused` fails by
 /// name: an end by a signal and an exit under `stopped`, which a reading that took any end passes; a
-/// withdrawal with no label, which one that asked none passes; and a later child's end as the record's
-/// newest, whose label the reader gives in this run's place. `served_behind` names a later child that
+/// withdrawal with no label, which one that asked none passes. The end and the label are the child's
+/// own: a later child that parked and ended leaves them as they stand, and a child with no
+/// `Withdrawn` status takes no label from an earlier child's, where a reading by the record's newest
+/// end refuses the first and passes the second. `served_behind` names a later child that
 /// served and none that parks, and `names_its_host` takes a `shard` line whose owner is its host alone.
 #[test]
 fn the_owner_that_runs_stood_down_only_by_an_exit_under_rerun_or_deposed_with_a_withdrawal_label() {
@@ -8746,15 +8772,28 @@ fn the_owner_that_runs_stood_down_only_by_an_exit_under_rerun_or_deposed_with_a_
             format!("{head}\n{}", end("exit=3 label=rerun")),
             "no withdrawal label",
         ),
-        (
-            format!("{stood}{}", end("exit=3 label=rerun").replace("=7", "=8")),
-            "no withdrawal label",
-        ),
     ];
     for (behind, named) in refused {
         let refused = stood_down(&record(&behind), own).expect_err(&behind);
         assert!(refused.contains(named), "{refused}");
     }
+    let later = format!("{stood}{}", end("exit=3 label=rerun").replace("=7", "=8"));
+    let earlier = "start volume=vol-0a incarnation=6 at_us=50 pid=40 started=9 command=owner run\n\
+                   status volume=vol-0a incarnation=6 at_us=60 phase=Withdrawn withdrawal=Conflict\n\
+                   end volume=vol-0a incarnation=6 at_us=70 exit=5 label=deposed\n";
+    let borrowed = [earlier.as_bytes(), &record(&end("exit=3 label=rerun"))].concat();
+    let lines = [
+        "end volume=vol-0a incarnation=7 label=rerun",
+        "withdrawal=RecordedHolder",
+    ];
+    let unlabeled = "the record gives the serving child's run no withdrawal label";
+    assert_eq!(
+        [stood_down(&record(&later), own), stood_down(&borrowed, own)],
+        [
+            Ok(Some(lines.map(str::to_owned))),
+            Err(unlabeled.to_owned())
+        ]
+    );
     assert_eq!(served_behind(&record(&stood), own), None);
     let served = format!("{stood}status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n");
     assert_eq!(served_behind(&record(&served), own), Some(8));
