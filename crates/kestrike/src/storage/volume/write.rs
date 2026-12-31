@@ -1692,9 +1692,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// Reads FEW-OPEN and WHOLE-WHERE-FULL for the fill of `set` ahead of its first submit and returns the bytes of each of its commands.
     pub(crate) fn settle_cut(&mut self, set: WriteSet) -> u32 {
         let owed = self.owed_parts();
-        let (free, open) = (self.write_room(), self.write_held + owed);
-        if self.large.is_full(free.saturating_sub(owed), open)
-            && self.large.full_us >= FULL_FROM_US
+        let open = self.write_held + owed;
+        if self.large.full_us >= FULL_FROM_US
+            && (self.large).is_full(self.write_room().saturating_sub(owed), open)
             && let Some(record) = self.writes.get_mut(set.slot, set.generation)
         {
             record.form = LargeForm::Whole;
