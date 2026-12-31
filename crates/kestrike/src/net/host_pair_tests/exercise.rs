@@ -8425,18 +8425,43 @@ fn child_at_work(
     }
 }
 
+/// The hold of the owner's side on one read of its own record, `None` for a read that failed: the
+/// record reads and shows `child`, the one that served, and no child behind it reached `Serving`
+/// ([`served_behind`]). An unread record holds nothing, and neither does one with no start of that
+/// child, behind which `served_behind` finds no later one.
+///
+/// # Errors
+///
+/// What did not hold, in the words of the case's failure.
+fn none_served(record: Option<Vec<u8>>, child: (&str, u64)) -> Result<(), String> {
+    let record = record.ok_or(UNREAD)?;
+    if !(crate::bind::supervise::runs(&record).iter()).any(|run| is_child(run, child)) {
+        let unshown = "the supervisor's record does not show the child that served";
+        return Err(format!("{unshown}: the unit is left as it stands"));
+    }
+    let later = served_behind(&record, child).map(|later| {
+        format!("a later child of this host served behind the nomination: incarnation {later}")
+    });
+    later.map_or(Ok(()), Err)
+}
+
+/// The failure of the owner's side of the form with no stop over a record that does not read.
+const UNREAD: &str = "the supervisor's record does not read: the unit is left as it stands";
+
 /// The two reads of the owner's side ahead of its one `stop-proven`, in their order: the look for a
-/// child at work ([`child_at_work`]) and, on the record as it reads behind that look, the hold that no
-/// child behind `child`, the one that served, reached `Serving` ([`served_behind`]). The error is the
-/// incarnation of a later child that served, and `None` where no child was at work inside the bound.
+/// child at work ([`child_at_work`]), in which a read that failed shows no child, and, on the record as
+/// it reads behind that look, the hold that no child behind `child`, the one that served, reached
+/// `Serving` ([`none_served`]). The error is what the hold refused, and `None` where no child was at
+/// work inside the bound.
 fn ahead_of_the_stop(
-    record: &dyn Fn() -> Vec<u8>,
+    record: &dyn Fn() -> Option<Vec<u8>>,
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
     pause: &dyn Fn(Duration),
     child: (&str, u64),
-) -> Result<(u64, String, u64), Option<u64>> {
-    let found = child_at_work(record, running, pause).map_err(|_| None)?;
-    served_behind(&record(), child).map_or(Ok(found), |later| Err(Some(later)))
+) -> Result<(u64, String, u64), Option<String>> {
+    let looked = || record().unwrap_or_default();
+    let found = child_at_work(&looked, running, pause).map_err(|_| None)?;
+    none_served(record(), child).map(|()| found).map_err(Some)
 }
 
 /// Whether `line`, the line of the word `shard`, is of a record that names the word's own host owner: its
@@ -8455,7 +8480,8 @@ fn names_its_host(line: &str) -> bool {
 /// host; it then holds that child's end ([`stood_down`]) and prints its two lines. At the end of the
 /// hold it looks for a child at work and holds behind that look that no later child served
 /// ([`ahead_of_the_stop`]), and stops the
-/// unit with the proof of an orderly end. Where no child runs with no end inside the look's bound it
+/// unit with the proof of an orderly end. A record that does not read, at any of its reads, and one
+/// that no longer shows the child that served end the case with no stop asked. Where no child runs with no end inside the look's bound it
 /// runs no stop, prints the unit's state and fails with the unit left as it stands. That
 /// stop ends the child that the supervisor started behind the withdrawal, which parks or waits as a
 /// standby and, on a host with no IOMMU, holds the mark of the boot until then. The proof names that
@@ -8470,10 +8496,11 @@ fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, ho
     eprintln!("owner serves and nothing was stopped: unit={unit} {serving}");
     let since = Instant::now();
     let record = std::path::Path::new(state).join(RECORD_NAME);
-    let record = || std::fs::read(&record).unwrap_or_default();
+    // The record's bounded read, as a takeover's check reads a carried one: `None` where it fails.
+    let record = || crate::bind::Host::bytes_of(&record, RECORD_BYTES);
     let mut read = false;
     let stood = loop {
-        let lines = record();
+        let lines = record().expect(UNREAD);
         let gone = |run: &crate::bind::supervise::Run| {
             is_child(run, child) && (run.end.is_some() || run.phase == Some(Phase::Withdrawn))
         };
@@ -8508,9 +8535,7 @@ fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, ho
             "observe: child at work ahead of the stop: volume={volume} incarnation={incarnation} \
              looked_ms={looked}"
         ),
-        Err(Some(later)) => {
-            panic!("a later child of this host served behind the nomination: incarnation {later}")
-        }
+        Err(Some(held)) => panic!("{held}"),
         Err(None) => {
             let show = ["show", "--property=ActiveState", "--value", unit];
             let (_, state) = ran("systemctl", &show);
@@ -8595,14 +8620,33 @@ fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer
         _ => served_in.as_bytes().to_vec(),
     };
     let own = ("vol-0a", 3);
+    let later = "a later child of this host served behind the nomination: incarnation 4";
     assert_eq!(
-        ahead_of_the_stop(&slipped, &runs, &pause, own),
-        Err(Some(4))
+        ahead_of_the_stop(&|| Some(slipped()), &runs, &pause, own),
+        Err(Some(later.to_owned()))
     );
-    let quiet = ahead_of_the_stop(&|| next.as_bytes().to_vec(), &runs, &pause, own);
+    let quiet = ahead_of_the_stop(&|| Some(next.as_bytes().to_vec()), &runs, &pause, own);
     assert_eq!(quiet, Ok((0, "vol-0a".to_owned(), 4)));
-    let idle = ahead_of_the_stop(&|| ended.as_bytes().to_vec(), &runs, &pause, own);
+    let idle = ahead_of_the_stop(&|| Some(ended.as_bytes().to_vec()), &runs, &pause, own);
     assert_eq!(idle, Err(None));
+    // The hold takes no unread record for a clean one: behind a look that found its child at once, a
+    // second read that fails, and one that no longer shows the child that served, each fail it. The
+    // double counts its reads, since such a look takes no pause.
+    let reads = std::cell::Cell::new(0);
+    let parks = next[ended.len()..].as_bytes().to_vec();
+    for (second, named) in [(None, "does not read"), (Some(parks), "does not show")] {
+        reads.set(0);
+        let record = || {
+            reads.set(reads.get() + 1);
+            let first = reads.get() == 1;
+            first.then(|| next.as_bytes().to_vec()).or(second.clone())
+        };
+        let held = ahead_of_the_stop(&record, &runs, &pause, own);
+        assert!(
+            matches!(&held, Err(Some(held)) if held.contains(named)),
+            "{held:?}"
+        );
+    }
 }
 
 /// The owner's side of the form with no stop holds its own child's end by the record alone:
