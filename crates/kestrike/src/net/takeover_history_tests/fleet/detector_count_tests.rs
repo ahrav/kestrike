@@ -6,6 +6,7 @@
 //! order than its scenario does not reach that scenario's required outcome, and reads no credit.
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 use super::faults::{Action, Episode, Trigger};
 use super::host_tests::{played_over, taken};
@@ -21,8 +22,8 @@ pub(super) const H2: u64 = 1003;
 pub(super) const H3: u64 = 1004;
 pub(super) const H4: u64 = 1005;
 pub(super) const H5: u64 = 1006;
-const H6: u64 = 1007;
-const H7: u64 = 1008;
+pub(super) const H6: u64 = 1007;
+pub(super) const H7: u64 = 1008;
 
 /// The run of a case. The knobs it was placed under stay set for the life of the value, so a judgment of the report
 /// that reads the layout again reads the run's own.
@@ -33,7 +34,7 @@ pub(super) struct Played {
     _knobs: KnobsSet,
 }
 
-fn runs(fleet: &Fleet<'_>, host: Host) -> bool {
+pub(super) fn runs(fleet: &Fleet<'_>, host: Host) -> bool {
     let member = fleet.member_of(host);
     member.is_some_and(|member| fleet.hosts[member].up == Up::Running)
 }
@@ -80,7 +81,7 @@ fn taken_over(fleet: &Fleet<'_>) -> bool {
 }
 
 /// The loss of the members `first`, and of `then` once the fleet is through with the first loss.
-fn losses(config: &Config, first: &[usize], then: &[usize]) -> Vec<Episode> {
+pub(super) fn losses(config: &Config, first: &[usize], then: &[usize]) -> Vec<Episode> {
     type Holds = fn(&Fleet<'_>) -> bool;
     let triggers: [Holds; 2] = match config.scenario.repairs() {
         true => [placed, repaired],
@@ -99,12 +100,17 @@ fn losses(config: &Config, first: &[usize], then: &[usize]) -> Vec<Episode> {
 
 /// Plays `script` over a fleet of its own that is placed under `knobs`. The run ends behind the last episode, and an
 /// episode that never fires stalls it.
-fn play(config: &Config, knobs: Knobs, script: Vec<Episode>) -> Played {
+pub(super) fn play(
+    config: &Config,
+    knobs: Knobs,
+    script: Vec<Episode>,
+    arm: impl FnOnce(&mut Fleet<'_>),
+) -> Played {
     let crashes = (script.iter()).filter(|episode| episode.action == Action::Crash);
     let lost = crashes.flat_map(|episode| &episode.scope);
     let lost: BTreeSet<u64> = lost.map(|&member| H0 + member as u64).collect();
     let knobs = knobs.set();
-    let report = played_over(config, script, |_| {}).expect("a run inside the limits");
+    let report = played_over(config, script, arm).expect("a run inside the limits");
     Played {
         report,
         log: knobs.take_log(),
@@ -115,7 +121,7 @@ fn play(config: &Config, knobs: Knobs, script: Vec<Episode>) -> Played {
 
 /// The run of `config` that loses the members `first` and then the members `then` ([`losses`]).
 pub(super) fn lose(config: Config, knobs: Knobs, first: &[usize], then: &[usize]) -> Played {
-    play(&config, knobs, losses(&config, first, then))
+    play(&config, knobs, losses(&config, first, then), |_| {})
 }
 
 impl Played {
@@ -127,7 +133,7 @@ impl Played {
         partitions[(host - H0) as usize]
     }
 
-    fn survivors(&self) -> impl Iterator<Item = u64> {
+    pub(super) fn survivors(&self) -> impl Iterator<Item = u64> {
         let hosts = H0..H0 + u64::from(self.report.config.shape.hosts);
         hosts.filter(|host| !self.lost.contains(host))
     }
@@ -167,17 +173,21 @@ impl Played {
         settled.map(|end| (end.served, end.blocker)).collect()
     }
 
-    /// The loop's ticks under the zone's host hold, less those ahead of the hosts' first reports.
+    /// The rounds of the loop's ticks under the zone's host hold, less those ahead of the hosts' first reports.
+    pub(super) fn held(&self) -> impl Iterator<Item = u64> {
+        let held = self.report.recon.zone_held_rounds.iter().copied();
+        held.filter(|&round| round >= hosts::REPORT_ROUNDS)
+    }
+
     pub(super) fn held_ticks(&self) -> usize {
-        let held = self.report.recon.zone_held_rounds.iter();
-        held.filter(|&&round| round >= hosts::REPORT_ROUNDS).count()
+        self.held().count()
     }
 
     fn rows(&self, host: u64) -> impl Iterator<Item = &DetectorRow> {
         self.log.iter().filter(move |row| row.host == host)
     }
 
-    fn last(&self, host: u64) -> &DetectorRow {
+    pub(super) fn last(&self, host: u64) -> &DetectorRow {
         self.rows(host).last().expect("a turn of the host")
     }
 
@@ -187,15 +197,22 @@ impl Played {
         ahead.last().expect("a turn of the host")
     }
 
+    /// The hosts that a turn of `host` in the rounds `span` read dead. While a probe cycle asks about a suspect anew it
+    /// reads dead in some turns and not in others, and the census counts it in each.
+    pub(super) fn suspected(&self, host: u64, span: Range<u64>) -> BTreeSet<u64> {
+        let turns = self.rows(host).filter(|row| span.contains(&row.round));
+        turns.flat_map(suspects).collect()
+    }
+
     /// The host's counts from its first turn that counted three to its last, each repeat left out.
-    fn since_three(&self, host: u64) -> Vec<(usize, usize, bool)> {
+    pub(super) fn since_three(&self, host: u64) -> Vec<(usize, usize, bool)> {
         let mut counts: Vec<_> = self.rows(host).map(count).collect();
         counts.dedup();
         let three = counts.iter().position(|count| count.1 >= 3);
         counts.split_off(three.unwrap_or(counts.len()))
     }
 
-    fn second_loss(&self) -> u64 {
+    pub(super) fn second_loss(&self) -> u64 {
         self.report.hosts.fired[1].expect("the second loss")
     }
 
@@ -211,23 +228,33 @@ impl Played {
 
     /// Behind the first loss each survivor tracks `tracked` hosts and suspects one, the lost host `named` that a
     /// record still names. The loss of the two hosts of `partition` makes it three and a demand, to the end. The
-    /// run's nominations are those of the first loss's takeovers.
-    fn ends_in_self_suspicion(&self, tracked: usize, named: u64, partition: [u64; 2]) {
+    /// hosts nominated `nominated` times behind the first loss and not once behind the second.
+    pub(super) fn ends_in_self_suspicion(
+        &self,
+        tracked: usize,
+        named: u64,
+        partition: [u64; 2],
+        nominated: u32,
+    ) {
         let three = BTreeSet::from([named, partition[0], partition[1]]);
         for host in self.survivors() {
             let one = self.ahead(host, self.second_loss());
             assert_eq!(count(one), (tracked, 1, false), "{host}");
             assert_eq!(suspects(one), BTreeSet::from([named]), "{host}");
             assert_eq!(self.since_three(host), [(tracked, 3, true)], "{host}");
-            assert_eq!(suspects(self.last(host)), three, "{host}");
+            let read = self.suspected(host, self.second_loss()..u64::MAX);
+            assert_eq!(read, three, "{host}");
         }
-        let published = |loss: usize| -> u32 {
+        assert_eq!(self.nominated(), [nominated, 0]);
+        assert_eq!(self.report.hosts.nominations, nominated);
+    }
+
+    /// The nominations published behind the first loss alone, and those behind the second.
+    pub(super) fn nominated(&self) -> [u32; 2] {
+        [1, 2].map(|loss| {
             let rows = self.report.hosts.published.iter();
             rows.filter(|row| row.1 == loss).map(|row| row.2).sum()
-        };
-        let takeovers = taken(&self.report).len() as u32;
-        assert_eq!([published(1), published(2)], [takeovers, 0]);
-        assert!(takeovers > 0 && self.report.hosts.nominations == takeovers);
+        })
     }
 }
 
@@ -237,7 +264,7 @@ pub(super) const SERVED: End = (true, None);
 
 /// A shard that ends short of the pair and under `blocker`. Its owner may still serve it: a case in which nobody does
 /// asserts the owners or the takeovers beside this.
-const fn short_of_a_pair(blocker: Blocker) -> End {
+pub(super) const fn short_of_a_pair(blocker: Blocker) -> End {
     (false, Some(blocker))
 }
 
@@ -326,7 +353,7 @@ fn three_lost_owners(config: &Config) -> Played {
         action: Action::Drop(Vec::new()),
         heal: None,
     });
-    let played = play(config, placed_on(Placing::TRIO_OWNERS), script);
+    let played = play(config, placed_on(Placing::TRIO_OWNERS), script, |_| {});
     assert!(played.report.degraded.end > HELD_OPEN);
     for host in played.survivors() {
         assert_eq!(count(played.last(host)), (7, 3, true), "{host}");
@@ -424,7 +451,7 @@ fn a_stuck_shards_lost_owner_counts_in_the_next_loss() {
     let played = lose(Config::double_loss(1), knobs, &[0, 5], &[2, 3]);
     assert_eq!(taken(&played.report), [(1, H2), (2, H3)]);
     assert_eq!(played.pairs()[2], (H0, Some(H4)));
-    played.ends_in_self_suspicion(4, H0, [H2, H3]);
+    played.ends_in_self_suspicion(4, H0, [H2, H3], 2);
     let lost = short_of_a_pair(Blocker::SelfSuspect);
     let s5 = short_of_a_pair(Blocker::NoEligibleHost);
     assert_eq!(played.ends(), [lost, lost, lost, lost, lost, s5]);
@@ -446,7 +473,7 @@ fn a_lost_standby_that_a_record_still_names_costs_the_next_partitions_takeover()
         played.pairs()[3..],
         [(H5, Some(H7)), (H6, Some(H4)), (H3, None)]
     );
-    played.ends_in_self_suspicion(7, H7, [H5, H6]);
+    played.ends_in_self_suspicion(7, H7, [H5, H6], 1);
     assert_eq!(played.quorum(H4, H6), 2);
 }
 
@@ -475,7 +502,7 @@ fn on_small_a_lost_standby_that_a_record_still_names_costs_the_next_partitions_t
     let played = lose(Config::partition_loss(1), LOGGED, &[0], &[2, 3]);
     assert_eq!(taken(&played.report), [(1, H3), (2, H3), (3, H5)]);
     assert_eq!(played.pairs()[3..5], [(H3, Some(H0)), (H2, Some(H5))]);
-    played.ends_in_self_suspicion(5, H0, [H2, H3]);
+    played.ends_in_self_suspicion(5, H0, [H2, H3], 3);
     assert_eq!(played.quorum(H5, H2), 2);
 }
 

@@ -2373,17 +2373,18 @@ impl Fleet<'_> {
         self.drop_loop(r);
     }
 
-    /// The operator retires the crashed hosts to end the zone host hold in the exhausted-attach case.
+    /// The operator retires lost hosts once: the host of `retires_down` in a zone outage or to end the zone host hold,
+    /// and in the exhausted-attach case every crashed host to end that hold.
     fn retire_lost(&mut self) {
         if !self.recon.retired.is_empty() {
             return;
         }
-        if let Some(host) = self.retires_down.filter(|_| self.outage.is_some()) {
+        let held = self.recon.held_ticks() >= RETIRE_TICKS;
+        if let Some(host) = self.retires_down.filter(|_| held || self.outage.is_some()) {
             self.recon.retired = vec![host];
             return;
         }
-        let exhausted = self.config.scenario == Scenario::AttachClosed;
-        if !exhausted || self.recon.held_ticks() < RETIRE_TICKS {
+        if !held || self.config.scenario != Scenario::AttachClosed {
             return;
         }
         let crashed = (self.hosts.iter()).filter(|host| host.up == super::hosts::Up::Down);
