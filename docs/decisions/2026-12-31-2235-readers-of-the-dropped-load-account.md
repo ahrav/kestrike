@@ -1,0 +1,60 @@
+# 2026-12-31. Shard format 8 holds the account of a dropped load, and its readers go first
+
+The account of a dropped load is the refusal and the cause of the load whose
+checkpoint a cold fallback cleared. It stands in the shard record's
+`Ancestry`, in the place of the suffixes of a record that names no
+checkpoint. This build reads the account, keeps it and reports it. It
+introduces it into no store: the clear that sets it is a later change, behind
+every reader. Reason: the pair lived in the memory of the process that
+cleared, so a clear whose reply was lost and a host lost behind its clear each
+left an empty cache that named no reason. The store write that clears the
+checkpoint can carry the pair, and then the two commit together. That claim
+rests on STORE-CONTRACT, an external assumption.
+
+(1) Format 8 is the 313-byte layout of format 4 with one byte for the refusal
+and one for the cause behind it, 315 bytes for a record of any reach. The
+encoder writes it for a record with an account and for no other. The decoder
+refuses a named checkpoint, a cut, a suffix, `E = 0` and a cause that drops no
+checkpoint. One length for every shape means that a record cut short decodes
+as no other record. This takes version 8, which the entry of 2026-12-24 on the
+wide shard record in [Decisions](../DECISIONS.md) names as the next unused
+one. The next unused shard version is 9. A new refusal or a new cause is a
+format change of its own, since a build that does not know the byte refuses
+the record.
+
+(2) The shard row declares reads of 2 to 8 and writes of 2 to 7. The declared
+writes are the formats that a build may introduce. `ShardRecord::storable`
+reads one record and cannot tell a carried account from a new one, so its
+ceiling is `SHARD_STORED_MAX`, 8, and it admits format 8. NO-NEW-ACCOUNT
+refuses the introduction where both records are at hand: each exact-version
+write, single or in a batch, refuses a record whose account the read lacks or
+holds otherwise, before any request. The entry of 2026-12-26 on the journal's
+last LSN says of `storable` and `within_limit` that they bind the next format.
+For format 8 `within_limit` binds nothing, since the record holds no cut and
+no suffix, and `storable` binds the format after it. A build that reads format
+8 and could not store it was the other form. It is not taken: such a build
+could start no tenure over a record with an account.
+
+(3) Each writer that keeps the active volume keeps the account:
+the bump, the bound bump, the takeover, the designation, both label writes,
+the naming, the removal and the retirement of the spare, the two confirming
+writes and the rewrite of the chain. The write that names the next checkpoint
+ends it, whether or not a sealed report carried it. A flip and a supersession
+end it as well, since it speaks of the volume that they leave.
+`ShardRecord::succeeds` refuses every other change as `Ancestry`. The
+invariant kept: only the current owner writes the record, by one
+exact-version write bound to the read it was decided on. `cleared` and the
+watermark's checks read no account.
+
+(4) The entry of an attach that opened cold reports the account of the shard
+record that its own tenure's restart or takeover completed on, from the first
+entry and for the whole attach. No copy in the memory of a host goes ahead of
+it. Where that record holds none, the entry reads the host's recovery status,
+as before. `kestrike-record` prints the account on a line of its own.
+
+Limits: the deploy gate reads a build's declared writes and not what the build
+keeps. So it holds a restart toward a build of this revision `Incompatible`
+while a shard record of the host is of format 8, and the hold ends at that
+shard's next checkpoint. No build writes format 8 into a store yet, so no
+stored record meets that hold today. The cases run on the store double and the
+simulated disk, and they plant the account by a raw write.
