@@ -63,8 +63,8 @@ fn each_exact_write_refuses_an_account_the_read_record_lacks_before_any_request(
     };
     let refused = Err(StoreError::Successor(SuccessorRule::Ancestry));
     let rows = [
-        ("a clear with an account", named, accounted, refused.clone()),
-        ("an account added", unnamed, accounted, refused.clone()),
+        ("a clear with an account", named, accounted, refused),
+        ("an account added", unnamed, accounted, refused),
         ("another account", accounted, limited, refused),
         ("the account kept", accounted, accounted, Ok(accounted)),
     ];

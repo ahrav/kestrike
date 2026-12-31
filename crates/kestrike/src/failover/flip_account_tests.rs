@@ -55,9 +55,9 @@ fn carries(written: &ShardRecord, expected: ShardRecord) {
 }
 
 /// The record that the one commit of `write` leaves in a store that held `prior`.
-fn stored(
+fn stored<T>(
     prior: ShardRecord,
-    write: impl FnOnce(&mut Client<Shared, MemLog>, &Read<ShardRecord>),
+    write: impl FnOnce(&mut Client<Shared, MemLog>, &Read<ShardRecord>) -> T,
 ) -> ShardRecord {
     let store = planted(&prior);
     let mut writer = client(&store);
@@ -70,7 +70,7 @@ fn stored(
 
 #[test]
 fn the_bump_carries_the_account() {
-    let written = stored(accounted(), |owner, read| drop(owner.bump(read).unwrap()));
+    let written = stored(accounted(), |owner, read| owner.bump(read).unwrap());
     let expected = ShardRecord {
         attempts: 3,
         ..accounted()
@@ -86,7 +86,7 @@ fn the_bound_bump_carries_the_account() {
     };
     let prior = instance_reach(accounted());
     let written = stored(prior, |owner, read| {
-        drop(owner.bump_bound(read, binding).unwrap());
+        owner.bump_bound(read, binding).unwrap()
     });
     let expected = ShardRecord {
         attempts: 3,
@@ -100,7 +100,7 @@ fn the_bound_bump_carries_the_account() {
 fn the_takeover_carries_the_account() {
     let written = stored(accounted(), |standby, read| {
         let target = Target::of(read.value());
-        drop(standby.take_over(read, target, host(77)).unwrap());
+        standby.take_over(read, target, host(77)).unwrap()
     });
     let expected = ShardRecord {
         owner: host(77),
@@ -115,7 +115,7 @@ fn the_takeover_carries_the_account() {
 fn the_designation_carries_the_account() {
     let written = stored(accounted(), |reconciler, read| {
         let target = Target::of(read.value());
-        drop(reconciler.designate(read, target, host(78)).unwrap());
+        reconciler.designate(read, target, host(78)).unwrap()
     });
     let expected = ShardRecord {
         standby: Some(host(78)),
@@ -144,7 +144,7 @@ fn the_spare_s_removal_carries_the_account() {
         let (shard, target) = own_of(read.value());
         let (spare, _) = read.value().spare.unwrap();
         let request = Retirement::new(shard, spare, Role::Spare, target, Trigger::Events).unwrap();
-        drop(reconciler.retire(read, &request).unwrap());
+        reconciler.retire(read, &request).unwrap()
     });
     let expected = ShardRecord {
         spare: None,
@@ -156,7 +156,7 @@ fn the_spare_s_removal_carries_the_account() {
 #[test]
 fn the_confirming_write_carries_the_account() {
     let written = stored(accounted(), |owner, read| {
-        drop(owner.confirm_shard(read).unwrap());
+        owner.confirm_shard(read).unwrap()
     });
     carries(&written, accounted());
 }
