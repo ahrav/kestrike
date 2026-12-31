@@ -926,9 +926,10 @@ report exists outside a lab build, whose supervisor, where it built its host
 agent, seals one each second into the file `report` of its state directory,
 and the reconciler's report source answers `Unreachable` for every host
 (`crates/kestrike-reconciler/src/sources.rs`). That file is the report of one
-state directory's lab store, under that directory's host number, shard and
-key: a reader merges no two directories' files and reads none as a whole
-host's. It holds the last report installed, which stays behind a stop, a
+state directory's lab store, under that directory's host number and key, with
+its volume's entry under the lab store's shard or, on a drive of several
+owners, each range's under a shard of its own: a reader merges no two
+directories' files and reads none as a whole host's. It holds the last report installed, which stays behind a stop, a
 `reset`, a start that built no agent and a failed install, so a reader judges
 whether it is current by the writer boot, the sequence and the stamp its bytes
 carry. One sign that another host report gives of a child on another link

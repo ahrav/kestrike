@@ -1144,23 +1144,25 @@ own: half of an even share of the owner's gets, rounded up. No other client
 takes them, also while their client is quiet. Every other get is common: a
 client that holds its own gets takes a common one while one is free, and the
 place is free again once the get that held it has ended. A get that finds no
-place waits at the owner for one that ends, ahead of each get that comes later,
-where its client has fewer gets waiting than gets that read or still leave the
-card. The client's first repeat, 3 ms behind the send, ends that wait: the owner
-refuses the get then with status 7. One past that count is refused at once, and
-so is each further get of a client whose gets all wait behind a fill. A finished
-hit keeps its place until its client's receipt or that client's next get, and a
-hit of one fragment, 8 KiB at the most, gives it to the next get that would else
-be refused. A finished hit of two fragments or more keeps it, for up to 500
-microseconds where its client is not held up. Hits of 8,076, 8,192, 15,743 and
-241,059 bytes in equal shares, at nine tenths of 4,194,304,000 bytes a second,
-hold 14 of 128 places so at the most: a figure worked out and not measured. At
-64,000 operations each of five clients holds 13 gets of its own and 63 are
-common, so one client reaches 76. Of two busy clients the one that asks first
-takes the common gets, and the slower one keeps its own 13 at the least. Clients
-that each stay at an even share, 25 of 128 gets, are refused none. An owner's
-one client holds every get. The puts are divided evenly and rounded down: each
-of the five holds 6, and 2 belong to no client.
+place waits at the owner for one that ends, ahead of each fresh get, where its
+client has fewer gets waiting than gets that read or still leave the card. Of
+those that wait, one of the client whose get ended goes first, and then the one
+whose deadline is nearest. The client's first repeat, 3 ms behind the send,
+ends that wait: the owner refuses the get then with status 7. One past that
+count is refused at once, and so is each further get of a client whose gets all
+wait behind a fill. A finished hit keeps its place until its client's receipt
+or that client's next get, and a hit of one fragment, 8 KiB at the most, gives
+it to the next get that would else be refused. A finished hit of two fragments
+or more keeps it, for up to 500 microseconds where its client is not held up.
+Hits of 8,076, 8,192, 15,743 and 241,059 bytes in equal shares, at nine tenths
+of 4,194,304,000 bytes a second, hold 14 of 128 places so at the most: a figure
+worked out and not measured. At 64,000 operations each of five clients holds 13
+gets of its own and 63 are common, so one client reaches 76. Of two busy
+clients the one that asks first takes the common gets, and the slower one keeps
+its own 13 at the least. Clients that each stay at an even share, 25 of 128
+gets, are refused none. An owner's one client holds every get. The puts are
+divided evenly and rounded down: each of the five holds 6, and 2 belong to no
+client.
 
 An owner's one client holds every get, over one session, and half the puts.
 
