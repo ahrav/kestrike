@@ -102,9 +102,10 @@ const WALKED: Shape = Shape {
 };
 
 /// The rows that a restart behind the cut loads from the named checkpoint and drops by a REMOVE alone, each with its
-/// INVALIDATE's index in the ledger, by the tenure's own notes. The pass of that checkpoint saved the row, the durable
-/// floor holds the INVALIDATE, and no later FILL took its key, its slot or a payload unit of it, also where that FILL's
-/// row is gone at the cut. A FILL that awaits its publication has no row in the notes, so its cut gives none.
+/// INVALIDATE's index in the ledger, by the tenure's own notes. The pass of that checkpoint saved the row ahead of its
+/// walk's visit to the slot, the durable floor holds the INVALIDATE, and no later FILL took its key, its slot or a
+/// payload unit of it, also where that FILL's row is gone at the cut. A FILL that awaits its publication has no row in
+/// the notes, so its cut gives none.
 fn left_to_their_removes(left: &Left) -> Vec<(usize, CaptureEntry)> {
     let named = (left.record.checkpoint).map(|named| (named.session, named.capture));
     let Notes { turns, changes, .. } = &left.notes;
@@ -113,8 +114,14 @@ fn left_to_their_removes(left: &Left) -> Vec<(usize, CaptureEntry)> {
             return None;
         }
         let ahead = turns.iter().rfind(|noted| noted.changes == at);
-        let row = ahead.and_then(|noted| row_of(changes[at].0, &noted.rows));
-        let row = row.expect("a note of the row ahead of its INVALIDATE");
+        let ahead = ahead.expect("a note ahead of the INVALIDATE");
+        let row = row_of(changes[at].0, &ahead.rows).expect("a note of the row that it took");
+        assert!(
+            (ahead.walk).is_some_and(|(pass, cursor)| pass == of.1 && cursor <= row.slot()),
+            "pass {of:?} saved slot {} with its walk (pass, first slot not visited) at {:?}",
+            row.slot(),
+            ahead.walk
+        );
         let later = changes[at + 1..].iter().filter_map(|(_, row)| row.clone());
         stands_free(&row, &later.collect::<Vec<_>>()).then_some((at, row))
     };
