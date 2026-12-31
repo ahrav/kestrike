@@ -1057,8 +1057,10 @@ mod init {
 
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
     /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
-    /// A refused command prints nothing on standard output, and on standard error the one line that names the
-    /// configuration's path and its first failed check, and nothing more. NO-FILE-VALUE at the process: the
+    /// A refused command prints nothing on standard output. Its standard error, as `stderr` gives it, holds
+    /// the one line that names the configuration's path and its first failed check, and nothing more:
+    /// `stderr` takes out the line [`CORE_AT_ZERO`], which a `run` writes ahead of its load where it inherits
+    /// a hard core limit of zero that it may not raise. NO-FILE-VALUE at the process: the
     /// line of a marked string in `pages` and of a file that is the bare marked string is the fault's kind
     /// and its place, the closing quote of the mark on the file's one line, and the line of a planted
     /// `format`, of a window too short and of a window that reaches its settle time is the name of the check
