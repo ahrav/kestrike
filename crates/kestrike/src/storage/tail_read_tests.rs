@@ -316,6 +316,14 @@ fn a_member_invalidated_ahead_of_its_page_s_end_answers_its_own_bytes() {
     assert_eq!(delivered.status, ReadStatus::Complete);
     assert!(delivered.bytes == payload);
     assert!(missing(&storage, 1));
+    let kept = || storage.live_pool().unwrap().kept().len(id);
+    assert_eq!(
+        kept(),
+        Some(member.tail.len() as u8),
+        "the read keeps its row"
+    );
+    drain(&storage);
+    assert_eq!(kept(), None, "the return empties the place");
 }
 
 #[test]
