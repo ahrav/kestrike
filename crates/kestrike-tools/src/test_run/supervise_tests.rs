@@ -1382,3 +1382,65 @@ fn an_output_file_is_made_as_a_regular_file_under_its_own_name() {
     assert!(made.metadata().expect("its status reads").is_file());
     assert_eq!(fs::read(&file).expect("the file reads"), b"");
 }
+
+/// A caller that made an output's file itself hands the open the path of its own descriptor of
+/// it, `/proc/self/fd/<number>`, so that no name can be put in the file's place. That path is a
+/// link of the kernel's to the file the descriptor names, and the open takes it for what it
+/// is: it gives the regular file that the descriptor names, truncated, and refuses a FIFO and a
+/// directory that a descriptor names as it refuses them at a name. A link at a name is still
+/// refused, and its target keeps its bytes: an open that follows every link passes the first
+/// three rows and fails the last.
+#[test]
+fn an_output_at_the_path_of_this_process_s_own_descriptor_is_the_file_the_descriptor_names() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let scratch = Scratch::new("test-run-output-own");
+    let own = |held: &File| PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let refused = |path: &Path, error: &str| Stop::Refused {
+        code: REJECTED,
+        reason: Text::from(format!(
+            "the artifact directory refused {}: {error}",
+            path.display()
+        )),
+    };
+    let file = scratch.0.join("file");
+    fs::write(&file, "old\n").expect("the file is written");
+    let held = File::open(&file).expect("the file opens");
+    let made = super::truncated(&own(&held)).expect("the file a descriptor names opens");
+    let identity = |file: &File| {
+        let status = file.metadata().expect("its status reads");
+        (status.dev(), status.ino(), status.is_file())
+    };
+    assert_eq!(identity(&made), identity(&held));
+    assert_eq!(fs::read(&file).expect("the file reads"), b"");
+
+    let pipe = scratch.0.join("pipe");
+    crate::hardware_host::within::fifo(&pipe);
+    let reader = File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("the FIFO's reader opens");
+    let path = own(&reader);
+    assert_eq!(
+        super::truncated(&path).map(drop),
+        Err(refused(&path, "the entry is no regular file"))
+    );
+    let directory = File::open(&scratch.0).expect("the directory opens");
+    let path = own(&directory);
+    assert_eq!(
+        super::truncated(&path).map(drop),
+        Err(refused(&path, "Is a directory (os error 21)"))
+    );
+
+    fs::write(&file, "kept\n").expect("the file is written");
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&file, &link).expect("the link is made");
+    let looped = "Too many levels of symbolic links (os error 40)";
+    assert_eq!(
+        super::truncated(&link).map(drop),
+        Err(refused(&link, looped))
+    );
+    assert_eq!(fs::read(&file).expect("the file reads"), b"kept\n");
+}
