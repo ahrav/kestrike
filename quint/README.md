@@ -499,6 +499,13 @@ done
 wait
 ```
 
+A shard runs its cases one at a time, and each TLC search takes the eight
+workers that `workers` of `verification/quint/expected.json` declares and the
+lane gives the runner as `--workers`. The eight shards together therefore run
+eight cases at a time and ask the host for up to 64 workers. A host with
+fewer cores than that starts fewer shards at a time, the next as one ends,
+and the last of them inside the 605 minutes of the next paragraph.
+
 The join refuses a shard whose runner starts more than 605 minutes behind the
 second the name states: the lane's 600-minute runner deadline and 5 minutes of
 clock slack. A shard started only after another has ended can start past
