@@ -1,9 +1,14 @@
 # 2026-12-31. The directory edit reads the `expected` line of a refused command line
 
 Behind a count of exactly 1 for `expected`, the directory edit of
-`docs/runbooks/failover/README.md` has the operator print the line of
-`$refusal` that opens with `kestrike-reconciler: expected `, by one
-search held to the line's start and to that whole opening, and read it.
+`docs/runbooks/failover/README.md` has the operator print the program's
+first line in `$refusal` where that line opens with
+`kestrike-reconciler: expected `, and read it. The print takes the form
+that steps 1 and 2 of `RB-control-plane.md` use for a capture: the first
+line that opens with the program's name, then one search held to the
+line's start and to that whole opening. Where that prints nothing, the
+counted line stands behind the program's first line, and the capture
+takes the rule of the withheld diagnostic.
 With any other count no line of the file is printed, and the rest of
 `$refusal` stays unread and is removed, as before. This extends the
 entry of 2026-12-26 in `docs/DECISIONS.md` that opens "The directory
@@ -27,14 +32,24 @@ deadline.
 No line that this build prints for a refused file opens so: behind the
 program's name each such line opens with the path of the configuration
 as the command line gives it, or with `candidate`, `file`,
-`report file`, `state directory` or `the state directory`, and a case of
+`report file`, `state directory` or `the state directory`; `init` and
+`run` print two more behind the state directory's lock, for an input
+that stands inside that directory, which open with `configuration file:`
+and `configuration field`, and `run` prints a tick's line behind
+`tick <n>:`. A case of
 the crate (`each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line`
 in `crates/kestrike-reconciler/tests/refusal_words.rs`) holds every
 refusal of a file that it plants, through each of the five words that
-load the files, to another opening.
+load the files, to another opening; it plants no input inside the state
+directory and runs no tick.
 
 Limit. The count tells a refused command line from a refused file by the
 line's opening alone. A `{config}` written as a relative path whose
 first word is `expected` prints a line with that opening, with the path
 and the loader's fixed text for a relative path behind it; the procedure
-writes `{config}` as an absolute path.
+writes `{config}` as an absolute path. A build before the loader held an
+unknown member's name to no control character could print a name with a
+line's end in it, and so a line with this opening behind its first line,
+with a text of the file in it. Such a line counts 1 and is not the
+program's first line: the operator's command prints nothing for it, and
+the capture is withheld.
