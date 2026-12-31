@@ -675,6 +675,67 @@ fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_p
 }
 
 #[test]
+fn a_get_of_one_command_or_two_counts_once_at_a_short_queue_so_no_place_is_kept_for_it_again() {
+    let counts = |parts: &Result<Vec<u32>, RefusalReason>| parts.as_ref().map(Vec::len).ok();
+    let of = |count: usize, parts: usize| vec![Some(parts); count];
+    let waits = vec![None];
+    let rows = [
+        (
+            64,
+            "p".repeat(8) + &"w".repeat(9),
+            [of(8, 1), of(8, 4), waits.clone()].concat(),
+        ),
+        (
+            42,
+            "p".repeat(8) + "wwwww",
+            [of(8, 1), of(4, 4), waits.clone()].concat(),
+        ),
+        (
+            64,
+            "t".repeat(8) + "wwwwwww",
+            [of(8, 2), of(6, 4), waits.clone()].concat(),
+        ),
+        (
+            64,
+            "p".repeat(7) + &"m".repeat(29) + "r",
+            [of(36, 1), of(1, 4)].concat(),
+        ),
+        (
+            64,
+            "ttt".to_owned() + &"w".repeat(18) + "rrrrrjb",
+            [of(3, 2), of(4, 4), of(13, 1), waits, of(5, 1), of(2, 4)].concat(),
+        ),
+    ];
+    for (nth, (entries, order, owed)) in rows.into_iter().enumerate() {
+        let taken = laid(&format!("counts-{nth}"), entries, &order);
+        let taken: Vec<_> = taken.iter().map(counts).collect();
+        assert_eq!(taken, owed, "{order} at {entries} entries");
+    }
+}
+
+#[test]
+fn a_get_with_one_part_left_at_a_short_queue_counts_once_until_that_part_ends() {
+    let mut bytes = backing();
+    let mut disk = hdd_over("last-part", limits(48, 64), &mut bytes);
+    let gets = lay(&mut disk, "rrrrrrrr", &mut bytes);
+    assert_eq!(gets, vec![parts(&[128; 4]); 8]);
+    last_parts_behind(&gets);
+    assert_eq!(pick(&mut disk, 24), [], "one part of each get is out");
+    for raw in 100..108 {
+        let fill = one(&mut disk, raw, 'w', &mut bytes);
+        assert_eq!(fill, parts(&[128; 4]), "fill {raw}");
+    }
+    let full = Err(RefusalReason::QueueFull);
+    let ninth = one(&mut disk, 108, 'w', &mut bytes);
+    assert_eq!(ninth, full, "8 places are the journal's and a pass's");
+    assert_eq!(tokens(&mut disk, 1), [0], "the first get ended");
+    let ninth = one(&mut disk, 108, 'w', &mut bytes);
+    assert_eq!(ninth, full, "that place is the next get's");
+    let next = one(&mut disk, 109, 'r', &mut bytes);
+    assert_eq!(next, parts(&[512]), "the next get");
+}
+
+#[test]
 fn a_read_goes_in_the_parts_that_stand_free_and_with_none_free_it_is_refused() {
     for (writes, last) in [
         (30, parts(&[176, 176, 160])),

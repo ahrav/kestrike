@@ -3257,11 +3257,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         let cut = match (data, shares) {
             _ if whole > limits.transfer => Some(Cut::at_most(whole, limits.transfer)),
             (Data::Read, Some(shares)) => {
-                let parts = shares.of_read(self.staging().reading());
+                let parts = shares.of_read(self.staging().reading(shares.gets));
                 Some(Cut::within(whole, parts, part))
             }
             (Data::Write, Some(shares)) if self.lane.is_some() => {
-                let parts = shares.of_write(self.staging().reading());
+                let parts = shares.of_write(self.staging().reading(shares.gets));
                 parts.map(|parts| Cut::within(whole, parts, part))
             }
             (Data::Read, None) if self.lane.is_some() => Some(Cut::at_most(whole, part)),

@@ -113,7 +113,7 @@ pub struct Shares {
     pub shared: u32,
     pub writes: u32,
     kept: u32,
-    gets: u32,
+    pub(crate) gets: u32,
     each: u32,
 }
 
@@ -133,13 +133,12 @@ impl Shares {
         })
     }
 
-    pub(crate) fn of_read(self, (out, free): (u32, u32)) -> u32 {
-        let later = self.gets.saturating_sub(out.div_ceil(self.each) + 1);
+    pub(crate) fn of_read(self, (standing, free): (u32, u32)) -> u32 {
+        let later = self.gets.saturating_sub(standing + 1);
         free.saturating_sub(self.kept + later).clamp(1, self.each)
     }
 
-    pub(crate) fn of_write(self, (out, free): (u32, u32)) -> Option<u32> {
-        let standing = out.div_ceil(self.each);
+    pub(crate) fn of_write(self, (standing, free): (u32, u32)) -> Option<u32> {
         let later = self.gets.saturating_sub(standing);
         let left = free
             .checked_sub(self.kept + later)
