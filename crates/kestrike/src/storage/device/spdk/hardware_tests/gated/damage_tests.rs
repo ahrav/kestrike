@@ -150,7 +150,9 @@ impl<'a> Cell<'a> {
             if left == Left::Slot {
                 let (dir, base) = (&exercise.base.state, &exercise.base);
                 let units = |(status, _): (Status, bool)| Some(status.entry?.checkpoint?.units);
-                awaited(|| status::last(dir, base, 1).ok().and_then(units) > Some(2));
+                awaited("a checkpoint of two data units", || {
+                    status::last(dir, base, 1).ok().and_then(units) > Some(2)
+                });
             }
             (exit, String::from_utf8(out).unwrap())
         });
@@ -177,7 +179,7 @@ impl<'a> Cell<'a> {
         std::thread::scope(|threads| {
             let client = threads.spawn(|| {
                 let _requested = Raised(&requested);
-                awaited(|| open.exists());
+                awaited("the open record", || open.exists());
                 client()
             });
             let turns = PacedTicks::default();
@@ -361,10 +363,15 @@ impl Units for Listed {
     }
 }
 
-/// Waits until `stands` holds, for [`SPAN`] at the most.
-fn awaited(mut stands: impl FnMut() -> bool) {
+/// Waits until `stands` holds. Where it does not inside [`SPAN`] the case ends here and names the publication `what`
+/// that did not come, ahead of any act that rests on it.
+fn awaited(what: &str, mut stands: impl FnMut() -> bool) {
     let begun = Reading::now();
-    while !stands() && begun.elapsed() < SPAN {
+    while !stands() {
+        assert!(
+            begun.elapsed() < SPAN,
+            "{what} did not come inside {SPAN:?}"
+        );
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -483,7 +490,7 @@ impl Behind {
         }
         let exercise = cell.cycle.exercise.clone();
         let (tenured, (ledger, live, held, sent)) = cell.tenured(last, || {
-            awaited(|| entered(&exercise, last));
+            awaited("the last start's entry", || entered(&exercise, last));
             let ledger = std::fs::read(exercise.base.state.join(LEDGER)).unwrap();
             let (held, sent) = (RefCell::default(), RefCell::default());
             let live = checked(&exercise, word, |exercise, acts, opening| {
@@ -1772,8 +1779,9 @@ fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
     assert_eq!(bound(), (true, false), "beside another holder");
     drop(held);
     // A child process of another case can hold its copy of the released lock until its `exec`.
-    awaited(|| bound() == (false, true));
-    assert_eq!(bound(), (false, true), "with the admission free");
+    awaited("a bind with the admission free", || {
+        bound() == (false, true)
+    });
 }
 
 /// The step and the check each read one word of the variable, through the cell's reader, ahead of every other input:
@@ -1844,7 +1852,7 @@ fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     state::publish(cell.cycle.dir(), "cell-end.2", end.as_bytes()).unwrap();
     let rigs = (&mut cell.rig, &mut cell.doubled);
     let (third, (exit, out), _) = tenure_over(&cell.cycle, rigs, (3, &given), untouched(), |_| {
-        awaited(|| entered(&exercise, 3));
+        awaited("the third start's entry", || entered(&exercise, 3));
         checked(&exercise, word, commands::remote)
     });
     assert_eq!(third.open, Opened::Cold, "{third:?}");
