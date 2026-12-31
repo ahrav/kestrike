@@ -2266,8 +2266,13 @@ fn late_child() -> bool {
     let child = case.written("started");
     let ended = within(PREMISE, || finished(member));
     let runs = state(child).is_some_and(|state| state != b'Z');
+    let status = (libc::SYS_write, 4);
     let next = tool.entered(
-        &[(libc::SYS_getpgid, id(child)), (libc::SYS_kill, -group)],
+        &[
+            (libc::SYS_getpgid, id(child)),
+            (libc::SYS_kill, -group),
+            status,
+        ],
         WALK,
     );
     let stands = state(child).is_some_and(|state| state != b'Z');
@@ -2285,12 +2290,20 @@ fn late_child() -> bool {
     if next == Some(0) {
         return false;
     }
-    assert!(tool.resumed(), "premise: the tool's first thread resumes");
-    let line = hold.line_within(REAP + PROMPT);
+    assert_eq!(
+        next,
+        Some(1),
+        "the tool writes its status line ahead of the group's SIGKILL: {}",
+        case.logged()
+    );
+    let written = tool.entered(&[status], REAP);
     let gone = finished(child);
+    assert!(tool.resumed(), "premise: the tool's first thread resumes");
+    let line = hold.line_within(PROMPT);
     let log = case.logged();
-    assert_eq!(line.as_deref(), Some("0\n"), "{log}");
+    assert_eq!(written, Some(0), "the tool writes its status line: {log}");
     assert!(gone, "the child {child} runs at the status line: {log}");
+    assert_eq!(line.as_deref(), Some("0\n"), "{log}");
     hold.stop();
     let code = hold.exit_within(PROMPT).and_then(|status| status.code());
     assert_eq!(code, Some(0), "{log}");
@@ -2303,16 +2316,15 @@ fn a_child_that_a_member_starts_behind_a_pass_s_listing_ends_before_the_status_l
     // The kernel returns `/proc` entries in blocks, so the member's offset affects which entries
     // the pass has buffered at `getpgid(member)`. The processes in `ahead` raise that offset.
     let mut ahead = Vec::new();
-    let missed = (0..3).any(|_| {
-        let missed = late_child();
-        if !missed {
+    let missed = (0..3).any(|run| {
+        if run > 0 {
             ahead.extend((0..128).map(|_| {
                 let mut sleep = Command::new("sleep");
                 sleep.arg("300").stdout(Stdio::null()).stderr(Stdio::null());
                 Spawned(sleep.spawn().expect("premise: sleep starts"))
             }));
         }
-        missed
+        late_child()
     });
     assert!(
         missed,
