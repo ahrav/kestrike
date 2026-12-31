@@ -2564,29 +2564,38 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
 
 /// A take whose reaping pick took the ends of parts is busy though it ended no read, so the taking goes on to
 /// the take that ends the reads. The soak runs over the shipped driver of the kind `hdd` on its scripted native
-/// layer. Eight reads of one command each are due, and the driver sent each as four requests. The script
-/// orders the 32 requests by address and lets each completion poll find eight finished, one part of every
-/// read. The ordinary pick of the deadline's poll takes the eight first parts and ends no command, so the
-/// table holds eight commands behind the poll and the bound is nine takes. Two takes reap eight parts each and
-/// end no read, and the third reaps the last parts, which end all eight: one ordinary poll, three reaping
-/// polls, every read credited.
+/// layer. Five reads of one command each are due, the most that leave in parts beside one another: the driver
+/// cuts a read in parts of 32,768 bytes, eight for a body above seven parts, and sends a read whole where it
+/// finds five reads at the device. So the driver sent 40 requests. The script orders them by address, the five
+/// first parts ahead of the five second parts and so on to the five eighth parts, and lets each completion
+/// poll find eight finished, the most one pick of the soak's volume takes. A read ends behind its eighth part,
+/// and the eighth parts are entries 36 to 40. The ordinary pick of the deadline's poll takes entries 1 to 8 and
+/// ends no command, so the table holds five commands behind the poll and the bound is six takes. The first
+/// three takes reap entries 9 to 16, 17 to 24 and 25 to 32, and none ends a read; the fourth reaps entries 33
+/// to 40, which end all five: one ordinary poll, four reaping polls, every read credited. A soak that ends its
+/// taking at a take that ended no read stops behind the first take and ends all five reads Stalled.
 #[test]
-fn eight_due_reads_that_the_hdd_driver_splits_in_four_parts_are_credited_behind_takes_that_end_no_read()
+fn five_due_reads_that_the_hdd_driver_splits_in_eight_parts_are_credited_behind_takes_that_end_no_read()
  {
     use crate::failover::evidence::Registrant;
     use crate::storage::device::{
         scripted_finishes_by_address, scripted_hdd_over, scripted_medium, scripted_registrants,
     };
     const ADDRESS: &str = "scripted:soak-hdd-parts";
-    const READS: usize = 8;
-    const PARTS: usize = 4;
+    const READS: usize = 5;
+    const PARTS: usize = 8;
     let hdd = AttachShape::expected(DeviceKind::Hdd, 8192);
-    let part = AttachShape::part_bytes(DeviceKind::Hdd).expect("the kind hdd leaves in parts");
+    let part = AttachShape::read_part_bytes(DeviceKind::Hdd).expect("the kind hdd reads in parts");
     assert_eq!(
-        (hdd.buffer_bytes, part, hdd.read_commands as usize),
-        (262_144, 65_536, READS),
-        "premise: a command of the kind hdd moves 262,144 bytes in parts of 65,536, and its shape holds eight \
-         read commands"
+        (
+            hdd.buffer_bytes,
+            hdd.read_commands,
+            part,
+            AttachShape::whole_beside(DeviceKind::Hdd)
+        ),
+        (262_144, 8, 32_768, Some(READS as u32)),
+        "premise: a command of the kind hdd moves 262,144 bytes, its shape holds eight read commands, a read \
+         leaves in parts of 32,768 bytes, and a read that finds five reads at the device leaves whole"
     );
     let config = SoakConfig {
         patience: PATIENT.patience,
@@ -2654,7 +2663,7 @@ fn eight_due_reads_that_the_hdd_driver_splits_in_four_parts_are_credited_behind_
     let body = soak.published[0].as_ref().map(|held| held.len);
     assert!(
         body.is_some_and(|len| len > (PARTS - 1) * part as usize),
-        "premise: key 0 is published with a body above three parts: {body:?}, {:?}",
+        "premise: key 0 is published with a body above seven parts: {body:?}, {:?}",
         soak.failure()
     );
     let submits = |calls: &[Call]| calls.iter().filter(|call| **call == Call::Submit).count();
@@ -2671,11 +2680,11 @@ fn eight_due_reads_that_the_hdd_driver_splits_in_four_parts_are_credited_behind_
             soak.failure()
         ),
         (READS, READS * PARTS, READS as u32, None),
-        "premise: eight reads are out, each one command that the driver sent as four requests, and the table \
-         holds their eight commands"
+        "premise: five reads are out, each one command that the driver sent as eight requests, forty in all, \
+         and the table holds their five commands"
     );
-    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("eight reads");
-    scripted_finishes_by_address(&[READS; PARTS]);
+    let due = (soak.reads.iter().map(|read| read.deadline).max()).expect("five reads");
+    scripted_finishes_by_address(&[8; 5]);
     soak.clock = Some(Stepped::by(due, SOAK_STEP));
     let ahead = calls().len();
     soak.poll();
@@ -2689,7 +2698,7 @@ fn eight_due_reads_that_the_hdd_driver_splits_in_four_parts_are_credited_behind_
             soak.stalled,
             soak.failure()
         ),
-        (1, 3, 0, 0, None),
+        (1, 4, 0, 0, None),
         "(the ordinary completion polls of the deadline's poll, its reaping polls, one for each take, the \
          reads the ledger holds, the reads marked Stalled, the failure): {polled:?}"
     );
