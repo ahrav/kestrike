@@ -750,8 +750,8 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
 /// record, and the report says so. The control is the same cycle under `none`.
 ///
 /// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
-/// start that recorded no refusal, any refused open whose status holds no entry, and a cold start that lost a checkpoint
-/// which its shard record still named.
+/// start that recorded no refusal, any refused open whose status holds no entry, a cold start that lost a checkpoint
+/// which its shard record still named, and one that serves or opens under the session of the start ahead of the step.
 #[test]
 fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     let refused = |change: fn(&mut Value)| move |text: &str| edited(text, change);
@@ -845,6 +845,32 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             .insert(last.key, revived.acts.content(last.key, last.version));
         let served = behind.changed(&[], &revived);
         assert_eq!(served, failed("damage-revived"), "{word:?}");
+        let former = (1 << 32) | 2;
+        let opened = |text: &str| edited(text, |open| open["session"] = former.into());
+        let entered = |_: &str| {
+            behind.status(3, |status, _| {
+                status.tenure = tenure(2);
+                status.entry.as_mut().unwrap().tenure = tenure(2);
+            })
+        };
+        let again = |served: &Served| {
+            let served = Served {
+                session: former,
+                ..served.clone()
+            };
+            let changes: [Change<'_>; 2] = [("open", 3, &opened), ("status", 3, &entered)];
+            behind.changed(&changes, &served)
+        };
+        assert_eq!(
+            again(&revived),
+            failed("damage-revived"),
+            "{word:?}: a fill ahead of the step under the session that the cold start took again"
+        );
+        assert_eq!(
+            again(&behind.served),
+            failed("damage-session"),
+            "{word:?}: a cold start under the session of the start ahead of the step"
+        );
     }
     let control = Behind::of(Left::Suffix, Word::None);
     holds(&control, "opened warm", Value::Null);

@@ -1345,6 +1345,8 @@ struct Account {
     /// The status is the one that an owner leaves behind a committed drop of its checkpoint: ended, of the phase
     /// `Starting` and with no entry.
     bare: bool,
+    /// The session of the accepted open ahead of the step.
+    ahead: Option<u64>,
 }
 
 impl Account {
@@ -1386,6 +1388,7 @@ impl Account {
             fallback: stated["fallback"].as_str().map(str::to_owned),
             entry,
             bare,
+            ahead: None,
         })
     }
 
@@ -1393,6 +1396,7 @@ impl Account {
     /// names none of its own: its tenure stands behind that of the accepted open `ahead` of the step and ahead of the
     /// `next` start's.
     fn tenured(&mut self, ahead: Option<u64>, next: Option<u64>) {
+        self.ahead = ahead;
         let Ok(entry) = &self.entry else {
             return;
         };
@@ -1456,6 +1460,17 @@ impl Account {
             self.ordinal
         );
         (self.open.open != open || !over).then_some(("check:damage-open", why))
+    }
+
+    /// The failure of a start that opened under a session which is not above that of the accepted open ahead of the
+    /// step.
+    fn again(&self) -> Failing {
+        let (own, ahead) = (self.open.session, self.ahead);
+        let why = format!(
+            "start {} opened under session {own:?}, and the start ahead of the step under {ahead:?}",
+            self.ordinal
+        );
+        (own <= ahead).then_some(("check:damage-session", why))
     }
 
     /// The failure of a start whose entry states another load than `load`.
@@ -1568,17 +1583,13 @@ struct Judging<'j> {
 }
 
 impl Judging<'_> {
-    /// The session and the version of the last fill of `key` in the ledger, and whether that is the key's last row.
+    /// The place and the version of the last fill of `key` in the ledger, and whether that is the key's last row.
     fn filled(&self, key: u64) -> Option<(u64, u64, bool)> {
-        let mut rows = self
-            .ledger
-            .lines
-            .iter()
-            .rev()
-            .filter(|line| line.key == key)
-            .enumerate();
-        let (behind, fill) = rows.find(|(_, line)| line.op == Op::Fill)?;
-        Some((fill.session, fill.version, behind == 0))
+        let rows = self.ledger.lines.iter().enumerate().rev();
+        let mut own = rows.filter(|(_, line)| line.key == key).peekable();
+        let last = own.peek()?.0;
+        let (place, fill) = own.find(|(_, line)| line.op == Op::Fill)?;
+        Some((place as u64, fill.version, place == last))
     }
 
     fn hits(&self) -> impl Iterator<Item = (u64, Option<u64>)> {
@@ -1608,16 +1619,18 @@ impl Judging<'_> {
     /// The reason why the cycle gets no verdict: a judged start whose status holds no entry of the volume, but for
     /// the refused start that [`Judging::fallen`] reads by its open record.
     fn ruled(&self) -> Result<(Failing, Option<&'static str>), String> {
-        match (self.record.word, self.starts) {
+        let (failing, road) = match (self.record.word, self.starts) {
             (Word::None | Word::CheckpointUnit, [warm]) => {
                 warm.entered()?;
-                Ok((self.warm(warm, self.record.damage.as_ref()), None))
+                (self.warm(warm, self.record.damage.as_ref()), None)
             }
             (Word::JournalCertified | Word::JournalUncertified, [refused, cold]) => {
-                self.fallen(refused, cold)
+                self.fallen(refused, cold)?
             }
-            _ => Err("the starts behind the step are not the word's".to_owned()),
-        }
+            _ => return Err("the starts behind the step are not the word's".to_owned()),
+        };
+        let again = self.starts.last().and_then(Account::again);
+        Ok((failing.or(again), road))
     }
 
     /// A warm start that lost `damage` and no more: its entry states that one failed unit or none, each key that the
@@ -1711,7 +1724,12 @@ impl Judging<'_> {
                 refused.stated(load).or_else(|| cold.cooled(stale))
             }
         };
-        let own = |key: &u64| self.filled(*key).map(|(session, ..)| session) == cold.open.session;
+        // A fill behind the step's rows is one that the check itself sent to the cold start. The session of a row does not
+        // tell it: a start that took an earlier session again would pass that session's fills off as its own.
+        let own = |key: &u64| {
+            let place = self.filled(*key).map(|(place, ..)| place);
+            place.is_some_and(|place| place >= self.record.lines)
+        };
         let revived = self.hits().map(|(key, _)| key).find(|key| !own(key));
         let revived = revived.map(|key| {
             let why = format!("key {key} answers an earlier start's fill");
