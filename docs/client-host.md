@@ -131,10 +131,13 @@ them: from `/sys/devices/virtual/dmi/id/board_asset_tag` and
 by the mount table of the unit's mount namespace. A unit whose mount
 namespace puts a mount over either file, or whose start cannot read that
 table or reads one that fails the bind's check of it, is refused ahead of
-its first stage. A `proc` whose mount record in that table names `subset=`
-counts as a cover of every entry below `/proc`, of a boot ID that a shell
-can read as well, and the cure is a `proc` mounted without the option, which
-for a unit is one without `ProcSubset=pid`.
+its first stage. Where the mount record of the `proc` at `/proc` names
+`subset=` in that table, that `proc` counts as a cover of every entry below
+`/proc`, also where a shell can read the boot ID's file, and the cure is a
+`proc` mounted without the option. A shell's own table may name no `subset=`
+where the unit's does. A unit's `ProcSubset=pid` is one cause of such a
+record, and a unit without the setting can stand under a `proc` that a
+parent mounted with the option.
 
 On AArch64 the executable's CPU check runs ahead of `serve`
 (`crates/spdk-sys/src/lib.rs`, under "CPU check"). On a host whose CPU
@@ -276,11 +279,11 @@ A line that says a setting `gives no reading` shows no open road: the start
 did not read the kernel's own file, and the line names the cause. A mount
 stands over `/proc/meminfo` or over a file of `/proc/sys/vm`, as a container
 that lays a file of its own there makes, or the text is malformed, or the
-read failed. A `proc` whose mount record names `subset=` counts as a cover of
-every entry below `/proc`, of a file that a shell can read as well, and the
-cure is a `proc` mounted without the option. Neither act above lifts that
-refusal. Lift the cause that the line names, and start the client where the
-kernel's own file reads.
+read failed. Where the mount record of the `proc` at `/proc` names `subset=`,
+that `proc` counts as a cover of every entry below `/proc`, also where a
+shell can read the file, and the cure is a `proc` mounted without the option.
+Neither act above lifts that refusal. Lift the cause that the line names,
+and start the client where the kernel's own file reads.
 
 A start also needs to read whether the host has an IOMMU and whether VFIO runs
 without one. Where it cannot, no act on the two settings above helps. The line
@@ -526,7 +529,7 @@ ran.
 | `check:state: --state: <path> <check>` | Correct what the line names: the entry's owner, its mode, its file system or the path itself. |
 | `the state directory <state> and the mappings' directory <directory> are one directory on two mounts ...` | `--state` and the directory of `--mappings` reach one directory through two mounts, as a bind mount of the directory gives. The start took no lock and removed no record. Give both words paths that reach the directory through one mount: `findmnt -T <path>` prints the mount each path leads through. |
 | `... <path> came to lead to another directory between this step's walk of the path and its lock ...`, from a start or behind `check:state: --state:` | The directory was renamed, or a link on its path changed its target, while the step ran. The step locked the directory it had checked, found another at the path, removed and read none of its records and gave the lock back. The line names both directories by device and inode. Where a mount came to stand on the path and shows the same directory, the line names the inode once with both mount IDs, and `findmnt -T <path>` prints the mount the path leads through now. Before the step runs again, read which directory the path leads to (`stat -L <path>` prints its device and inode) and hold it against the directory this client's records stand in: a step that runs again works in the directory the path names then. |
-| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. A `proc` whose mount record names `subset=` counts as a cover of every entry below `/proc`, of a boot ID that a shell can read as well, and the cure is a `proc` mounted without the option, which for a unit is one without `ProcSubset=pid`. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
+| ``the start failed: the host: its instance and boot identities could not be read as `kestrike-bind` reads them ...`` | The start could not read the two IDs the way the bind stamps them: one of the two files named under "The unit" is unreadable or stands under a mount, or the mount table is unreadable or fails its check. A table whose records all read can fail the check: it asks each mount ID once, no cycle of parents, each mount point at or below its parent's, at most one parent that the table leaves out, and a root mount the reading can verify. Where the mount record of the `proc` at `/proc` names `subset=`, that `proc` counts as a cover of every entry below `/proc`, also where a shell can read the boot ID's file, and the cure is a `proc` mounted without the option. A shell's own table may name no `subset=` where the unit's does. A unit's `ProcSubset=pid` is one cause of such a record, and a unit without the setting can stand under a `proc` that a parent mounted with the option. Read the unit's mount namespace. The mappings and the state directory are not at fault. |
 | ``check:state: --state: taking the lock `bind.lock`: <error>`` | Do not remove, replace or give away the lock file. Step 3's Deviation of the bind runbook has the reads of a lock. |
 | `check:state: --state: this thread's user: ...`, `... the rule of owner: ...` | The step could not read the host. No entry of the state directory is at fault. |
 | `check:count ...` | The host's counts could not be read. The line's tail says what was read of the records. Where the tail begins `the end record names run=`, read `held` in that record as well. |

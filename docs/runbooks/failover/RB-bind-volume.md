@@ -3817,11 +3817,11 @@ whatever the two settings are. A host with a guest IOMMU needs none of this.
 A line that says `CmaTotal of /proc/meminfo` or `vm.enable_soft_offline` `gives no reading` shows no open road. The
 start did not read the kernel's own file, and the line names the cause: a mount stands over `/proc/meminfo` or over
 a file of `/proc/sys/vm`, as a container that lays a file of its own there makes, or the text is malformed, or the
-read failed. A `proc` whose mount record names `subset=` counts as a cover of every entry below `/proc`, of a file
-that a shell can read as well, and the cure is a `proc` mounted without the option. No item of the act below lifts
-that refusal, and `cma=0` with a boot does not. Lift the cause that the line names, and start the process where the
-kernel's own file reads. Take the act below for the readings that show an open road: a count behind `CmaTotal:`,
-`vm.enable_soft_offline = 1`, and a kernel that has no such switch.
+read failed. Where the mount record of the `proc` at `/proc` names `subset=`, that `proc` counts as a cover of every
+entry below `/proc`, also where a shell can read the file, and the cure is a `proc` mounted without the option. No
+item of the act below lifts that refusal, and `cma=0` with a boot does not. Lift the cause that the line names, and
+start the process where the kernel's own file reads. Take the act below for the readings that show an open road: a
+count behind `CmaTotal:`, `vm.enable_soft_offline = 1`, and a kernel that has no such switch.
 
 On each host with no guest IOMMU, make this act ahead of the install of a build that asks: an upgrade makes no bind and
 reads neither setting, and behind it each start on such a host is refused until the act is done.

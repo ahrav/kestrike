@@ -27,11 +27,20 @@ ends with that error where it answered `Some(false)`, and
 plain `proc` is remounted with the option under a standing bind of
 `/proc/sys` on itself, the boot ID still reads from a shell, and
 `Host::shown_instance_and_boot` of `bind/host.rs` gives no pair: a start
-of `kestrike-client`, of an owner and of `kestrike-soak` is refused there,
-that of a process that links the hosted client with `Inventory("host")`.
-On a host with no guest IOMMU, `Host::contiguous_memory` and
-`Host::soft_offline` end with kind `Other` there as well, and a start
-that reads them is refused for a setting that gives no reading. A plain
+of `kestrike-client`, of an owner and of `kestrike-soak` is refused there.
+A process that links the hosted client sees
+`StartError::Config(ConfigError::Mappings(..))`, with the mappings' path
+and the words of `unheld` of `native/hosted/runtime.rs`, and a caller of
+the C library sees the number `KESTRIKE_START_CONFIG_MAPPINGS`; the cause
+inside is the dataplane's `Inventory("host")` (`current` of
+`native/dataplane.rs`). On a host with no guest IOMMU,
+`Host::contiguous_memory` and `Host::soft_offline` end with kind `Other`
+there as well, and a start is refused for a setting that gives no reading
+where the DMA check is the one that decides. Under a policy that allows
+such a host, `kestrike-soak` samples both readings ahead of its look at
+the mark of the boot and judges neither there (`unmarked` of
+`soak/marked.rs`); where no mark stands in its state directory, it then
+ends at `instance and boot` (`current` of `soak/bound.rs`). A plain
 `proc`, a read-only one and the admitted bind on a plain parent read as
 before, and so do `sysfs`, `debugfs` and `configfs`, which print no option
 that hides an entry. An operator gives the process a `proc` mounted

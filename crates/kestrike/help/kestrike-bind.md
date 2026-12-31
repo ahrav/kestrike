@@ -1844,13 +1844,15 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   its own thread's table, so read the file in the command's own mount
   namespace. A unit with `ProcSubset=pid` gets its `proc` in a mount
   namespace of its own: a login shell reads its own table, whose
-  `proc` record names no `subset=`, and that rules nothing out for
+  `proc` record may name no `subset=`, and that rules nothing out for
   the unit. For a command that a unit runs, read the unit's setting:
   the unit that RB-bind-volume gives under The bind at boot is of
   `Type=oneshot` and leaves no process whose table could be read, and
   `systemctl show -p ProcSubset <unit>` prints `ProcSubset=pid` for a
-  unit that asks for the option. The cure is a `proc` mounted
-  without the option, which under systemd is a unit without
+  unit that asks for the option. The setting is one cause, and that
+  read shows no other: a unit without it can stand under a `proc` that
+  a parent mounted with the option. The cure is a `proc` mounted
+  without the option: where the unit asks for it, a unit without
   `ProcSubset=pid`. The ends named here were read in the tool's code,
   and the list is not whole: another start can end at another check that
   reads below `/proc` first. Where the `proc` shows no `sys`, a bind and
