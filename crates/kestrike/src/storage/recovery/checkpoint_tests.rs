@@ -2843,6 +2843,38 @@ fn a_decode_refuses_the_replay_of_another_decode() {
     assert_eq!(fed.finish().load(), super::GuardedLoad::Warm(entries(60)));
 }
 
+/// Each decode's log removes one entry of the slot. A half of the other decode's settle lands between this decode's fold
+/// and its own two halves, and this decode's load lacks its own entry alone.
+#[test]
+fn a_half_of_another_decode_s_settle_stands_in_for_none_of_this_one_s() {
+    let units = encode(Crc32c::detect(), checkpoint(5), &entries(60), u32::MAX).unwrap();
+    let folded = |entry: usize| {
+        let removal = super::delta::Record::Remove {
+            identity: super::delta::identity_of(&entries(60)[entry]),
+            cause: super::delta::Cause::Evict,
+        };
+        let mut fed = Fed::with_suffix(units.len(), &[removal], limits());
+        let fold = run(fed.decode.work().expect("the replay"));
+        fed.decode.landed(fold);
+        let halves = [(); 2].map(|()| run(fed.decode.work().expect("a half of the settle")));
+        (fed, halves)
+    };
+    for foreign in 0..2 {
+        let (_, other) = folded(9);
+        let (mut fed, own) = folded(5);
+        let other = other.into_iter().nth(foreign).expect("one of two halves");
+        fed.decode.landed(other);
+        (own.into_iter().rev()).for_each(|half| fed.decode.landed(half));
+        for (at, unit) in units.iter().enumerate() {
+            fed.land(at, &unit[..]);
+        }
+        let mut left = entries(60);
+        left.remove(5);
+        let load = fed.finish().load();
+        assert_eq!(load, super::GuardedLoad::Warm(left), "half {foreign}");
+    }
+}
+
 #[test]
 fn every_read_of_a_replay_job_is_released_once_its_replay_landed_with_a_record_or_none() {
     const READS: u64 = 40;
