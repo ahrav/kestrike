@@ -626,6 +626,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake,
     ),
     (
+        "a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread",
+        a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread,
+    ),
+    (
         "two_runs_alive_at_once_each_keep_the_directory_of_their_case",
         two_runs_alive_at_once_each_keep_the_directory_of_their_case,
     ),
@@ -7734,6 +7738,29 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
         (&starts[0]["pid"], &starts[0]["args"], &starts[0]["program"]),
         (&json!(pid), &json!(words), &json!(program))
     );
+}
+
+/// The runner holds as many cases side by side as a `--test-threads` word
+/// gives, so a start of this executable with `--test-threads=1` runs one
+/// case at a time, and without the word eight cases for each thread of
+/// `RUST_TEST_THREADS`: four threads where the variable is absent or no
+/// number, and one where it is zero.
+fn a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread() {
+    for (word, environment, count) in [
+        (Some(1), Some("4"), 1),
+        (Some(3), None, 3),
+        (None, Some("4"), 32),
+        (None, Some("1"), 8),
+        (None, Some("0"), 8),
+        (None, Some("many"), 32),
+        (None, None, 32),
+    ] {
+        assert_eq!(
+            super::runner::side_by_side(word, environment),
+            count,
+            "{word:?} {environment:?}"
+        );
+    }
 }
 
 /// Set for the second run that

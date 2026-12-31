@@ -1,10 +1,37 @@
 //! The runner emits libtest-compatible case listings and outcome lines.
+//!
+//! A case starts the real `sim-host` over fakes and then waits: on that
+//! process, on the children it starts and on the stints and gaps it plays
+//! in whole seconds. The case's thread sleeps through those waits, so the
+//! runner holds more cases side by side than its caller has test threads;
+//! [`side_by_side`] states the count.
 
 use std::process::ExitCode;
 use std::sync::Mutex;
 use std::time::Instant;
 
 use super::cases::{CASES, base, remove_base};
+
+/// The cases the runner holds side by side for each test thread that its
+/// caller's environment names.
+const CASES_A_THREAD: usize = 8;
+
+/// The count of cases the runner holds side by side. `word`, the count of
+/// a `--test-threads` word, stands as given: a caller that wants one case
+/// at a time passes that word, as the cases that start this executable on
+/// one case do. Without the word the count is [`CASES_A_THREAD`] cases for
+/// each thread `environment` names, the value of `RUST_TEST_THREADS`, which
+/// reads as four threads where it is absent or no number and as one where
+/// it is zero.
+pub fn side_by_side(word: Option<usize>, environment: Option<&str>) -> usize {
+    word.unwrap_or_else(|| {
+        let threads = environment
+            .and_then(|count| count.parse::<usize>().ok())
+            .unwrap_or(4)
+            .max(1);
+        threads.saturating_mul(CASES_A_THREAD)
+    })
+}
 
 pub fn runner() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,14 +107,8 @@ pub fn runner() -> ExitCode {
     }
     let started = Instant::now();
     println!("\nrunning {} tests", chosen.len());
-    let threads = threads
-        .or_else(|| {
-            std::env::var("RUST_TEST_THREADS")
-                .ok()
-                .and_then(|count| count.parse().ok())
-        })
-        .unwrap_or(4usize)
-        .max(1);
+    let environment = std::env::var("RUST_TEST_THREADS").ok();
+    let threads = side_by_side(threads, environment.as_deref());
     let queue = Mutex::new(chosen.iter());
     let failed = Mutex::new(Vec::new());
     std::thread::scope(|scope| {
