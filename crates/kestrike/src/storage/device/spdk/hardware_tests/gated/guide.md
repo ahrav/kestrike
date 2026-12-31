@@ -1803,7 +1803,9 @@ without a `fill`. In the event arm with no `KESTRIKE_CELL_EVENT`, the gated chec
 `cell-pattern` only if the confirmed `cell-trip` matches the hold in this cycle's `cell-writes`, tied by digest
 to start 1 with its tenure record. Start 1 must have no open record, whatever it reads, no ready record, no check
 or reuse report, no `cell-armed` or `cell-instant` record of a crash's instant, no `cell-loaded` record and no
-record that the earlier-start lookup counts as evidence of an accepted open. The ledger must be absent or hold
+record that the earlier-start lookup counts as evidence of an accepted open. Start 2 must have no reuse report
+and no `cell-endings` record, which a tenure makes at the first put or invalidation it ends; its own earlier
+check report is admitted, so a `check` may run again. The ledger must be absent or hold
 only its matching header; even a partial row contradicts the empty history. The check reads every key and sends
 no refill. Any hit fails rule 1, even the exact bytes of the first fill. The second open still owes rule 3:
 a cold open needs an explicit negative checkpoint note and no clean stop or owner file. The held unit is judged

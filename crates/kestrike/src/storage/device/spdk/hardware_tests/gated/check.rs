@@ -137,6 +137,11 @@ const OPENED: [&str; 7] = [
     "open", "ready", "check", "reuse", "armed", "loaded", "instant",
 ];
 
+/// The kinds of record of the judged start that show a mutation behind its open: a reuse report, and the
+/// endings record, whose file a tenure makes at the first put or invalidation it ends. Their absence does
+/// not show that the start served none: a start whose words arm no endings record leaves no such file.
+const MUTATED: [&str; 2] = ["reuse", "endings"];
+
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
 /// the refusal of a cycle that a takeover arms.
@@ -151,7 +156,9 @@ impl Witness {
     /// Only the first start's confirmed, recorded pre-open hold admits a missing pattern on the
     /// second start. The cell checks this evidence through its own held directory. A record written
     /// after the open contradicts the hold even where the open record itself is gone, and so does a
-    /// record that only a start armed for a crash leaves ([`OPENED`]).
+    /// record that only a start armed for a crash leaves ([`OPENED`]). A record of a mutation that
+    /// the judged start served contradicts the empty history ([`MUTATED`]); that start's own check
+    /// report does not, so a check may run again.
     pub(super) fn before_open(&self, base: &Base, ordinal: u64) -> bool {
         let Some(instant) = self.instant.filter(|instant| instant.opens()) else {
             return false;
@@ -160,15 +167,16 @@ impl Witness {
             return false;
         }
         let dir = &base.state;
-        let absent = |kind| {
-            std::fs::symlink_metadata(dir.join(record_name(kind, 1)))
+        let absent = |(kind, start)| {
+            std::fs::symlink_metadata(dir.join(record_name(kind, start)))
                 .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
         };
-        if !OPENED
+        let first = OPENED
             .into_iter()
             .chain(super::instants::witnesses())
-            .all(absent)
-        {
+            .map(|kind| (kind, 1));
+        let judged = MUTATED.into_iter().map(|kind| (kind, ordinal));
+        if !first.chain(judged).all(absent) {
             return false;
         }
         let by = Start {

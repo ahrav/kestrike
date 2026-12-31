@@ -205,3 +205,18 @@ fn a_missing_pattern_is_no_empty_history_without_the_first_starts_hold() {
     refused(&cycle, "a part of a ledger row");
     assert_eq!(std::fs::read(ledger).unwrap(), bytes[..head + 1]);
 }
+
+#[test]
+fn a_mutation_recorded_behind_the_second_open_is_no_empty_history() {
+    let cycle = reopened(Instant::RootSlotWrite);
+    let _quiet = spawn_quiet();
+    for name in ["cell-reuse.2", "cell-endings.2"] {
+        std::fs::write(cycle.state.join(name), b"contradictory record").unwrap();
+        refused(&cycle, name);
+        std::fs::remove_file(cycle.state.join(name)).unwrap();
+    }
+    // The judged start's own check report shows no mutation, so a second check judges as the first.
+    judged(&cycle, None, (true, "opened cold"));
+    assert!(cycle.state.join("cell-check.2").exists());
+    judged(&cycle, None, (true, "opened cold"));
+}
