@@ -1036,9 +1036,10 @@ fn an_nvme_archive_that_defines_no_reaping_poll_is_refused_by_its_patch_and_pref
     let named = "/opt/spdk/lib/libspdk_nvme.a defines no spdk_nvme_qpair_reap_completions, so the \
                  install under /opt/spdk lacks \
                  crates/spdk-sys/native/patches/0012-nvme-reap-completions-with-no-submission-doorbell.patch \
-                 and the completion poll that leaves delayed submissions unrung; rebuild it with \
-                 crates/spdk-sys/native/install.sh build /opt/spdk, which takes an absent or empty \
-                 prefix";
+                 and the completion poll that leaves delayed submissions unrung; build the install \
+                 again with crates/spdk-sys/native/install.sh build PREFIX into a new, empty \
+                 PREFIX, since the script refuses /opt/spdk as occupied, and set \
+                 SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
     let unpatched = qpair("spdk_nvme_qpair_process_completions T 1ae0 1b8\n");
     for refused in [
         String::new(),
