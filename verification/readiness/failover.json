@@ -5,7 +5,7 @@
   "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "ffdf09904caae95bdb0d6a05077631cc21ee32bf2a1f6eb0a2a141eadf00960a",
+  "gamedays_sha256": "9b6d82f9baefbea0ffe8d63c1449f60ed431b0692bed4567c795517e5c9d31b9",
   "runbooks_sha256": "ba68a1060253c5f287039cd7e73836574773d351bad6e94e912926886413fc7e",
   "alarms_sha256": null
  },
@@ -332,7 +332,7 @@
    }
   },
   "partition-loss": {
-   "meaning": "loss of a placement partition starts each lost shard's standby takeover as host loss does while the survivors' count of unvetoed suspected peers stays below the detector's self-suspicion threshold; at or above the threshold the survivors suspect themselves for the dwell, start no takeover, report a repair demand and a named blocker and retain every volume",
+   "meaning": "loss of a placement partition starts each lost shard's standby takeover as host loss does while the survivors' count of unvetoed suspected peers stays below the detector's self-suspicion threshold; at or above the threshold the survivors suspect themselves for as long as enough peers named in their last accepted sync still count as suspects on successful ticks and, after the count falls below the threshold, until the first successful tick at or after the deadline that the last tick that met it set, issue no new nomination and no revalidation, though a takeover can still start on a witness issued ahead of the suspicion that has not expired, or from a named, enrolled standby at the mark of a fence that has already ended its owner's attach, report a repair demand and a named blocker and retain every volume",
    "failure_class": "FC12",
    "requirement": null,
    "delegated": null,

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 135 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | IRREVERSIBLE (step 4's bind, in the two cases that the header of RB-bind-volume names; step 2's reopen of the deploy phase over a gate with no halt, and an abandon that its `halted` deviation reaches, both HIGH-BLAST-RADIUS and TWO-PERSON-REQUIRED under RB-wave; and, behind a transfer whose target refuses its load, the cold fallback's write: it clears the checkpoint, and no later step returns what the cold start gives up); the transfer of ownership is otherwise REVERSIBLE by a second handoff, which requires the target to serve as owner and the former owner to be named standby, and one that must reach the former owner is blocked (step 2); refusals include busy and owner-not-serving; non-serving target, step 4; the point of no return is the transfer write |
 | Execution ownership | `{oncall}` executes. Step C1 is held by the operator of each client host of the shard, a person no parameter of the operator file names: `TBD - BLOCKS EXECUTION`. |
-| Verification | For a confirmed non-enqueue at step 2: the enqueue result (readback: `TBD - BLOCKS EXECUTION`) is recorded as `Closed` or `Full` against the request's id, with no decision to record. For a handoff refused by the gate at step 2: the decision and its reason are recorded beside a read of the shard record issued after the refusal, which names the owner at step 1's `(g, E)` or another tenure that no write of this procedure made, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner at `E + 2` or above and the target's entry at the record's tenure gives the service evidence of step 4's Action, `entries.serving` `serving` with `entries.phase` neither `held` nor `parked` among its readings; the former owner's exit reads `exited`, or the former owner keeps reporting `withdrawn` or `waiting` and that status is recorded, or its reports stopped and the missing exit is recorded: the record and the target's entry verify the service, whatever the former owner reports. For a moved shard with no such evidence (step 4): the shard record names the target owner, the target's refusing entry or its absence is recorded beside the checkpoint that the record names, the outcome is recorded as moved with the service unverified, beside any halt that was seen, the action's state where it was read and the road taken, and none of these shows a release. The gate verifies that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` under the action's id in an entry for its shard whose `entries.withdrawal` read `planned` when the gate read the report as fresh, one tick of the gate read the record at exactly `E + 2` with the target's entry at that tenure reporting `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`, beside `entries.ended` `role-changed` where the target's report is of schema 10 or of a later one (step 4, condition 6), and a new standby is enrolled, with the shard row `Protected`, the target's entry counts a served read and `{wave_window_us}` has passed since the admission (step 4 lists every condition); until then the action keeps its slot, and an action whose gate holds neither reading is released by an approved `Abandon` alone, whose target proof reads `TBD - BLOCKS EXECUTION` while the former owner's host is live ([RB-wave](RB-wave.md) step 7). The gate checks that the entry with the matching exit gives `planned` as its withdrawal cause, not that the former owner submitted its transfer write or that the write moved the record, so the release alone certifies neither a recovery expectation on the handoff nor an exact membership. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner's entry reads `serving`, and the handoff's action is released by an approved `Abandon`. For a drained host: no shard record names it owner, and no record names it standby where step 5's check 5 named another host or none; a drain in which it gained such a role is recorded as open, with the gained role and the acknowledged escalation. |
+| Verification | For a confirmed non-enqueue at step 2: the enqueue result (readback: `TBD - BLOCKS EXECUTION`) is recorded as `Closed` or `Full` against the request's id, with no decision to record. For a handoff refused by the gate at step 2: the decision and its reason are recorded beside a read of the shard record issued after the refusal, which names the owner at step 1's `(g, E)` or another tenure that no write of this procedure made, and for `receipts` the escalation is acknowledged. For a moved shard: the shard record names the target owner at `E + 2` or above and the target's entry at the record's tenure gives the service evidence of step 4's Action, [the serving check](README.md#the-serving-check) among its readings; the former owner's exit reads `exited`, or the former owner keeps reporting `withdrawn` or `waiting` and that status is recorded, or its reports stopped and the missing exit is recorded: the record and the target's entry verify the service, whatever the former owner reports. For a moved shard with no such evidence (step 4): the shard record names the target owner, the target's refusing entry or its absence is recorded beside the checkpoint that the record names, the outcome is recorded as moved with the service unverified, beside any halt that was seen, the action's state where it was read and the road taken, and none of these shows a release. The gate verifies that handoff's action only once a report of the former owner showed the exit `withdrawn`, `waiting` or `exited` under the action's id in an entry for its shard whose `entries.withdrawal` read `planned` when the gate read the report as fresh, one tick of the gate read the record at exactly `E + 2` with the target's entry at that tenure reporting `entries.recovery.kind` `lineage` and `entries.recovery.outcome` `completed`, beside `entries.ended` `role-changed` where the target's report is of schema 10 or of a later one (step 4, condition 6), and a new standby is enrolled, with the shard row `Protected`, the target's entry counts a served read and `{wave_window_us}` has passed since the admission (step 4 lists every condition); until then the action keeps its slot, and an action whose gate holds neither reading is released by an approved `Abandon` alone, whose target proof reads `TBD - BLOCKS EXECUTION` while the former owner's host is live ([RB-wave](RB-wave.md) step 7). The gate checks that the entry with the matching exit gives `planned` as its withdrawal cause, not that the former owner submitted its transfer write or that the write moved the record, so the release alone certifies neither a recovery expectation on the handoff nor an exact membership. For a shard that resumed in place: the shard record still names the original owner at its `(g, E)`, that owner passes the serving check, and the handoff's action is released by an approved `Abandon`; a retry that verifies has moved the shard, and the first branch then applies. For a shard whose owner restarted once on its own tenure, after a refused transfer write or an unknown one that left the record at its tenure (step 3): the shard record names the original owner at its generation and at a higher attempt counter, that owner passes the serving check, and the handoff's action is released by an approved `Abandon`. For a drained host: no shard record names it owner, and no record names it standby where step 5's check 5 named another host or none; a drain in which it gained such a role is recorded as open, with the gained role and the acknowledged escalation. |
 | Escalation | `{escalation_owner}` |
 | Entry points | A planned action: a host to drain, a shard to move. The deploy rows `exit-restarting` and `exit-stuck` read this procedure's outcomes; `handoff-due` reads a flag of the owner's tenure and no outcome of this procedure, though a transfer that meets a device write with no posted success raises it (What the code does): an owner whose duties hold a capture policy and a roll cap starts the bound roll itself once its local checks hold (ROLL-START in `host/duties_roll.rs`), and an owner whose duties hold no capture policy or no roll cap starts none ([RB-route-deploy](RB-route-deploy.md)). |
 | Evidence | The records before and after, the exit statuses, in `{evidence_store}`. |
@@ -606,8 +606,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   process has ended, the exit stands there alone. The gate's `handled` reads the same entry: it reads `entries.exit`
   on an entry for the shard at the action's tenure, in the owner's fresh report (`admitted_entries` in
   `failover/rollout/grade.rs`; [step 4](#step-4-verify-the-target-serves)'s condition 2).
-  From this step until the shard's record names another host owner whose entry in a fresh report reads
-  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure (step 4's Action),
+  From this step until the shard's record names another host owner whose entry at the record's tenure reads
+  `entries.recovery.outcome` `completed` and which passes [the serving check](README.md#the-serving-check) (step 4's Action),
   an `Abandon` of the action or no `Abandon`, do not stop, start or reboot the outgoing owner's instance. One
   start is the exception: where the instance is stopped already and the shard record still names that host
   owner, go to step 4's Deviation from here, whatever step 4's Precondition asks, and start the instance only as
@@ -1002,8 +1002,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   shard record names the target owner and the target serves nothing, this step owes neither an exit nor step C1's end:
   its reads and the reads of its Deviation are open on the record alone, and they show no release.
 - **Target proof:** the shard record names the target owner.
-- **Action:** read the target's entry: `entries.recovery.outcome` `completed`, `entries.serving` `serving`,
-  `entries.phase` neither `held` nor `parked`, `entries.served` above 0, the record at `E + 2` or above and the
+- **Action:** take [the serving check](README.md#the-serving-check) of the target. In the later of its two entries read
+  `entries.recovery.outcome` `completed` and `entries.served` above 0, with the record at `E + 2` or above and the
   entry's `entries.tenure` `(g, a)` at the record's
   own tenure, `a` twice the record's attempt counter: the gate accepts a record the target bumped again within the
   generation (`grade` and `at_record` in `failover/rollout/grade.rs`). Read `entries.recovery.kind` against the
@@ -1096,8 +1096,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   [RB-wave](RB-wave.md) step 7 governs `Abandon`; target ownership and a matching `exited` do not prove
   the transfer write committed. While the former owner's host is live,
   proof 3 of RB-wave step 7 is the one that can hold for this action, with no stop of that host: a shard-record read
-  names another host owner at a tenure later than the action's, and that owner's entry in a fresh report reads
-  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure. Where it does not
+  names another host owner at a tenure later than the action's, and that owner's entry at the record's tenure reads
+  `entries.recovery.outcome` `completed` and passes [the serving check](README.md#the-serving-check) on fresh reports. Where it does not
   hold, none of that step's proofs holds: escalate to `{escalation_owner}`. The action's id in the target proof of
   that `Abandon` reads `TBD - BLOCKS EXECUTION`.
 
@@ -1139,8 +1139,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   an `entries.read_defects` above 0, an `entries.retention` with `first_damage` set, `suffix_damage` above 0 or
   `omitted` above 0 or null, an unknown count, or an `entries.metadata` `open` with no `entries.retention`, which is a cold open of a target
   whose transfer's write named a checkpoint (`Action::saved` reads true for every transfer), halts `load-damage`.
-  `omitted` counts the entries the target's load left out at its conversion for an absent portable pair or for the
-  tenure's fenced coverage. An entry whose own deadline had finally passed at the load, under a clock reading the
+  `omitted` counts the entries the target's load left out at its conversion for one of the three causes that
+  [RB-wave](RB-wave.md#the-code-at-step-5) names in the code at step 5. An entry whose own deadline had finally passed at the load, under a clock reading the
   recovery trusts, counts in `expired` beside it and halts nothing, whatever its share of the load. The gate
   therefore does not see a fault that ends most members early, or all of them where a client reads a refill, as a
   trusted clock does that runs ahead on the target or ran behind on the host that wrote the members
@@ -1161,9 +1161,13 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   `fall_back`, module `host::fallback`), each condition of its drop holds
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) lists them) and the drop's one
   exact-version write commits. The shard record's checkpoint, cut and ancestry are then cleared, which a read of the
-  record shows: the refusing incarnation ends held, or as a rerun where it unwound behind the commit. Where the
-  target's next incarnation reaches its bootstrap, that bootstrap is cold: at
-  a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
+  record shows: the refusing incarnation ends held. Where it unwound behind the commit it ends `Rerun(Unwound)`, and on
+  a lab host no next start follows by itself: where the `run` ends, it ends with status 9, behind which the supervisor starts no child
+  and the unit stays down until an operator has made the `reset` ([RB-activation](RB-activation.md) states what follows
+  status 9). A `run` that keeps its custody has not ended
+  ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states how it reads). The `reset` empties the store's records, so no start behind it reads the cleared record or the named
+  checkpoint. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
+  cold: at a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
   of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives
   up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay
   ancestry would recover, which the refused checkpoint did not hold. On this tree the crate's test build and a
@@ -1197,8 +1201,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   another shard follow [its branch](#an-active-volume-whose-record-names-another-shard). A record that cannot
   be read or decoded is unknown, and no clean pair.
   The outgoing owner's instance was stopped ahead of the target's completed recovery: read the shard record.
-  Where it names another host owner, leave the instance stopped until that owner's entry reads
-  `entries.recovery.outcome` `completed` and `entries.serving` `serving` at the record's tenure. From then on its
+  Where it names another host owner, leave the instance stopped until that owner's entry at the record's tenure reads
+  `entries.recovery.outcome` `completed` and passes [the serving check](README.md#the-serving-check). From then on its
   start ends no registration that the shard needs; each other shard of shared reach whose record moved from the
   stopped host to another owner holds the start the same way. A shard of `Instance` reach that the stopped host
   owns holds the start too: read [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) ahead
@@ -1231,11 +1235,11 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   host at the
   default `detach_settle_us` and `tick_us` ([the sizing page](../../sizing.md#when-a-host-or-a-volume-is-lost)).
   An owner's restart that reads nobody holding behind the start parks: follow
-  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where no entry of the shard reads
-  `serving` behind the start, make the first two reads again: where the stopped host's latest `event:` line
-  reads another kind than `attach`, the loop's fence landed between the second read and the owner's restart,
-  that restart parks with no entry in a report, so neither `serving` nor `unheld` shows, and the standby's
-  takeover is the way. Where one of the three reads fails, or
+  [RB-blocker](RB-blocker.md#a-restart-that-finds-nobody-holding). Where the owner does not pass
+  [the serving check](README.md#the-serving-check) behind the start, make the first two reads again: where the stopped host's latest `event:` line
+  reads another kind than `attach`, the attach ended: record that end. It does not show whether it came ahead of the
+  restart or behind it, and only the restart's own evidence shows that it parked. The standby's
+  takeover is the way in either case. Where one of the three reads fails, or
   another shard holds the start, the shard waits for the takeover of the standby the record names, which commits
   only behind the zone loop's fence of the stopped host
   and its mark ([RB-host-replacement](RB-host-replacement.md) step 4's Precondition states that rule): read the
@@ -1401,8 +1405,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   shard's action, which needs every condition of step 4, before the next handoff from the host: the gate refuses that handoff `busy` until the release, and `spacing` until `{wave_spacing_us}` has passed since the earlier handoff's admission and, where a gate opened anew first rebuilt behind that admission, since that rebuild.
   While the host drains, do not stop, start or reboot its instance: each shard it still owns is handed off from the
   registration it holds, as step 3 states, so the instance keeps running until no shard record names the host owner
-  and each shard handed off from it reads as step 3's rule asks: its record names another host owner that reads
-  `completed` and `serving` at the record's tenure. The start of an instance that is stopped already goes by
+  and each shard handed off from it reads as step 3's rule asks: its record names another host owner whose entry
+  reads `completed` and which passes [the serving check](README.md#the-serving-check). The start of an instance that is stopped already goes by
   step 4's Deviation.
 - **Expected invariant:** a draining host keeps the roles it holds, and a survey that reads it `draining` starts no
   standby enrollment on it: `Zone::choose` in `failover/zone_loop/plan.rs` takes an `active` host, or a `draining`
