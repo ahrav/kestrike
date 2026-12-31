@@ -152,7 +152,7 @@ fn configured(attachment: &str) -> Config {
     Config {
         state: "/var/lib/kestrike".into(),
         keys: "/var/lib/kestrike/principals.1".into(),
-        endpoint: 7,
+        endpoint: 9,
         port: 4000,
         clients: vec![Client {
             principal: 11,
@@ -611,6 +611,9 @@ fn own_host() -> (OwnerHost, InstanceId) {
 pub(crate) const SEEDED: &str = "shard 1 at version 1 names host 7 owner of volume vol-0123456789abcdef0; \
                                  coverage pages: 1 of 262195 bytes";
 
+/// What a seed's line ends with over a shard record that its create found behind one bump.
+const FOUND: &str = "; the create found this record, which reads E = 1, and the seed created none";
+
 /// The refusal of an open over a state directory that holds no watermark log.
 const UNSEEDED: &str = "owner store: the state directory holds no watermark log, and an open records none: a \
                         reset records it (`reset --config FILE`), and a log that stood and is gone is a \
@@ -870,7 +873,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
                 "{row}: it changes neither the log nor the table"
             );
             assert_eq!(version, Some(2), "{row}: the bump between the seeds");
-            let second = SEEDED.replace("at version 1", "at version 2");
+            let second = SEEDED.replace("at version 1", "at version 2") + FOUND;
             assert_eq!(again, Ok(second), "{row}: a second seed");
             assert_eq!(
                 kept,
@@ -1248,14 +1251,14 @@ pub(crate) fn lab_host(
         .expect("the mappings");
     let keys = keys.map_or_else(|| files.join("principals.1"), |keys| keys(&state));
     let text = format!(
-        "format=1\nstate={}\nkeys={}\nendpoint=7\nport=4000\nclient.0=11@10.0.0.11:4100\n\
+        "format=1\nstate={}\nkeys={}\nendpoint=9\nport=4000\nclient.0=11@10.0.0.11:4100\n\
          client.1=12@10.0.0.12:4101\nput=11;12\nhugepages=/dev/hugepages\nno_iommu=0\n\
          registrant_max=8\nretry_max=3\nwindow_us=10000000\nreport_deadline_us=100000\n\
          report_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\n\
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
          volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n\
          table=kestrike-lab\nregion=us-east-1\nhost=7\nstore_request_deadline_us=4000\n\
-         host.7={INSTANCE}\n",
+         host.3=i-0123456789abcdef3\nhost.7={INSTANCE}\n",
         state.display(),
         keys.display()
     );
@@ -2454,7 +2457,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(bumped(&table), 2);
     let writes = table.calls().1;
     let second = format!(
-        "reset: 1 entries removed; {}\n",
+        "reset: 1 entries removed; {}{FOUND}\n",
         SEEDED.replace("at version 1", "at version 2")
     );
     assert_eq!(
@@ -2478,14 +2481,28 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let written = store.write(&Key::Shard(shard(1)), &moved);
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
     std::fs::write(&local, b"a local record").expect("the local record");
+    // The whole record as it stands ahead of the word, and the table's count of writes: the turned-down
+    // seed changes neither, and its line names the kind of the turn-down. A seed word that wrote the
+    // shard's record over another host's, or that put any field of it back, would change one of them.
+    let stood = store.read(&Key::Shard(shard(1))).expect("a read");
+    let stood = stood.map(|item| (item.version, item.value));
+    let sent = table.calls().1;
     let (status, out, err) = fresh();
     assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
-    let opening = "kestrike-owner: reset: 2 entries removed; the seed is refused: owner store: the seed of \
-                   shard 1 and of volume vol-0123456789abcdef0: ";
-    assert!(err.starts_with(opening), "{err}");
+    let conflict = "kestrike-owner: reset: 2 entries removed; the seed is refused: owner store: the seed of \
+                    shard 1 and of volume vol-0123456789abcdef0: Conflict; a record of the volume may stand \
+                    in the table\n";
+    assert_eq!(err, conflict);
     assert!(
         !local.exists() && own_file(&log),
         "what the refused seed leaves"
+    );
+    let after = store.read(&Key::Shard(shard(1))).expect("a read");
+    let after = after.map(|item| (item.version, item.value));
+    assert_eq!(
+        (after, table.calls().1),
+        (stood, sent),
+        "the record and the writes"
     );
     assert_eq!(named(&mut store).1.0, 8, "the other host's record stands");
     for dir in [files, state] {
@@ -2729,6 +2746,27 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     assert_eq!(abandon(MADE, "0"), failed(&format!("abandon: {locked}")));
     assert_eq!((snapshot([&files, &state]), table.calls()), before);
     drop(held);
+    // On a host that reads as another instance, and on this instance in a later boot, the state directory's
+    // mappings are not this host's from this boot, as in a directory copied from another host: each word
+    // ends with status 1 in the words a start refuses such mappings by, ahead of the table's open. A word
+    // that held the mappings to no host would open a session on the table both hosts read.
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    let hosts = [
+        (("i-0fedcba9876543210", BOOT), "Instance"),
+        ((INSTANCE, later), "Boot"),
+    ];
+    let opens = table.opens();
+    for (identity, other) in hosts {
+        for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+            let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+            let unheld =
+                format!("{word}: the mappings are not this host's from this boot: {other}");
+            let ended = invoked_in(&[&line, count].concat(), Some(identity));
+            assert_eq!(ended, failed(&unheld), "{word} on {identity:?}");
+        }
+    }
+    let unopened = (snapshot([&files, &state]), table.calls(), table.opens());
+    assert_eq!(unopened, (before.0, before.1, opens), "no open, no request");
     let unwritten = "volume record read at 1, not written; shard record read at 1, not written";
     let rows = [
         ("1", SERVED, format!("refused Named: {unwritten}")),

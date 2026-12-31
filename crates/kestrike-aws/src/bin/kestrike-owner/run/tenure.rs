@@ -140,6 +140,7 @@ use kestrike::bind::supervise::frames;
 use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
 use kestrike::bind::{FreshRecords, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
+use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
 use kestrike::failover::identity::Key;
 use kestrike::failover::reconcile::StandbyGate;
@@ -338,8 +339,8 @@ pub(crate) fn reread(
     }
     if file.host != *host {
         return Err(format!(
-            "the file names another host than the serving owner's, {}: the shard's record names the \
-             serving host its owner, and the next start would hold the volume under the file's number",
+            "the file names another host than the serving owner's, {}: the next start would hold the \
+             volume under the file's number",
             host.get()
         ));
     }
@@ -811,7 +812,7 @@ where
     let arena = dataplane.arena;
     let volume = inputs.holder().volume;
     let link = Link::default();
-    let listed = |host: Host| config.instance(host);
+    let unbound = |_: Host| None::<InstanceId>;
     let (mut listing, mut refusals) = (config.listing(volume), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
     // The fencer's clock is borrowed for as long as the arena, a lifetime the bring-up chooses for its
@@ -887,7 +888,7 @@ where
             taken_us: status.map_or(0, |_| STATUS_US),
         },
         inputs: &inputs,
-        instance: &listed,
+        instance: &unbound,
         execution: run.1.execution(),
         client,
         local: &mut local,

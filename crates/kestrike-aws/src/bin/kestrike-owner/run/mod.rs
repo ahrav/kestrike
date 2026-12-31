@@ -111,8 +111,7 @@
 //! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
 //! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
 //! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
-//! end. The lookup of a peer's instance answers from the configuration's `host.<n>` lines, and for a host
-//! with no such line it answers none. The record files of the state directory are the supervisor's (the
+//! end. No peer of a restart is bound, since the lookup of a standby's instance answers none. The record files of the state directory are the supervisor's (the
 //! module `supervise`), which takes each open's line and each registrant line from this run's standard
 //! output, and reads this run's status against the table of `exits` (`exits::exited`).
 

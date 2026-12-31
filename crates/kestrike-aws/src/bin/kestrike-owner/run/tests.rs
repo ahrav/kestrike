@@ -762,7 +762,8 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
     assert_eq!(table.opens(), 1, "a run opens its store once");
     table.set_away(false, false);
     let unseeded = "kestrike-owner: run: the table kestrike-lab holds no record of the volume \
-                    vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh`\n";
+                    vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh` on the host \
+                    that is to own the shard\n";
     assert_eq!((run(), table.calls()), ((2, unseeded.to_owned()), (1, 0)));
     assert_eq!(table.opens(), 2, "each run opens its store once");
     // A record whose layout the configuration does not plan: the fixture's 64 entries, where the file's
@@ -2846,9 +2847,8 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
     assert_eq!(judged(), Ok(()), "the file the tenure serves under");
     let moved = "the file names another table or Region than the serving owner's, kestrike-lab in \
                  us-east-1: a move to another table needs a stopped owner and a seed of that table";
-    let renumbered = "the file names another host than the serving owner's, 7: the shard's record names \
-                      the serving host its owner, and the next start would hold the volume under the \
-                      file's number";
+    let renumbered = "the file names another host than the serving owner's, 7: the next start would \
+                      hold the volume under the file's number";
     let reinstanced = "the file names another instance for its own host than the serving owner's, \
                        i-0123456789abcdef0: the next start's listing would name the file's instance in its \
                        place";

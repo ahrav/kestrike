@@ -663,7 +663,7 @@ impl<S: Store + Send> Start<'_, S> {
             Ok(None) => {
                 let unseeded = format!(
                     "the table {} holds no record of the volume {}: a cycle starts with `reset --config \
-                     FILE fresh`",
+                     FILE fresh` on the host that is to own the shard",
                     config.table, mapped.volume
                 );
                 return Err(self.ended(End::Refused, unseeded));

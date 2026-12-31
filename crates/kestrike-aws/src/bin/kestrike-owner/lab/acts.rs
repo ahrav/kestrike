@@ -2,7 +2,11 @@
 //! under the state directory's watermark log (`lab_store`), runs one act of `kestrike::failover::acts` and
 //! reports each record's read and write outcomes, including known versions, on one line. The store is opened
 //! under the owner lock, behind the verified assignment and the mappings, so a state directory whose
-//! assignment does not verify opens none. A configuration of several owners is refused by the key `owners`
+//! assignment does not verify opens none, and neither does one whose mappings are not this host's from this
+//! boot, as a directory copied from another host holds them: the locked record is held to the instance and
+//! the boot the word read, in the words a start refuses such mappings by. The table's open runs under that
+//! lock and can take two of the store's request deadlines (`table`), and the lines of the log's staging
+//! entries that the session's sweep removed follow the lock's own. A configuration of several owners is refused by the key `owners`
 //! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
 //! these words act on the table's records alone.
 //!
@@ -12,7 +16,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use kestrike::bind::OwnerLock;
+use kestrike::bind::{KeptStaging, OwnerLock};
 use kestrike::failover::acts::{self, Act};
 use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
 use kestrike::failover::records::VolumeId;
@@ -78,14 +82,20 @@ fn acted<S: Store + Send>(
     store: impl FnOnce() -> Result<S, String>,
     call_us: u64,
     built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
+    host: (&str, &str),
+    swept: &mut Vec<KeptStaging>,
 ) -> Result<Act, String> {
     let assignment =
         (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
+    let current = mappings.check_current(host.0, host.1);
+    current
+        .map_err(|other| format!("the mappings are not this host's from this boot: {other:?}"))?;
     let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
-    let (_, client, _) = lab_store(lock, &nvme, store()?, call_us)?;
+    let (_, client, (_, kept)) = lab_store(lock, &nvme, store()?, call_us)?;
+    swept.extend(kept);
     let mut reconciler = Reconciler::new(client);
     let (shard, volume) = (words.shard, words.volume);
     Ok(match words.asked {
@@ -163,7 +173,11 @@ impl<S: Store + Send> Lab<'_, S> {
             );
             return Err(self.ended(REFUSED, line));
         }
-        let (mut lock, swept) = self.locked(word, &config)?;
+        let Some((shown, boot)) = (self.identity)() else {
+            let unread = format!("{word}: the host's instance or its boot cannot be read");
+            return Err(self.ended(FAILED, unread));
+        };
+        let (mut lock, mut swept) = self.locked(word, &config)?;
         let built = || (self.built)(self.host);
         let act = acted(
             &mut lock,
@@ -171,6 +185,8 @@ impl<S: Store + Send> Lab<'_, S> {
             || (self.store)(&config),
             config.store_call_us,
             built,
+            (&shown, &boot),
+            &mut swept,
         );
         drop(lock);
         self.swept(word, &swept, &config.state);

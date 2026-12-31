@@ -44,7 +44,9 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::soak::store::{Paced, attachable, reach};
 use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
-use crate::storage::store::{Client, FileLog, Key, Store, StoreError, Tracked, WatermarkLog};
+use crate::storage::store::{
+    Client, FileLog, Key, Store, StoreError, Tracked, Version, WatermarkLog,
+};
 
 /// The name of the session's watermark log in the state directory.
 pub(crate) const WATERMARK_NAME: &str = "watermark";
@@ -89,7 +91,10 @@ fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(VolumeId, Mappings), 
             nvme.kind
         ));
     }
-    let volume = attachable(nvme)?;
+    // The soak store's function names its own store in the one text it words itself; a session over the
+    // owner's store says that text as the layout's read says it.
+    let volume =
+        attachable(nvme).map_err(|refused| refused.replace("soak store:", "owner store:"))?;
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
@@ -251,7 +256,10 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// volume's record holds `seed`'s layout and that host's first attach, bound to its instance. Returns the
 /// line for the caller's operator. A call that finds the shard's record, as a second seed over one table
 /// does, creates nothing and returns that record's version where it names the same shard, generation,
-/// volume, owner, pages and reach. Behind the create the volume's record is read by the same session and
+/// volume, owner, count of pages, page cap, namespace and reach. Its line then says that the create found
+/// the record, with the record's `E`, where the record reads above its first version or above `E = 0`; a
+/// record found at its first version and `E = 0` is what this call's own create returns, nothing the call
+/// read tells the two apart, and its line is the creating one. Behind the create the volume's record is read by the same session and
 /// held to the seed, since a create that finds the shard's record reads none: the line is returned only
 /// where that record stands, names the seed's shard and layout, holds the one attach of the seed's host
 /// as its whole history where the shard's record reads `E = 0`, which is the first acquisition's rule
@@ -265,7 +273,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// staging entry of the log that the sweep kept; keys with no coverage pages inside the store's limits
 /// and the create's bounds ([`paged`]); no
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
-/// refuses; the refusal of the create: a record of the shard that names another owner or volume is
+/// refuses; the refusal of the create, whose line says that a record of the volume may stand, since the
+/// volume's create runs ahead of the shard's: a record of the shard that names another owner or volume is
 /// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
 /// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed; a volume's
 /// record that names another shard is refused so as well, so the table's records of the volume are emptied
@@ -305,9 +314,12 @@ pub(crate) fn seeded<S: Store>(
     let client = Client::open(store, log).map_err(|error| unopened(&error))?;
     let mut reconciler = Reconciler::new(client);
     let created = reconciler.create_first(record, seed.layout, ERA, Some(instance));
+    // A create that the store turns down can stand behind the volume's own create, and a volume's record
+    // with no record of the shard turns down every later seed, so the line names that record.
     let read = created.map_err(|error| {
         format!(
-            "owner store: the seed of shard {SHARD} and of volume {}: {error:?}",
+            "owner store: the seed of shard {SHARD} and of volume {}: {error:?}; a record of the volume \
+             may stand in the table",
             volume.as_str()
         )
     })?;
@@ -346,8 +358,18 @@ pub(crate) fn seeded<S: Store>(
         let whom = bound.map_or("no instance", |_| "another instance than the seed's");
         return Err(unfit(&format!("binds the host's attach to {whom}")));
     }
+    // A record above its first version, or one whose `E` a session raised, is one the create found: this
+    // call's own create returns the first version at `E = 0`.
+    let attempts = read.value().attempts;
+    let found = if read.version() == Version::FIRST && attempts == 0 {
+        String::new()
+    } else {
+        format!(
+            "; the create found this record, which reads E = {attempts}, and the seed created none"
+        )
+    };
     Ok(format!(
-        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes",
+        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes{found}",
         read.version().get(),
         read.value().owner.get(),
         volume.as_str()
