@@ -37,7 +37,8 @@
 //!   which runs beside the standby's owner while that owner holds the lock, and it returns the verified
 //!   assignment alone.
 //! - [`lab_recorded`]: the children of a state directory's supervisor record under the rule of the
-//!   kill's reader, and the open file's bytes, through one hold of the directory, for the two words of an
+//!   kill's reader, whether the record's last start line reads as the last of them, and the open file's
+//!   bytes, through one hold of the directory, for the two words of an
 //!   orderly owner change, which ask the unit by what they read.
 //! - [`LabListing`]: the configured listing, which names the configuration's own attachment in place of a
 //!   control plane's listing; `Config::listing` is its one constructor.
@@ -93,7 +94,7 @@
 //!   value by inference and reads its cause through `Display`.
 //!
 //! In the tree as it stands the door is the one path to the store session's five functions, the read of
-//! the assignment under no lock, the
+//! the assignment under no lock, the read of a state directory's supervisor record, the
 //! nomination, the stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
 //! it holds the door's re-exports and not that no other path exists: a public glob re-export of one of those
@@ -186,7 +187,7 @@ pub use super::owner_store::lab_seed;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::bind::authority::lab_unlocked_assignment;
-pub use crate::bind::supervise::lab_recorded;
+pub use crate::bind::supervise::reader::lab_recorded;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::LabRangesStore;
 pub use crate::storage::device::held::LabHeldDrive;

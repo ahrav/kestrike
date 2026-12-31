@@ -664,11 +664,11 @@ pub(crate) fn orderly(
 /// whole `start` line reads as no child, and one with no child.
 fn newest(state: &Path) -> Result<(Run, Option<Vec<u8>>), String> {
     match lab_recorded(state) {
-        Ok((Some(mut runs), open)) => match runs.pop() {
+        Ok((mut runs, true, open)) => match runs.pop() {
             Some(run) => Ok((run, open)),
             None => Err("the record shows no child".to_owned()),
         },
-        Ok((None, _)) => Err("the record's last start line reads as no child".to_owned()),
+        Ok(_) => Err("the record's last start line reads as no child".to_owned()),
         Err(error) => Err(format!("the supervisor's record or the open file: {error}")),
     }
 }
@@ -1070,8 +1070,8 @@ impl Exercise<'_> {
             // boot and ended, is waited across: the supervisor starts the next behind it. A record that
             // no longer reads so, or no longer holds the ended child's start, ends the word by name.
             let read = match lab_recorded(&config.state) {
-                Ok((Some(runs), open)) => Ok((runs, open)),
-                Ok((None, _)) => Err("the record's last start line reads as no child".to_owned()),
+                Ok((runs, true, open)) => Ok((runs, open)),
+                Ok(_) => Err("the record's last start line reads as no child".to_owned()),
                 Err(error) => Err(format!("the supervisor's record or the open file: {error}")),
             };
             let read = read.and_then(|(runs, open)| {
