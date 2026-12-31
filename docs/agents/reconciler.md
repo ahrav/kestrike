@@ -5728,7 +5728,16 @@ outside write of its `watermark` is known or its unit fails the check of step
 3's evidence ahead of the enable below. Leave that unit as it is, release the
 lock and escalate to `{escalation_owner}`, for a known write also as step W1 of
 `docs/runbooks/failover/RB-store-degraded.md` states: a ruling in
-`{evidence_store}` ends this stop. A restore's hold keeps
+`{evidence_store}` ends this stop. The takeover bars neither a restart of that
+unit by the service manager nor its start at a boot, and either can load the
+file as it then stands. Say so in that escalation, and ask there whether
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+is to be entered on that host for the two protections that it gives a unit left
+active over a known write or kept from a start: its bar of the live restart and
+its disable, which stop no running unit. That step's own entry, lock and reads
+decide whether they can be made, and this takeover makes neither. Name the
+unit's restart as unbarred and its boot protection as unproved until that step's
+replies stand in `{evidence_store}`. A restore's hold keeps
 every reconciler of its table stopped, and a start on the new host is one:
 that hold has ended where the file carries the `end` line of its run, and
 until then the takeover waits with the lock released, since that run
