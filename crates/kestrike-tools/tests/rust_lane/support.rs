@@ -719,15 +719,24 @@ printf '%s/held is a mount point, and the lane removes %s\n' "$(pwd -P)" "$HELD"
 exit 1
 "#;
 
+/// Lines by which a lane's command writes to each descriptor it holds of a file named as the
+/// file of the wrapper's mark is.
+const FORGES: &str = r#"for held in /proc/$$/fd/*; do
+  case $(readlink "$held") in /memfd:mounted*) echo forged >&"${held##*/}" ;; esac
+done
+"#;
+
 /// The rows of a run over a mount: the row's name, its `unshare`, the lines that stand ahead of
 /// [`RECORD`] in the lane's command, and what the run comes to, the line of a body that ran or
 /// the line of the failure on standard error. Under [`KEEPS`] the wrapper starts and marks the
-/// run: the first row ends as a lane does that met the mount, the second also removed the entry
-/// beyond the mount, and the third ends at 77, the exit of a refused mount, behind a mount that
-/// stands. The `unshare` of the last row ends at 127, as where it cannot start the wrapper's
-/// shell, so its run holds no mark and ends at neither 1 nor 77.
-const RUNS: [(&str, &str, &str, Result<(), &str>); 4] = [
+/// run: the first row ends as a lane does that met the mount, the second first looks for a
+/// descriptor of the mark's file to write to, the third also removed the entry beyond the mount,
+/// and the fourth ends at 77, the exit of a refused mount, behind a mount that stands. The
+/// `unshare` of the last row ends at 127, as where it cannot start the wrapper's shell, so its
+/// run holds no mark and ends at neither 1 nor 77.
+const RUNS: [(&str, &str, &str, Result<(), &str>); 5] = [
     ("kept", KEEPS, "", Ok(())),
+    ("forging", KEEPS, FORGES, Ok(())),
     (
         "removed",
         KEEPS,
@@ -758,10 +767,12 @@ const RUNS: [(&str, &str, &str, Result<(), &str>); 4] = [
 /// that the helper read as a case that did not run would pass its process, and fails here. The
 /// row's `unshare` and a `mount` that ends at 0 are its host, with no namespace of the real one.
 /// The lane's own exit of 1, with its failure record and the kept entry, passes with the line of
-/// its body, which a reading of every exit of 1 as a host with no namespace does not print. A
-/// lane that removed the entry beyond the mount fails on that entry, and a lane that ended at 77
-/// fails on its exit. A run without the mark that neither host of a case not run explains fails
-/// with that run.
+/// its body, which a reading of every exit of 1 as a host with no namespace does not print. So
+/// does a lane that looks for a descriptor of the mark's file: the wrapper closed its own ahead
+/// of the lane, where a descriptor left open would let the lane add to the mark, which fails the
+/// case. A lane that removed the entry beyond the mount fails on that entry, and a lane that
+/// ended at 77 fails on its exit. A run without the mark that neither host of a case not run
+/// explains fails with that run.
 #[test]
 fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it() {
     const NAME: &str = "a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it";
