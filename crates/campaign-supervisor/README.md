@@ -941,7 +941,9 @@ the coverage counters in
 `crates/kestrike-tools/src/chaos_judges/reach/shared.rs`, whose unit cases
 compare them with this table and with `src/protocol/summary.rs`; run
 `cargo test -p kestrike-tools --lib -- chaos_judges::` after a change to
-either file.
+either file. That copy stands under `frozen_paths` of `chaos/project.yaml`, so a
+change to it also takes the route that the entry of 2026-12-10 under "Guidance"
+in `docs/DECISIONS.md` states.
 The gate also applies with count overrides; the measurement describes the
 default counts. A pass with `coverage: unavailable` increments `covered`
 and leaves the event counters unchanged. If `covered` is positive and the entire

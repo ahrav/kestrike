@@ -3565,7 +3565,7 @@ The tool `fis-controller` and its cases name Python in these places:
 Two texts still name the deleted script, and each stays: `scripts/hardware-profiles.json` and
 `verification/measurement/acceptance.json`, whose SHA-256 `verification/readiness/failover.json` pins.
 The lead of a ticket decides whether either text changes, with the reason in a
-[decision entry](../DECISIONS.md), and its pin there changes with it. The evidence text of
+[decision entry](../DECISIONS.md), and its pin in the readiness record changes with it. The evidence text of
 `verification/measurement/acceptance.json` also names
 the measurement frame's deleted script, scripts/measurement-frame.py, and stays for the same pin. The
 `evidence` text of the hardware packages' source in `verification/measurement/acceptance.json` also names

@@ -37,8 +37,9 @@
 //!   neither cited nor excluded is open.
 //! - `items`: one graded criterion each, in one of the [`DOMAINS`]: `id`, `domain`, `class` (a
 //!   class row or null), `requirement` (its class row's requirement when that row names one),
-//!   `criterion`, `kind`, `source`, `applicability`, `invalidators`, `max_age_days` (null until a
-//!   reviewed change sets it), `floor` (a [`FLOORS`] id or null) and `gap_owner`.
+//!   `criterion`, `kind`, `source`, `applicability`, `invalidators`, `max_age_days` (null until the
+//!   lead of a ticket sets it in a reviewed change; what lifts the gate `evidence-age` stands in
+//!   its `lifts_when`), `floor` (a [`FLOORS`] id or null) and `gap_owner`.
 //!   `applicability` is `applicable`, or, for an item with a null or retention `floor`, an object
 //!   with a reason under `not_applicable` and an `approver`, null until a reviewer of another model
 //!   family than the author's approves. `invalidators` are labels of [`INVALIDATORS`], each
@@ -192,7 +193,8 @@
 //! The game-day catalog `verification/readiness/gamedays.json` holds `catalog`, `version`,
 //! `run_rule`, `budgets` and `entries`. `run_rule` is the text every run obeys. Its budgets are
 //! [`BUDGETS`] in order with the units it fixes, each `{unit, meaning, value}`, the value null
-//! until a reviewed change sets it. The entries are GD-1 to GD-14 in order, each with:
+//! until the lead of a ticket sets it in a reviewed change; what lifts the gate `budgets` stands in
+//! its `lifts_when`. The entries are GD-1 to GD-14 in order, each with:
 //!
 //! - `id`, and `mode`, the one [`GAMEDAY_MODES`] fixes; [`MODE_KINDS`] maps it to the kind it
 //!   produces: a causal or rehearsal package runs in staging and grades staging items, a tabletop

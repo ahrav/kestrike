@@ -3993,8 +3993,9 @@ EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
 Packages share the budgets, and each stays null until the lead of a ticket that
 needs a value sets it in a reviewed change of the catalog, with the reason in a
-decision entry, as [the decision record](../DECISIONS.md) directs. What lifts
-the readiness gate on budgets stands in that gate's `lifts_when`. The catalog's
+decision entry, as [the decision record](../DECISIONS.md) directs. A value that
+the lead sets serves the packages and does not by itself lift the readiness gate
+on budgets; what lifts that gate stands in its `lifts_when`. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
