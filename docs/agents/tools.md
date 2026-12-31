@@ -6836,9 +6836,10 @@ binary Cargo built for the test executable.
 
 ```sh
 bash scripts/tool.sh activation-records check --record FILE [--commit REV] [--operator FILE] [--partial]
+bash scripts/tool.sh activation-records revisions --base REV [--commit REV]
 ```
 
-The tool checks a step record of `docs/runbooks/failover/RB-activation.md` against the runbook at a
+The word `check` checks a step record of `docs/runbooks/failover/RB-activation.md` against the runbook at a
 commit, and a pass prints which of three the record is: `handed over`, `two-person` or, with `--partial`
 alone, `partial: closed A; in part B; open C`. The
 marked step is the one step whose Effect item holds `TWO-PERSON-REQUIRED`: the runbook's two-person
@@ -6849,10 +6850,18 @@ and the check under `--partial`, the operator file that `--operator` names, the 
 refusal, the exit statuses 0, 1, 2 and 120, and the one strict form of the runbook, as a table. A pass
 over the fixtures shows nothing of a real record.
 
+The word `revisions` holds each `docs/runbooks/failover/RB-*.md` that the head and the base both hold
+with different bytes to a header row `Revision` above the base's, and exits 1 with one line for each
+that is not. The base is the commit that a join lands on, and no fork point: two branches that each
+raise a runbook to one number join with no conflict, above the fork point. The help states what the
+word leaves unjudged.
+
 The tool's directory `crates/kestrike-tools/src/tools/activation_records/` holds the tool's entry with
 its reads of Git and its exit statuses (`command.rs`), the reader of a runbook (`read` of `runbook.rs`)
 over the one pass that holds the text to its strict form (`form.rs`), the record's form (`record.rs`),
-the operator file (`operator.rs`) and the rules (`check.rs`). `runbook.rs`, `record.rs`, `operator.rs`
+the operator file (`operator.rs`), the rules (`check.rs`) and the word `revisions` (`revisions.rs`),
+which reads the row `Revision` in no strict form through `header_revision` of `runbook.rs`.
+`runbook.rs`, `record.rs`, `operator.rs`
 and `check.rs` each have their unit cases, and those of `runbook.rs` hold the rules of `form.rs`.
 `runbook.rs` also holds `step_span` and `field_span`, which the step and field cuts of
 [the readiness word tables](#the-readiness-word-tables) call and the tool's own reader does not.
@@ -6865,6 +6874,8 @@ step-record checker names, the inputs that leave a record or a runbook unread, a
 clone that lacks the runbook's object, and the checkout's own runbook, on which the reader finds one
 marked step and the tool refuses every signer where no operator file is given and, with one, prints
 `two-person` for a record that two persons sign whom the file lists for the step's two role slots.
+Two further cases hold `revisions` to a join of two branches that raised one runbook to one number, and
+to a lower row, a row that is no number and a base without the runbook.
 Beside the built binary
 the cases start Git, which makes the scratch repositories and a partial clone of one over `file://`,
 `/usr/bin/mkfifo` and `env --ignore-signal=CHLD`, and they open `/dev/full` as a stream the tool cannot

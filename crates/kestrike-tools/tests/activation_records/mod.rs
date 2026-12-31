@@ -585,9 +585,9 @@ fn the_head_is_the_default_commit_and_an_unread_input_ends_with_status_2() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    for args in [&["-h"][..], &["check", "-h"]] {
+    for args in [&["-h"][..], &["check", "-h"], &["revisions", "-h"]] {
         let help = passed(finished(spawn_with_input(&mut tool(args), "")));
-        let usage = "usage: activation-records [-h] {check} ...\n";
+        let usage = "usage: activation-records [-h] {check,revisions} ...\n";
         assert!(help.starts_with(usage), "{help}");
         // The help is its usage lines, the whole of its text and the whole of the form's table.
         let text = include_str!("../../src/tools/activation_records/help.md");
@@ -999,4 +999,98 @@ fn the_checkouts_runbook_and_the_fixture_pass_unchanged() {
     read_runbook(RUNBOOK).expect("the fixture stands in the form");
     let text = fs::read_to_string(top().join(PATH)).expect("the checkout holds the runbook");
     read_runbook(&text).expect("the checkout's runbook stands in the form");
+}
+
+/// `revised` is the fixture runbook with `revision` as the content of its row `Revision`.
+fn revised(revision: &str) -> String {
+    let row = format!("| Revision | {revision} |");
+    RUNBOOK.replace("| Revision | 4 |", &row)
+}
+
+/// The word `revisions` holds a join against the commit it lands on. Two branches from one
+/// commit at 42 each change another line of one runbook and raise it to 43, and Git joins them
+/// with no conflict: against the first branch's tip the join is refused by the file and both
+/// numbers, and it is admitted once its row reads 44. Against the fork point, which reads 42,
+/// the same join passes, so a check that compared with it would admit the collision. The
+/// second text holds a heading of level 2, which the strict form of the word `check` refuses and
+/// all runbooks but one hold. A runbook with the base's bytes asks no rise, and a head that does
+/// not reach the base has no answer.
+#[test]
+fn a_join_is_refused_until_a_changed_runbook_reads_a_revision_above_the_commit_it_lands_on() {
+    let repo = Repo::new("activation-records-revisions");
+    let compared = |args: &[&str]| {
+        let mut command = repo.command(BINARY);
+        command.arg(&repo.temp).args([NAME, "revisions"]).args(args);
+        finished(spawn_with_input(&mut command, ""))
+    };
+    let pass = |changed: usize, base: &str| {
+        format!("changed runbooks: {changed}; each reads a `Revision` above that of {base}\n")
+    };
+    let plain = revised("42");
+    let headed = swapped(&plain, &[("### Step 1: ", "## Notes\n\n### Step 1: ")]);
+    for text in [plain, headed] {
+        let raise = ("| Revision | 42 |", "| Revision | 43 |");
+        let fork = repo.commit(&[(PATH, text.as_str())]);
+        let title = ("a fixture runbook of nine steps", "a fixture of nine steps");
+        let first = repo.commit(&[(PATH, swapped(&text, &[raise, title]))]);
+        repo.git(&["checkout", "-q", "-B", "other", &fork]);
+        let last = ("the signed record.", "the record, signed.");
+        repo.commit(&[(PATH, swapped(&text, &[raise, last]))]);
+        repo.git(&["checkout", "-q", "main"]);
+        repo.git(&["merge", "-q", "-m", "a join", "other"]);
+        let refusal = format!(
+            "activation-records: {PATH}: at the head `Revision` reads 43, and at the base {first} \
+             `Revision` reads 43; a changed runbook reads a number above its base's\n"
+        );
+        assert_eq!(refused(compared(&["--base", &first])), refusal);
+        assert_eq!(passed(compared(&["--base", &fork])), pass(1, &fork));
+
+        let joined = fs::read_to_string(repo.repo.join(PATH)).expect("the join's runbook reads");
+        let above = ("| Revision | 43 |", "| Revision | 44 |");
+        repo.write(PATH.as_bytes(), swapped(&joined, &[above]).as_bytes());
+        repo.git(&["commit", "-q", "-a", "--amend", "--no-edit"]);
+        assert_eq!(passed(compared(&["--base", &first])), pass(1, &first));
+
+        let raised = repo.git(&["rev-parse", "HEAD"]);
+        repo.commit(&[("notes.md", text.as_str())]);
+        assert_eq!(passed(compared(&["--base", &raised])), pass(0, &raised));
+        let apart = compared(&["--base", &raised, "--commit", &first]);
+        let line = format!(
+            "activation-records: the revisions are unread: the commit {first} does not reach the \
+             base {raised}, so it is no result of a join onto it\n"
+        );
+        let ended = (apart.code, apart.stdout.as_str(), apart.stderr);
+        assert_eq!(ended, (Some(2), "", line));
+    }
+}
+
+/// Two rows are compared as numbers, so a head at 9 is refused over a base at 10, as is a head
+/// whose row is no number. A head is admitted over a base whose row is no number, and a runbook
+/// that the base lacks is not compared.
+#[test]
+fn a_lower_revision_or_none_is_refused_over_a_number_and_no_other_base_asks_one() {
+    let repo = Repo::new("activation-records-revision-rows");
+    #[rustfmt::skip]
+    let rows = [
+        (None, "1", 0, "changed runbooks: 0; "),
+        (Some("10"), "9", 1, "at the head `Revision` reads 9, and at the base "),
+        (Some("4a"), "1", 0, "changed runbooks: 1; "),
+        (Some("10"), "4a", 1, "at the head the header row `Revision` reads `4a`, no number, and at the base "),
+    ];
+    for (before, after, code, words) in rows {
+        let base = match before {
+            Some(revision) => repo.commit(&[(PATH, revised(revision))]),
+            None => repo.base.clone(),
+        };
+        repo.commit(&[(PATH, revised(after))]);
+        let mut command = repo.command(BINARY);
+        let args = [NAME, "revisions", "--base", &base];
+        command.arg(&repo.temp).args(args);
+        let run = finished(spawn_with_input(&mut command, ""));
+        let said = run.stdout + &run.stderr;
+        assert!(
+            run.code == Some(code) && said.contains(words),
+            "{before:?} {after}: {said}"
+        );
+    }
 }
