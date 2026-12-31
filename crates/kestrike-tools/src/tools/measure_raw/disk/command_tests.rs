@@ -2452,6 +2452,8 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
     let rungs = [0, 1].map(|at| payload(&format!("rungs.{at}.payload_bytes_per_s")));
     assert_eq!(payload("settled.payload_bytes_per_s"), rungs[0] + rungs[1]);
     fs::remove_file(cell.at("record")).expect("the record goes");
+    // The two points that follow find their instant a second in the past.
+    NOW_US.set(at + 1_000_000);
     let edge = line.replace("--burst-s 20", "--burst-s 25");
     cell.run(Word::Point, &edge).expect("five seconds of count");
     assert_eq!(*of(&cell.record(), "settled.burst_s"), Value::Integer(25));
