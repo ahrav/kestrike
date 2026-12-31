@@ -4094,7 +4094,9 @@ The fuzz lanes read `fuzz.json` and print the version `cargo +$STABLE fuzz --ver
 the selection judges read `report.json`, or `selection.json` where no report stands, and then their own
 files: `run.txt` for a qualified lane, whose lines print where a row's `witnesses` or `bound` pattern is
 found in them, `controls.txt` for `miri`, `qualified.json` for `asan`, and `qualified.json` and
-`guest.json` for `qemu`. The Loom lane reads the module's one source under its crate's `src`, a file
+`guest.json` for `qemu`. A case's first output line can stand behind its name on the start line, as
+`test NAME ... OUTPUT`: where no pattern is found in that whole line and one is found in `OUTPUT`,
+`OUTPUT` prints alone. The Loom lane reads the module's one source under its crate's `src`, a file
 named for the module or one inline `mod MODULE {` block, and prints the count of sites at each
 preemption bound, with `$LOOM` as the version. It names that tree `crates/<crate>/src`, from the
 working directory and with nothing ahead, as the program did, so it reads a source whose path from
@@ -4128,7 +4130,7 @@ failed inventory read print the lines of no `pins.txt`.
 The case `tools::lane_summary::tests::each_recorded_lane_summary_prints_the_program_s_lines` compares
 the word's standard output and exit code with 299 rows of `report_recorded.json`, recorded from the
 lane's inline program under Python 3.9.25 over evidence directories, inventories and stand-ins for
-`git`, `cargo` and the launcher. Eight differences stand beside those of
+`git`, `cargo` and the launcher. Nine differences stand beside those of
 [The lane's reads](#the-lanes-reads). The tool opens `failure.txt` as the receipt verifier opens a file
 of the evidence: the evidence directory as it is spelled, then the name on that directory's descriptor
 with no link followed, an entry that is no regular file held without a read; on Linux that open reads
@@ -4165,7 +4167,9 @@ matcher, `Pattern` of `crates/kestrike-tools/src/selector/pattern.rs`, whose gra
 `select-tests check` holds the inventory to; a pattern outside that grammar is refused, where Python's
 `re` took every pattern it compiles. The search of one pattern in one line of `run.txt` takes at most
 16,777,216 steps, `MAX_STEPS` of the same file, and a search that needs more is refused, where Python's
-`re` searched with no bound. A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
+`re` searched with no bound. A witness behind a case's name on its start line prints without the name,
+where the program searched the whole line alone and printed nothing for a pattern anchored at its start.
+A Loom module whose name holds `/`, `*`, `?` or `[` is refused,
 where the program read the name as a glob. In the Kani summary's ten slowest, a harness whose seconds
 are `NaN` ranks behind every harness whose seconds are a number, and such harnesses keep the report's
 order among themselves, where the program's sort placed each by what its comparisons with `NaN` gave.
