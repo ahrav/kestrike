@@ -324,7 +324,7 @@ impl Pipe {
         &mut self,
         line: &str,
         interrupt: &crate::process::Interrupt,
-        ahead: fn(),
+        ahead: impl FnOnce() + Send,
     ) -> Option<Result<(), Halt>> {
         let (sent, received) = std::sync::mpsc::channel();
         let line = crate::text::Text::from(line);
@@ -394,6 +394,59 @@ fn a_progress_line_whose_pipe_fills_behind_the_poll_ends_on_a_recorded_signal() 
     });
     assert_eq!(said, Some(Err(Halt::Interrupted(libc::SIGTERM))));
     assert_eq!(pipe.drained(), vec![b'x'; fill]);
+}
+
+/// A progress line that a full pipe refuses again and again reaches the reader once and whole. The kernel
+/// answers each `poll` of the line's thread with a report of room, and behind each but the first the case
+/// reads a page. A line that goes on past a refused slice loses it, and a slice of more than `PIPE_BUF`
+/// bytes, of which a pipe can take a part, would stand there twice in part.
+#[test]
+fn a_progress_line_whose_slices_a_full_pipe_refuses_is_written_once_and_whole() {
+    use std::io::Read;
+    let scratch = crate::paths::tests::Scratch::new("progress-refilled");
+    let (mut pipe, path) = Pipe::at(&scratch, libc::O_WRONLY);
+    let mut expected = vec![b'x'; Pipe::filled(&path)];
+    let line = "p-first: missed ".repeat(1024);
+    expected.extend_from_slice(line.as_bytes());
+    expected.push(b'\n');
+    let mut reader = pipe.held.try_clone().expect("the read end is duplicated");
+    let (sent, received) = std::sync::mpsc::channel();
+    let said = pipe.said_behind(&line, &crate::process::Interrupt::new(), || {
+        crate::process_support::answering(crate::process_support::POLL, move |index| {
+            let mut page = vec![0; if index == 0 { 0 } else { libc::PIPE_BUF }];
+            let count = reader.read(&mut page).unwrap_or(0);
+            let _ = sent.send(page[..count].to_vec());
+            crate::process_support::value(1)
+        });
+    });
+    assert_eq!(said, Some(Ok(())));
+    let mut held = received.try_iter().collect::<Vec<_>>().concat();
+    held.extend(pipe.drained());
+    assert!(held == expected, "{} of {}", held.len(), expected.len());
+}
+
+/// Writing a progress line to a readerless pipe fails the run with `EPIPE`.
+#[test]
+fn a_progress_line_on_a_pipe_with_no_reader_fails_with_the_write_s_error() {
+    use std::os::fd::AsRawFd;
+    let (reader, writer) = std::io::pipe().expect("the pipe is made");
+    drop(reader);
+    let mut polled = libc::pollfd {
+        fd: writer.as_raw_fd(),
+        events: 0,
+        revents: 0,
+    };
+    // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+    let ready = unsafe { libc::poll(&raw mut polled, 1, 20_000) };
+    assert_eq!((ready, polled.revents), (1, libc::POLLERR), "no reader");
+    let mut stream = Sink(std::os::fd::OwnedFd::from(writer).into());
+    let line = crate::text::Text::from("p-first: missed");
+    assert_eq!(
+        progress(&mut stream, &line, &crate::process::Interrupt::new()),
+        Err(Halt::Failed(crate::text::Text::from(
+            "a progress line cannot be written: Broken pipe"
+        )))
+    );
 }
 
 /// A progress line whose stream is the read end of a pipe, which reports no room however long it is

@@ -464,6 +464,9 @@ fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
 /// process a full pipe that nobody reads as its standard error, on a descriptor that blocks. A run
 /// whose `TMPDIR` resolves to nothing has its line to write: it returns 1 and the pipe holds the bytes
 /// that filled it alone. A run that writes on the descriptor it was given sleeps in that write.
+///
+/// The pipe is the process's standard output as well, and a stop signal is recorded ahead of the run. A run
+/// that makes no second open in either state sleeps in its write.
 #[test]
 fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() {
     if !alone("a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll") {
@@ -480,6 +483,14 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     // libtest captures, so nothing else of it writes to descriptor 2.
     let turned = unsafe { libc::dup2(writer.as_raw_fd(), 2) };
     assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    let own = io::stdout()
+        .as_fd()
+        .try_clone_to_owned()
+        .expect("standard output is duplicated");
+    // SAFETY: `writer` keeps the source descriptor open throughout `dup2`.
+    let turned = unsafe { libc::dup2(writer.as_raw_fd(), 1) };
+    assert_eq!(turned, 1, "{}", io::Error::last_os_error());
+    crate::process::INTERRUPT.record(libc::SIGTERM);
     let absent = Scratch::new("suite-no-reader").0.join("absent");
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
@@ -488,6 +499,9 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
         let _ = done.send((status, polls.recv().is_ok()));
     });
     let ended = ended.recv_timeout(Duration::from_secs(20));
+    // SAFETY: `own` keeps the source descriptor open throughout `dup2`.
+    let turned = unsafe { libc::dup2(own.as_raw_fd(), 1) };
+    assert_eq!(turned, 1, "{}", io::Error::last_os_error());
     assert_eq!(
         ended,
         Ok((1, true)),

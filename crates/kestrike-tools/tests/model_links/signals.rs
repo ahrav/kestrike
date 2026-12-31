@@ -3,11 +3,11 @@ use std::os::fd::AsRawFd;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{BINARY, PASS, REFUSED, refusing, text};
+use super::{BINARY, PASS, REFUSED, command, refusing, text};
 use crate::chaos_receipt_replay::streams::{
     polling, reopened, sleeps_and_wakes, status_flags, waits_on_a_second_open, watchable,
 };
-use crate::links::support::Tree;
+use crate::links::support::{Tree, abstraction_row, rows};
 use crate::pre_push_checks::push::{Tool, finished, waited};
 use crate::process_support::{POLL, call_answered};
 
@@ -254,6 +254,40 @@ fn a_sigterm_behind_a_poll_that_another_writer_outran_exits_143_with_the_line_un
     assert!(waited(|| pin.ended()), "the signal ends the tool");
     assert_eq!(finished(tool).code, Some(128 + libc::SIGTERM));
     assert_eq!(queued(&reader), size, "the pipe holds the filler alone");
+}
+
+/// A refusal longer than its pipe reaches the reader once and whole. The tool tries a whole slice again
+/// behind `EAGAIN`, so a slice of more than `PIPE_BUF` bytes, of which a pipe can take a part, would stand
+/// there twice in part.
+#[test]
+fn a_refusal_longer_than_the_pipe_is_written_once_and_whole_behind_each_wait_for_room() {
+    let (mut reader, writer, size) = one_page();
+    reader
+        .read_exact(&mut vec![0; size])
+        .expect("the filler reads");
+    let tree = Tree::declared("tool-long-refusal");
+    let name = "Planted".repeat(size);
+    let mut registry = tree.registry();
+    rows(&mut registry).push(abstraction_row("tla/NotEnrolled.fixture", &name));
+    tree.write_registry(&registry);
+    let root = tree.root.clone().into_os_string();
+    let args = ["check".as_ref(), "--root".as_ref(), root.as_os_str()];
+    let mut tool = command(&tree.scratch.0, &args);
+    tool.stdout(Stdio::null()).stderr(Stdio::from(writer));
+    let started = Tool::from(tool.spawn().expect("the tool starts"));
+    drop(tool);
+    waits_on_a_second_open(started.id(), 2);
+    let written = drained(&mut reader);
+    assert_eq!(finished(started).code, Some(2));
+    let line = format!(
+        "model-links: tla/NotEnrolled.fixture action {name}: the row's model is not enrolled\n"
+    );
+    assert!(
+        written == line.as_bytes(),
+        "{} of {}",
+        written.len(),
+        line.len()
+    );
 }
 
 /// The tool performs the check entirely in its own process, so the default and ignored SIGCHLD
