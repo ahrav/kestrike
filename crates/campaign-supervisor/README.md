@@ -934,9 +934,9 @@ default counts (`counts: {}`), with at least 2,000 covered passes of the
 profile, had at least one reaching pass in eight. A counter is excused when
 its reason names the workload step, the fault or the setting the counter
 requires, which the profile's shape turns off. A required counter becomes
-excused only with the repository owner's approval; the table's unit test
-pins the excused pairs, so such a change also changes that test. The
-chaos reach judges hold copies of the table's rows and excused pairs and of
+excused only with the approval of a reviewer of another model family than the
+author's; the table's unit test pins the excused pairs, so such a change
+also changes that test. The chaos reach judges hold copies of the table's rows and excused pairs and of
 the coverage counters in
 `crates/kestrike-tools/src/chaos_judges/reach/shared.rs`, whose unit cases
 compare them with this table and with `src/protocol/summary.rs`; run

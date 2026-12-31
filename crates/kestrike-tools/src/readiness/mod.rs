@@ -37,13 +37,14 @@
 //!   neither cited nor excluded is open.
 //! - `items`: one graded criterion each, in one of the [`DOMAINS`]: `id`, `domain`, `class` (a
 //!   class row or null), `requirement` (its class row's requirement when that row names one),
-//!   `criterion`, `kind`, `source`, `applicability`, `invalidators`, `max_age_days` (null until the
-//!   owner sets it), `floor` (a [`FLOORS`] id or null) and `gap_owner`. `applicability` is
-//!   `applicable`, or, for an item with a null or retention `floor`, an object with a reason under
-//!   `not_applicable` and an `approver`, null until the owner approves. `invalidators` are labels
-//!   of [`INVALIDATORS`], each naming the change that voids the item's evidence: `check` reads the
-//!   labels as declarations, and `max_age_days` sets the age limit in days for evidence about state
-//!   outside the repository. An applicable item of a class row has a `kind` outside that row's
+//!   `criterion`, `kind`, `source`, `applicability`, `invalidators`, `max_age_days` (null until a
+//!   reviewed change sets it), `floor` (a [`FLOORS`] id or null) and `gap_owner`.
+//!   `applicability` is `applicable`, or, for an item with a null or retention `floor`, an object
+//!   with a reason under `not_applicable` and an `approver`, null until a reviewer of another model
+//!   family than the author's approves. `invalidators` are labels of [`INVALIDATORS`], each
+//!   naming the change that voids the item's evidence: `check` reads the labels as declarations,
+//!   and `max_age_days` sets the age limit in days for evidence about state outside the
+//!   repository. An applicable item of a class row has a `kind` outside that row's
 //!   `excluded` map.
 //! - An item's `source` is one of:
 //!   - null, an open gap;
@@ -74,7 +75,7 @@
 //!   A review item's source is null, `review` or a `gate:` citation.
 //! - `floors`: [`FLOORS`] id -> meaning: the floor classes of item that every exception leaves
 //!   uncovered. A retention floor item may read not applicable where its scenario recovers no
-//!   shard, with a reason the owner's approver accepts; such an item holds an empty retained set,
+//!   shard, with a reason the item's approver accepts; such an item holds an empty retained set,
 //!   and a warm acceptance class's retention item reads applicable. The wave-halt and safety-alarms
 //!   floors hold each item [`FLOOR_ITEMS`] names, at its kind, and may hold more.
 //! - `waves`: `{unit: az-color, order, authorization}`, `authorization` holding the fields
@@ -191,7 +192,7 @@
 //! The game-day catalog `verification/readiness/gamedays.json` holds `catalog`, `version`,
 //! `run_rule`, `budgets` and `entries`. `run_rule` is the text every run obeys. Its budgets are
 //! [`BUDGETS`] in order with the units it fixes, each `{unit, meaning, value}`, the value null
-//! until the owner sets it. The entries are GD-1 to GD-14 in order, each with:
+//! until a reviewed change sets it. The entries are GD-1 to GD-14 in order, each with:
 //!
 //! - `id`, and `mode`, the one [`GAMEDAY_MODES`] fixes; [`MODE_KINDS`] maps it to the kind it
 //!   produces: a causal or rehearsal package runs in staging and grades staging items, a tabletop

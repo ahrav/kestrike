@@ -3991,8 +3991,10 @@ intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
 EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
-Budgets stay null until the lead of the package's ticket sets them, with the
-reason in the package. The catalog's
+Packages share the budgets, and each stays null until the lead of a ticket that
+needs a value sets it in a reviewed change of the catalog, with the reason in a
+decision entry, as [the decision record](../DECISIONS.md) directs. What lifts
+the readiness gate on budgets stands in that gate's `lifts_when`. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -9109,7 +9111,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
   A disagreement holds two distinct
-  `sources`, and once the lead of the ticket decides, `holds` (that decision) with
+  `sources`, and once the lead of the ticket decides, behind one read by a
+  reviewer of another model family, `holds` (that decision with its reason) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
