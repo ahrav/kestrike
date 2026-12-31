@@ -70,13 +70,13 @@ use crate::bind::{
     OwnerLock,
 };
 use crate::failover::admission::AdmissionError;
-use crate::failover::evidence::Pair;
-use crate::failover::identity::Exhid;
 use crate::native::{
     ArenaRegistration, DeviceLease, DeviceStopped, Kept, Readiness, RegistrationId, Unregistered,
     Watchdog,
 };
 use crate::soak::OwnUnregister;
+use crate::storage::device::evidence::Pair;
+use crate::storage::device::key::Exhid;
 
 /// The canary's token, outside the command table's token space.
 #[cfg(any(test, feature = "measure"))]
@@ -722,12 +722,12 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (record, reach, built): (
             crate::failover::record::LocalRecord,
-            crate::failover::records::Reach,
+            crate::storage::device::Reach,
             &NvmeBinding,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
-        if reach == crate::failover::records::Reach::Shared {
+        if reach == crate::storage::device::Reach::Shared {
             return Err(SpdkAttachError::Authority(AdmissionError::Binding));
         }
         let held = (record, Some((reach, built)));
@@ -740,7 +740,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         metadata: &dyn crate::bind::Metadata,
         registration: &mut ArenaRegistration<'_>,
         config: SpdkConfig,
-        (admitted, reach): (AttachAuthority, crate::failover::records::Reach),
+        (admitted, reach): (AttachAuthority, crate::storage::device::Reach),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
         if !config.is_valid() {
@@ -764,7 +764,7 @@ impl<'l, N: Native> SpdkDisk<'l, N> {
         config: SpdkConfig,
         (record, single): (
             crate::failover::record::LocalRecord,
-            Option<(crate::failover::records::Reach, &NvmeBinding)>,
+            Option<(crate::storage::device::Reach, &NvmeBinding)>,
         ),
         reservation_limits: ReservationLimits,
     ) -> Result<Self, SpdkAttachError> {
@@ -1499,7 +1499,7 @@ pub(super) fn restart_authority(
     host: &Host,
     lock: &OwnerLock,
     record: crate::failover::record::LocalRecord,
-    single: Option<(crate::failover::records::Reach, &NvmeBinding)>,
+    single: Option<(crate::storage::device::Reach, &NvmeBinding)>,
 ) -> Result<AttachAuthority, SpdkAttachError> {
     let authority = lock
         .restart_authority(host, record)
@@ -1524,9 +1524,9 @@ pub(super) fn restart_authority(
 
 pub(super) fn single_entry(
     mapped: &NvmeBinding,
-    reach: crate::failover::records::Reach,
+    reach: crate::storage::device::Reach,
 ) -> Result<(), SpdkAttachError> {
-    let single = reach != crate::failover::records::Reach::Shared
+    let single = reach != crate::storage::device::Reach::Shared
         && crate::bind::identity_reach(mapped.kind, mapped.pci) == reach
         && crate::storage::device::serves_kind(mapped.kind, mapped.pci);
     if !single {
@@ -1584,7 +1584,7 @@ pub(super) enum Rule {
 /// `Authority(AdmissionError::Unattached)` for a single-reach `mapped` entry that `rule` refuses.
 fn served(mapped: &NvmeBinding, rule: Rule) -> Result<(), SpdkAttachError> {
     let (kind, pci) = (mapped.kind, mapped.pci);
-    let shared = crate::bind::identity_reach(kind, pci) == crate::failover::records::Reach::Shared;
+    let shared = crate::bind::identity_reach(kind, pci) == crate::storage::device::Reach::Shared;
     let soaked = rule == Rule::Soak && crate::storage::device::soaks_kind(kind, pci);
     if shared || crate::storage::device::serves_kind(kind, pci) || soaked {
         Ok(())
@@ -3505,11 +3505,18 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 /// ring: it keeps `out - rung` at the count of the entries written to the pair's submission queue and not yet
 /// rung, which [`Disk::ring`] and the picks read, and moves the place by the entries the native poll returned,
 /// so the place stays at the first entry the pair's next poll checks, which the picks read through
-/// [`Native::posted`]. A poll is healthy where `certify::certifies` holds for it and the cell has counted no
-/// crossed terminal, one staged while the cell's poll names no pair or another pair than its command's. A
-/// healthy poll certifies every staged terminal and any other poll certifies nothing. The poll then fails the
-/// driver with the controller event the cell keeps from a staged status, where it keeps one, and a poll that
-/// was not healthy fails the driver. The result is the native poll's result and whether the poll was healthy.
+/// [`Native::posted`]. On a device of kind `nvme`, `out - rung` also counts each read the driver accepted for
+/// the pair and still keeps (`SpdkDisk::issue`): such a read has its pair and no entry in the pair's
+/// submission queue, and a `ring` on a running driver tries to send it to the pair ahead of its count, as a
+/// pick with room does ahead of its polls (`SpdkDisk::submit_held`). The read stays kept, with the reads
+/// behind it, where the driver's registration is no longer ready, which turns the driver gone, and where the
+/// native layer refuses it, which fails the driver; `ring` then polls no pair and returns 0, as it does on a
+/// driver that does not run. A poll is healthy where `certify::certifies` holds for it and the cell has
+/// counted no crossed terminal, one staged while the cell's poll names no pair or another pair than its
+/// command's. A healthy poll certifies every staged terminal and any other poll certifies nothing. The poll
+/// then fails the driver with the controller event the cell keeps from a staged status, where it keeps one,
+/// and a poll that was not healthy fails the driver. The result is the native poll's result and whether the
+/// poll was healthy.
 ///
 /// The body is a macro and no function generic over the native poll, so each of the two polls expands its own
 /// body, with no generic call between the poll and that body.

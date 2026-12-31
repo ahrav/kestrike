@@ -561,6 +561,7 @@ fn turned_by(seed: u64, left: Left) -> Option<Turned> {
             panic!("seed {seed}: at the cut, {hole}");
         }
     }
+    let loaded = range_records(&left.media.borrow(), session, suffix.clone());
     let unpaged = copied_store(&left.store);
     first_pages(&unpaged);
     let first_paged = paged_in(&unpaged);
@@ -579,7 +580,6 @@ fn turned_by(seed: u64, left: Left) -> Option<Turned> {
         whole(&unit_at(&left.media, later), later)?;
         Some((earlier, later))
     })?;
-    let loaded = range_records(&left.media.borrow(), session, suffix.clone());
     let named_in_the_suffix = |key: [u8; 32]| {
         loaded.iter().any(|record| match record {
             SuffixRecord::Insert(new) => new.key == key,
