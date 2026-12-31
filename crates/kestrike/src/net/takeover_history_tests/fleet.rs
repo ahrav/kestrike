@@ -3147,6 +3147,12 @@ struct Cell {
     /// Each member whose restart or takeover of the shard holds, with the recovery its reports state.
     held: Vec<(usize, volumes::Held)>,
     handed: Vec<(usize, volumes::Held)>,
+    /// Each incarnation of the production composition that ended `Exit::Held` on the cell, in the order they ended: its
+    /// host, the run its statuses carry and the hold it left ([`Fleet::held_as_marked`]).
+    held_ends: Vec<(Host, crate::host::Incarnation, volumes::Held)>,
+    /// The rounds since the hosts started in which the end of a stall gave the device of the cell's volume back
+    /// ([`Fleet::unstall`]).
+    given_back: Vec<u64>,
     /// Each member's recovery attempts on the cell's volume since the member's host booted ([`Cell::attempt`]).
     attempts: Vec<(usize, u32)>,
     /// The recovery status of each host's owner process on the cell's volume since that host booted, as
@@ -3400,6 +3406,8 @@ impl Cell {
             planned: Vec::new(),
             held: Vec::new(),
             handed: Vec::new(),
+            held_ends: Vec::new(),
+            given_back: Vec::new(),
             attempts: Vec::new(),
             recovery: std::cell::RefCell::default(),
             unheld: std::cell::RefCell::default(),

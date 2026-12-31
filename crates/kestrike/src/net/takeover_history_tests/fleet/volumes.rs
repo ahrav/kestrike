@@ -41,6 +41,7 @@ use crate::storage::store::Key;
 use super::super::Event;
 use super::hosts::{REPORT_ROUNDS, Up};
 use super::reconcile::{Aim, Ending, RESTART_ROUNDS};
+use super::supervised::Supervised;
 use super::{FIRST_KEY_EPOCH, Fleet, Live, Slots, Stopped, Stored};
 
 /// The rounds the operator's release follows the latched hold by.
@@ -668,6 +669,8 @@ impl Fleet<'_> {
     /// The stall of cell `at`'s volume cleared: the host the shard record names owner is due its restart.
     pub(super) fn unstall(&mut self, at: usize) {
         self.cells[at].device = Device::Up;
+        let round = self.round - self.host_start;
+        self.cells[at].given_back.push(round);
         self.restarts.push_back(at);
     }
 
@@ -926,6 +929,17 @@ impl Fleet<'_> {
         let kept = cell.held.iter().find(|(of, _)| *of == member).copied();
         cell.handed.retain(|(of, _)| *of != member);
         cell.handed.extend(kept);
+        let last = (cell.supervised.borrow().iter().rev()).find_map(|entry| match entry {
+            Supervised::Start {
+                host: of,
+                incarnation,
+                ..
+            } if *of == host => Some(*incarnation),
+            _ => None,
+        });
+        let ended = last.zip(kept.map(|(_, held)| held));
+        cell.held_ends
+            .extend(ended.map(|(run, held)| (host, run, held)));
         if let Some(rounds) = self.held_rerun_rounds {
             // The queue runs an entry from the round after the one it carries (`Fleet::refused_due`). A count
             // past the last round saturates there, and the entry never comes due.

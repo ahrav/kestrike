@@ -12,7 +12,7 @@ use crate::failover::zone_loop::MOVES_UNCOUNTED;
 use crate::failover::zone_loop::evidence::FORMAT_HOLD_UNKEPT;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::Blocker;
-use crate::host::link::Status as LinkStatus;
+use crate::host::link::{Incarnation, Status as LinkStatus};
 
 const H0: u64 = 1001;
 const H1: u64 = 1002;
@@ -954,10 +954,12 @@ struct Stalled {
     /// Each host the stalled shard's records place, its seeded owner and then its standby, with every status of the
     /// stalled volume its agent received (`HostActor::watched`).
     received: [(u64, Vec<(u64, LinkStatus)>); 2],
+    /// Each incarnation that ended `Exit::Held` on the cell, with its run and its hold (`Cell::held_ends`).
+    held: Vec<(Host, Incarnation, volumes::Held)>,
 }
 
 /// Plays `config`'s stall script on the volume of cell `at` under the 8-round rerun arm with its heal `heal` rounds
-/// behind its firing.
+/// behind its firing. The device came back in that round, by the fleet's own record of it (`Cell::given_back`).
 fn stalled_under_reruns(config: &Config, at: usize, heal: u64) -> Stalled {
     let mut script = config.scenario.episodes(false);
     let [stall] = &mut script[..] else {
@@ -974,6 +976,7 @@ fn stalled_under_reruns(config: &Config, at: usize, heal: u64) -> Stalled {
     let placed = [placement.owner, placement.standby];
     let mut received = placed.map(|member| (fleet.topology.members[member].host.get(), Vec::new()));
     let _guards = super::guards(config);
+    let (mut held, mut back) = (Vec::new(), Vec::new());
     let ran = fleet.play_script_with(draws, |fleet, live, slots| {
         for member in placed {
             fleet.hosts[member].watch = Some(placement.volume);
@@ -982,15 +985,22 @@ fn stalled_under_reruns(config: &Config, at: usize, heal: u64) -> Stalled {
         for (member, (_, statuses)) in placed.into_iter().zip(&mut received) {
             statuses.clone_from(&fleet.hosts[member].watched);
         }
+        held.clone_from(&fleet.cells[at].held_ends);
+        back.clone_from(&fleet.cells[at].given_back);
         Ok(())
     });
     let report = ran.expect("a run inside the limits");
     let fired = report.hosts.fired[0].expect("the stall fired");
+    let [healed] = back[..] else {
+        panic!("one end of the stall: {back:?}");
+    };
+    assert_eq!(healed - fired, heal, "the rounds the device was gone");
     Stalled {
         report,
         fired,
-        healed: fired + heal,
+        healed,
         received,
+        held,
     }
 }
 
@@ -1006,19 +1016,21 @@ fn stalled_under_reruns(config: &Config, at: usize, heal: u64) -> Stalled {
 /// follows the takeover's round, and the agent of its host reads that start's `Starting` status, labelled `held`,
 /// ahead of the heal.
 ///
-/// On both hosts of the volume each held end hands the agent what the production composition does. Each is the end of
-/// a restart that held behind its bump, for which the composition builds one final status: no takeover's period held.
-/// The agent receives that status once, as the last of its run, and directly behind it the `Starting` status of a
-/// higher incarnation, with no entry and the label `held`. A fleet that built a hold's status again at every turn
-/// fails the count of one.
+/// On both hosts of the volume each held end hands the agent what the production composition does. The ends are the
+/// incarnations that returned `Exit::Held`, and the supervisor's log labels the same ones. Each is the end of a restart
+/// that held at its first Report behind its bump, for which the composition builds one final status: no takeover's
+/// period held. The agent receives that status once, as the last of its run, with the target, the recovery kind and the
+/// refused check of that hold, and directly behind it the `Starting` status of a higher incarnation, with no entry and
+/// the label `held`. A fleet that built a hold's status again at every turn fails the count of one.
 fn the_successor_reruns_in_place(play: &Stalled, at: usize, witnesses: &[(bool, &'static str)]) {
     use super::supervised::Supervised;
-    use crate::failover::report::{Ended, Phase};
+    use crate::failover::report::{Ended, Phase, Recovery, RecoveryCheck, RecoveryKind};
     let Stalled {
         report,
         fired,
         healed,
         received,
+        held,
     } = play;
     for (name, verdict) in report.verdicts.named() {
         assert_eq!(*verdict, Verdict::Pass, "{name}: {}", report.summary());
@@ -1055,14 +1067,18 @@ fn the_successor_reruns_in_place(play: &Stalled, at: usize, witnesses: &[(bool, 
     let successor = received[1].0;
     let took: Vec<_> = (report.hosts.takeovers.iter())
         .filter(|attempt| attempt.refused.as_deref() != Some("Stopped"))
-        .map(|attempt| (attempt.shard, attempt.host, attempt.refused.as_deref()))
         .collect();
-    assert_eq!(took, [(shard, successor, Some("FirstReport"))]);
-    let taken = report.hosts.takeovers.last().expect("the takeover").round;
+    let [took] = took[..] else {
+        panic!("one takeover: {took:?}");
+    };
+    let ended = (took.shard, took.host, took.refused.as_deref());
+    assert_eq!(ended, (shard, successor, Some("FirstReport")));
+    let taken = took.round;
     let [taker] = ends(successor, Ended::Takeover)[..] else {
         panic!("one takeover's end: {log:?}");
     };
-    let held = ends(successor, Ended::Held);
+    let mut own = held.iter().filter(|(of, ..)| of.get() == successor);
+    let first = own.next().map(|&(_, run, _)| (run, Some(Ended::Takeover)));
     let mut starts = log.iter().filter_map(|entry| match entry {
         Supervised::Start {
             host,
@@ -1073,7 +1089,7 @@ fn the_successor_reruns_in_place(play: &Stalled, at: usize, witnesses: &[(bool, 
     });
     assert_eq!(
         [starts.next(), starts.next()],
-        [Some((taker, None)), Some((held[0], Some(Ended::Takeover)))],
+        [Some((taker, None)), first],
         "the taker's process had not ended, and it holds in its next run"
     );
     let behind = super::host_tests::starts_behind_a_hold(&report.shards[at]);
@@ -1091,26 +1107,37 @@ fn the_successor_reruns_in_place(play: &Stalled, at: usize, witnesses: &[(bool, 
         "{taken} {read}"
     );
 
+    let read = |of: &Recovery| (of.kind, of.outcome, of.check, of.next, of.store);
     for (host, statuses) in received {
-        let held = ends(*host, Ended::Held);
+        let held: Vec<_> = held.iter().filter(|(of, ..)| of.get() == *host).collect();
         assert!(!held.is_empty(), "host {host} held");
-        for run in held {
-            let restarted = log.iter().any(|entry| {
-                matches!(entry, Supervised::Recovered { host: of, run: of_run, .. }
-                    if of.get() == *host && of_run.1 == run)
-            });
-            assert!(restarted, "host {host}: a restart held");
+        let runs: Vec<_> = held.iter().map(|(_, run, _)| *run).collect();
+        assert_eq!(ends(*host, Ended::Held), runs, "host {host}");
+        for &(_, run, hold) in held {
+            let kept = hold.status().recovery(0);
+            let restart = (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryCheck::FirstReport),
+            );
+            assert_eq!((kept.kind, kept.check), restart, "{host}: {run:?}");
             let own = |(_, status): &(u64, LinkStatus)| status.incarnation == run;
             let last = statuses
                 .iter()
                 .rposition(own)
                 .expect("a status of the held run");
-            let finals = (statuses.iter())
+            assert_eq!(statuses[last].1.phase, Phase::Held, "{host}: {run:?}");
+            let finals: Vec<_> = (statuses.iter())
                 .filter(|status| own(status) && status.1.phase == Phase::Held)
-                .count();
+                .map(|(_, status)| {
+                    (
+                        status.target,
+                        status.entry.map(|entry| read(&entry.recovery)),
+                    )
+                })
+                .collect();
             assert_eq!(
-                (finals, statuses[last].1.phase),
-                (1, Phase::Held),
+                finals,
+                [(hold.target, Some(read(&kept)))],
                 "{host}: {run:?}"
             );
             let next = statuses.get(last + 1).map(|(_, status)| status);
