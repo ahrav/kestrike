@@ -225,7 +225,8 @@ fn nominated_taking<S: Store>(
 /// stated. The call that fails does nothing else: no time passes in it, the fixture's standby does not
 /// enroll in it, and it is counted among no waits, listings or witnesses. Each later call passes.
 /// Under the name `former` no call fails: the listing that so many listings precede names the former
-/// owner's instance beside the standby's, and every other listing the standby's alone.
+/// owner's instance beside the standby's, and every other listing the standby's alone. Under the name
+/// `empty` no call fails either: that listing names no instance.
 fn nominated_failing<S: Store>(
     store: &Shared,
     over: S,
@@ -283,12 +284,13 @@ fn nominated_failing<S: Store>(
                 if fail("listing") {
                     return Err(crate::failover::attachments::Unlisted);
                 }
-                let both = fail("former");
+                let (none, both) = (fail("empty"), fail("former"));
                 beheld.borrow_mut().listed_us.push(now.get());
                 (*at.borrow_mut())("listing");
                 now.set(now.get() + took.0);
                 beheld.borrow_mut().returned_us.push(now.get());
-                let rows = [d_host()].into_iter().chain(both.then(owner_host));
+                let own = (!none).then(d_host);
+                let rows = own.into_iter().chain(both.then(owner_host));
                 Ok(rows
                     .map(|host| instance_of(host).as_str().to_owned())
                     .collect())
@@ -712,6 +714,42 @@ fn the_former_instance_in_one_sample_of_the_mark_s_listings_ends_the_nomination_
         }
     }
     assert!(wrong.is_empty(), "(row, end, mark, beside): {wrong:#?}");
+}
+
+/// FENCE-STATED: the end of the owner's entry is asked over a listing that names both instances of the
+/// pair, the owner's added to the caller's statement, so the end is refused over a statement in which
+/// the standby's instance does not stand. The fixture's listing names no instance at its first call, the
+/// end's, and the standby's instance at every later one. The end is refused over the first listing with
+/// no write, and the nomination starts again at the read of the target: it writes a second witness, at
+/// the first one's expiry, and the owner's entry is live when each of the two is written. It then ends
+/// the entry over its second listing and marks it. A nomination that asked the end over its caller's
+/// statement alone ends the owner's entry over the listing that names no instance, behind one witness:
+/// the owner stands down for a standby that no listing showed.
+#[test]
+fn an_end_over_a_listing_with_no_standby_is_refused_and_the_nomination_starts_again() {
+    let store = served();
+    let live = RefCell::new(Vec::new());
+    let at = |point: &'static str| {
+        if point == "witness" {
+            let ended = volume_now(&store).ended(owner_host());
+            live.borrow_mut().push(!ended);
+        }
+    };
+    let empty = Some(("empty", 0));
+    let (ended, beheld) = nominated_failing(&store, store.clone(), None, at, (0, 0), empty);
+    let second = Revalidated {
+        until_us: 9_001_000,
+        ..witness(ATTEMPTS)
+    };
+    assert_eq!(
+        (beheld.witnesses.as_slice(), live.into_inner().as_slice()),
+        (&[witness(ATTEMPTS), second][..], &[true, true][..]),
+        "two witnesses, with the owner's entry live at each"
+    );
+    assert_eq!(ended.ok(), Some(Some(second)));
+    let listed = [5_001_000, 9_001_000, 316_001_000, 616_001_000, 616_001_000];
+    assert_eq!(beheld.listed_us, listed);
+    assert!(volume_now(&store).deposed(owner_host()).is_some());
 }
 
 /// The witness expires four seconds behind the clock's reading ahead of its write (ORDER), and a write
