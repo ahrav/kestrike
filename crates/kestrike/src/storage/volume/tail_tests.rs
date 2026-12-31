@@ -1318,10 +1318,18 @@ fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
         }
         assert_eq!(hit(&mut dev, &lease), [own], "{case}: its own unit alone");
         assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
+        let of_the_slot = || {
+            let pool = storage.pool();
+            let page = pool.tail_places().get(id.slot_index());
+            (pool.kept().len(id), page.is_some())
+        };
+        let held = ((kept > 0).then_some(TAIL as u8), true);
+        assert_eq!(of_the_slot(), held, "{case}: the lease keeps the slot's");
         drop(lease);
         end_pages(&mut dev);
         let left: &[u8] = if way == "replaced" { &[1] } else { &[] };
         emptied(&storage, &mut dev, left);
+        assert_eq!(of_the_slot(), (None, false), "{case}: both are empty");
         assert_eq!(write_holds(&storage), (Vec::new(), 0), "{case}");
         assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
         assert_eq!(free(&storage), whole, "{case}: each unit is back");
