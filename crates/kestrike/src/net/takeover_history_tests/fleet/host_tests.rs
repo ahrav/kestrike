@@ -7048,6 +7048,55 @@ fn driven_under_the_arm(
     ran.expect("a run inside the limits")
 }
 
+/// A second fault of a volume replaces what an earlier hold of the cell's holder left, as the rerun arm's field states
+/// ([`Fleet::held_rerun_rounds`]). H0's process for s0 holds with its next incarnation queued, behind a first stall
+/// or at a kept command on a volume that is up. A stall one round later starts the process again: the queued
+/// incarnation is dropped and counted, and what stands is the new incarnation's own. Where it holds, that is one hold
+/// of this round and one entry eight rounds behind it. Where its role read fails it held nothing, so no hold stands and
+/// the entry is the failed read's. A fault that started the process beside its earlier hold would count no drop, and
+/// leave that hold standing behind the failed read.
+#[test]
+fn a_second_volume_fault_replaces_the_holder_s_hold_and_counts_its_dropped_rerun() {
+    use super::volumes::{Device, Restarted};
+    let (at, member) = (0, 0);
+    for (kept, reads) in [(false, true), (true, true), (false, false)] {
+        let mut seen = None;
+        driven_under_the_arm(|fleet, live, slots| {
+            let entry = |fleet: &Fleet<'_>| fleet.refused.get(&(at, member)).copied();
+            let backoff = HELD_RERUN_ROUNDS - 1;
+            if kept {
+                let serving = live[at].take().expect("the boot tenure");
+                fleet.cells[at].close(&serving, true);
+                fleet.cells[at].keeps.set(true);
+                let restarted = fleet.restart_by(live, slots, (at, true, false), member)?;
+                assert!(matches!(restarted, Restarted::Held));
+            } else {
+                fleet.fail_volume(live, slots, at, Device::Stalled)?;
+            }
+            assert_eq!(entry(fleet), Some((fleet.round + backoff, true)));
+            fleet.turn(live);
+            if !reads {
+                let mut store = fleet.faults.store.borrow_mut();
+                store.arm(member as u32, Arm::Unavailable);
+            }
+            fleet.fail_volume(live, slots, at, Device::Stalled)?;
+            let (round, since) = (fleet.round, fleet.round - fleet.host_start);
+            let held: Vec<u64> = (fleet.cells[at].held.iter())
+                .map(|(_, held)| held.since)
+                .collect();
+            let expected = match reads {
+                true => (vec![since], Some((round + backoff, true)), 1),
+                false => (vec![], Some((round, true)), 1),
+            };
+            seen = Some(((held, entry(fleet), fleet.log.rerun_dropped), expected));
+            fleet.unstall(at);
+            fleet.run_hosts(live, slots)
+        });
+        let (seen, expected) = seen.expect("the second fault");
+        assert_eq!(seen, expected, "kept {kept}, reads {reads}");
+    }
+}
+
 /// A held process runs no period of a wait ahead of its queued incarnation ([`Fleet::awaits_rerun`]), as the rerun
 /// arm's field states ([`Fleet::held_rerun_rounds`]). s0's volume stalls: H0's restart holds with its next incarnation
 /// queued, and H3, the standby, takes s0 over and holds over the same device as the cell's holder. A version that

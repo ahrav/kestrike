@@ -518,6 +518,11 @@ impl Fleet<'_> {
             .expect("the holder's local record");
         // A park that ended in a turn of the drains above frees its slot before this incarnation takes one.
         self.free_unparked(slots);
+        // Under the rerun arm a hold of the process can stand with its next incarnation queued. This incarnation
+        // replaces both, as a restart's does.
+        if self.held_rerun_rounds.is_some() {
+            self.end_earlier(at, member);
+        }
         let ground = slots.take(member);
         let mut client = self.client(member);
         let mut local = super::owners::OwnerLocal(local, self.cells[at].hold.clone());
@@ -1159,13 +1164,7 @@ impl Fleet<'_> {
             self.free_unparked(slots);
         }
         // A hold belongs to the incarnation that returned `Exit::Held` and ends as the next one starts.
-        let cell = &mut self.cells[at];
-        cell.held.retain(|(of, _)| *of != member);
-        cell.device_holds.remove(&member);
-        // The incarnation replaces what is still queued for its process, a next incarnation or the rerun of an
-        // ended tenure, so an entry of the process that stands in a queue once it returned is the one it queued
-        // itself. An incarnation that parks therefore leaves no entry that would start a second one beside its park.
-        self.drop_queued(|cell, of| (cell, of) == (at, member));
+        self.end_earlier(at, member);
         let of = self.topology.members[member];
         let cell = &self.cells[at];
         let (pair, local) = cell.local_of(member).expect("the owner's local record");
@@ -1360,6 +1359,18 @@ impl Fleet<'_> {
         };
         self.queue_rise(live, at, risen, then)?;
         Ok(Restarted::Rising)
+    }
+
+    /// Ends what an earlier incarnation of `member`'s process for cell `at` left, as the next one starts: its hold
+    /// with its device hold, and what is still queued for the process, a next incarnation or the rerun of an ended
+    /// tenure, counted among the dropped reruns ([`Fleet::drop_queued`]). An entry of the process that stands in a
+    /// queue once the incarnation returned is then the one it queued itself, so an incarnation that parks leaves no
+    /// entry that would start a second one beside its park.
+    fn end_earlier(&mut self, at: usize, member: usize) {
+        let cell = &mut self.cells[at];
+        cell.held.retain(|(of, _)| *of != member);
+        cell.device_holds.remove(&member);
+        self.drop_queued(|cell, of| (cell, of) == (at, member));
     }
 
     /// Moves a live tenure of cell `at` that another member holds to the deposed slots, as `Fleet::take_over` does
