@@ -1348,7 +1348,8 @@ struct Stand<'s> {
     gone: &'s [u32],
     /// The instance and the boot the host reads as its own; `None` for a host whose two do not read.
     host: Option<(&'s str, &'s str)>,
-    /// Whether the service manager refuses a start and a stop of the unit.
+    /// Whether the service manager refuses each request that is no look: a start and a stop of the unit,
+    /// and the want of it under the target.
     unasked: bool,
     /// The count of writes standard output takes; it refuses each write behind them.
     taken: usize,
@@ -1577,7 +1578,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         "  4  stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart\n",
         "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
         "  6  stop-proven: the stop gave no proof of an orderly end; it is no event of the exercise, and the host is held until its next boot\n",
-        "  7  start-kept: the mappings record's binding does not name the volume of a newest child of the record that has an end, or the unit does not read inactive or failed, and the unit was not asked for\n",
+        "  7  start-kept: the mappings record is not this host's from this boot, its binding does not name the volume of a newest child of the record that has an end, or the unit does not read inactive or failed, and the unit was not asked for\n",
     );
     assert!(usage.ends_with(statuses), "{usage}");
     let read = format!(" --config {}/%i.conf\n", exercise::UNITS);
@@ -3119,7 +3120,8 @@ fn refused_by_its_standard_output() {
 /// REPORTS-OR-NO-ZERO through the process's own invocation ([`refused_by_its_standard_output`]): the
 /// binary's entry reaches the exercise's words, and hands them the process's standard output, so a word
 /// whose report that stream refuses ends with status 1. An entry that no longer handed its words on to
-/// the exercise's module would answer none of the four, and one that handed the words a stream whose
+/// the exercise's module would answer none of the case's four runs, and one that handed the words a
+/// stream whose
 /// refusal they do not see would end each of the first three at 0. The words write through a duplicate of the
 /// process's standard output: the process's own handle answers a write to a descriptor that is open for
 /// reading alone with success, so an entry that handed the words that handle would end the third at 0.

@@ -3,7 +3,7 @@
  "version": 1,
  "pins": {
   "acceptance_sha256": "b926d171393ea94416f1a2e86b1fcea449bf225db6b584d3b0d9be205bb44c15",
-  "hardware_profiles_sha256": "4b9c21fec47cfad133f264a3f576b7242988a11bd3a656b6fdeaf2df18f6df01",
+  "hardware_profiles_sha256": "3336df06d6a37e6ae4b498af1e239db4f325f5c21beafd196c0909f91e873f02",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
   "gamedays_sha256": "ffdf09904caae95bdb0d6a05077631cc21ee32bf2a1f6eb0a2a141eadf00960a",
   "runbooks_sha256": "c8e725d0db245a5c1877f0a4c9702398ad160c5981910ef75f070a3f03962341",

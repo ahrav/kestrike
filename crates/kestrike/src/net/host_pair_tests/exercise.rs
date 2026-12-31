@@ -238,8 +238,9 @@
 //!
 //! The cycle's step `successor` has three parts, in this order. The two cases of the profile
 //! `owner-standby-takeover` run parts 1 and 2, as the module's last section states. Neither has run on a
-//! host, and the words of part 1 have run under no service manager. Part 1 has a second form with no
-//! signal, which the paragraph behind the three parts states.
+//! host, and the words of part 1 have run under no service manager. Part 1 has a second, orderly form,
+//! in which the case and its word send no signal of their own, which the paragraph behind the three
+//! parts states.
 //!
 //! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
 //!    and `stop` take it from the configuration's file name:
@@ -265,26 +266,39 @@
 //!    addresses and the takeover's carried files.
 //!
 //! The orderly form of part 1 is the owner's case of the profile `owner-standby-takeover-orderly`, for a
-//! pair of hosts on which no owner is sent a signal. `kestrike-owner stop-proven --config FILE` stops the
-//! unit by its own stop and ends at 0 only with the proof of an orderly end: the supervisor's record
-//! shows its newest child's end as an exit at status 0, and the unit reads as loaded, under the
+//! pair of hosts on which the exercise sends no owner a signal of its own: the unit's stop is the
+//! service manager's `SIGTERM` and, behind the unit's stop timeout, its `SIGKILL`, and a stop that the
+//! manager ended so gives no proof, is not counted, and holds the host for a boot.
+//! `kestrike-owner stop-proven --config FILE` stops the
+//! unit by its own stop and ends at 0 only with the proof of an orderly end: the child that the word
+//! held ahead of its request as the newest of the supervisor's record, with no end and a process that
+//! runs, is the record's newest still and shows its end as an exit at status 0, and the unit reads as
+//! loaded, under the
 //! invocation that the word read ahead of its request, as inactive with the result `success` and a main
-//! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows no
-//! process in the unit's control group. Ahead of its stop request the word names the unit under
+//! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows the
+//! unit's control group, which the word saw at its path with a process in it ahead of its request, as
+//! empty or gone. Ahead of its stop request the word names the unit under
 //! `multi-user.target` for the running boot (`systemctl add-wants --runtime`): the service manager
 //! unloads a stopped unit that no loaded unit names, and its results with it, and the proof would then
-//! read a unit loaded anew. The link lies under `/run`, enables nothing and ends with the boot, and no
+//! read a unit loaded anew. The link lies under `/run` and enables the unit for the running boot alone:
+//! the request starts nothing, and nothing stands for a later boot. No
 //! case removes it; a later start of that target's wants would start a unit that is stopped and not
-//! masked. Then `systemctl mask --runtime kestrike-owner@<i>.service` holds
-//! the unit down, and one read more holds it `inactive` with no process in its group. The proof stands
+//! masked. The case holds the proof's line to the child of its serving line, ahead of the mask. Then
+//! `systemctl mask --runtime kestrike-owner@<i>.service` holds
+//! the unit down, and one read more holds it `masked` and `inactive` with no process in the group the
+//! proof names, and holds the supervisor's record to the proof's child as its newest, ended at exit 0.
+//! The proof stands
 //! ahead of the mask, since a masked unit does not read as loaded. The service manager starts no process
 //! of a unit behind a stop that was asked for, so nothing starts the unit between the two; the kill form
-//! masks first, since behind a kill the unit's `Restart=always` starts the next supervisor. A start that
-//! slipped in between ends the case at the read behind the mask, with no readiness line. A stop with no
+//! masks first, since behind a kill the unit's `Restart=always` starts the next supervisor. A later
+//! child that started in between ends the case at the read behind the mask, with no readiness line; a
+//! supervisor that started and ended there with no child writes no line, and that read does not see
+//! it. A stop with no
 //! proof is no event of the exercise: the cycle is not counted, the host is held and it owes a boot.
 //! Parts 2 and 3 are the same in both forms, and so is the premise of the nomination: the former owner's
 //! processes have ended and its unit is held down, ahead of `nominate` and through the cycle's release.
-//! The client is started with both owners as peers. An orderly cycle shows nothing of a client behind an
+//! The exercise's client, which neither profile starts, is started with both owners as peers. An
+//! orderly cycle shows nothing of a client behind an
 //! owner that died, and its time to the first hit is a figure of an orderly change and of no abrupt one.
 //! It carries no former record: that record's newest end is the stopped child's, with the label
 //! `stopped`, which `check:former-owner` does not take.
@@ -403,7 +417,7 @@
 //! - `KESTRIKE_OWNER_DEFAULT_BINARY`, for the first case alone, is a default build of the owner program.
 //! - `KESTRIKE_SERVE_SECONDS` is the time from the readiness line to the stop, 600 where unset; a value
 //!   that is set and is no whole number, one that is no text among them, is refused by name. It is a
-//!   word of a run by hand: neither profile declares it, and the lane hands a case no `KESTRIKE_` word
+//!   word of a run by hand: no profile declares it, and the lane hands a case no `KESTRIKE_` word
 //!   that its profile does not declare, so a lane's run serves the 600 seconds. In the second case the
 //!   wait of `supervised-restart` can move the stop past that time.
 //!
@@ -425,13 +439,16 @@
 //! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
 //! child's kill are printed by no run.
 //!
-//! The third case is the orderly restart, with no signal. Half its time behind its readiness line it
+//! The third case is the orderly restart, in which the case and its words send no signal of their own.
+//! Half its time behind its readiness line it
 //! runs `stop-proven`, which ends at 0 only with the proof of an orderly end as the section on the
 //! takeover states it, and then `start-kept`, which asks for the unit on the binding that stands, with
 //! no bind command and no reset, and ends at 0 once a child started behind that end serves. The case
 //! prints both words' lines as `observe:` lines behind its reading of them: the proof's line names the
-//! volume and the incarnation of the readiness line, and the restart's line a later child of that volume
-//! with the word `above=`, which `start-kept` prints only where the serving child's open line stands at
+//! volume and the incarnation of the readiness line, which the case holds ahead of `start-kept`, and
+//! the restart's line a later child of that volume
+//! behind the proof's child, `ended=N`, with a tenure that stands above its `above=` by its numbers,
+//! which `start-kept` prints only where the serving child's open line stands at
 //! a tenure above the stopped child's. The same-host restart bumps the shard's attempt counter ahead of
 //! service whatever ended the earlier incarnation, so the tenure rises with no reset. That start sends the
 //! device one Preempt-and-Abort that names the owner's own key as both keys, as each start of an owner on
@@ -499,7 +516,11 @@
 //! is an earlier run's. One end ahead of the `start` is otherwise: the probe hands its program the words
 //! `start --config FILE --` and the bind program, so a program that did start there, which another
 //! status of the probe or a line on its standard output shows, may have bound; that end is restored as
-//! one from the `start` on. From its `start` on the volume can be bound and the unit started:
+//! one from the `start` on. The third case's end at a stop without the proof, `stop-proven` at status
+//! 6, has a branch of its own ahead of the next one: nothing more is started, stopped or released on
+//! that host, which is held until its next boot. An end of `stop-proven` at status 1, ahead of its stop
+//! request, is restored as one from the `start` on. From its `start` on the volume can be bound and the
+//! unit started:
 //! `kestrike-owner stop --config` stops the unit, and
 //! `kestrike-bind --release --state-dir` of the state directory restores the devices its mappings file
 //! records. Where the transcript holds a readiness line, that release names the line's volume as well,
@@ -3489,7 +3510,7 @@ fn released(out: &str) -> bool {
     verdicts.next() == Some("released") && verdicts.next().is_none()
 }
 
-/// What one of the two owner-side cases does beside the start, the serve time, the stop and the release.
+/// What one of the three owner-side cases does beside the start, the serve time, the stop and the release.
 #[derive(Clone, Copy)]
 enum Beside {
     /// Ahead of the start, it runs the default build that this word of the environment names, which
@@ -3536,7 +3557,7 @@ fn one_directory(config: &std::path::Path, state: &std::path::Path) -> Result<()
     Ok(())
 }
 
-/// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
+/// The owner side of an exercise on the owner host, as the module's text states it for the three cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
 fn supervised(beside: Beside) {
@@ -3758,8 +3779,8 @@ enum Side {
     Stopped,
 }
 
-/// One owner host's part of the step `successor`, as the module's text states it for the two cases of
-/// the profile `owner-standby-takeover`.
+/// One owner host's part of the step `successor`, as the module's text states it for the cases of the
+/// profiles `owner-standby-takeover` and `owner-standby-takeover-orderly`.
 fn succeeded(side: Side) {
     // Ahead of every act on the host: the two times read as numbers, each refused by its word's name,
     // and the owner's hold for the owner's side of both forms, the kill's and the orderly one's. The
@@ -3875,10 +3896,11 @@ fn the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_
     succeeded(Side::Owner);
 }
 
-/// The standby's side of the profile `owner-standby-takeover` (the module's text states the inputs and
-/// the lines).
+/// The standby's side of the profiles `owner-standby-takeover` and `owner-standby-takeover-orderly`
+/// (the module's text states the inputs and the lines): behind an owner that was killed in the first,
+/// and behind one that was stopped in order in the second.
 #[test]
-#[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner killed with its unit held stopped"]
+#[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner ended and its unit held stopped"]
 fn the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume() {
     succeeded(Side::Standby);
 }
@@ -4033,14 +4055,21 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 }
 
 /// The owner's hold covers a standby's case that starts inside the start margin, and the owner's own
-/// case fits its deadline. The numbers are the manifest's, read from the two cases' lines of
+/// case fits its deadline, in both forms. The numbers are the manifest's, read by profile from the
+/// cases' lines of
 /// `scripts/hardware-profiles.json`: the standby's case may run its deadline of 2,400 s and its grace of
 /// 300 s from its own start, which may stand [`START_MARGIN_SECONDS`] behind the owner's readiness line,
 /// where the hold starts; and the owner's case serves 600 s, the serve time's value where its word is
 /// unset, waits up to [`UNIT_STATE_SECONDS`] for its unit's state behind the kill and holds, inside its
 /// deadline of 3,600 s, which leaves 120 s for its start, its mask, its kill and its release. A hold of
 /// 2,700 s, which a standby's case that started a second behind the readiness line could outlast, fails
-/// the first comparison, and one of an hour the second.
+/// the first comparison, and one of an hour the second. The orderly owner's deadline is the sum of its
+/// terms: the serve time, the stop timeout of the supervisor's unit, read from the unit file, inside
+/// which a stop can still prove, the hold, and the kill form's reserve of 120 s. A row left at the kill
+/// form's 3,600 s, under which the lane would end a case behind a slow stop that proved, masked and
+/// bound, fails that comparison, and so does a later change of one term. The orderly standby's row is
+/// read from its own profile and held to the kill form's two numbers, which the hold rests on: a read
+/// that took the first line that names the standby's case would read the kill profile's row twice.
 #[test]
 fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
@@ -4048,9 +4077,15 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         "/../../scripts/hardware-profiles.json"
     );
     let manifest = std::fs::read_to_string(manifest).expect("the hardware manifest");
-    let budget = |case: &str| {
-        let line = manifest.lines().find(|line| line.contains(case));
-        let line = line.unwrap_or_else(|| panic!("the manifest names {case}"));
+    // A profile's rows: the lines behind the one that opens it, as far as they stand deeper than it.
+    let budget = |profile: &str, case: &str| {
+        let opens = format!("    \"{profile}\": {{");
+        let rows = manifest
+            .lines()
+            .skip_while(|line| !line.starts_with(&opens));
+        let mut rows = rows.skip(1).take_while(|line| line.starts_with("      "));
+        let line = rows.find(|line| line.contains(case));
+        let line = line.unwrap_or_else(|| panic!("the profile {profile} names {case}"));
         let seconds = |word: &str| {
             let behind = line.split_once(word).expect("the case's budget").1;
             let digits = behind.split(|letter: char| !letter.is_ascii_digit());
@@ -4058,9 +4093,10 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         };
         (seconds("\"deadline\": "), seconds("\"grace\": "))
     };
-    let standby =
-        budget("the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume");
+    let waits = "the_standby_of_a_takeover_waits_is_nominated_serves_and_releases_its_volume";
+    let standby = budget("owner-standby-takeover", waits);
     let owner = budget(
+        "owner-standby-takeover",
         "the_owner_of_a_takeover_serves_is_killed_with_its_unit_held_and_releases_its_volume",
     );
     assert_eq!((standby, owner), ((2_400, 300), (3_600, 300)));
@@ -4078,6 +4114,27 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         serve + UNIT_STATE_SECONDS + HOLD_SECONDS <= owner.0,
         "the serve time, the wait for the unit's state and the hold fit the deadline"
     );
+    // The orderly form: the standby's row of its own profile, and the owner's deadline by its terms.
+    let orderly = "owner-standby-takeover-orderly";
+    assert_eq!(budget(orderly, waits), standby);
+    let stopped = budget(
+        orderly,
+        "the_owner_of_a_takeover_serves_is_stopped_in_order_with_its_unit_held_and_releases_its_volume",
+    );
+    let unit = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../kestrike-aws/kestrike-owner@.service"
+    );
+    let unit = std::fs::read_to_string(unit).expect("the supervisor's unit file");
+    let stop = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("TimeoutStopSec="));
+    let stop: u64 = stop
+        .and_then(|stop| stop.parse().ok())
+        .expect("the unit's stop timeout");
+    let reserve = owner.0 - (serve + UNIT_STATE_SECONDS + HOLD_SECONDS);
+    assert_eq!((stop, reserve), (150, 120));
+    assert_eq!(stopped, (serve + stop + HOLD_SECONDS + reserve, owner.1));
 }
 
 /// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
