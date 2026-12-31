@@ -1814,9 +1814,9 @@ fn current(host: &Host, state_dir: &Path, recorded: Mappings) -> Result<Recorded
 }
 
 /// The cause and the remedy of a start that the host's VFIO posture ends under `allow_no_iommu`, as the two lines
-/// the program prints behind the refusal's first line. The check of the posture ahead of what a start builds
-/// ([`posture_admitted`]) and the registration's mode step refuse by one rule
-/// ([`DmaMode::select`](crate::native::DmaMode::select)), so both take their words here.
+/// the program prints behind the refusal's first line. The check of the posture, [`posture_admitted`], and the
+/// registration's mode step refuse by one rule ([`DmaMode::select`](crate::native::DmaMode::select)), so both take
+/// their words here.
 fn cause_and_remedy(allow_no_iommu: bool) -> String {
     let posture = VfioPosture { allow_no_iommu };
     let (cause, remedy) = posture.refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
