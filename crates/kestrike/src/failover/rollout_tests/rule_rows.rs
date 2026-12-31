@@ -359,14 +359,7 @@ fn run_failures() -> Vec<String> {
 #[test]
 fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_roles_and_stands_beside_the_reader_of_longer_commands()
  {
-    let reads = (0, 7);
-    let writes = (2, 3);
-    let this = with_row(FormatSet::current(), RUN, Versions { reads, writes });
-    assert_eq!(
-        FormatSet::current(),
-        this,
-        "this build reads versions 0 to 7 and writes 2 and 3"
-    );
+    let this = short_reader();
     assert!(!RUN.loop_rule());
     let long = run_row((0, 3), 3);
     for (name, less) in run_readers() {
@@ -401,22 +394,38 @@ fn a_writer_of_run_form_3_is_refused_beside_each_build_that_reads_less_in_both_r
         );
     }
     let pairs = [
-        (this, long, "this build under the writer of run form 3"),
-        (long, this, "the writer of run form 3 under this build"),
+        (
+            this,
+            long,
+            "the reader of short removals under the writer of run form 3",
+        ),
+        (
+            long,
+            this,
+            "the writer of run form 3 under the reader of short removals",
+        ),
         (
             this,
             reader,
-            "this build under the reader of longer commands",
+            "the reader of short removals under the reader of longer commands",
         ),
         (
             reader,
             this,
-            "the reader of longer commands under this build",
+            "the reader of longer commands under the reader of short removals",
         ),
         (long, reader, "the writer of run form 3 under that reader"),
         (reader, long, "that reader under the writer of run form 3"),
-        (this, padding, "this build under the writer of pads"),
-        (padding, this, "the writer of pads under this build"),
+        (
+            this,
+            padding,
+            "the reader of short removals under the writer of pads",
+        ),
+        (
+            padding,
+            this,
+            "the writer of pads under the reader of short removals",
+        ),
     ];
     for (present, target, pair) in pairs {
         for (command, kind) in commands() {
@@ -529,13 +538,21 @@ fn page_pairs() -> Vec<Pair> {
 fn a_writer_of_a_shared_page_is_refused_beside_each_build_that_reads_less_of_it_and_this_reader_stands_beside_both()
  {
     let [unread, reader, writer] = page_builds();
-    let this = FormatSet::current();
+    let this = short_reader();
     assert_eq!(unrefused(&page_pairs(), UNREAD_PAGE), Vec::<String>::new());
     for (present, target, pair) in [
-        (this, writer, "the writer over this build"),
-        (writer, this, "this build over the writer"),
-        (unread, this, "this build over a build that reads none"),
-        (this, unread, "a build that reads none over this build"),
+        (this, writer, "the writer over the reader of short removals"),
+        (writer, this, "the reader of short removals over the writer"),
+        (
+            unread,
+            this,
+            "the reader of short removals over a build that reads none",
+        ),
+        (
+            this,
+            unread,
+            "a build that reads none over the reader of short removals",
+        ),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
@@ -659,15 +676,31 @@ fn move_pairs() -> Vec<Pair> {
 #[test]
 fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_place_alone() {
     let [page, reader, mover] = move_builds();
-    let this = FormatSet::current();
+    let this = short_reader();
     let moving = this.sharing(true, true).moving(true, true);
     assert_eq!(moving, mover);
     assert_eq!(unrefused(&move_pairs(), UNREAD_MOVE), Vec::<String>::new());
     for (present, target, pair) in [
-        (page, this, "this build over the page's writer"),
-        (this, page, "the page's writer over this build"),
-        (this, mover, "the writer of a MOVE over this build"),
-        (mover, this, "this build over the writer of a MOVE"),
+        (
+            page,
+            this,
+            "the reader of short removals over the page's writer",
+        ),
+        (
+            this,
+            page,
+            "the page's writer over the reader of short removals",
+        ),
+        (
+            this,
+            mover,
+            "the writer of a MOVE over the reader of short removals",
+        ),
+        (
+            mover,
+            this,
+            "the reader of short removals over the writer of a MOVE",
+        ),
         (
             reader,
             mover,
@@ -684,6 +717,11 @@ fn a_writer_of_a_move_is_refused_beside_a_build_that_reads_the_records_with_a_pl
         unrefused(&move_pairs(), UNREAD_MOVE)
     });
     assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
+}
+
+fn short_reader() -> FormatSet {
+    let (reads, writes) = ((0, 7), (2, 3));
+    with_row(FormatSet::current(), RUN, Versions { reads, writes })
 }
 
 fn short_builds() -> [FormatSet; 2] {
@@ -713,25 +751,26 @@ fn short_pairs() -> Vec<Pair> {
 #[test]
 fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move() {
     let [reader, writer] = short_builds();
-    let this = FormatSet::current();
-    assert_eq!(this.shortening(true, true), writer);
+    let next = short_reader();
+    assert_eq!(next.shortening(true, true), writer);
+    assert_eq!(FormatSet::current(), writer, "this build writes version 7");
     assert_eq!(
         unrefused(&short_pairs(), UNREAD_SHORT),
         Vec::<String>::new()
     );
     for (present, target, pair) in [
-        (reader, this, "this build over a reader up to a MOVE"),
-        (this, reader, "a reader up to a MOVE over this build"),
         (
-            this,
-            writer,
-            "the writer of a short removal over this build",
+            reader,
+            next,
+            "the reader of short removals over one up to a MOVE",
         ),
         (
-            writer,
-            this,
-            "this build over the writer of a short removal",
+            next,
+            reader,
+            "a reader up to a MOVE over the reader of short removals",
         ),
+        (next, writer, "this build over the reader of short removals"),
+        (writer, next, "the reader of short removals over this build"),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);

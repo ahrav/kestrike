@@ -942,16 +942,12 @@ fn fills_at_a_drive_s_rate(
     answered
 }
 
-/// One slow block write beside fills at a drive's rate. At 4,264 blocks a second a write of 5 ms lets 21 blocks
-/// seal behind it and one of 20 ms lets 85, so the journal holds 22 and 86 blocks past its durable end, inside the
-/// 128 of the `nvme` row, and refuses no fill. The row of a volume queues 8 blocks, which are 1.9 ms at that rate:
-/// under it the write of 5 ms refuses fills `Queue`. The case fails on a plan that gives `nvme` that queue.
 #[test]
 fn one_block_write_of_5_or_of_20_milliseconds_at_a_drive_s_rate_refuses_no_fill_of_an_nvme_plan() {
     const SPAN_US: u64 = 1_000_000;
     let planned = bounds_of(&drive_plan().0, Some(DeviceKind::Nvme));
     assert_eq!(planned.limits.queue_blocks, 128);
-    for (late_us, queued) in [(5_000, 21..=23), (20_000, 85..=87)] {
+    for (late_us, queued) in [(5_000, 16..=18), (20_000, 65..=67)] {
         let answered = fills_at_a_drive_s_rate(None, 0, Some((500_000, late_us)), SPAN_US);
         assert_eq!(
             (answered.taken, answered.queue, answered.ends),
@@ -1266,15 +1262,10 @@ fn a_restart_whose_predecessor_reserved_within_a_step_of_the_capacity_opens_its_
     );
 }
 
-/// The `nvme` row in a region that turns. In eight seconds at a drive's rate the journal seals 34,000 blocks,
-/// twice its region of 16,387, beside a store whose answer takes 5 ms. A step reserves 2,048 blocks and ends at the
-/// capacity where that is nearer; the tenure's passes publish while the fills go on, each asked the margin of 1,024
-/// blocks and the blocks it lets in ahead of the capacity, so the head reaches no end and the log refuses no fill.
-/// The case fails where a reservation passes the capacity and where a pass starts too late for its blocks.
 #[test]
 fn an_nvme_owner_s_journal_turns_twice_past_its_region_at_a_drive_s_rate_inside_its_capacity_and_refuses_no_fill()
  {
-    let answered = fills_at_a_drive_s_rate(None, 5_000, None, 8_000_000);
+    let answered = fills_at_a_drive_s_rate(None, 5_000, None, 11_000_000);
     assert_eq!(
         (answered.taken, answered.queue, answered.ends, answered.past),
         (answered.offered, 0, 0, 0),

@@ -64,8 +64,8 @@ less the slots that maintenance keeps free.** Those are the slots above
 `crates/kestrike/src/host/plan.rs`). The share is one slot in 1,024, up to
 1,024, on an EBS volume. On an NVMe device and a rotating disk it is one slot
 in 256, up to 4,096: 3,906 at 1,000,000 keys, where the removals of a full
-journal queue of 128 blocks hold 2,816 slots at 22 fills a block and those
-of 1,100 blocks 24,200, above the share on a rotating disk
+journal queue of 128 blocks on `nvme` hold 4,096 slots at 32 fills a block and
+those of 1,100 blocks on a rotating disk 24,200 at 22, each above the share
 (`free_slot_share` in `crates/kestrike/src/storage/device/shape.rs`). A
 PUT takes a free slot while the slot of
 the object it evicts waits for the journal's block. On `nvme` the mark is higher
@@ -435,7 +435,9 @@ and again stays below nine tenths of its objects.
   the counts of the table where the units bind are lower by it. At that
   value the mark is 8,822 units, of which 6,931 are the allowance and 1,638
   the units of the rate, so its
-  larger part is held for removed objects and not for a free run.
+  larger part is held for removed objects and not for a free run. On `nvme` two
+  journal blocks hold the records of 318 removed objects, so there the allowance
+  goes up to 20,035 units, 82 MB, from 2,564,480 payload units on.
 - **An owner's start rests fewer objects than the table.** It plans over its
   mapped device and keeps the room for removals that the device's kind asks,
   or the volume's stated bytes. At 1,831,821 keys on 16 GiB with objects of
@@ -2934,8 +2936,8 @@ every reach:
   The queue is what a cut finds unwritten. While one block's write is
   stalled the log goes on taking records until the queue is full, and a
   power cut or a killed process then loses the queue's blocks: at most 128
-  on an NVMe device, 2,816 fills where a block holds 22, 1,100 on a rotating
-  disk, 24,200 fills, and 8 blocks on
+  on an NVMe device, 4,096 fills where a block holds 32, 1,100 on a rotating
+  disk, 24,200 fills where a block holds 22, and 8 blocks on
   an EBS volume, 176 fills, or 32 and 704 where both of its rates are stated. Each lost fill is a cached object that the next start
   reads missing. An acknowledged INVALIDATE is not among them: its coverage
   write commits in the store ahead of its acknowledgment, and the
@@ -3593,7 +3595,9 @@ grant also leaves one block in 128 of the region for INVALIDATEs, 32 at the
 most, and an eviction or an expiry is refused where it would take one of
 those or a granted PUT's 5. While that room is short for one PUT, an open
 block that holds INVALIDATEs alone waits past the age at which a block is
-sealed, so 32 blocks take 1,728 INVALIDATEs, however far apart they arrive.
+sealed, so 32 blocks take 1,728 INVALIDATEs, however far apart they arrive. On
+`nvme` they take 5,056, and 3,840 behind a restart or a roll, where each object
+is of an earlier session.
 
 A journal that is closed while its tenure requires it has no room for a
 PUT. A tenure that opens on a volume with no checkpoint requires its closed

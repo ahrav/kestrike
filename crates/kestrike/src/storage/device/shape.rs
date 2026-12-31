@@ -1027,7 +1027,7 @@ impl AttachShape {
         Self::SHARES_TAILS && matches!(kind, DeviceKind::Nvme)
     }
 
-    pub(crate) const SHORTENS_REMOVALS: bool = false;
+    pub(crate) const SHORTENS_REMOVALS: bool = true;
 
     pub(crate) const fn shortens_removals(kind: DeviceKind) -> bool {
         Self::SHORTENS_REMOVALS && matches!(kind, DeviceKind::Nvme)
