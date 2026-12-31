@@ -499,7 +499,7 @@ impl<'s> Replay<'s> {
                     let durable = storage.with_suffix(|log| log.durable()).ok()?;
                     (durable > lsn).then_some(())
                 };
-                (tenure.ticked(durable)).ok_or("the removal record's block stays pending")?;
+                (tenure.dev.ticked(durable)).ok_or("the removal record's block stays pending")?;
                 if self.driver == Driver::DurableCertified {
                     tenure.dev.volume.certify_to(lsn + 1);
                 }
@@ -616,7 +616,7 @@ impl<'s> Replay<'s> {
         let slot = stage.slot();
         let staged = (tenure.dev.volume).stage_unit_write(&tenure.possible, stage, unit);
         staged.map_err(|error| format!("unit write {error:?}"))?;
-        let done = tenure.ticked(|dev| dev.volume.take_unit());
+        let done = tenure.dev.ticked(|dev| dev.volume.take_unit());
         let count = 1;
         if done != Some(UnitDone::Written { slot, unit, count }) {
             return Err(format!("unit write {done:?}"));
@@ -626,7 +626,7 @@ impl<'s> Replay<'s> {
         }
         let staged = (tenure.dev.volume).stage_unit_read(&tenure.possible, (slot, unit));
         staged.map_err(|error| format!("unit read {error:?}"))?;
-        let done = tenure.ticked(|dev| dev.volume.take_unit_for(stage));
+        let done = tenure.dev.ticked(|dev| dev.volume.take_unit_for(stage));
         if done != Some(UnitDone::Read { slot, unit, count }) {
             return Err(format!("unit read {done:?}"));
         }

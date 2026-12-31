@@ -7143,14 +7143,48 @@ record that holds no label. `displaced-fill-ignores-coverage` breaks behind
 tenure 1's acknowledged INVALIDATE and the generation write, at a FILL of the
 acknowledged version by tenure 1.
 
+### The replay of capture with suffix
+
+`crates/kestrike/src/storage/join_replay_fixtures/` holds five traces of the
+unchanged `captureSuffix`, 82 steps together, one for each of
+`witnessSavedExcluded` (18 steps), `witnessSavedKept` (16),
+`witnessReuseAfterDurable` (25), `witnessLostMidPass` (11) and
+`witnessRefusedInPass` (12). Each ends at the first state at which its witness
+holds and carries its recipe, its step count and the SHA-256 of `joins.qnt`,
+`capture.qnt` and `suffix.qnt`. `witnessAbandonedRecovered` has no trace: it is
+reached only over the capture text reduced to a side list of one entry. Each
+trace is of the projection's own module text with its recipe behind it. No
+trace records the `BOUND` it was made under. It is at least the step count: 25
+or more for `witnessReuseAfterDurable`, where the registered search has 24. No
+committed program makes the traces yet, and the digests pin the model files,
+not the bytes of a trace.
+
+The replay is a simulation result: it shows agreement on these five schedules
+at the compared observations and is exhaustive over no bound of the models or
+of the code.
+
+`crates/kestrike/src/storage/join_replay_tests.rs` drives one heap `Storage`
+through them, with a volume over a simulated device and the store double's
+record, by the drivers of the capture and the suffix replay together. One
+production call serves a joint `publish`, `remove` or `start`: the capture
+driver makes it, and the suffix driver observes the INSERT, the REMOVE or the
+sealed cut that it left. `recover` is a load from the media and installs
+nothing. The module's table names the calls of each step.
+
+The trace of `witnessReuseAfterDurable` takes a `certify` that the model does
+not need: the storage returns a removed entry's unit only below the certified
+end that the store acknowledged. So the replay states that difference and does
+not compare it.
+
 ### What the joins establish
 
-These are exhaustive finite-bound checks of each projection at the stated
-constants, bounds and reductions. None is an inductive, parameterized or
-refinement proof, and none checks the Rust implementation or the EBS
-contract. The saturation inductive cases check finite typed domains and
-establish no closure for arbitrary slot counts, region sizes or LSNs, and no
-join case adds one. The capture-suffix and coverage-preserve projections
+The joins' safety searches are exhaustive behind the first steps that a
+projection fixes, at the stated constants, bounds and reductions. None is an
+inductive, parameterized or refinement proof, and none checks the Rust
+implementation or the EBS contract. The saturation inductive cases check
+finite typed domains and establish no closure for arbitrary slot counts,
+region sizes or LSNs, and no join case adds one. The capture-suffix and
+coverage-preserve projections
 assume `END`, DURABLE and NEW-EXCLUSION as their source models do, and the
 coverage-preserve projection rests on the preservation model's lineage fence
 and durable registrant set; their retained-S witnesses load a nonempty
