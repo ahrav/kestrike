@@ -6874,6 +6874,86 @@ fn an_activation_s_retry_whose_marker_carries_the_saturated_round_never_comes_du
     }
 }
 
+/// A seeded fleet of `config` in which the fresh activation of s3's owner holds over its replacement: a flip of s3's
+/// record to a volume the owner's host is attached to, s0's, is committed as the zone loop's flip writes it, the cell
+/// runs that volume as a first activation places it, and the activation's hold stands
+/// ([`Held::of_activation`](super::volumes::Held::of_activation)). Returns the fleet with the activation's process, by
+/// cell and member.
+fn activation_held_over_a_replacement(config: &Config) -> (Fleet<'_>, (usize, usize)) {
+    let (mut fleet, _draws) = hosted(config);
+    let at = hosts::FAULTED;
+    let member = fleet.cells[at].holder;
+    fleet.hosts[member].up = hosts::Up::Running;
+    let record = fleet.record_now(at);
+    let replacement = fleet.cells[0].placement.volume;
+    let spare = Some((replacement, record.owner));
+    let flipped = crate::failover::flip::flipped(&ShardRecord { spare, ..record });
+    commit_shard(&fleet, &flipped.expect("a flip to the spare"));
+    fleet.cells[at].placement.volume = replacement;
+    let held = super::volumes::Held::of_activation(crate::host::Role::Fresh, None);
+    fleet.held(at, member, held);
+    (fleet, (at, member))
+}
+
+/// A due retry of an activation whose owner holds no free tenure slot keeps the host loop open although its refusal
+/// is marked as one that recurred ([`Fleet::recurred`]), and each pass of the loop counts it once, as the rerun arm's
+/// field states ([`Fleet::held_rerun_rounds`]). On a seeded fleet with no episode left, the retry of s3's activation
+/// is the one due activation, marked, and its owner's one tenure slot is taken. The horizon stands one round past
+/// the rounds played, so the loop takes three passes: the first two end in a turn, and the third, two rounds on, is
+/// past the horizon and stalls. With one due activation that is a count of three. Behind the stall the retry is
+/// still due and marked, and its hold stands, which ends where the next incarnation starts
+/// ([`Fleet::activate_fresh`]). The same state with the retry's marker cleared holds nothing due, and the loop ends
+/// in its first pass under the same horizon, so the stall is the retry's own.
+///
+/// The stall fails a loop whose end reads the mark and closes over a marked retry, and one that leaves a marked
+/// retry out of the due activations. The exact count fails a pass that counts nothing and one that counts unmarked
+/// activations alone.
+#[test]
+fn a_marked_retry_of_an_activation_with_no_free_slot_is_counted_once_a_pass_and_holds_the_loop_open()
+ {
+    let config = Config::stall(1);
+    for due in [true, false] {
+        let (mut fleet, process) = activation_held_over_a_replacement(&config);
+        let (at, member) = process;
+        fleet.held_rerun_rounds = Some(HELD_RERUN_ROUNDS);
+        fleet.faults = Faults::new(Vec::new(), fleet.topology.members.len());
+        fleet.alarms.scripted = true;
+        fleet.recon.settled = true;
+        let played = hosts::TAIL_ROUNDS;
+        fleet.round = fleet.host_start + played;
+        fleet.horizon = played + 1;
+        fleet.queue_held(at, member, fleet.round - 1);
+        fleet.recurred.insert(process);
+        if !due {
+            fleet.cells[at].fresh_unread = None;
+        }
+        on_one_slot(&mut fleet, member, |fleet, live, slots| {
+            let _taken = slots.take(member);
+            let dues = |fleet: &Fleet<'_>| fleet.fresh_dues().collect::<Vec<usize>>();
+            let standing = dues(fleet);
+            assert_eq!(standing, Vec::from_iter(due.then_some(at)), "due: {due}");
+            assert_eq!(fleet.log.unslotted, 0, "due: {due}");
+            let ran = fleet.run_hosts(live, slots);
+            let rounds = fleet.round - fleet.host_start - played;
+            if !due {
+                assert_eq!((ran, rounds), (Ok(()), 0), "nothing due");
+                assert_eq!(fleet.log.unslotted, 0, "nothing due");
+                return;
+            }
+            let Err(Stopped::Stalled(stall)) = ran else {
+                panic!("the due retry holds the loop open to its horizon: {ran:?}");
+            };
+            let waited = (stall.shard, stall.waited);
+            assert_eq!(waited, (None, "the host scenario's settle"));
+            assert_eq!((fleet.log.unslotted, rounds), (3, 2), "one count a pass");
+            assert_eq!(dues(fleet), standing, "the retry stays due");
+            assert!(fleet.recurred.contains(&process), "the retry stays marked");
+            let holds = fleet.cells[at].held.iter().any(|(of, _)| *of == member);
+            assert!(holds, "the hold stands, so no incarnation started");
+        });
+    }
+}
+
 /// The lost-alone script in which H0's fresh activation of s3 holds at a kept command and H0 crashes once its report
 /// carries the hold, returning two rounds later with no rerun of the held activation.
 fn fresh_hold_then_crash() -> Vec<Episode> {
