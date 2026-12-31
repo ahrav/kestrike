@@ -274,7 +274,8 @@ const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b
 /// the four rate parts, 10 microseconds apart, each with its rows over its one second. The wire's rows stand
 /// at equal gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the
 /// raw volume case starts them: a batch starts where its first row stands at equal gaps and is in flight for
-/// half of its rows' gaps. The volume's file holds no page line.
+/// half of its rows' gaps. The volume's file holds both readings of the statistics page at every part, as
+/// a run of record holds them, each a page of counters at 0 and of no bin.
 fn samples(wire: bool) -> String {
     let workload = Workload::read(PAIR_WORKLOAD.as_bytes()).expect("the workload reads");
     let schedule = Schedule::of(&workload, SEED).expect("the workload's tape is built");
@@ -298,10 +299,26 @@ fn samples(wire: bool) -> String {
     };
     let planned = sha256::hex(plan::text(&workload).as_bytes());
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n{{\"part\":\"open\",\"depth\":0,\"begin_us\":1000}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n",
         schedule.workload_sha256(),
         schedule.tape_sha256()
     );
+    // The volume's file holds both readings of the statistics page at every part, under the sequence
+    // numbers 1, 2 and on: the open reading asked 6 microseconds ahead of the part's begin and the close
+    // reading 1 microsecond behind its end, each returned a microsecond behind its request.
+    let mut sequence = 0;
+    let mut page = |at: &str, asked_us: u64| {
+        sequence += 1;
+        match wire {
+            true => String::new(),
+            false => format!(
+                "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{},\"sequence\":{sequence},\"read\":{{\"ops\":0,\"bytes\":0,\"time_us\":0}},\"write\":{{\"ops\":0,\"bytes\":0,\"time_us\":0}},\"exceeded\":{{\"volume_iops_us\":0,\"volume_throughput_us\":0,\"instance_iops_us\":0,\"instance_throughput_us\":0}}}}\n{{\"page_read_latency\":[]}}\n{{\"page_write_latency\":[]}}\n",
+                asked_us + 1
+            ),
+        }
+    };
+    text.push_str(&page("open", 994));
+    text.push_str("{\"part\":\"open\",\"depth\":0,\"begin_us\":1000}\n");
     let (read_us, write_us, class_us) = match wire {
         false => (1000, 9000, 1000),
         true => (100, 5000, 2000),
@@ -322,6 +339,7 @@ fn samples(wire: bool) -> String {
     }
     let mut end_us = 6_021_000;
     text.push_str(&format!("{{\"part\":\"open\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&page("close", end_us + 1));
     let rows: [u64; 4] = match wire {
         false => [250, 1000, 250, 400],
         true => [250, 500, 250, 800],
@@ -337,6 +355,7 @@ fn samples(wire: bool) -> String {
         // The rows that start together: the part's depth on the volume, which divides its rows, and one on
         // the wire.
         let batch = if wire { 1 } else { depth };
+        text.push_str(&page("open", begin_us - 6));
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{counters}}}\n"
         ));
@@ -353,6 +372,7 @@ fn samples(wire: bool) -> String {
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"end_us\":{end_us}{counters}}}\n"
         ));
+        text.push_str(&page("close", end_us + 1));
     }
     text
 }

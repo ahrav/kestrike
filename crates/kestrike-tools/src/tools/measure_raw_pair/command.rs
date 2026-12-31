@@ -25,6 +25,9 @@
 //! line and no record, unless the call states `--purpose pilot`. The file shows the form where a failed
 //! page line holds no `state`, and the call names it with `--page-lines first-unit-form` where every page
 //! read returned.
+//! A volume's file that holds no page line stands for no run of record, which holds both readings of the
+//! statistics page at every part: `lines` refuses it the same way, behind both files' reads and with no
+//! line and no record, unless the call states `--purpose pilot`.
 //! A header's `commit_patches` is what the writer's build read: the digest of the patch directory of the
 //! checkout the writer was built in, which is the commit's only where that checkout held the commit's
 //! patches. So `lines` takes a reference, a file of one line that names a commit and the digest of that
@@ -279,7 +282,8 @@ names it. A file that states neither is the default run's.
 A volume's file holds the raw volume case's two readings of the volume's statistics page at every part, the
 open reading's lines ahead of the part's opening line and the close reading's behind its closing line, or a
 page line at none, as a file written ahead of those readings does: lines refuses a file that holds a page
-line at some parts alone. A reading that returned a page is three lines: its counters, reads and writes
+line at some parts alone, and reads one that holds none for a pilot alone, as the paragraph on the first
+unit's form below states. A reading that returned a page is three lines: its counters, reads and writes
 apart, with the case's clock at the request and at the return and the driver's sequence number of the
 reading, and the bins of each of the page's two histograms, 64 at the most. A reading that gave no page is
 one line with its state, one word of unanswered, out-of-sequence, unasked, lost and failed, and its reason
@@ -314,12 +318,16 @@ That form is the first unit's form of a volume's file, and a file of it gives pi
 knows the form from the file where a failed page line holds no state, and from the call where every page
 read returned: --page-lines first-unit-form, which an order takes from the build record of the volume
 case, names the volume's file as that form. Beside that word lines refuses, with exit 1, a failed page
-line that holds a state and a file that holds no page line, and another value of the flag is a usage
-fault. For a file of that form lines prints no line and creates no record, with exit 1 and one sentence
-on standard error that names the file, unless the call states --purpose pilot; another value of that flag
-is a usage fault. The refusal stands behind the reads of both files, so a pair that is refused for another
-cause keeps that cause's sentence. With --purpose pilot the lines are those of the file's rows, and the
-word changes nothing of a file that is not of that form. A call without --page-lines first-unit-form
+line that holds a state and a file whose first part holds no page line, and another value of the flag is
+a usage fault. For a file of that form lines prints no line and creates no record, with exit 1 and one
+sentence on standard error that names the file, unless the call states --purpose pilot; another value of
+that flag is a usage fault. A run of record holds both readings of the statistics page at every part, so
+a volume's file that holds no page line stands for none either: for such a file lines prints no line and
+creates no record, with exit 1 and one sentence on standard error that names the file and the missing
+page lines, unless the call states --purpose pilot. Each of the two refusals stands behind the reads of
+both files, so a pair that is refused for another cause keeps that cause's sentence. With --purpose pilot
+the lines are those of the file's rows, and the word changes nothing of a file that holds both readings
+at every part and is not of the first unit's form. A call without --page-lines first-unit-form
 beside a first unit's file whose every page read returned reads it as a second unit's, also where it
 states --purpose pilot: the form of such a file is the order's to state, and its pilot states both words.
 The wire's file holds no page line.
@@ -698,17 +706,18 @@ fn samples(path: &Path) -> io::Result<File> {
 /// Its observations are the arrival's form of the volume's open part and, behind it, the slot time that the
 /// rows of each of the wire's rate parts occupied, which stand in no line and no record. Where `stated`
 /// names the volume's file as the first unit's form, the reader holds the file to that form. A volume's
-/// file of that form, by its own failed page lines or by the call, gives its output only where `stated`
-/// holds a pilot: the refusal stands behind both files' reads and ahead of the derivation, so a pair that
-/// is refused for another cause keeps that cause's sentence.
+/// file of that form, by its own failed page lines or by the call, and a volume's file that holds no page
+/// line each give their output only where `stated` holds a pilot: the refusal stands behind both files'
+/// reads and ahead of the derivation, so a pair that is refused for another cause keeps that cause's
+/// sentence.
 ///
 /// # Errors
 ///
 /// A file that is unread or refused, with its path, two headers of two seeds, of two commits or of two
 /// patch sets, a pair that names another commit than the reference's or states another patch set, a
 /// schedule that is not built, a refused reservation of its room among the causes, a volume's file of the
-/// first unit's form beside a call that states no pilot, with its path, and a list of the rows'
-/// figures that finds no memory, in the derivation, the arrival's form or the record.
+/// first unit's form or with no page line beside a call that states no pilot, with its path, and a list
+/// of the rows' figures that finds no memory, in the derivation, the arrival's form or the record.
 pub fn judged(
     workload: &Workload,
     volume: &Path,
@@ -778,6 +787,15 @@ pub fn judged(
         return Err(format!(
             "{volume:?}: {shown}, and a file of that form gives pilot lines alone: the call states no \
              --purpose pilot, so no line and no record is made of it"
+        ));
+    }
+    // A run of record holds both readings of the statistics page at every part, so a file with no page
+    // line stands for none: it is read for a pilot alone, as a file of the first unit's form is.
+    if device.open().pages().is_none() && !stated.pilot {
+        return Err(format!(
+            "{volume:?}: the file holds no page line, and a run of record holds both readings of the \
+             statistics page at every part: the call states no --purpose pilot, so no line and no record \
+             is made of it"
         ));
     }
     let verdict = derive::derive(workload, &device, &transport, given);

@@ -367,14 +367,15 @@ mod on_files {
         Opened, QUEUE, QUEUE_PER_OBJECT, SPAN_GIB_MAX, Which,
     };
 
-    /// A scratch directory with the fixture workload and both fixture files of seed 3, and beside them the
+    /// A scratch directory with the fixture workload and both fixture files of seed 3, the volume's with both
+    /// readings of the statistics page at every part, as a run of record holds them, and beside them the
     /// reference the fixture files meet, their commit and their patch set, under the name `reference`.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
         let scratch = Scratch::new(label);
         let paths =
             ["workload.json", "volume.samples", "wire.samples"].map(|name| scratch.0.join(name));
         put(&paths[0], WORKLOAD);
-        put(&paths[1], &samples(Which::Volume, 3));
+        put(&paths[1], &paged(&samples(Which::Volume, 3)));
         put(&paths[2], &samples(Which::Wire, 3));
         put(&scratch.0.join("reference"), &stated(COMMIT, PATCHES));
         (scratch, paths)
@@ -532,12 +533,9 @@ mod on_files {
             held.starts_with(headers),
             "the volume's file under the volume's name"
         );
-        for (which, name) in [
-            (Which::Volume, "volume-5.samples"),
-            (Which::Wire, "wire-5.samples"),
-        ] {
-            put(&scratch.0.join(name), &samples(which, 5));
-        }
+        let second = paged(&samples(Which::Volume, 5));
+        put(&scratch.0.join("volume-5.samples"), &second);
+        put(&scratch.0.join("wire-5.samples"), &samples(Which::Wire, 5));
         let other = judged(
             &workload(),
             &scratch.0.join("volume-5.samples"),
@@ -1203,7 +1201,7 @@ mod on_files {
         )
         .unwrap();
         paths[1] = scratch.0.join("held.samples");
-        put(&paths[1], &armed(Some((7, 2)), false));
+        put(&paths[1], &paged(&armed(Some((7, 2)), false)));
         let held = judged(
             &workload(),
             &paths[1],
@@ -1313,7 +1311,7 @@ mod on_files {
     /// its own lines, and each of the two files under `--page-lines first-unit-form`, by the call's name.
     /// The refusal stands behind both files' reads: beside a wire's file with one row moved off the tape,
     /// each of the three calls ends with the wire's own sentence and names no pilot. Each pilot's call ends
-    /// at status 0 with the seven lines of the same rows with no page line, which are the fixture's, and a
+    /// at status 0 with the seven lines of the same rows, which are the fixture's, and a
     /// record that names the form with the rule's word and holds no page value in the volume's member.
     ///
     /// The two words fit no other file. The second file with neither word is a second unit's for the
@@ -1340,15 +1338,7 @@ mod on_files {
         paths[1] = scratch.0.join("first-unit.samples");
         let run = |text: &str, stated: &[&str], recorded: bool| {
             put(&paths[1], text);
-            let mut args = lines(&paths, recorded.then_some(record.as_path()));
-            args.extend(words(stated));
-            let (mut out, mut err) = (String::new(), Vec::new());
-            let written = |text: &str| {
-                out.push_str(text);
-                Ok(())
-            };
-            let status = ran(decided("linux", "aarch64", &args), written, &mut err);
-            (status, out, String::from_utf8(err).expect("UTF-8"))
+            stated_run(&paths, stated, recorded.then_some(record.as_path()))
         };
         let form = ["--page-lines", "first-unit-form"];
         let pilot = ["--purpose", "pilot"];
@@ -1413,8 +1403,8 @@ mod on_files {
         }
         let stated = "line 2: is a failed page line with a state, and the call names the file as the first \
                       unit's form, whose failed page lines hold none";
-        let unpaged = "line 2: holds no page line, and the call names the file as the first unit's form, \
-                       which holds both readings of the statistics page at every part";
+        let unpaged = "line 2: holds no page line at its first part, and the call names the file as the \
+                       first unit's form, which holds both readings of the statistics page at every part";
         for (text, reason) in [(&quiet, stated), (&plain, unpaged)] {
             let sentence = format!("measure-raw-pair: {path:?}: {reason}\n");
             for words in [&form[..], &both[..]] {
@@ -1533,14 +1523,80 @@ mod on_files {
     /// A run of `lines` on `paths` that asks for the record at `record`: its status, what it wrote to standard
     /// output and what it wrote to standard error.
     fn recorded_run(paths: &[PathBuf; 3], record: &Path) -> (u8, String, String) {
+        stated_run(paths, &[], Some(record))
+    }
+
+    /// A run of `lines` on `paths` with the words `stated` behind its own, which asks for the record at
+    /// `record` where one is named: its status, what it wrote to standard output and what it wrote to
+    /// standard error.
+    fn stated_run(
+        paths: &[PathBuf; 3],
+        stated: &[&str],
+        record: Option<&Path>,
+    ) -> (u8, String, String) {
+        let mut args = lines(paths, record);
+        args.extend(words(stated));
         let (mut out, mut err) = (String::new(), Vec::new());
-        let outcome = decided("linux", "aarch64", &lines(paths, Some(record)));
+        let outcome = decided("linux", "aarch64", &args);
         let written = |text: &str| {
             out.push_str(text);
             Ok(())
         };
         let status = ran(outcome, written, &mut err);
         (status, out, String::from_utf8(err).expect("UTF-8"))
+    }
+
+    /// A volume's file with no page line stands for no run of record, which holds both readings of the
+    /// statistics page at every part. With no word of a purpose the fixture's volume file without its page
+    /// lines gives no line and no record: status 1, one sentence on standard error that names the file and
+    /// the missing page lines, an empty standard output and no entry at the record's path, with `--record`
+    /// and without it. The refusal stands behind both files' reads: beside a wire's file with one row moved
+    /// off the tape the call ends with the wire's own sentence. With `--purpose pilot` the call ends at
+    /// status 0 with the seven lines of the file's rows, which are the fixture's, and a record that states
+    /// each of the volume's ten readings as failed and names no form.
+    ///
+    /// The case rejects a command that reads such a file for every purpose, which ends the first calls at
+    /// status 0 with seven lines, and one that refuses it under the pilot's word as well.
+    #[test]
+    fn lines_gives_a_volume_s_file_with_no_page_line_no_line_and_no_record_unless_the_call_states_a_pilot()
+     {
+        let (scratch, mut paths) = planted("raw-pair-unpaged");
+        let record = scratch.0.join("record.json");
+        let plain = samples(Which::Volume, 3);
+        assert!(!plain.contains("{\"page"), "the file holds no page line");
+        paths[1] = scratch.0.join("unpaged.samples");
+        put(&paths[1], &plain);
+        let unread = format!(
+            "measure-raw-pair: {:?}: the file holds no page line, and a run of record holds both readings \
+             of the statistics page at every part: the call states no --purpose pilot, so no line and no \
+             record is made of it\n",
+            paths[1]
+        );
+        for recorded in [None, Some(record.as_path())] {
+            assert_eq!(
+                stated_run(&paths, &[], recorded),
+                (1, String::new(), unread.clone())
+            );
+            assert!(absent(&record), "a refused file leaves no record");
+        }
+        let moved = samples(Which::Wire, 3).replacen("[1000,1002,", "[1001,1002,", 1);
+        put(&paths[2], &moved);
+        let off_tape = format!(
+            "measure-raw-pair: {:?}: line 3: is intended at 1001, and the tape gives 1000\n",
+            paths[2]
+        );
+        assert_eq!(
+            stated_run(&paths, &[], Some(&record)),
+            (1, String::new(), off_tape)
+        );
+        put(&paths[2], &samples(Which::Wire, 3));
+        let (status, out, err) = stated_run(&paths, &["--purpose", "pilot"], Some(&record));
+        assert_eq!((status, out), (0, printed()), "{err}");
+        let written = fs::read_to_string(&record).unwrap();
+        let (volume, _) = written.split_once(",\"wire\":").unwrap();
+        assert!(!volume.contains("page_lines") && !volume.contains("\"sequence\""));
+        let unheld = "{\"failed\":\"the file holds no page line\"}";
+        assert_eq!(volume.matches(unheld).count(), 10);
     }
 
     /// The usage's text with each run of white space as one space.
@@ -1926,7 +1982,7 @@ mod on_files {
         fs::write(&deep[0], sixteen).unwrap();
         fs::write(&deep[2], samples_at(Which::Wire, 3, (16, 1))).unwrap();
         let volume = samples_at(Which::Volume, 3, (16, 1));
-        fs::write(&deep[1], stated(volume.clone(), 65_536, 4)).unwrap();
+        fs::write(&deep[1], paged(&stated(volume.clone(), 65_536, 4))).unwrap();
         let mut above = deep.clone();
         above[1] = scratch.0.join("above-volume.samples");
         fs::write(&above[1], stated(volume, 49_152, 5)).unwrap();
@@ -1983,7 +2039,7 @@ mod on_files {
             let names = ["span.json", "span-volume.samples", "span-wire.samples"];
             let paths = names.map(|name| scratch.0.join(format!("{gib}-{name}")));
             fs::write(&paths[0], text).unwrap();
-            fs::write(&paths[1], renamed(Which::Volume)).unwrap();
+            fs::write(&paths[1], paged(&renamed(Which::Volume))).unwrap();
             fs::write(&paths[2], renamed(Which::Wire)).unwrap();
             paths
         };
@@ -2028,7 +2084,10 @@ mod on_files {
             );
             assert!(absent(&record), "no record for a refused file");
         }
-        let (status, out, _) = recorded_run(&held(63), &record);
+        // The file that is taken stands for a run of record, with both readings at every part.
+        let taken = held(63);
+        fs::write(&taken[1], paged(&held_open(Which::Volume, 4, 63))).unwrap();
+        let (status, out, _) = recorded_run(&taken, &record);
         assert_eq!(
             (status, out.lines().count()),
             (0, 7),

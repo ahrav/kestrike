@@ -3743,13 +3743,13 @@ fn the_words_of_a_failed_line_change_no_admission() {
 /// A file whose failed page lines hold no `state` is of the form the raw volume case wrote ahead of that
 /// member, and the reader takes it for its rows: the parts hold the rows of the file without page lines,
 /// each reading of every part, one that returned a page among them, is stated as [`STATELESS`], no part
-/// holds a look, and the file is named as stateless. So it is with the file whose first reading did not
+/// holds a look, and the file is of the first unit's form. So it is with the file whose first reading did not
 /// return and with the one that holds one failed reading beside nine pages. The reader falls back for no
 /// single line. A file that holds failed lines of both forms is refused at the first line of the second
 /// form, here the open part's close reading at line 3,005, the file's second failed line. In a file of the
 /// older form a row that is malformed, at line 4, and a failed line with a member more are refused as in
 /// any file. A file with no page line and a file whose every reading returned a page hold no failed line:
-/// the second reads the same in both forms, and neither is stateless.
+/// the second reads the same in both forms, and neither is of the first unit's form.
 #[test]
 fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
     let plain = samples(Which::Volume, 3);
@@ -3771,7 +3771,7 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
         let older = unstated(stated);
         assert!(&older != stated && !older.contains("\"state\""));
         let raw = read(Which::Volume, &older).unwrap();
-        assert!(raw.stateless() && !read(Which::Volume, stated).unwrap().stateless());
+        assert!(raw.first_unit() && !read(Which::Volume, stated).unwrap().first_unit());
         assert_eq!(raw.parts().len(), 5);
         for (part, unpaged) in raw.parts().iter().zip(bare.parts()) {
             assert_eq!(part.pages(), Some(&unread), "the part {}", part.name());
@@ -3780,7 +3780,7 @@ fn a_file_whose_failed_lines_hold_no_state_is_taken_for_its_rows() {
     }
     assert_eq!(unstated(&held), held);
     let unpaged = read(Which::Volume, &plain).unwrap();
-    assert!(!unpaged.stateless() && !read(Which::Volume, &held).unwrap().stateless());
+    assert!(!unpaged.first_unit() && !read(Which::Volume, &held).unwrap().first_unit());
     let older = unstated(&quiet);
     let with = failed_line("close", "unasked", UNASKED);
     let without = unstated(&with);
@@ -3889,14 +3889,15 @@ fn a_file_whose_failed_lines_hold_no_state_holds_its_looks_to_the_case_s_order()
     let stray = "the reading came out of sequence, as number 7 behind number 5";
     let later = ["not ended", "not ended", "ended"];
     let middle = unstated(&silent_from(&plain, 3, ("out-of-sequence", stray), &later));
-    assert!(read(Which::Volume, &middle).unwrap().stateless());
+    assert!(read(Which::Volume, &middle).unwrap().first_unit());
 }
 
 /// A file of the first unit's form whose every reading returned a page holds no line that shows its form,
 /// so the call names it. The reader states each reading of a file so named as [`NAMED`], with no look, and
 /// keeps the parts' rows as it reads them from the same file with no name, which is a second unit's for it:
-/// the named file is of the first unit's form and is not stateless. A file whose failed lines hold no
-/// `state` reads under the name as it reads without it, each reading stated as [`STATELESS`]. The name fits
+/// the named file is of the first unit's form, and none of its readings is stated as [`STATELESS`]. A file
+/// whose failed lines hold no `state` reads under the name as it reads without it, each reading stated as
+/// [`STATELESS`]. The name fits
 /// no other file: a failed page line that holds a `state` is refused at its line, the open reading of
 /// the open part at line 2 in one file and the sixth reading alone, behind five that returned a page, in
 /// another, which reads with no name; and a file with no page line is refused at the line behind its
@@ -3912,7 +3913,7 @@ fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_r
     let plain = samples(Which::Volume, 3);
     let held = paged(&plain);
     let named = read_named(&held).unwrap();
-    assert!(named.first_unit() && !named.stateless() && !named.open_unread());
+    assert!(named.first_unit() && !named.open_unread());
     let unread = Pages {
         open: Err(NAMED.to_owned()),
         close: Err(NAMED.to_owned()),
@@ -3931,7 +3932,7 @@ fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_r
     let quiet = silent(&overdue(), ("unanswered", LATE), words);
     let older = unstated(&quiet);
     let both = read_named(&older).unwrap();
-    assert!(both.first_unit() && both.stateless());
+    assert!(both.first_unit());
     assert_eq!(both, read(Which::Volume, &older).unwrap());
     let stated = read_named(&quiet).expect_err("a state stands under the name");
     assert_eq!(
@@ -3947,8 +3948,8 @@ fn a_file_that_the_call_names_as_the_first_unit_s_form_holds_no_state_and_both_r
         (bare.line, bare.reason.as_str()),
         (
             2,
-            "holds no page line, and the call names the file as the first unit's form, which holds both \
-             readings of the statistics page at every part"
+            "holds no page line at its first part, and the call names the file as the first unit's form, \
+             which holds both readings of the statistics page at every part"
         )
     );
     // A state on a later reading alone: the sixth reading failed with its state, behind five readings

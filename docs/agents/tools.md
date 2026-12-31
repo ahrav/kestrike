@@ -6122,7 +6122,8 @@ unless:
   all five parts;
 - a volume's file holds the raw volume case's two readings of the volume's statistics page at every part,
   the open reading's lines ahead of the part's opening line and the close reading's behind its closing
-  line, or a page line at none; each such line stands in its form, its stamps in the case's order and its
+  line, or a page line at none, which `lines` reads for a pilot alone, as the paragraph on the first
+  unit's form below states; each such line stands in its form, its stamps in the case's order and its
   readings and looks in an order the case can write, no reading holds the state `lost`, and a returned
   page's sequence number rises above that of the returned page before it by more than the count of the
   failed readings between the two; a wire's file holds no page line;
@@ -6221,12 +6222,22 @@ record size that the bound on a throughput line reads.
 A volume's file of the first unit's form gives pilot lines alone. `lines` knows the form from the file
 where a failed page line holds no `state`, and from the call's `--page-lines first-unit-form`, which an
 order takes from the build record of the volume case, where every page read returned; it refuses, at
-exit 1, that word beside a failed page line with a `state` and beside a file with no page line. For a
+exit 1, that word beside a failed page line with a `state` and beside a file whose first part holds no
+page line. For a
 file of that form `lines` prints no line and creates no record, at exit 1, unless the call states
 `--purpose pilot`; with it, the lines are those of the file's rows and the record names the form. A call
 without `--page-lines first-unit-form` beside a first unit's file whose every page read returned reads it
 as a second unit's, also where it states `--purpose pilot`: the form of such a file is the order's to
 state, and its pilot states both words.
+
+A volume's file that holds no page line stands for no run of record either: the kind's rule builds a
+run of record at a head whose volume case writes both readings of the statistics page at every part. For
+such a file `lines` prints no line and creates no record, at exit 1 with one sentence on standard error
+that names the file and the missing page lines, unless the call states `--purpose pilot`; with it, the
+lines are those of the file's rows and the record states each reading as failed. Like the refusal of the
+first unit's form it stands behind the reads of both files, so a pair that is refused for another cause
+keeps that cause's sentence. An order that offers a volume's file for a run of record so has the form
+read by `lines` itself.
 
 The tool exits 0 once its output is written whole, 1 for an input that is unread or refused, for a
 reservation that finds no memory and for a record that is not created, a path that holds an entry among
@@ -6255,7 +6266,9 @@ in `_tests.rs` and the files of the tools crate that those files name, files of 
 them, and a change to one of them behind that seal breaks it.
 
 The cases of `cargo test -p kestrike-tools --lib -- tools::measure_raw_pair::` make both files from the
-tape of a small workload whose p99 rows each count 368 rows or more, compare each of the seven lines with
+tape of a small workload whose p99 rows each count 368 rows or more, the volume's for the command's cases
+with both readings of the statistics page at every part, as a run of record holds them, compare each of
+the seven lines with
 the figure computed by hand from the fixture's layout, and refuse a file that differs from the tape in
 one offset, one operation, one class or one count, or that lacks a part. `cargo test -p kestrike-tools
 --test tools -- measure_raw_pair::` starts the built tool and holds the exit statuses 0, 1, 2 and 3 of

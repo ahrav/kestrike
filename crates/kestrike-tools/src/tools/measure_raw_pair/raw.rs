@@ -66,7 +66,8 @@
 //!   does not state it.
 //! - A volume's file holds the raw volume case's two readings of the volume's statistics page at every part,
 //!   or a page line at none, as a file written ahead of those readings does; a file with a page line at some
-//!   parts alone is refused. The reader tells a page line and a look by the name of the line's first member
+//!   parts alone is refused. The command gives a file with a page line at none no line and no record unless
+//!   its call states a pilot. The reader tells a page line and a look by the name of the line's first member
 //!   and not by its opening bytes, so white space inside a line changes nothing. The lines of a part's open
 //!   reading stand ahead of its opening line and those of
 //!   its close reading behind its closing line. A reading that returned a page is three lines:
@@ -104,12 +105,13 @@
 //!   text: the case looks only once the latch is set, so a look behind a close reading that returned a page
 //!   is refused, and from the file's first look on each later part holds its look, no look reads
 //!   `not ended` behind one that read `ended`, and no reading returns a page. The reader reads no
-//!   reading and no look from such a file: each reading of it is stated as [`STATELESS`], and
-//!   [`Raw::stateless`] names the file. Of its open part's open reading, the run's first page request, it
+//!   reading and no look from such a file: each reading of it is stated as [`STATELESS`]. Of its open
+//!   part's open reading, the run's first page request, it
 //!   keeps one fact, in [`Raw::open_unread`]: whether that reading is a failed line. That form is the first
 //!   unit's, and a file of it whose every reading returned a page holds no line that shows it. A call that
 //!   names the volume's file as that form says so through [`Opened::named_first_unit`]: the reader then
-//!   refuses a failed line with a `state` and a file that holds no page line, and states each reading of a
+//!   refuses a failed line with a `state` and a file whose first part holds no page line, and states each
+//!   reading of a
 //!   file with no failed line as [`NAMED`], with no look. [`Raw::first_unit`] says that a file is of that
 //!   form, by its own failed lines or by the call. A file that holds
 //!   failed lines of both forms is refused, and a line
@@ -613,7 +615,6 @@ pub struct Raw {
     header: String,
     parts: Vec<Part>,
     held_read: Option<HeldRead>,
-    stateless: bool,
     first_unit: bool,
     open_unread: bool,
 }
@@ -656,27 +657,20 @@ impl Raw {
         self.held_read
     }
 
-    /// Whether the file is a volume's whose failed page lines hold no `state`, the form the raw volume case
-    /// wrote ahead of that member. Each reading of such a file is stated as [`STATELESS`] and no part of it
-    /// holds a look: the file is taken for its rows. A file of that form whose every reading returned a page
-    /// holds no such line and is not stateless: [`first_unit`](Self::first_unit) names it where the call does.
-    pub fn stateless(&self) -> bool {
-        self.stateless
-    }
-
-    /// Whether the file is a volume's of the first unit's form: one that is [`stateless`](Self::stateless),
-    /// or one that the call named as that form through [`Opened::named_first_unit`]. No reading and no look
-    /// of such a file is read: each reading is stated as failed, by [`STATELESS`] or, where the file holds no
-    /// failed line, by [`NAMED`].
+    /// Whether the file is a volume's of the first unit's form: one whose failed page lines hold no
+    /// `state`, the form the raw volume case wrote ahead of that member, or one that the call named as
+    /// that form through [`Opened::named_first_unit`], since a file of that form whose every reading
+    /// returned a page holds no line that shows it. No reading and no look of such a file is read: each
+    /// reading is stated as failed, by [`STATELESS`] or, where the file holds no failed line, by [`NAMED`].
     pub fn first_unit(&self) -> bool {
         self.first_unit
     }
 
-    /// Whether the file is [`stateless`](Self::stateless) and the open reading of its open part is a failed
-    /// line. That reading is the run's first page request, and the case asks a page between two parts
-    /// alone. A failed line with no `state` does not say whether its page command ended, so that command
-    /// may have stood unanswered beside the open part's rows. Where that reading returned a page, no page
-    /// command was outstanding while the open part ran.
+    /// Whether the file's failed page lines hold no `state` and the open reading of its open part is a
+    /// failed line. That reading is the run's first page request, and the case asks a page between two
+    /// parts alone. A failed line with no `state` does not say whether its page command ended, so that
+    /// command may have stood unanswered beside the open part's rows. Where that reading returned a page,
+    /// no page command was outstanding while the open part ran.
     pub fn open_unread(&self) -> bool {
         self.open_unread
     }
@@ -1285,7 +1279,8 @@ impl<R: BufRead> Opened<R> {
     ///
     /// A schedule of another workload or seed than the header names, and a header whose `tape_sha256` is not the
     /// digest of the schedule's tape, each at line 1 and ahead of every part; a volume's file that the call
-    /// names as the first unit's form and that holds no page line, at the line behind its header, where a
+    /// names as the first unit's form and whose first part holds no page line, at the line behind its
+    /// header, where a
     /// line that is no JSON value keeps its own fault, and a wire's file so named at its line 1; and the
     /// first line
     /// that breaks the file's form or differs from the schedule, as the module's text states.
@@ -1324,7 +1319,7 @@ impl<R: BufRead> Opened<R> {
                 self.lines.value()?;
             }
             return Err(self.lines.refused(
-                "holds no page line, and the call names the file as the first unit's form, which holds both readings of the statistics page at every part",
+                "holds no page line at its first part, and the call names the file as the first unit's form, which holds both readings of the statistics page at every part",
             ));
         }
         let first = self.part(open, (Follows::Open, 0), (None, paged), (schedule, cap))?;
@@ -1366,7 +1361,6 @@ impl<R: BufRead> Opened<R> {
                 header: self.header,
                 parts,
                 held_read,
-                stateless,
                 first_unit,
                 open_unread,
             }),
