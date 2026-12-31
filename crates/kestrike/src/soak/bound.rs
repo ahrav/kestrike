@@ -1916,14 +1916,14 @@ pub(super) const DRIVEN: &str = "{\"driven\": true}";
 /// mapping, verification or reservation-enable failure included, ends the run only after [`stop`] proved the
 /// controller disabled, because a read the volume issued and timed out may still write
 /// its buffer. The storage then drains to [`Finalization::Drained`](crate::storage::Finalization::Drained), so an
-/// obligation the soak left behind fails the run. The run's outcome comes
-/// back inside `Ok` with the watchdog whenever the stop was proved, so the
+/// obligation the soak left behind fails the run. The function returns the
+/// run's outcome inside `Ok`, with the watchdog, once the whole stop
+/// succeeded, its unregistration and its detach included, so the
 /// caller finishes the environment after a failed run too; `Err` is a
 /// device-stopped record or the teardown watchdog's start that failed, or
 /// an unregistration or detach refused inside that watchdog's deadline.
-/// The deadline also covers the environment's finish, and a teardown that
-/// outlasts it returns nothing: the owner thread waits on the watchdog's
-/// parked thread.
+/// The deadline also covers the environment's finish. An expiry parks the
+/// watchdog's worker, and the thread that drops the watchdog waits on it.
 #[expect(
     clippy::too_many_arguments,
     reason = "the run takes the operator's serving bounds with its device, storage and configurations"
