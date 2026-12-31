@@ -142,6 +142,7 @@ fn checkout(top: &Path, quint: Runner) -> Checkout<'_> {
         quint,
         declaration: QuintDeclaration::new(top),
         catalog: catalog(),
+        committed: Value::Null,
         inventory: Value::Null,
         fuzz: Vec::new(),
         qualified: Vec::new(),

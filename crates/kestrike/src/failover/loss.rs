@@ -553,6 +553,18 @@ pub(crate) fn marks_written() -> bool {
 }
 
 /// Whether this build writes a receipt that introduces [`Cause::OwnerLostUnfenced`].
+///
+/// While it answers false no unfenced exit starts and no seal of one is written (`Reconciler::seal`). The bar of
+/// coverage page 0 (`Reconciler::page_zero`) can still run, for a receipt of that cause that a store already
+/// holds. The seal and the bar write page 0 only where it reads unfenced, in the format it was read in, and the
+/// store client refuses a write of a page in format 1 with `CodecError::Version` (PAGE-WRITES in
+/// `storage::store::client`). So over a page 0 of format 1 that reads unfenced neither writes the page. The bar
+/// ends in that refusal of the client's. The seal ends there only where this function answers true: while it
+/// answers false the reconciler refuses the seal first, at this ceiling, with `SuccessorRule::State`. A page 0
+/// that reads sealed or fenced, or that cannot be judged, is taken as it reads, in either format, with no write.
+/// So a shard of shared reach whose page 0 stands unfenced in format 1 cannot leave the exit while its owner stays
+/// lost and its volume stays available: a tenure's fence write alone stores a page in format 2. For such a shard
+/// the exit opens only in a build whose reconciler writes page 0 over a page of format 1.
 pub(crate) fn causes_written() -> bool {
     #[cfg(test)]
     if !CAUSE_CLOSED.with(core::cell::Cell::get) {

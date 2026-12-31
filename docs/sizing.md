@@ -1846,7 +1846,7 @@ tree take for each owner of one `nvme` drive:
   of each owner. The allowance holds what a replay of the whole delta
   region can leave standing, and that region has its full length from 16,384
   keys on
-  ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
+  ([The delta region of a volume](#the-delta-region-of-a-volume)).
   The start of several owners holds the sum against the memory that the host has
   in all, less what running owners entered. It does not read what other
   processes hold (`MemAvailable`), so on a host that runs more than its owners
@@ -3448,12 +3448,10 @@ warm load restores no object of a saturated page. The invalidation that
 fills the page is acknowledged as every other is. No step of this tree
 brings a saturated page back.
 
-**The fullest page.** A key's page is the remainder of its first eight
-bytes, read as a little-endian number, by `B` (`page_of` in
-`crates/kestrike/src/storage/cache/coverage.rs`), and a page is full at its
-own count whatever room the others have. A shard whose keys a router chose
-by those same eight bytes can reach a part of its pages alone, and its room is
-that part's. In about one count in 1,000 of
+**The fullest page.** A key's page is a fixed hash of its 32 bytes, modulo
+`B` (`page_of` in `crates/kestrike/src/storage/cache/coverage.rs`; a page
+stored in page format 1 placed a key by its first eight bytes), and a page
+is full at its own count whatever room the others have. In about one count in 1,000 of
 evenly spread keys of one entry each, the first page is full ahead of 0.95
 of the room on 430 pages of 8,531 entries, ahead of 0.88 on 2,400 pages of
 1,529 and ahead of 0.56 on 2,400 pages of 85. The share that a creator holds
