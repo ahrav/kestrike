@@ -196,8 +196,8 @@ pub(super) struct Struck {
     /// For a unit, each fill of the pattern with a row on it; for a block, each fill of the pattern that a record at
     /// or behind it in the suffix inserts or removes.
     pub(super) takes: Vec<Fill>,
-    /// For a unit, the fills that a whole record of a suffix makes for a key of `takes`, where that record is the
-    /// key's last; none for a block.
+    /// For a unit, the fills that a whole record of a suffix makes for a key of `takes` and that no later record
+    /// removes; none for a block.
     pub(super) refilled: Vec<Fill>,
 }
 
@@ -381,17 +381,26 @@ impl Journal {
     }
 }
 
+/// The fills of the entries that a decode met, by the allocation and the session that name each.
+type Names = BTreeMap<delta::Name, Fill>;
+
 /// A record of a suffix that decoded whole: the block that ends it, whether that block holds all of it, and the
-/// pattern's fills that it removes and inserts.
+/// incarnations that it removes and inserts, each with its fill of the pattern.
 struct Entry {
     lsn: u64,
     alone: bool,
-    removed: Option<Fill>,
-    inserted: Option<Fill>,
+    removed: Option<(delta::Name, Fill)>,
+    inserted: Option<(delta::Name, Fill)>,
 }
 
-/// The records of a suffix ahead of its first hole, and the LSN of that hole or the end of the suffix's range.
-type Walk = (Vec<Entry>, u64);
+/// The records of a suffix ahead of its first hole.
+struct Walk {
+    entries: Vec<Entry>,
+    /// The LSN of that hole, or the end of the suffix's range.
+    hole: u64,
+    /// Why `entries` does not hold everything that a replay of the suffix does.
+    lacks: Option<String>,
+}
 
 /// The slot and the suffixes that the next load reads, as one pass over the device gave them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -571,7 +580,7 @@ impl Reading<'_> {
     }
 
     /// The identities of the entries that `load` keeps and that are fills of the pattern.
-    fn kept(&self, load: &SlotLoad) -> BTreeMap<delta::Name, Fill> {
+    fn kept(&self, load: &SlotLoad) -> Names {
         let chunks = load.shards.iter().flatten();
         let entries = chunks.flat_map(|chunk| chunk.placed().map(|(_, entry, _)| entry.identity));
         let own = |entry: delta::Identity| {
@@ -657,43 +666,77 @@ impl Reading<'_> {
     }
 
     /// `names` holds the fill of each entry that the slot or an earlier record names by its allocation and session,
-    /// since a short removal states no key.
-    fn walked(&self, journal: &Journal, names: &mut BTreeMap<delta::Name, Fill>) -> Walk {
-        let (mut assembler, mut entries) = (Assembler::default(), Vec::new());
-        for lsn in journal.lsns.clone() {
-            let mut bytes = journal.bytes(lsn).to_vec();
-            let opened = self.opened(journal, lsn, &mut bytes);
-            let Some(parts) = opened.ok().filter(|parts| assembler.admit(parts).is_ok()) else {
-                return (entries, lsn);
-            };
-            for part in parts {
-                let head = part.0;
-                let body = match assembler.feed(part) {
-                    Ok(Some(body)) => body,
-                    Ok(None) => continue,
-                    Err(_) => return (entries, lsn),
-                };
-                let (removed, inserted) = match delta::halves(head.kind, &body, journal.session) {
-                    Some(halves) => halves,
-                    None if delta::moved(&body).is_some() => (None, None),
-                    None => return (entries, lsn),
-                };
-                let removed = removed.and_then(|(removed, _)| names.get(&removed.name).copied());
-                let inserted = inserted.and_then(|inserted| {
-                    let entry = inserted.identity;
-                    let fill = self.fill(&entry.key, entry.version)?;
-                    names.insert(delta::name_of(&entry), fill);
-                    Some(fill)
-                });
-                entries.push(Entry {
-                    lsn,
-                    alone: head.count == 1,
-                    removed,
-                    inserted,
-                });
-            }
+    /// since a short removal states no key. A replay goes on behind a hole: it takes the removals of each block there
+    /// that passes its checks and drops its inserts.
+    fn walked(&self, journal: &Journal, names: &mut Names) -> Walk {
+        let mut walk = Walk {
+            entries: Vec::new(),
+            hole: journal.lsns.end,
+            lacks: None,
+        };
+        let (mut assembler, mut lsns) = (Assembler::default(), journal.lsns.clone());
+        let hole = lsns.find(|&lsn| {
+            let read = self.records(journal, lsn, (&mut assembler, names), &mut walk);
+            read.is_none()
+        });
+        let behind = lsns.find(|&lsn| self.command(journal, lsn).is_some());
+        if let Some((hole, behind)) = hole.zip(behind) {
+            walk.lacks.get_or_insert_with(|| {
+                format!("block {behind} passes its checks behind the hole at {hole}")
+            });
         }
-        (entries, journal.lsns.end)
+        walk.hole = hole.unwrap_or(walk.hole);
+        walk
+    }
+
+    /// Adds the records that end in the block of `lsn` to `walk`, and gives `None` for a block that is a hole.
+    fn records(
+        &self,
+        journal: &Journal,
+        lsn: u64,
+        (assembler, names): (&mut Assembler, &mut Names),
+        walk: &mut Walk,
+    ) -> Option<()> {
+        let mut bytes = journal.bytes(lsn).to_vec();
+        let parts = self.opened(journal, lsn, &mut bytes).ok()?;
+        assembler.admit(&parts).ok()?;
+        for part in parts {
+            let head = part.0;
+            let Some(body) = assembler.feed(part).ok()? else {
+                continue;
+            };
+            let (removed, inserted) = match delta::halves(head.kind, &body, journal.session) {
+                Some(halves) => halves,
+                None => delta::moved(&body).map(|_| (None, None))?,
+            };
+            let removed = removed.and_then(|(removed, _)| {
+                let stated = removed.whole();
+                let own = stated.and_then(|entry| self.fill(&entry.key, entry.version));
+                let fill = own.or_else(|| names.get(&removed.name).copied());
+                if fill.is_none() {
+                    walk.lacks.get_or_insert_with(|| {
+                        format!("block {lsn} removes an entry whose fill no block read names")
+                    });
+                }
+                Some((removed.name, fill?))
+            });
+            let inserted = inserted.and_then(|inserted| {
+                let entry = inserted.identity;
+                let (name, fill) = (
+                    delta::name_of(&entry),
+                    self.fill(&entry.key, entry.version)?,
+                );
+                names.insert(name, fill);
+                Some((name, fill))
+            });
+            walk.entries.push(Entry {
+                lsn,
+                alone: head.count == 1,
+                removed,
+                inserted,
+            });
+        }
+        Some(())
     }
 
     /// The step's target for `word`, and `None` for the word `none`.
@@ -715,6 +758,11 @@ impl Reading<'_> {
             .iter()
             .map(|journal| self.walked(journal, &mut names));
         let walks: Vec<Walk> = walks.collect();
+        if word != Word::None
+            && let Some(lacks) = walks.iter().find_map(|walk| walk.lacks.as_ref())
+        {
+            return Err(format!("the journal states no whole history: {lacks}"));
+        }
         match word {
             Word::None => Ok(None),
             Word::CheckpointUnit => self.of_slot(&self.placed(&load)?, &walks).map(Some),
@@ -745,17 +793,20 @@ impl Reading<'_> {
             )
         })?;
         let takes: Vec<Fill> = on(unit).collect();
-        let mut last = BTreeMap::new();
-        for entry in walks.iter().flat_map(|(entries, _)| entries) {
-            last.extend(entry.removed.map(|(key, _)| (key, None)));
-            last.extend(entry.inserted.map(|fill| (fill.0, Some(fill))));
+        // A removal ends the incarnation that it names and no later one of its key.
+        let mut last: BTreeMap<u64, (delta::Name, Fill)> = BTreeMap::new();
+        for entry in walks.iter().flat_map(|walk| &walk.entries) {
+            if let Some((name, (key, _))) = entry.removed
+                && last.get(&key).is_some_and(|(own, _)| *own == name)
+            {
+                last.remove(&key);
+            }
+            last.extend(entry.inserted.map(|own| (own.1.0, own)));
         }
-        let refilled = takes
-            .iter()
-            .filter_map(|(key, _)| last.get(key).copied().flatten());
+        let refilled = takes.iter().filter_map(|(key, _)| last.get(key));
         Ok(Chosen {
             target: Target::Unit(unit),
-            refilled: refilled.collect(),
+            refilled: refilled.map(|(_, fill)| *fill).collect(),
             takes,
         })
     }
@@ -763,13 +814,9 @@ impl Reading<'_> {
     /// For `journal-certified`, the lowest block below the certified end that holds a whole record of the pattern;
     /// for `journal-uncertified`, the lowest whole block at or above that end behind which a block names a later
     /// command.
-    fn of_journal(
-        &self,
-        journal: &Journal,
-        (entries, hole): &Walk,
-        word: Word,
-    ) -> Result<Chosen, String> {
-        let (certified, lsns) = (journal.certified, &journal.lsns);
+    fn of_journal(&self, journal: &Journal, walk: &Walk, word: Word) -> Result<Chosen, String> {
+        let (Walk { entries, hole, .. }, certified, lsns) =
+            (walk, journal.certified, &journal.lsns);
         let (lsn, lacks) = match word {
             Word::JournalCertified => {
                 let own =
@@ -797,7 +844,7 @@ impl Reading<'_> {
         let takes = behind
             .flat_map(|entry| [entry.removed, entry.inserted])
             .flatten();
-        let takes: BTreeSet<Fill> = takes.collect();
+        let takes: BTreeSet<Fill> = takes.map(|(_, fill)| fill).collect();
         match takes.is_empty() {
             true => Err(format!(
                 "{holds}: no record of the pattern stands at or behind {lsn}"
@@ -819,10 +866,10 @@ impl Reading<'_> {
 ///
 /// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a layout whose slots or journal
 /// end past the metadata prefix ([`Stored::slot`]), a root pair that no cold open writes over
-/// ([`Stored::resettable`]), a slot that reads damaged already
-/// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver
-/// that did not start, a command that failed, an attempt that did not stand, a read behind the write that shows
-/// another damage than the word's, and a stop that is not proven.
+/// ([`Stored::resettable`]), a slot that reads damaged already, a journal that states no whole history ([`Walk`])
+/// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver that did not start, a command that
+/// failed, an attempt that did not stand, a read behind the write that shows another damage than the word's, and a
+/// stop that is not proven.
 pub(super) fn struck<'a, R: CellRig<'a>>(
     rig: &mut R,
     stored: &Stored,
@@ -1389,7 +1436,13 @@ impl Account {
         let (open, line) = read.ok_or_else(|| format!("{name} is missing"))?;
         // The standing check asks this record of the last start and gives no verdict where the two do not go together.
         // Of an earlier start no rule asks it, so there the open record stands alone.
-        let named = composed(dir, ordinal, open.clone(), base, (exercise.seed, exercise.keys));
+        let named = composed(
+            dir,
+            ordinal,
+            open.clone(),
+            base,
+            (exercise.seed, exercise.keys),
+        );
         let open = named.unwrap_or(open);
         let stated: Value =
             serde_json::from_str(&line).map_err(|error| format!("{name}: {error}"))?;

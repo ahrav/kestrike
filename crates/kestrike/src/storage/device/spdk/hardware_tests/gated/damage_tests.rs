@@ -42,16 +42,19 @@ use super::owner::{TIME_CEILING_NS, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, shape, shard_read, tenured_by};
 use super::status;
 use crate::failover::records::{
-    Ancestry, Layout, Record, ShardRecord, Suffix, VolumeId, VolumeRecord, delta_blocks,
+    Ancestry, Layout, Record as _, ShardRecord, Suffix, VolumeId, VolumeRecord, delta_blocks,
 };
 use crate::failover::report::{Damage, Metadata, Phase, Retention, VolumeEntry};
 use crate::host::link::Status;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::storage::device::BlockWrite;
 use crate::storage::{BufferArena, IO_UNIT};
 
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::record::Crc32c;
-use crate::storage::recovery::{FormatId, LoadCause, LoadRefusal, Slot, encode_in};
+use crate::storage::recovery::delta::{self, Cause, Record, identity_of};
+use crate::storage::recovery::delta_tests::{packed_bodies, short_body, wide};
+use crate::storage::recovery::{CaptureEntry, FormatId, LoadCause, LoadRefusal, Slot, encode_in};
 use crate::storage::store::Key;
 
 /// What the first tenure leaves on the device.
@@ -243,6 +246,29 @@ impl<'a> Cell<'a> {
 
     fn device(&self) -> Vec<u8> {
         self.rig.media.borrow().clone()
+    }
+
+    /// Writes `unit` over the block of `lsn` of the shard's journal.
+    fn placed(&mut self, lsn: u64, unit: &[u8]) {
+        let layout = self.stored().layout;
+        let blocks = delta_blocks(&layout);
+        let at = (layout.units - blocks + lsn % blocks) as usize * IO_UNIT;
+        self.rig.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(unit);
+    }
+
+    /// Writes each record of `bodies`, a kind and a body, as a block and a command of its own from LSN `first` on.
+    fn journaled(&mut self, first: u64, bodies: &[(u8, Vec<u8>)]) {
+        let shard = self.stored().shard;
+        let session = shard.ancestry.as_slice()[0].session;
+        for (seq, body) in (0..).zip(bodies) {
+            let block = delta::Block {
+                shard: shard.shard,
+                session,
+                lsn: first + seq,
+            };
+            let units = packed_bodies(BlockWrite::Atomic, block, [(seq, body.clone())]);
+            self.placed(block.lsn, &units[0][..]);
+        }
     }
 
     /// Encodes the root that slot B holds again under another volume's format, so each slot holds a whole root and the
@@ -559,16 +585,28 @@ fn edited(text: &str, edit: impl Fn(&mut Value)) -> Option<String> {
     Some(format!("{value}\n"))
 }
 
-/// The fills of the pattern of `keys` keys with a row in `unit`, by a search of its bytes: a row opens with the 32
-/// bytes of its entry's key, and the entry's version stands 48 bytes on, little-endian. No decoder reads the unit.
-fn rows(unit: &[u8], keys: u64) -> Vec<(u64, u64)> {
-    let row = |key: u64| {
-        let name = key_bytes(key);
-        let at = unit.windows(name.len()).position(|bytes| *bytes == name)?;
-        let version = unit[at + 48..at + 56].try_into().unwrap();
-        Some((key, u64::from_le_bytes(version)))
+/// The identity that a row of `key` in `unit` states, by a search of its bytes: a row opens with the 32 bytes of its
+/// entry's key, and the entry's allocation, session and version follow, each eight bytes little-endian. No decoder reads
+/// the unit.
+fn row(unit: &[u8], key: u64) -> Option<delta::Identity> {
+    let name = key_bytes(key);
+    let at = unit.windows(name.len()).position(|bytes| *bytes == name)? + name.len();
+    let word = |place: usize| {
+        let from = at + 8 * place;
+        u64::from_le_bytes(unit[from..from + 8].try_into().unwrap())
     };
-    (0..keys).filter_map(row).collect()
+    Some(delta::Identity {
+        key: name,
+        allocation: word(0),
+        session: word(1),
+        version: word(2),
+    })
+}
+
+/// The fills of the pattern of `keys` keys with a [`row`] in `unit`.
+fn rows(unit: &[u8], keys: u64) -> Vec<(u64, u64)> {
+    let fill = |key: u64| Some((key, row(unit, key)?.version));
+    (0..keys).filter_map(fill).collect()
 }
 
 /// P-DM-1. The step changes the four bytes behind the header's bound in one unit, and that unit is the recorded one;
@@ -658,6 +696,102 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
             assert!(cell.device() == pristine, "{left:?} {word:?}");
         }
     }
+}
+
+/// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names and
+/// no newer one of its key, and it names its fill by itself where it states the whole identity. A removal that names no
+/// entry, and a block that passes its checks behind a hole, leave the lists short of what a replay does: the step refuses
+/// each. The records are written by hand behind the pattern's last act, one a block, and so are the lists.
+///
+/// Rejects a step that takes a late removal for the end of the key's newer fill, one that leaves out a removal of an
+/// entry that it never read, and one that lists the records ahead of a hole as all there are.
+#[test]
+fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
+    use Word::{CheckpointUnit, JournalCertified};
+    let arena = Left::Slot.arena();
+    let mut cell = Cell::filled(&arena, Left::Slot);
+    let (pristine, Stored { shard, layout }) = (cell.device(), cell.stored());
+    let suffix = shard.ancestry.as_slice()[0];
+    let first = suffix.certified;
+    let slot = shard.checkpoint.expect("a checkpoint").slot;
+    let unit = layout.prefix_unit(slot, 1).unwrap() as usize * IO_UNIT;
+    let unit = &pristine[unit..unit + IO_UNIT];
+    let taken = rows(unit, cell.cycle.acts.keys);
+    let [(a, _), (b, b1), (c, _), (d, d1), (e, _), ..] = taken[..] else {
+        panic!("the unit holds rows of five fills: {taken:?}");
+    };
+    let entry = |key: u64, slot: usize, version: u64| CaptureEntry {
+        key: key_bytes(key),
+        session: suffix.session,
+        version,
+        ..wide(slot, 8 * slot as u64, 1)
+    };
+    let insert = |key, slot, version| Record::Insert(entry(key, slot, version));
+    let removal = |identity| Record::Remove {
+        identity,
+        cause: Cause::Evict,
+    };
+    let remove = |key, slot, version| removal(identity_of(&entry(key, slot, version)));
+    let old = |key| removal(row(unit, key).unwrap());
+    let bodies = [
+        insert(a, 230, 11),
+        remove(a, 230, 11),
+        insert(a, 231, 12),
+        insert(b, 232, 13),
+        old(b),
+        insert(c, 233, 14),
+        remove(c, 233, 14),
+        old(d),
+        remove(e, 234, 15),
+    ]
+    .map(|record| record.body().unwrap());
+    cell.journaled(first, &bodies);
+    let damage = cell.struck(CheckpointUnit).unwrap().damage.unwrap();
+    assert_eq!(damage.takes, taken);
+    assert_eq!(damage.refilled, [(a, 12), (b, 13)]);
+
+    let restored = |cell: &mut Cell<'_>, bodies: &[(u8, Vec<u8>)]| {
+        cell.rig.media.borrow_mut().copy_from_slice(&pristine);
+        cell.journaled(first, bodies);
+    };
+    restored(&mut cell, &bodies);
+    cell.certified_to(first + bodies.len() as u64);
+    let damage = cell.struck(JournalCertified).unwrap().damage.unwrap();
+    assert_eq!(damage.target, Target::Lsn(first));
+    let listed = [
+        (a, 11),
+        (a, 12),
+        (b, b1),
+        (b, 13),
+        (c, 14),
+        (d, d1),
+        (e, 15),
+    ];
+    assert_eq!(damage.takes, listed);
+
+    let refused = |cell: &mut Cell<'_>, holds: &str| {
+        let ahead = cell.device();
+        for word in [CheckpointUnit, JournalCertified] {
+            let found = cell.struck(word);
+            let Err(Unstruck::Refused(why)) = &found else {
+                panic!("{word:?}: {found:?}");
+            };
+            assert!(why.contains(holds), "{word:?}: {why}");
+            assert!(cell.device() == ahead, "{word:?}");
+        }
+        assert_eq!(cell.struck(Word::None).unwrap().damage, None);
+    };
+    let unnamed = short_body(&entry(e, 234, 15), Cause::Evict, suffix.session, None);
+    restored(&mut cell, &[bodies[0].clone(), unnamed]);
+    let block = first + 1;
+    refused(&mut cell, &format!("block {block} removes an entry"));
+    restored(&mut cell, &bodies[..3]);
+    cell.placed(block, &[0; IO_UNIT]);
+    let hole = format!(
+        "block {} passes its checks behind the hole at {block}",
+        block + 1
+    );
+    refused(&mut cell, &hole);
 }
 
 /// Asserts what the check beside the serving owner printed, sent and published for a cycle that its rule passes, and
@@ -1577,7 +1711,10 @@ fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
         let host = Host::rooted(&root, &mappings.instance, &mappings.boot);
         let bound = damage::binder(host, &state).bind("vol0simulated", &manifest, false);
         let why = bound.expect_err("a scratch host binds nothing").why;
-        (why.contains("cell-node.lock"), state.join(OWNER_LOCK).exists())
+        (
+            why.contains("cell-node.lock"),
+            state.join(OWNER_LOCK).exists(),
+        )
     };
     let held = super::reading::Admission::taken(&state).unwrap();
     assert_eq!(bound(), (true, false), "beside another holder");

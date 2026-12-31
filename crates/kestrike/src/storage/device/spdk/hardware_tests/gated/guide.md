@@ -3724,7 +3724,9 @@ prefix, so every unit that it reads or writes is one of that prefix and no paylo
   and its checksum names a later command.
 
 A device with no such target ends the step with exit 2, nothing written and a reason that states what the slot or
-the suffix holds. So does a slot that reads damaged already. Such a cycle gives no result.
+the suffix holds. So does a slot that reads damaged already, and so does a journal whose blocks do not state all that
+a replay does: one with a block that passes its checks behind a suffix's first hole, as a command that landed in part
+leaves it, and one with a removal whose fill no block read names. Such a cycle gives no result.
 
 **The damage.** The step complements 4 bytes of the target, from byte 128 on: one burst of 32 bits, which the
 target's crc32c never misses. The header ends at or below that byte and stays whole, so the target fails its chunk
@@ -3771,7 +3773,7 @@ that is the program's rendering of it. The ordinal is that of the start that fol
 | `damage.before`, `damage.after` | the SHA-256 of that range as read ahead of the write and behind it |
 | `damage.class` | `chunk`, the class that the cache's decode gave behind the write |
 | `damage.takes` | for a unit, each key and version of the pattern with a row on it; for a block, each key and version of the pattern that a record at or behind it in the suffix inserts or removes |
-| `damage.refilled` | for a unit, the fills that a whole record of a suffix makes for a key of `takes` where that record is the key's last; empty for a block |
+| `damage.refilled` | for a unit, the fills that a whole record of a suffix makes for a key of `takes` and that no later record removes; empty for a block |
 | `lines` | the rows of the ledger at the step, which hold every act of the pattern |
 | `shard`, `volume` | the shard of the record that the step read, and the volume that it names active |
 
