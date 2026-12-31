@@ -1895,7 +1895,7 @@ fn the_table_s_rows_are_the_cell_as_its_recipe_states_it_and_the_kind_io2_itself
 }
 
 /// The start forms under the hardware tests that no row builds, each with the reason.
-const EXCEPTED: [(&str, &str); 4] = [
+const EXCEPTED: [(&str, &str); 5] = [
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_ceiling/cell_form.start.rs",
         "its lay over the start commit of the kind io2 is stated in the decision record and made \
@@ -1914,9 +1914,18 @@ const EXCEPTED: [(&str, &str); 4] = [
          module's ceiling_tests holds its lines to the compiled root's",
     ),
     (
+        "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/tenure_form.start.rs",
+        "its lay over the start commit of the kind io2 is made by hand and by no tool, beside \
+         volume_form.start.rs of its module: the case \
+         the_two_forms_of_the_tenure_s_calls_hold_the_same_functions_and_type_names of the \
+         module's tenure_tests holds its functions, signatures and type names to the compiled \
+         form's",
+    ),
+    (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2_journal/volume_form.start.rs",
-        "its lay does not build: the journal module calls items the start tree lacks through no \
-         form",
+        "its lay over the start commit of the kind io2 is made by hand and by no tool: the \
+         journal module is laid there beside the modules io2 and io2_ceiling, each with its own \
+         start forms, and a row of the table exchanges one pair of forms",
     ),
 ];
 
