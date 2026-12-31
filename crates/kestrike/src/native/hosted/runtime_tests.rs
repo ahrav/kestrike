@@ -67,6 +67,7 @@ use crate::storage::{
 
 mod boot_mark;
 mod contained;
+mod ended_gets;
 mod further_counts;
 mod peer_turns;
 mod port_counts;
@@ -185,6 +186,10 @@ pub(crate) struct Gate {
     short_sends: AtomicUsize,
     /// The sends of which the driver's transport took none while its one header buffer was out, with no error.
     empty_sends: AtomicUsize,
+    /// Whether the driver's transport takes none of a send it is offered, with no error, as a port does whose ring stands full. It yields to `failing` and to a frame set aside, and stands ahead of the one header.
+    blocked: AtomicBool,
+    /// The sends of which the driver's transport took none while it was blocked.
+    blocked_sends: AtomicUsize,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
     planted: Mutex<Option<Plant>>,
     shares: AtomicBool,
@@ -357,6 +362,12 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
                 (self.gate.purges.lock().unwrap()).push((false, key, low, high));
             }
             return Err(DatagramError::RecoveryDue);
+        }
+        // The blocked port: the frames of the send stay with the driver, none of them failed.
+        if self.gate.blocked.load(Ordering::SeqCst) {
+            let took_none = usize::from(!batch.is_empty());
+            (self.gate.blocked_sends).fetch_add(took_none, Ordering::SeqCst);
+            return Ok(0);
         }
         // The one header: a send takes one frame while the buffer stands free, and none while the device holds it.
         let one = self.gate.one_header.load(Ordering::SeqCst);

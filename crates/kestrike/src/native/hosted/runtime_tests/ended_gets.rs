@@ -1,0 +1,136 @@
+//! Gets that ended while the driver's transport took no frame, over the simulated link: what each leaves in the table.
+//!
+//! A get that reached no owner leaves nothing: no GET frame of it stands with the transport, so the engine owes no CANCEL for it and lets its request go in the turn that ends it. A get of which a GET frame left keeps its request, and with it its entry, until the transport took its CANCEL. Each case turns the polling thread by the gate's steps, so its turns are counted and none runs between two of its readings.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread;
+use std::time::Duration;
+
+use super::{Custody, Gate, done, get, link_up, stop_returned};
+use crate::native::hosted::handle::Handle;
+use crate::net::driver::Outcome;
+
+/// The gets of the first case.
+const GETS: u64 = 3;
+
+/// The wait of each of them, in microseconds: far above the time the turns ahead of its end take.
+const WAIT_US: u64 = 50_000;
+
+/// What the engine counted and what the link took of the driver's sends: the gets the engine's wait ended, the gets whose first GET frame the transport took, the request datagrams and the CANCEL frames.
+fn seen(gate: &Gate, handle: &Handle) -> (u64, u64, usize, u64) {
+    let fetch = handle.counters().fetch.expect("a turn left its report");
+    (
+        fetch.outcomes.timed_out,
+        fetch.first_sends.iter().sum(),
+        gate.requests.load(Ordering::SeqCst),
+        gate.cancels.load(Ordering::SeqCst),
+    )
+}
+
+/// A GET THAT REACHED NO OWNER LEAVES NO ENTRY IN USE: with the session open the transport stops taking frames, and three gets are submitted. The engine admits each and offers its GET frame, which the transport refuses in every turn, so no frame of them leaves. The turn behind their deadline ends each by the engine's wait, and once each completion is taken and dropped the table counts no entry in use, with the transport still taking none: the link took no request and no CANCEL from the first submit on.
+///
+/// The case rejects an engine that queues a CANCEL for a get of which no GET frame was handed to a send: that CANCEL cannot leave while the transport takes no frame, so each such get keeps its request and the table counts three entries in use.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    // The turns behind the session's first answer retire it, so every entry is free.
+    gate.passed(8);
+    let shut = gate.stall();
+    assert_eq!(handle.counters().entries_in_use, 0, "premise");
+    let (timed_out, first_sends, requests, cancels) = seen(&gate, &handle);
+    gate.blocked.store(true, Ordering::SeqCst);
+    let deadline_us = handle.now_us() + WAIT_US;
+    let tickets = [0x91, 0x92, 0x93].map(|key| {
+        let submitted = handle.get([key; 32], 0, deadline_us);
+        submitted.expect("the table takes the get").ticket
+    });
+    // The turn behind the submits starts the gets with the driver, and each later one offers their GET frames again.
+    for _ in 0..4 {
+        gate.step();
+    }
+    assert!(
+        gate.blocked_sends.load(Ordering::SeqCst) > 0,
+        "the transport was offered a frame and took none"
+    );
+    assert_eq!(handle.counters().entries_in_use, GETS);
+    while handle.now_us() <= deadline_us {
+        thread::sleep(Duration::from_millis(1));
+    }
+    // The turn behind the deadline ends each get, and the one behind it has nothing left to do for them.
+    gate.step();
+    gate.step();
+    for ticket in tickets {
+        assert_eq!(done(handle.take(ticket)).outcome(), Outcome::Expired);
+    }
+    assert_eq!(
+        seen(&gate, &handle),
+        (timed_out + GETS, first_sends, requests, cancels),
+        "the engine's wait ended each get, and no GET and no CANCEL of them left"
+    );
+    assert_eq!(
+        handle.counters().entries_in_use,
+        0,
+        "a get that reached no owner keeps no entry while the transport takes no frame"
+    );
+    gate.blocked.store(false, Ordering::SeqCst);
+    drop(shut);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
+}
+
+/// A GET THAT REACHED ITS OWNER KEEPS ITS ENTRY UNTIL ITS CANCEL HAS LEFT: the link takes a get's GET frame, the transport then stops taking frames, and the get's caller cancels it. Through eight turns the table counts the get's entry in use and the link takes no CANCEL. The transport takes frames again, and within the turns of a cancel's own way the entry is free and the link took one CANCEL.
+///
+/// The case rejects an engine that lets a get go, with its CANCEL unsent, of which a GET frame left: the entry would be free while the transport still takes no frame, and its owner would be told nothing.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_get_that_reached_its_owner_keeps_its_entry_until_the_transport_took_its_cancel() {
+    let gate: Arc<Gate> = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    gate.passed(8);
+    let shut = gate.stall();
+    // The owner takes no turn, so nothing but the cancel ends the get.
+    gate.silent.store(true, Ordering::SeqCst);
+    let (_, first_sends, _, cancels) = seen(&gate, &handle);
+    let ticket = get(&handle, [0x94; 32]);
+    // The turn behind the submit starts the get with the driver, and the next sends it.
+    gate.step();
+    gate.step();
+    assert_eq!(seen(&gate, &handle).1, first_sends + 1, "the GET left");
+    gate.blocked.store(true, Ordering::SeqCst);
+    assert!(handle.cancel(ticket), "this call cancelled the get");
+    for _ in 0..8 {
+        gate.step();
+    }
+    assert!(
+        gate.blocked_sends.load(Ordering::SeqCst) > 0,
+        "the transport was offered the CANCEL and took none"
+    );
+    assert_eq!(
+        (handle.counters().entries_in_use, seen(&gate, &handle).3),
+        (1, cancels),
+        "the cancelled get keeps its entry while its CANCEL has not left"
+    );
+    gate.blocked.store(false, Ordering::SeqCst);
+    let mut turns = 0;
+    while handle.counters().entries_in_use > 0 {
+        assert!(turns < 16, "the entry is free once the CANCEL left");
+        gate.step();
+        turns += 1;
+    }
+    assert_eq!(seen(&gate, &handle).3, cancels + 1, "one CANCEL left");
+    gate.silent.store(false, Ordering::SeqCst);
+    drop(shut);
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
+}
