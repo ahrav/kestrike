@@ -181,8 +181,8 @@
 //!   history leaves out for an uncertain removal alone: the preservation
 //!   account then succeeds where an unknown exclusion is due.
 //!
-//! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut and stands under the hypothesis of the activation's row, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
-//! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, an acknowledged live fill, or a `PageSaturated` row under the hypothesis of the activation's row, since a serving tenure alone writes a coverage page past its fence.
+//! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut and stands under the evidence of the activation's row, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
+//! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, an acknowledged live fill, or a `PageSaturated` row under the evidence of the activation's row, since a serving tenure alone writes a coverage page past its fence.
 //! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
 //! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
@@ -209,8 +209,9 @@
 //! member that the tenure restored, read or ended is judged as it is with no row.
 //! The `Loaded` row is the one witness of the commit: a load that ended short of it restores nothing and may leave
 //! no row of its own, as a load that omitted every member does, so where the row is missing the members are lost.
-//! The row states how many entries the load left out by its own rules, and where more members than that would count,
-//! none does: the load can lose an entry ahead of the rule that leaves it out, while the page's row stands.
+//! The row states how many entries the load left out for their coverage or for an absent pair, and where more members
+//! than that would count, none does: the load can lose an entry ahead of the rule that leaves it out, while the page's
+//! row stands.
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
@@ -789,17 +790,17 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
 /// ([`under_activation`]). A `PageSaturated` row of the entry's key stands
 /// ahead of the activation, and so names an earlier tenure; one of qualified
 /// evidence counts for no entry, since this does not ask what the recovery
-/// ledger asks of a qualified write. A `Loaded` row of
-/// the activated tenure and its cut, in the activation's span, says that the
-/// load committed. No row of the tenure in that span says that it gave the cut
-/// up, by a refusal or a drop. And no live row of the tenure shows the entry
-/// resident: a restore of it from the cut, a hit or an expired lookup of it,
-/// or an end of it, as an eviction is.
+/// ledger asks of a qualified write. A `Loaded` row of the activated tenure
+/// and its cut, in the activation's span, says that the load committed. No row
+/// of the tenure in that span says that it gave the cut up, by a refusal or a
+/// drop. And no live row of the tenure shows the entry resident: a restore of
+/// it from the cut, a hit or an expired lookup of it, or an end of it, as an
+/// eviction is.
 ///
-/// The `Loaded` row states how many entries the load left out by its own
-/// rules, whatever the rule. Where more entries than that would count, the
-/// load lost one of them for another cause and the rows do not tell which, so
-/// none counts. An entry counts once by its key and label, however many
+/// The `Loaded` row states how many entries the load left out, for their
+/// coverage or for an absent pair. Where more entries than that would count,
+/// the load lost one of them for another cause and the rows do not tell which,
+/// so none counts. An entry counts once by its key and label, however many
 /// capture rows of the cut name it, and it counts also where recorded damage
 /// of its payload excuses it: the load reads no payload, so it left that entry
 /// out like any other. Damage of the entry's row unit, or of the whole volume,
@@ -937,7 +938,7 @@ fn in_span(row: &Row, log: &ActivationLog, activation: &Activation) -> bool {
 }
 
 /// The response ordinal of the drop of `activation`'s cut by its own tenure.
-/// The tenure tag, the cut and the hypothesis of the activation's row
+/// The tenure tag, the cut and the evidence of the activation's row
 /// ([`under_activation`]) identify the drop within the activation's
 /// span.
 fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
@@ -961,8 +962,8 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
 }
 
 /// The `LoadRefused` rows of `activation`'s tenure and cut in the activation's span and under its evidence
-/// ([`under_activation`]), each naming a journal block that
-/// the load read, and none once the tenure made use of the cut ([`uses_cut`]).
+/// ([`under_activation`]), each naming a journal block that the load read, and none once the tenure made use of the cut
+/// ([`uses_cut`]).
 pub(super) fn refusals<'r>(
     rows: &[&'r Row],
     log: &ActivationLog,
@@ -989,7 +990,7 @@ pub(super) fn refusals<'r>(
 /// Whether `tenure` made use of `cut` or acted beside it: it restored an
 /// entry from the cut, answered a live lookup with an outcome that carries
 /// information, ended an entry's visibility, wrote, stored a coverage page
-/// saturated by a row under the hypothesis of the row that activated it
+/// saturated by a row under the evidence of the row that activated it
 /// ([`under_activation`]), or acknowledged a live fill.
 fn uses_cut(rows: &[&Row], log: &ActivationLog, tenure: Tenure, cut: CutId) -> bool {
     rows.iter().any(|row| {

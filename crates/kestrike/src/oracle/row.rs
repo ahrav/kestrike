@@ -104,9 +104,8 @@ pub(crate) struct Row {
     pub(crate) damaged_unit: Option<u32>,
     /// The load cause a `Dropped` row names.
     pub(crate) load_cause: Option<LoadCause>,
-    /// The entries that the load of a `Loaded` row left out by its own rules,
-    /// as its report counts them. A row that states none accounts for no
-    /// omission.
+    /// The entries that the load of a `Loaded` row left out for their coverage
+    /// or for an absent pair. A row that states none accounts for no omission.
     pub(crate) left_out: Option<u64>,
     /// The script's witness that the provider it gave the publishing tenure
     /// read untrusted at this publication.

@@ -94,8 +94,9 @@
 //! it counts as a member, and the account lists it apart from the excused
 //! ones. A member that the load restored is no omission: answered only by
 //! misses, it fails unless recorded damage excuses it, as it does with no such
-//! page. A row of the load's commit states how many entries the load left out,
-//! and where more members than that would be omitted, none is. A planned handoff
+//! page. A row of the load's commit states how many entries the load left out
+//! for their coverage or for an absent pair, and where more members than that
+//! would count, none is omitted. A planned handoff
 //! whose account lists an omitted member is not exact.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for

@@ -18,9 +18,8 @@
 //! A `Dropped` row requires a cut and the tenure that dropped it.
 //! A `LoadRefused` row requires a cut, the tenure whose load refused it and one device unit.
 //! A `PageSaturated` row requires a key and the tenure that stored the key's coverage page saturated.
-//! A `Loaded` row requires a cut and the tenure whose load of it committed, and is malformed with a subject or a candidate
-//! key: a load ends
-//! for its whole cut and for no one key.
+//! A `Loaded` row requires a cut and the tenure whose load of it committed, and is malformed with a subject or a
+//! candidate key: a load ends for its whole cut and for no one key. It may state how many entries the load left out.
 //! The remote PUT kinds, from `PutBegin` on, describe one upload attempt;
 //! [`attempt`](super::attempt) holds their further rules.
 
@@ -110,8 +109,8 @@ pub(crate) enum ActionKind {
     /// every version of the key. The row's writer holds the evidence that the page's entries passed the page's cap,
     /// and writes one row for each key it knows on the page; the oracle checks none of it.
     PageSaturated,
-    /// A tenure's warm load of the cut committed, so each captured entry that the load left out, it left out by its own
-    /// rules. The row's writer holds the evidence of the commit; the oracle checks none of it.
+    /// A tenure's warm load of the cut committed. The row's writer holds the evidence of the commit and of the count of
+    /// the entries that the load left out; the oracle checks none of it.
     Loaded,
 }
 

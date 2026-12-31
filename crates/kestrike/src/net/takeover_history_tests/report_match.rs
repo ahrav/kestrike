@@ -1,8 +1,9 @@
 //! The report match: three legs that hold a load's own report to the history the harness wrote for it.
 //!
 //! The retention oracle judges the rows of a history: the restores of an activation against its retained set and
-//! the reads against the restores. It reads no figure of a load's recovery report, so a change of a figure alone
-//! leaves its verdict as it was. [`activate`] notes each load it records with a copy of the
+//! the reads against the restores. It reads no report. The one figure of a report that reaches it is the count that the
+//! row of a load's commit copies, so a change of a figure of the report alone leaves its verdict as it was. [`activate`]
+//! notes each load it records with a copy of the
 //! owner's recovery report ([`Load`]), and [`World::judged`] runs [`judge`] over the history's rows and the notes,
 //! behind the oracle and the ownership monitor. The legs read three figures of the report's warm report:
 //!

@@ -238,9 +238,10 @@ enum Event {
     /// holds ([`World::note_saturated`]): the next load omits the object at every version, whether or not an INVALIDATE
     /// named it.
     PageSaturated { n: u8, tenure: Tenure },
-    /// `tenure`'s warm load of cut `cut` committed, so each entry of the cut that it did not restore it left out by its
-    /// own rules. A load that refused its cut never commits, whatever row tells of the refusal, and gets none
-    /// ([`activate`]). `left_out` is the count of those entries by the load's report ([`report_match::Load::left_out`]).
+    /// `tenure`'s warm load of cut `cut` committed. A load that refused its cut never commits, whatever row tells of the
+    /// refusal, and gets none ([`activate`]). `left_out` counts the entries that the load's conversion left out for an
+    /// absent pair or for their coverage, by its report ([`report_match::Load::left_out`]): an entry that the load lost
+    /// ahead of the conversion stands in no count.
     Loaded {
         tenure: Tenure,
         cut: CutId,
