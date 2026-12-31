@@ -420,6 +420,9 @@ impl Plan {
                 .map(|call| self.of(call).text(&[Writer::Program]))
                 .collect();
             if !apart.is_empty() {
+                if place + 1 == STREAMS.len() && !printed.ends_with('\n') {
+                    printed.push('\n');
+                }
                 printed.push_str(&marker(stream));
                 printed.push_str(&apart);
                 if !apart.ends_with('\n') {
@@ -2701,22 +2704,30 @@ fn a_stream_that_ends_its_open_line_behind_the_tool_s_read_gets_no_line_feed() {
 /// The last stream's text gets no line feed where it ends at no line end: no further stream follows it.
 /// The run passes otherwise, and the last call's last chunk is a line with no end. Standard output
 /// holds the judge's report behind that line's last byte, and the text that the judge reads ends with it.
-/// A tool that ends each stream's open line puts a line feed there.
+/// A tool that ends each stream's open line puts a line feed there. In the second run a test program of that
+/// stream wrote to standard error: the tool's line on that text then starts at a line's start on standard
+/// output, behind a line feed that the judge's text does not hold.
 #[test]
 fn the_last_stream_s_text_that_ends_at_no_line_end_gets_no_line_feed() {
-    let case = Case::new();
-    let mut planned = passing();
-    let kept = case.dir.join("judged");
     let open = "a last line that stands open";
-    planned.step("list-tools").keep = Some(kept.clone());
-    planned.step("others-doc").chunks.push(out(open.to_owned()));
-    let ended = case.judged(&planned, &[]);
-    assert_eq!(ended.code, 0, "{}", ended.err);
-    let judged = report(&planned, &ended.out);
-    assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
-    let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
-    assert!(judged_text.ends_with(open), "a byte stands behind the text");
-    assert_eq!(sorted_steps(&ended.records), whole());
+    for apart in ["", "a test program's line on standard error\n"] {
+        let case = Case::new();
+        let mut planned = passing();
+        let kept = case.dir.join("judged");
+        planned.step("list-tools").keep = Some(kept.clone());
+        planned.step("others-doc").chunks.push(out(open.to_owned()));
+        if !apart.is_empty() {
+            let written = chunk(Writer::Program, apart.to_owned());
+            planned.step("others").chunks.push(written);
+        }
+        let ended = case.judged(&planned, &[]);
+        assert_eq!(ended.code, 0, "{apart:?}: {}", ended.err);
+        let judged = report(&planned, &ended.out);
+        assert_eq!(field(&judged, &["credited"]), &Value::Bool(true));
+        let judged_text = fs::read_to_string(kept).expect("the listing call copied the text");
+        assert!(judged_text.ends_with(open), "a byte stands behind the text");
+        assert_eq!(sorted_steps(&ended.records), whole());
+    }
 }
 
 /// One line feed stands between two calls of one stream where the first of them leaves its last line
@@ -3736,6 +3747,19 @@ fn uname_output_of_more_than_256_bytes_ends_the_tool_1_and_starts_no_judge() {
     assert_eq!(ended.out, planned.printed());
 }
 
+/// A `uname` that fails is a fault, also where it printed an architecture first: the tool ends 1 behind the
+/// line that names its status, and no judge is asked for what a failed command printed.
+#[test]
+fn a_uname_that_ends_above_0_ends_the_tool_1_with_no_report() {
+    let case = Case::new();
+    case.stand_in("uname", &format!("#!/bin/sh\necho {ARCH}\nexit 3\n"));
+    let planned = passing();
+    let ended = case.judged(&planned, &[]);
+    assert_eq!(ended.err, "suite-with-selection: uname ended 3\n");
+    assert_eq!((ended.code, ended.out), (1, planned.printed()));
+    assert_eq!(sorted_steps(&ended.records), whole());
+}
+
 /// A stand-in `uname` that runs the command `ahead` and then runs on until a SIGTERM ends it, which it
 /// records in the file that `UNAME_SIGNALS` names. By itself it ends as a waiting step of the stand-in
 /// Cargo does, 98 once the process that started it is gone and 97 at the cases' limit, and it prints
@@ -3969,25 +3993,70 @@ fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
     }
 }
 
+/// Copies the judge's files to `top` with the first ordinary row of the library in the registry turned
+/// into a quarantine whose last day has passed, and returns the judge's line on that policy gap.
+fn with_a_gap(top: &Path) -> String {
+    let registry = "scripts/test-registry.json";
+    copied(
+        top,
+        &[
+            registry,
+            "scripts/test-inventory.json",
+            "verification/obligations.json",
+        ],
+    );
+    let place = top.join(registry);
+    let text = fs::read_to_string(&place).expect("the registry is read");
+    let mut held = parse(&text).expect("the registry is JSON");
+    let Value::Object(object) = &mut held else {
+        panic!("the registry is an object");
+    };
+    let Some(Value::Array(rows)) = object.get_mut("rows") else {
+        panic!("the registry holds its rows");
+    };
+    let is = |row: &Value, key: &str, text: &str| member(row, key).is_some_and(|v| word(v) == text);
+    let row = rows
+        .iter_mut()
+        .find(|row| is(row, "cfg", "ordinary") && is(row, "target", LIBRARY))
+        .expect("the library has an ordinary row");
+    let id = word(field(row, &["id"])).to_owned();
+    let Value::Object(row) = row else {
+        panic!("a row is an object");
+    };
+    for (key, text) in [
+        ("class", "flaky-quarantine"),
+        ("cause", "flaky: the case fails one run in many"),
+        ("ticket", "steady-the-case"),
+        ("recipe", "bash scripts/tool.sh reproduce-test"),
+        ("first_failure", "the workspace lane's first red run"),
+        ("date", "2026-06-10"),
+        ("expiry", "2026-09-01"),
+    ] {
+        row.insert(key, Value::String(Text::from(text)));
+    }
+    fs::write(&place, line(&held)).expect("the registry is written");
+    format!("select-tests: policy gap: {id} expired on 2026-09-01\n")
+}
+
 /// A failed listing whose text ends at no line end gets one, so the tool's own next line starts at a line's
-/// start. The judge's lines on a policy gap of the inventory may stand ahead of the closing line.
+/// start. The judge's line on a policy gap of the registry stands behind that line end and ahead of the
+/// closing line, which is the last. The tool runs over a top whose registry has one such gap.
 #[test]
 fn a_failed_listing_that_leaves_its_last_line_open_gets_a_line_feed_ahead_of_the_tool_s_line() {
     let case = Case::new();
+    let top = case.dir.join("tree");
+    let gap = with_a_gap(&top);
     let mut planned = passing();
     let failing = planned.step(LIST[1]);
     failing.exit = 7;
     failing.chunks.push(err("error: the listing failed".into()));
-    let ended = case.judged(&planned, &[]);
+    let ended = case.ended(case.start_in(&top, &planned, &[]));
     assert_eq!(ended.code, 7, "{}", ended.err);
     let printed = planned.text(&LIST);
     assert!(printed.ends_with("error: the listing failed"));
+    let closed = closing(7, [0, 7, 0, 0]);
     let behind = ended.err.strip_prefix(&format!("{printed}\n"));
-    let behind = behind.unwrap_or_else(|| panic!("{}", ended.err));
-    let mut lines: Vec<&str> = behind.split_inclusive('\n').collect();
-    assert_eq!(lines.pop(), Some(closing(7, [0, 7, 0, 0]).as_str()));
-    let gap = |line: &&str| line.starts_with("select-tests: policy gap: ");
-    assert!(lines.iter().all(gap), "{lines:?}");
+    assert_eq!(behind, Some(format!("{gap}{closed}").as_str()));
 }
 
 /// A test filter that the caller gives ahead of `--` goes to every call: the build step's, the streams'
@@ -6879,9 +6948,10 @@ fn an_entry_whose_line_feed_fails_for_another_cause_than_the_limit_takes_no_sign
 }
 
 /// Sets the soft limit of open descriptors of the process that calls it to `count` and keeps its hard
-/// limit: the process then holds the descriptors below `count` and no further one. Ahead of that it marks
-/// each descriptor above 2 that the process holds to close at its `execve`, so the program it
-/// becomes starts with its three streams alone, whatever descriptors the test runner inherited.
+/// limit: the process then opens the descriptors below `count` and no further one. Ahead of that it marks
+/// each descriptor from 3 to 65,535 that the process holds to close at its `execve`, so the program it
+/// becomes has each number between its three streams and `count` free, whatever descriptors the test runner
+/// inherited.
 fn limit_descriptors(count: libc::rlim64_t) -> io::Result<()> {
     let mut limit = libc::rlimit64 {
         rlim_cur: 0,
@@ -6963,6 +7033,7 @@ fn entry_with_descriptors(
     unsafe { command.pre_exec(move || limit_descriptors(count)) };
     let (status, printed, errors) = ran(command, "the entry did not end");
     assert_eq!(printed, "", "{status:?}");
+    assert!(!errors.contains("FILE"), "the entry's own words: {errors}");
     (
         status.code(),
         errors.replace(file.to_str().expect("a UTF-8 path"), "FILE"),

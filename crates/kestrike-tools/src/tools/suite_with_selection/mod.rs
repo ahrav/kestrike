@@ -891,6 +891,13 @@ mod linux {
             .as_ref()
     }
 
+    /// The stop signal that the tool has recorded, as the end it asks for.
+    fn unstopped() -> Result<(), End> {
+        INTERRUPT
+            .check()
+            .map_err(|Interrupted(signal)| End::Stop(signal))
+    }
+
     /// Writes `data` to the descriptor `sink`, one of the caller's two streams, through [`put_all`] and the
     /// stream's [`outlet`], and returns [`End::Stop`] where a stop signal has arrived before the stream took
     /// all of it. It looks for a stop ahead of each `PIPE_BUF` bytes and while they wait for room, and not
@@ -903,15 +910,12 @@ mod linux {
         } else {
             err.as_fd()
         };
-        let stop = |Interrupted(signal)| End::Stop(signal);
         for piece in data.chunks(libc::PIPE_BUF) {
-            INTERRUPT.check().map_err(stop)?;
-            put_all(own, outlet(own), piece, || INTERRUPT.check()).map_err(|unwritten| {
-                match unwritten {
-                    Unwritten::Stopped(signal) => stop(signal),
-                    Unwritten::Failed(error) => {
-                        End::Fault(format!("cannot write to descriptor {sink}: {error}"))
-                    }
+            unstopped()?;
+            put_all(own, outlet(own), piece, unstopped).map_err(|unwritten| match unwritten {
+                Unwritten::Stopped(stop) => stop,
+                Unwritten::Failed(error) => {
+                    End::Fault(format!("cannot write to descriptor {sink}: {error}"))
                 }
             })?;
         }
@@ -1219,11 +1223,13 @@ mod linux {
     /// Writes to standard output what the test programs of the stream `name` wrote to standard error,
     /// the file `errors` from its position onward: one line of the tool's that says whose text follows
     /// and that it stands apart from the judged text, the file's bytes, and a line end where the last
-    /// of them is none. It writes nothing for a file that holds no byte. It gives `markers` the bytes
-    /// it writes, and ends the file's last line there; a line that `markers` cannot read, or a marker
-    /// that it cannot write, is the fault it returns.
+    /// of them is none. It writes nothing for a file that holds no byte. Where `open` says that the text
+    /// ahead of it ends inside a line, a line feed stands ahead of the tool's line. It gives `markers` the
+    /// bytes it writes of the file, and ends the file's last line there; a line that `markers` cannot read,
+    /// or a marker that it cannot write, is the fault it returns.
     pub(super) fn section(
         name: &str,
+        open: bool,
         errors: &mut File,
         markers: &mut Markers<'_>,
     ) -> Result<(), End> {
@@ -1231,8 +1237,9 @@ mod linux {
         pieces(errors, |piece| {
             if last.is_none() {
                 let line = format!(
-                    "{NAME}: what the test programs of the stream {name} wrote to standard error, apart \
-                     from the judged text:\n"
+                    "{}{NAME}: what the test programs of the stream {name} wrote to standard error, apart \
+                     from the judged text:\n",
+                    if open { "\n" } else { "" }
                 );
                 put(OUT, line.as_bytes())?;
             }
@@ -1275,7 +1282,9 @@ mod linux {
     /// `shown` writes one line feed behind that text, to standard output and to `judged` alike and
     /// ahead of the chain's standard-error section, so the next chain's first line starts at a line's
     /// start. A text that holds no byte, a text that ends at a line feed, the last chain's text and a
-    /// copy of a chain that still runs get none. What stands between two calls of one chain is in the
+    /// copy of a chain that still runs get none. Where the last chain's text ends inside a line, its
+    /// section opens with a line feed of its own, which `judged` does not get.
+    /// What stands between two calls of one chain is in the
     /// chain's file ahead of the copy, the line feed of [`ended`] in a stream's file among it.
     ///
     /// Each piece of a chain's file that goes to standard output is appended to the text of `judged`,
@@ -1308,14 +1317,15 @@ mod linux {
                 // byte is no line feed, one line feed ends its open last line, on standard output and
                 // in `judged` alike and ahead of the chain's standard-error section, so the next
                 // chain's first line starts at a line's start for the reader and for the judge.
-                let open = last.take().is_some_and(|byte| byte != b'\n');
+                let mut open = last.take().is_some_and(|byte| byte != b'\n');
                 if open && at + 1 < count {
                     printed(&mut judged, b"\n")?;
+                    open = false;
                 }
                 if let Some((name, errors)) = &mut text.apart {
                     match judged.as_mut() {
-                        Some(judged) => section(name, errors, &mut judged.markers)?,
-                        None => section(name, errors, &mut Markers::new(&mut io::sink()))?,
+                        Some(judged) => section(name, open, errors, &mut judged.markers)?,
+                        None => section(name, open, errors, &mut Markers::new(&mut io::sink()))?,
                     }
                 }
                 at += 1;
@@ -1416,12 +1426,15 @@ mod linux {
         let long = || End::Fault(format!("uname printed more than {ARCH_BYTES} bytes"));
         let mut call = Command::new("uname");
         call.arg("-m").stdin(Stdio::null()).stdout(sink);
-        ended(&mut [(vec![call], None)], |_| {
+        let status = ended(&mut [(vec![call], None)], |_| {
             if printed.metadata().map_err(unread)?.len() > ARCH_BYTES {
                 return Err(long());
             }
             Ok(())
-        })?;
+        })?[0];
+        if status != 0 {
+            return Err(End::Fault(format!("uname ended {status}")));
+        }
         let mut bytes = Vec::new();
         (&printed)
             .take(ARCH_BYTES + 1)
@@ -1486,10 +1499,18 @@ mod linux {
         spool
             .rewind()
             .map_err(|error| End::Fault(format!("cannot read {}: {error}", path.display())))?;
-        pieces(&mut spool, |piece| {
+        carried(&mut spool, judged)?;
+        Ok(status)
+    }
+
+    /// Appends what `spool` holds to `judged`. The spool has no bound of its own, so this looks for a stop
+    /// ahead of each piece, and once behind the last, ahead of the listing that the tool starts next.
+    pub(super) fn carried(spool: &mut File, judged: &mut File) -> Result<(), End> {
+        pieces(spool, |piece| {
+            unstopped()?;
             judged.write_all(piece).map_err(unjudged)
         })?;
-        Ok(status)
+        unstopped()
     }
 
     /// Runs the suite, the listings and the judge with their files under `work`, and returns the tool's status.
@@ -1615,8 +1636,9 @@ mod linux {
 
     /// Writes `line` to standard error through [`put_all`] and the [`outlet`] that [`put`] writes through,
     /// and drops what is left of it where the stream has no room or a write fails: no write to a pipe waits
-    /// for a reader. Where there is no outlet, a write on the caller's own descriptor can wait until the
-    /// stream's reader takes data.
+    /// for a reader. Where there is no outlet, `say` asks once whether the stream has room and drops the line
+    /// where it has none or the question fails; behind a report of room that another writer took, a write on
+    /// the caller's own descriptor can wait until the stream's reader takes data.
     /// `say` looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
     /// failed removal, the tool has its end, and no step behind the line reads the stop record; where it
     /// writes the line of a signal that the kernel refused, calls still run, and [`refusal`] states
@@ -1624,7 +1646,19 @@ mod linux {
     fn say(line: &str) {
         let err = io::stderr();
         let own = err.as_fd();
-        let _ = put_all(own, outlet(own), line.as_bytes(), || Err(()));
+        let second = outlet(own);
+        if second.is_none() {
+            let mut polled = libc::pollfd {
+                fd: own.as_raw_fd(),
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
+            if unsafe { libc::poll(&raw mut polled, 1, 0) } != 1 {
+                return;
+            }
+        }
+        let _ = put_all(own, second, line.as_bytes(), || Err(()));
     }
 
     /// The directory the work directory is made in, as an absolute path with its links resolved:

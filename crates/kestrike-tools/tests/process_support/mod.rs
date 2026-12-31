@@ -1865,15 +1865,32 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
 /// `POLLOUT` in each of them and in no other. The entries name the read end of an empty pipe, for which
 /// the kernel reports neither room nor data. A signal reaches the polling thread behind the listener's
 /// notice and ahead of its answer: under a filter that lets it end the call, `poll` returns `EINTR` and its
-/// entries are gone when the report is written.
+/// entries are gone when the report is written. The case runs in a process of its own, whose handler of that
+/// signal no other case meets, with the signal unblocked, whatever the test runner blocks.
 #[test]
 fn a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks() {
     extern "C" fn nothing(_: libc::c_int) {}
+    if leg(
+        "a_poll_that_is_reported_to_have_room_names_it_in_each_entry_that_asks",
+        &["signalled"],
+    )
+    .is_none()
+    {
+        return;
+    }
     let handler = nothing as extern "C" fn(libc::c_int) as libc::sighandler_t;
-    // SAFETY: the handler touches nothing. A process ignores SIGWINCH by default, so the handler changes
-    // nothing for another case that gets the signal.
+    // SAFETY: the handler touches nothing, and this process runs the one case.
     let earlier = unsafe { libc::signal(libc::SIGWINCH, handler) };
     assert_ne!(earlier, libc::SIG_ERR, "{}", io::Error::last_os_error());
+    // SAFETY: `sigemptyset` initializes the set, `sigaddset` adds one signal to it, and `pthread_sigmask`
+    // reads it; a null old set makes it write nothing back. The polling thread below inherits the mask.
+    let unblocked = unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&raw mut set);
+        libc::sigaddset(&raw mut set, libc::SIGWINCH);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const set, std::ptr::null_mut())
+    };
+    assert_eq!(unblocked, 0, "premise: the signal is unblocked");
     let (output, _input) = io::pipe().expect("a pipe is made");
     let polled = || {
         let mut entries = [libc::POLLOUT, libc::POLLIN].map(|events| libc::pollfd {

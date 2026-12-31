@@ -32,15 +32,17 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::linux::{
-    End, Markers, end_of, ended_by, parent_by, parent_refusal, pieces, read_of, run_tool, section,
-    send,
+    End, Markers, carried, end_of, ended_by, parent_by, parent_refusal, pieces, read_of, run_tool,
+    section, send,
 };
 use super::runner::{
     appended, appended_within, caller_refusal_by, ends_line, entered, home_refusal, leaf_refusal,
 };
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
-use crate::process_support::{Pinned, answering, call_answered, raw, room_reported, value};
+use crate::process_support::{
+    Pinned, answering, argument_answered, call_answered, polls_refused, raw, room_reported, value,
+};
 use crate::restart::not_run;
 use crate::selector;
 use crate::verify_receipts::{on_procfs, open_at};
@@ -369,7 +371,9 @@ fn turned(to: BorrowedFd<'_>, number: libc::c_int) {
 /// open of `stream`, a file that the case's user owns in a directory that this user alone can write,
 /// is refused for the caller, and so is a run of the tool whose `TMPDIR` is that directory, behind one
 /// line. The line is read from `said`, to which descriptor 2 is turned. The directory keeps the time of
-/// its last change, so the run made no entry there, also none that it removed again.
+/// its last change, so the run made no entry there, also none that it removed again. The refusal goes ahead
+/// of each look for a file: the entry gives it for a file under a directory that is absent, and so does a
+/// run whose `TMPDIR` is that directory.
 ///
 /// The process works in the file's directory by then, which holds no manifest: a tool that goes on
 /// past the refusal starts a `cargo` that finds nothing to build, and the case fails.
@@ -386,16 +390,21 @@ fn caller_refused(why: &str, stream: &Path, said: &Path, ahead: impl FnOnce()) {
     };
     let earlier = changed();
     ahead();
-    let refused = appended(stream).map(drop).map_err(|why| why.to_string());
-    assert_eq!(refused, Err(why.to_owned()));
+    let absent = home.join("absent");
+    for stream in [stream, &absent.join("stream.err")] {
+        let refused = appended(stream).map(drop).map_err(|why| why.to_string());
+        assert_eq!(refused, Err(why.to_owned()), "{}", stream.display());
+    }
     turned(sink.as_fd(), 2);
-    let status = run_tool(Path::new("."), &[], Some(home.as_os_str()));
-    let mut line = String::new();
-    written
-        .read_to_string(&mut line)
-        .expect("the case's file is read");
-    let expected = format!("suite-with-selection: {why}\n");
-    assert_eq!((status, line), (1, expected));
+    for parent in [home, &absent] {
+        let status = run_tool(Path::new("."), &[], Some(parent.as_os_str()));
+        let mut line = String::new();
+        written
+            .read_to_string(&mut line)
+            .expect("the case's file is read");
+        let expected = format!("suite-with-selection: {why}\n");
+        assert_eq!((status, line), (1, expected), "{}", parent.display());
+    }
     assert_eq!(changed(), earlier, "the refused run changed its directory");
 }
 
@@ -699,6 +708,61 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
         return;
     }
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let held = filled(&writer);
+    let (polls, ahead) = polls_counted();
+    let ended = one_line(&writer, ahead).0;
+    assert_eq!((ended, polls.load(Ordering::Relaxed)), (Ok(1), 0));
+    let mut left = vec![0; held + 1];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+}
+
+/// The same run writes its line where the pipe's last page has room for it, with no `poll`, although a stop
+/// signal is recorded and each slot of the pipe is in use. A run that drops its line for the recorded signal,
+/// or for the slot, leaves the pipe as it was.
+#[test]
+fn a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room() {
+    if !alone("a_run_s_one_line_stands_behind_the_last_byte_of_a_pipe_whose_page_has_room") {
+        return;
+    }
+    let (mut reader, mut writer) = io::pipe().expect("a pipe is made");
+    // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the open descriptor of `writer` and an integer.
+    let size = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETPIPE_SZ, 1) };
+    assert!(size > 0, "{}", io::Error::last_os_error());
+    writer.write_all(b".").expect("the pipe takes a byte");
+    let (polls, ahead) = polls_counted();
+    let (ended, line) = one_line(&writer, ahead);
+    assert_eq!((ended, polls.load(Ordering::Relaxed)), (Ok(1), 0));
+    let mut left = vec![0; libc::PIPE_BUF];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    let left = String::from_utf8_lossy(&left[..read]);
+    assert_eq!(left, format!(".{line}"));
+}
+
+/// The same run drops its line where it has no second open of a full pipe and its `poll` is refused: with
+/// no word on the pipe's room, a write on the descriptor it was given would sleep there. The kernel refuses
+/// each second open and each `poll` of the run's thread.
+#[test]
+fn a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused() {
+    if !alone("a_run_with_no_second_open_drops_its_one_line_where_the_poll_is_refused") {
+        return;
+    }
+    let (mut reader, writer) = io::pipe().expect("a pipe is made");
+    let held = filled(&writer);
+    let (ended, _) = one_line(&writer, || {
+        let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        argument_answered(libc::SYS_openat, 2, flags.cast_unsigned(), libc::EMFILE)
+            .expect("premise: the kernel refuses each second open");
+        polls_refused().expect("premise: the kernel refuses each poll");
+    });
+    assert_eq!(ended, Ok(1));
+    let mut left = vec![0; held + 1];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+}
+
+/// Fills the pipe of `writer` through an open of its own and returns the count of its bytes.
+fn filled(writer: &io::PipeWriter) -> usize {
     let mut filler = File::options()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -708,7 +772,28 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     while let Ok(count) = filler.write(&[b'.'; libc::PIPE_BUF]) {
         held += count;
     }
-    drop(filler);
+    held
+}
+
+/// A count of the `poll` calls of a thread that has run the returned step, each of which reports room.
+fn polls_counted() -> (Arc<AtomicUsize>, impl FnOnce() + Send) {
+    let polled = Arc::new(AtomicUsize::new(0));
+    let polls = Arc::clone(&polled);
+    let step = move || {
+        room_reported(move |_| {
+            polls.fetch_add(1, Ordering::Relaxed);
+        });
+    };
+    (polled, step)
+}
+
+/// Runs the tool with a `TMPDIR` that resolves to nothing, a stop signal recorded and the pipe of `writer` as
+/// the process's two streams, on a thread of its own behind `ahead`. It returns the status, or an error for a
+/// run that has not ended in 20 seconds, and the one line that such a run has to write.
+fn one_line(
+    writer: &io::PipeWriter,
+    ahead: impl FnOnce() + Send + 'static,
+) -> (Result<u8, RecvTimeoutError>, String) {
     turned(writer.as_fd(), 2);
     let own = io::stdout()
         .as_fd()
@@ -717,26 +802,46 @@ fn a_run_s_one_line_waits_for_no_reader_of_a_pipe_that_filled_behind_the_poll() 
     turned(writer.as_fd(), 1);
     crate::process::INTERRUPT.record(libc::SIGTERM);
     let absent = Scratch::new("suite-no-reader").0.join("absent");
+    let line = format!(
+        "suite-with-selection: the work directory's parent {} cannot be resolved: No such file or \
+         directory (os error 2)\n",
+        absent.display()
+    );
     let (done, ended) = mpsc::channel();
     std::thread::spawn(move || {
-        let polled = Arc::new(AtomicUsize::new(0));
-        let polls = Arc::clone(&polled);
-        let _polls = room_reported(move |_| {
-            polls.fetch_add(1, Ordering::Relaxed);
-        });
-        let status = run_tool(Path::new("."), &[], Some(absent.as_os_str()));
-        let _ = done.send((status, polled.load(Ordering::Relaxed)));
+        ahead();
+        let _ = done.send(run_tool(Path::new("."), &[], Some(absent.as_os_str())));
     });
     let ended = ended.recv_timeout(Duration::from_secs(20));
     turned(own.as_fd(), 1);
-    assert_eq!(
-        ended,
-        Ok((1, 0)),
-        "the run ends with no byte read and no poll"
-    );
-    let mut left = vec![0; held + 1];
-    let read = reader.read(&mut left).expect("the pipe is read");
-    assert!(left[..read] == vec![b'.'; held], "{read} of {held} bytes");
+    (ended, line)
+}
+
+/// The copy of the markers into the judge's text ends at a recorded stop, ahead of its next piece, and so it
+/// does for a file with no byte: the tool starts its first listing behind that copy. A copy that asks for no
+/// stop hands the markers over, whatever their size, and the listing starts.
+#[test]
+fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listing() {
+    if !alone("a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listing") {
+        return;
+    }
+    let scratch = Scratch::new("suite-carried");
+    let [spool, judged] = ["markers.txt", "run.txt"].map(|name| scratch.0.join(name));
+    let copied = |held: &str| {
+        fs::write(&spool, held).expect("the markers' file is written");
+        let mut spool = File::open(&spool).expect("the markers' file opens");
+        let mut judged = File::create(&judged).expect("the judge's text is made");
+        carried(&mut spool, &mut judged)
+    };
+    let stands = || fs::read_to_string(&judged).expect("the judge's text is read");
+    copied("\nKilled\n").expect("no stop is recorded");
+    assert_eq!(stands(), "\nKilled\n");
+    crate::process::INTERRUPT.record(libc::SIGTERM);
+    for held in ["\nKilled\n", ""] {
+        let ended = copied(held);
+        assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");
+        assert_eq!(stands(), "");
+    }
 }
 
 /// The entry takes its file's last line as ended at each line break of the judge's reader, whole:
@@ -1070,7 +1175,12 @@ fn a_section_returns_the_fault_of_a_line_that_passes_the_bound_once_decoded() {
     let mut spool = Vec::new();
     turned(sink.as_fd(), 1);
     let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        section("tools", &mut errors, &mut Markers::within(8, &mut spool))
+        section(
+            "tools",
+            false,
+            &mut errors,
+            &mut Markers::within(8, &mut spool),
+        )
     }));
     turned(own.as_fd(), 1);
     // A panic goes on once libtest's report of it reaches the standard output of the case again.

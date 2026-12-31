@@ -1674,7 +1674,8 @@ the table's order, and the suite's status. Where the output of a stream that
 is not the last holds a byte and ends at no line feed, the tool writes one
 line feed behind it, on standard output and in the judged text alike and
 ahead of the stream's standard-error section, so the next stream's first line
-starts at a line's start. The calls of one stream, and the two calls of a
+starts at a line's start. Where the last stream's output ends so and a section of its follows, the
+section opens with a line feed on standard output alone. The calls of one stream, and the two calls of a
 listing, share one file, open for appending, and between two of them the tool writes one line feed
 into that file, behind the read of the one call's end and ahead of the start
 of the next, where the file holds a byte and its last byte is no line feed: a
@@ -1732,7 +1733,8 @@ last stream's text stands it keeps those lines in `markers.txt` of its
 directory, where a line takes the disk a second time, at three bytes for each
 character that the tool replaces. That file stands until the directory goes,
 through the listings and the judgment as well. A write there that fails ends the tool 1
-behind `cannot write the marker lines`, ahead of the listings. It reads
+behind `cannot write the marker lines`, ahead of the listings, and so does a `uname -m`
+that ends above 0, behind `uname ended N`, ahead of the judge. It reads
 the sections for this through the selector's own reader of an input, as the
 judge reads a run's text: a carriage return ends a line and a control
 sequence of the form that reader takes out, the form of Cargo's colors, is
@@ -1848,7 +1850,8 @@ flags. It makes no
 second open of a stream that is no pipe, where its descriptors have no entry
 under `/proc`, and where the open is refused, as of a pipe that another user
 made: there it writes on the caller's descriptor behind a `poll` that reports
-room, the write
+room, a line that is worth no wait behind one such question and not at all where the
+question fails; the write
 can wait until the stream's reader takes data, and while it waits the tool
 looks at no command and reads no stop
 signal. Where a write moves no

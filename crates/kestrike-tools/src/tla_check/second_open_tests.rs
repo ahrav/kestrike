@@ -38,27 +38,35 @@ fn a_text_that_fits_the_last_page_of_a_pipe_without_a_free_slot_waits_for_nothin
 /// [`put_all`] parts a text between two of its characters. The pipe is in packet mode, in which a read takes
 /// one write, and the text is one byte ahead of characters of two bytes, so `PIPE_BUF` bytes of it end
 /// inside a character: the first write is a byte shorter, and the second holds that character whole. No third
-/// one follows.
+/// one follows. The case takes the packets while the text waits for room and behind its end, and no read of it
+/// waits: a pipe of one slot, which the kernel gives a user who holds many, takes the second packet once the
+/// first is read, and a process that another case starts can hold a copy of the write end for a while.
 #[test]
 fn a_text_longer_than_one_write_is_parted_between_two_characters() {
     let (mut reader, writer) = io::pipe().expect("the pipe is made");
-    // SAFETY: `fcntl` with `F_SETFL` takes the open descriptor of `writer` and an integer.
-    let set = unsafe { libc::fcntl(writer.as_raw_fd(), libc::F_SETFL, libc::O_DIRECT) };
-    assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    for (end, flags) in [
+        (writer.as_raw_fd(), libc::O_DIRECT),
+        (reader.as_raw_fd(), libc::O_NONBLOCK),
+    ] {
+        // SAFETY: `fcntl` with `F_SETFL` takes the open descriptor of one end and an integer.
+        let set = unsafe { libc::fcntl(end, libc::F_SETFL, flags) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+    }
     let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
     let text = format!(".{}", "é".repeat(libc::PIPE_BUF / 2));
-    let put = put_all(writer.as_fd(), Some(&second), text.as_bytes(), || Err(()));
-    assert!(put.is_ok(), "the pipe has room for two packets");
-    // With no writer left, a read behind the last packet ends at once with 0 bytes.
-    drop((writer, second));
     let mut packets = Vec::new();
-    let mut packet = vec![0; 2 * libc::PIPE_BUF];
-    loop {
-        match reader.read(&mut packet).expect("a packet is read") {
-            0 => break,
-            count => packets.push(packet[..count].to_vec()),
+    let mut taken = || {
+        let mut packet = vec![0; 2 * libc::PIPE_BUF];
+        while let Ok(count @ 1..) = reader.read(&mut packet) {
+            packets.push(packet[..count].to_vec());
         }
-    }
+    };
+    let put = put_all(writer.as_fd(), Some(&second), text.as_bytes(), || {
+        taken();
+        Ok::<_, ()>(())
+    });
+    assert!(put.is_ok(), "the text is written");
+    taken();
     let (first, second) = text.as_bytes().split_at(libc::PIPE_BUF - 1);
     let lengths: Vec<usize> = packets.iter().map(Vec::len).collect();
     assert!(packets == [first, second], "{lengths:?}");
