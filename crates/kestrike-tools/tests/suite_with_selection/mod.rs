@@ -6765,11 +6765,11 @@ fn an_entry_whose_line_feed_fails_for_another_cause_than_the_limit_takes_no_sign
     assert_eq!(ending(&file, 5), b"open");
 }
 
-/// Sets the soft limit of open descriptors of the process that calls it to seven and keeps its hard
-/// limit: the process then holds the descriptors 0 to 6 and no further one. Ahead of that it marks
+/// Sets the soft limit of open descriptors of the process that calls it to `count` and keeps its hard
+/// limit: the process then holds the descriptors below `count` and no further one. Ahead of that it marks
 /// each descriptor above 2 that the process holds to close at its `execve`, so the program it
 /// becomes starts with its three streams alone, whatever descriptors the test runner inherited.
-fn limit_descriptors() -> io::Result<()> {
+fn limit_descriptors(count: libc::rlim64_t) -> io::Result<()> {
     let mut limit = libc::rlimit64 {
         rlim_cur: 0,
         rlim_max: 0,
@@ -6784,7 +6784,7 @@ fn limit_descriptors() -> io::Result<()> {
         // number that names no open descriptor is refused and changes nothing.
         unsafe { libc::fcntl(descriptor, libc::F_SETFD, libc::FD_CLOEXEC) };
     }
-    limit.rlim_cur = 7;
+    limit.rlim_cur = count;
     // SAFETY: `setrlimit64` reads one initialized `rlimit64` through the pointer.
     if unsafe { libc::setrlimit64(libc::RLIMIT_NOFILE, &raw const limit) } != 0 {
         return Err(io::Error::last_os_error());
@@ -6802,33 +6802,38 @@ fn limit_descriptors() -> io::Result<()> {
 #[test]
 fn the_entry_s_open_for_appending_starts_its_program_with_four_descriptors_left() {
     let started = (Some(0), String::new(), true, String::new());
-    assert_eq!(entry_with_seven_descriptors(""), started);
+    assert_eq!(entry_with_descriptors(7, ""), started);
 }
 
 /// The entry's read of its file's last line needs one descriptor more than the read asks, since the crate's
 /// reopen of a held file keeps its look at that file open through its open for data. At a limit of seven
 /// descriptors a start over a file that holds one whole line ends 1 behind the entry's line, with no program
-/// started and the file as it was. Over an empty file, which the entry does not read, the program starts at
-/// the same limit. A reopen that closes its look first starts the program in both rows: the decision that
-/// keeps the limit then goes, and this case with it.
+/// started and the file as it was. At a limit of eight the program starts over the same file. Over an empty
+/// file, which the entry does not read, it starts at seven. A reopen that closes its look first starts the
+/// program in each row: the decision that keeps the limit then goes, and this case with it.
 #[test]
 fn the_entry_s_read_of_its_last_line_starts_no_program_with_four_descriptors_left() {
     let refusal = "suite-with-selection: cannot open FILE for the standard error of touch: its last line \
                    cannot be ended: Too many open files (os error 24)\n";
     let rows = [
-        ("a line\n", (Some(1), refusal, false)),
-        ("", (Some(0), "", true)),
+        (7, "a line\n", (Some(1), refusal, false)),
+        (8, "a line\n", (Some(0), "", true)),
+        (7, "", (Some(0), "", true)),
     ];
-    for (held, (code, said, started)) in rows {
+    for (count, held, (code, said, started)) in rows {
         let expected = (code, said.to_owned(), started, held.to_owned());
-        assert_eq!(entry_with_seven_descriptors(held), expected, "{held:?}");
+        let ended = entry_with_descriptors(count, held);
+        assert_eq!(ended, expected, "{count}, {held:?}");
     }
 }
 
-/// Starts the entry with its three streams and a limit of seven open descriptors, over a file with `held` as
+/// Starts the entry with its three streams and a limit of `count` open descriptors, over a file with `held` as
 /// its bytes. It returns the exit code, standard error with `FILE` for the file's path, whether the program
 /// started, and the bytes of the file behind the end.
-fn entry_with_seven_descriptors(held: &str) -> (Option<i32>, String, bool, String) {
+fn entry_with_descriptors(
+    count: libc::rlim64_t,
+    held: &str,
+) -> (Option<i32>, String, bool, String) {
     let case = Case::new();
     let file = case.dir.join("stream.err");
     fs::write(&file, held).expect("the stream's file is made");
@@ -6842,7 +6847,7 @@ fn entry_with_seven_descriptors(held: &str) -> (Option<i32>, String, bool, Strin
         .arg(&started);
     // SAFETY: `limit_descriptors` makes async-signal-safe system calls alone and touches no memory
     // the parent shares.
-    unsafe { command.pre_exec(limit_descriptors) };
+    unsafe { command.pre_exec(move || limit_descriptors(count)) };
     let (status, printed, errors) = ran(command, "the entry did not end");
     assert_eq!(printed, "", "{status:?}");
     (

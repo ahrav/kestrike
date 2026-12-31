@@ -1784,8 +1784,8 @@ mod linux {
     /// write fails and the signal stays pending. The calling
     /// process has no other waiter while `run` runs: no other code of it waits for any child, so each
     /// command `run` starts stays unreaped, and its id its own, until `run`'s wait reads its end. Nor has
-    /// the calling thread another child whose end is still wanted: `run` takes the end of each child of
-    /// that thread.
+    /// the calling thread another child whose end is still wanted: `run` may take the end of another child
+    /// of that thread.
     pub fn run(top: &Path, args: &[OsString]) -> u8 {
         if let [entry, words @ ..] = args
             && entry == runner::ENTRY
