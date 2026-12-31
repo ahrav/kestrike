@@ -20,21 +20,29 @@
 //!   refuses, or an assignment that does not verify or that the admission of a start refuses, for its
 //!   zone or its deletion observation among its reasons, `init` ends short and writes
 //!   nothing. It never writes the
-//!   configuration.
+//!   configuration. Over the root of a drive that several owners share it takes each owner's lock behind the root's
+//!   and writes the host key and an assignment for that owner's range in each `owner.<k>` as well, and its line ends
+//!   with the word that no shipped build starts several owners.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and removes the store session's watermark log and the volume's
 //!   local records, empties the file store's directory of the state directory, which an earlier build or
 //!   the soak's bound run wrote, and behind them, in place, the supervisor's record, the open file and the
-//!   registrant file. Last it records the session's empty watermark, the log's first record, so a `run`
+//!   registrant file. Last, where the configuration names one owner, it records the session's empty
+//!   watermark, the log's first record, so a `run`
 //!   opens its store session behind a reset on a host that seeds nothing, as a standby's host is. It sends
 //!   the table nothing: the table's records of the volume are the cell's to empty. It keeps the
 //!   host key, the assignment and the key file, and it seeds no record; the key file is kept while the paths
-//!   stay as they were admitted, since the places are judged once, at the admission, and a move of the key
-//!   file's directory behind it, which the same user or root can make, is not seen; where a store directory
+//!   stay as they were admitted, since the places are judged once, at the admission: a reset keeps the
+//!   key file the `keys` path names when the reset holds its files and the one under the key file's name
+//!   in the directory the admission's walk judged, which the provision holds from that walk on, and a
+//!   `keys` path that names another directory behind the admission, which the same user or root can make
+//!   it do, is judged no second time; where a store directory
 //!   stood at the admission, another one under its name at the reset's first step is refused with nothing
 //!   removed, and so is an entry the reset would remove that is the configuration or the key file under
 //!   another name, by its device and inode.
+//!   Over the root of a drive that several owners share it takes each owner's lock behind the root's and removes the
+//!   local records of each `owner.<k>` as well.
 //!   It runs at the start of a lab cycle
 //!   alone: a restart and a takeover run none. It neither wipes nor reads the volume: the wipe of a volume
 //!   ahead of a cycle is its operator's, and no code checks it.
@@ -52,7 +60,9 @@
 //!   directory records otherwise than the plan read it), each with nothing removed, and then the
 //!   assignment that stands: one that verifies and signs another incarnation than 1, as a host list that
 //!   lost a lower-numbered owner host behind `init` leaves it, ends the word at status 1 by name with
-//!   nothing removed and no record written. It then runs the reset above and, behind
+//!   nothing removed and no record written, and so does one that stands and does not verify, which a
+//!   start behind the seed would refuse; only an assignment's name that links nothing goes on. It then
+//!   runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
@@ -96,6 +106,7 @@ use kestrike::failover::records::{Host as OwnerHost, Layout};
 use kestrike::host::config::Config;
 use kestrike::host::lab::{lab_mapped, lab_paged, lab_provision, lab_seed};
 use kestrike::host::plan::Plan;
+use kestrike::host::{BuiltElsewhere, BuiltHere};
 use kestrike::storage::CpuSet;
 use kestrike::storage::store::Store;
 
@@ -143,6 +154,8 @@ impl Metadata for Service {
 /// `proc` on a `proc` mount, so the module's cases, which mount nothing, give the pair they name.
 pub(crate) struct Lab<'a, S> {
     pub(crate) host: &'a Host,
+    /// The host's answer to whether this binary was built on it (`BuiltHere::ask`).
+    pub(crate) built: &'a dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>,
     pub(crate) identity: &'a dyn Fn() -> Option<(String, String)>,
     pub(crate) metadata: &'a dyn Metadata,
     pub(crate) store: &'a dyn Fn(&Config) -> Result<S, String>,
@@ -157,6 +170,7 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
     let (mut out, mut err) = (io::stdout().lock(), io::stderr().lock());
     let mut lab = Lab {
         host: &host,
+        built: &BuiltHere::ask,
         identity: &|| host.shown_instance_and_boot(),
         metadata: &Service,
         store: &crate::table::opened,
@@ -284,7 +298,7 @@ impl<S: Store + Send> Lab<'_, S> {
         let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
             return self.ended(FAILED, "init: the host's zone cannot be read");
         };
-        let (lock, mut swept) = match self.locked("init", &config) {
+        let (lock, swept) = match self.locked("init", &config) {
             Ok(locked) => locked,
             Err(status) => return status,
         };
@@ -292,8 +306,10 @@ impl<S: Store + Send> Lab<'_, S> {
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
         let (ended, removed) = provision.write(&lock, host, az.trim());
         drop(lock);
-        swept.extend(removed);
         self.swept("init", &swept, &config.state);
+        for (state, report) in &removed {
+            self.swept("init", report, state);
+        }
         match ended {
             Ok(files) => self.ended(DONE, format!("init: {files}")),
             Err(ended) => self.ended(FAILED, format!("init: {ended}")),
@@ -384,8 +400,7 @@ impl<S: Store + Send> Lab<'_, S> {
         }
         // A seed binds the first attach entry, whose key carries incarnation 1, and the rank above is of
         // the list as it stands now: an assignment that `init` signed under another incarnation, ahead of
-        // a change of that list, is one whose start refuses the seed's record. One that does not verify
-        // is left to `init` and to the start, which refuse it by name.
+        // a change of that list, is one whose start refuses the seed's record.
         if seed.is_some()
             && let Ok(kept) = lock.verified_assignment()
             && kept.fields().incarnation.get() != 1
@@ -396,7 +411,19 @@ impl<S: Store + Send> Lab<'_, S> {
                          attach entry's, which a seed binds";
             return self.ended(FAILED, other);
         }
-        let ended = provision.reset(&mut lock);
+        // An assignment that stands and does not verify is one that `init` and the start refuse by
+        // name, behind a seed that removed the local records: it ends the word here. Only a name that
+        // links nothing goes on, to the seed and to `init`.
+        let named = config.state.join("assignment").symlink_metadata();
+        let absent = named.is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if seed.is_some() && !absent && lock.verified_assignment().is_err() {
+            drop(lock);
+            self.swept("reset", &swept, &config.state);
+            let unverified = "reset: the assignment that stands does not verify, and a start \
+                              behind a seed refuses it";
+            return self.ended(FAILED, unverified);
+        }
+        let (ended, removed) = provision.reset(&mut lock);
         let seeded = seed
             .filter(|_| ended.is_ok())
             .map(|(nvme, owner, layout, store)| {
@@ -404,6 +431,9 @@ impl<S: Store + Send> Lab<'_, S> {
             });
         drop(lock);
         self.swept("reset", &swept, &config.state);
+        for (state, report) in &removed {
+            self.swept("reset", report, state);
+        }
         match (ended, seeded) {
             (Err(ended), _) => self.ended(FAILED, format!("reset: {ended}")),
             (Ok(removed), None) => self.ended(DONE, format!("reset: {removed} entries removed")),

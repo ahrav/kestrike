@@ -11,7 +11,7 @@
 //! - GET reserves require positive `get_reserve` and `peer_get_reserve`, with `put.puts <= request_slots - get_reserve` and `put.peer_puts <= peer_requests - peer_get_reserve` validated by checked subtraction at start. PUTs count against both caps from admission until their records release, draining included. While every slot remains usable, a table-pressure refusal of a GET implies at least `get_reserve` live GET records, and a peer-share refusal implies at least `peer_get_reserve` GET records for that peer. Generation exhaustion retires a slot for good, reducing GET headroom by one, and the request census counts retired slots; a relaunch creates a fresh table. The reserves guarantee request-slot headroom alone: a GET admitted inside them still depends on its wire-slot binding, its generation and its lookup and read outcomes. Start provisions a read operation record and response buffers for every request slot the PUT cap leaves, `request_slots - put.puts`, which hold the GET reserve, and the serve core admits a GET only while the live GET records stand below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so every live GET's read has capacity and a GET past that count is refused `RequestPressure` whatever slots PUTs leave free. That count is one count over every peer's GET records: where `(peers - 1) * peer_requests + peer_get_reserve` passes it, the GETs of other peers can leave a peer fewer GETs than its reserve, and its GET is then refused with slots of its share free. A PUT's record starts no read and holds neither. Device-write and receive-pool limits apply independently; the PUT caps hold the reserves, and the request table's census counts every live and retired slot.
 //! - BOUNDED: [`start`](Owner::start) checks the bundle and charges every key, PUT grant, session, request, PUT, event and receive-window structure once; a refusal returns the whole bundle with the budget unchanged. Each [`poll`](Owner::poll) handles at most one receive batch of `batch` datagrams, one storage tick, `batch` sends, `follow.wake` parked-GET visits and at most one maintenance call funded with at most `maintain_work` steps, and the hit path allocates nothing. The receive step is the part of a poll that handles its one receive batch. It carries at most `batch * MAX_PACKED_GETS` GET frames, and the poll handles all of them under each datagram's one receive lease, shedding and buffering none. After a call that reports no more work, the maintenance stage rests until a turn's `now_us` reaches [`MAINTAIN_REST_US`] microseconds past that call's, so a caller passes advancing turn times; the events [`MAINTAIN_REST_US`] names end the rest, so the next call sees the change.
 //! - The bundle is coherent: the facade, the registration and the volume serve one storage, the read path admits a [`FragmentGeometry`], every request slot the PUT cap leaves has a read operation record, and the response pool holds two whole buffers, plus one for each command the volume reads ahead, for each of those slots. The integrator dedicates the read-response pool and the volume's read operation records to this owner, which start checks: no response buffer is borrowed and no read of the volume is live at that moment; under that condition, with the live GET records held to the read-backed count, a request's read is never short of its backing.
-//! - Every received frame is parsed with its datagram's truncation flag, authenticated under its peer's key, and admitted by the session table before any request state reads it. A packed datagram is 2 to [`MAX_PACKED_GETS`] canonical GET frames back to back, each under its own session sequence and tag. The owner takes the packed path for a leased datagram from a configured peer with a clear truncation flag whose length is 2 to [`MAX_PACKED_GETS`] whole 192-byte chunks and whose every chunk's kind byte says GET. That shape test reads the metadata, the length and the kind bytes alone, before any parse, and each chunk then goes as one frame to [`parse`], the check a lone datagram meets. Its frames are handled in byte order in the receiving poll, each to its end before the next, through the lone GET path: parse, the frame's own tag, session admission, the serve core and the read start. A frame that fails a check is dropped alone under the reason a lone datagram of the same bytes gets, and later frames continue. Every other datagram takes the path of a lone datagram, where the parse refuses whole an untruncated datagram from a configured peer whose first kind byte says GET and that holds more than [`MAX_PACKED_GETS`] frames, has a ragged length or has a later chunk of another kind.
+//! - Every received frame is parsed with its datagram's truncation flag, authenticated under its peer's key, and admitted by the session table before it changes request state. A packed datagram is 2 to [`MAX_PACKED_GETS`] canonical GET frames back to back, each under its own session sequence and tag. The owner takes the packed path for a leased datagram from a configured peer with a clear truncation flag whose length is 2 to [`MAX_PACKED_GETS`] whole 192-byte chunks and whose every chunk's kind byte says GET. That shape test reads the metadata, the length and the kind bytes alone, before any parse, and each chunk then goes as one frame to [`parse`], the check a lone datagram meets. Its frames are handled in byte order in the receiving poll, each to its end before the next, through the lone GET path: parse, the frame's own tag, session admission, the serve core and the read start. A frame that fails a check is dropped alone under the reason a lone datagram of the same bytes gets, and later frames continue. Every other datagram takes the path of a lone datagram, where the parse refuses whole an untruncated datagram from a configured peer whose first kind byte says GET and that holds more than [`MAX_PACKED_GETS`] frames, has a ragged length or has a later chunk of another kind.
 //! - Two accounts hold while no turn unwound. Every datagram the transport reports received is counted once: as handled, or as dropped under the one [`DropReason`] of the first check it failed on its kind's path, and [`OwnerReport::dropped`] moves with that reason's counter. A slot the transport counted and left empty, and every datagram it reports past the slots it was given, count as [`DropReason::Vacant`], so `received == handled + dropped`; a packed datagram counts as handled once it passes the shape test. Every frame of a packed datagram moves exactly one frame account: [`OwnerReport::get_frames`] when it reaches the serve core, or [`OwnerReport::packed_dropped_by`] under the reason of the first check it failed.
 //! - Receive windows: each frame of a receive step is a lone datagram or one frame of a packed datagram. Each has one ordinal, which ascends across the step, and its own key and tag slot in the window. When the turn reaches a frame outside a window, it takes the contiguous run of eligible GET frames from that frame, lone or packed and across datagram boundaries, at most `C = min(batch, BatchMax)` of them, with `BatchMax` zero when the storage has no index. An eligible GET is a frame of a packed datagram, or a leased datagram from a configured peer, that parses as a GET under its truncation flag; parsing checks the frame's structure and header CRC, and authentication runs when the frame is handled. A run of two or more is a window: the turn copies its keys and prepares their lookups, deriving each key's route once and hinting each search's first lines, then computes the tag under its peer's key of each frame whose principal is that peer's and whose key epoch is the ring's, up to four frames' hash chains interleaved, four while four frames remain and then the last three, two or one, while the hinted lines arrive, and stages the lookahead's first positions once the tags are done. A frame that fails those checks keeps no tag of its own, the other frames of its group hash two together or alone, and its authentication refuses it on the same checks before comparing a tag. Preparation only reads, hashes and hints; a frame's own handling takes any session, request, pin, credit, right, buffer or command it needs. Every frame of the window is handled at its own ordinal in receive order, so authentication, which compares the tag computed for the frame, session admission, request state, lookup, read start and refusal complete for one frame before the next begins. A GET looks up when the transfer core turns it into a read; its lookup starts from the route prepared for its ordinal when the prepared key equals its authenticated key, and validates and reserves as an unrouted lookup does. A GET frame outside a window, in a run of one or under a capacity below two, is prepared as a window of one key when `lookup_work` covers `AHEAD`: the turn derives its route and hints its summary and bucket lines once it has parsed, ahead of its authentication, stages it once its tag has verified, which hints the lines of the slot its bucket names, and takes its entry on either outcome of the authentication, so the lookahead is empty when its handling ends. A `lookup_work` below `AHEAD`, one lookup's guard bundle and hash charge, forms no window and prepares no GET: a GET that reaches its lookup on an open storage is refused `Contended` there, before its key is hashed. The first ineligible frame ends a run and a window ends at its capacity; the next run starts at the following frame, so a batch above `BatchMax`, or a packed datagram of more frames than `C`, can yield successive windows in one receive, each a run of two or more eligible frames, and a last frame without a neighbor is prepared alone. Bare-frame pairing and the PUT DATA group stay indexed by receive slot, and the check that takes a pending PUT DATA group before a frame that would age it out runs before each frame with that frame's own sequence. Each frame's handling takes or replaces its own entry, so a handled window leaves the lookahead empty. A frame is parsed at most three times however runs form: at most once by a scan that started at an earlier frame, at most once by the scan that starts at it, and at most once when it is handled. A scan that starts at a frame of a packed datagram keeps each frame it parses from that datagram, and the handling of a kept frame reads it in place of a parse, so a frame of a packed datagram that parses is parsed once when the scan that reaches it first starts in its own datagram, and twice when the window of an earlier datagram holds it.
 //! - A GET completes its lookup before starting its read, and the read takes over the lookup's right through the volume's key read, which reserves no lease credit, so lookup protection ends before any wait or send. A lookup that proves the key missing joins the key's fill in progress within the follower caps, and the GET parks as the [`parked`](super::parked) module states until the turn's wake pass starts its read of the published version or ends it. Each read is bound to the request that started it; the read takes a further command only when the transfer core asks for one, a request that ends cancels its read, and a request's slot and peer share are released only once [`Volume::read_drained`] proves its read drained, every device reference to its chunks returned, and its ERROR, if any, was sent or cleared. Each turn drops the chunks whose last device reference returned before it releases drained requests and grants read commands, so a device's return alone lets a read continue and a request drain. A turn reaps only when the read-response pool counted a last-reference return since the previous reap, because a retained chunk a device reads becomes droppable only through such a return. The pass that cancels ended requests' reads runs only when a request ended since its last pass, the grant pass runs only on the first turn and after a read start that wants a command, an ACK, a chunk's delivery, a reap or a refused or merged grant, and the wake and detach pass runs only while a GET is parked and a parked GET is owed a visit, a check of its fill is under way or due, the read admission changed, or a PUT's fill departed; on any other turn each of the four passes costs a few counter or flag checks, whatever the number of live reads and parked GETs.
@@ -22,7 +22,7 @@
 //! - A frame the owner offers to a transport whose recovery is due is not consumed. Such a transport answers each send with [`DatagramError::RecoveryDue`], as the burst logic does behind a post whose frame its device may hold: it took no frame, posted none and takes none until the recovery ran, which a later turn's device returns run. The owner reads the answer as a send of which the transport took no frame and counts no failed send for it: a control reply stays in its slot, an ownership reply returns to its queue, and the data round ends there with its frames from that one on staged and none of them settled. The refusal spends no send sequence: the frames of a data round's first call and a bound ownership reply give the sequences they took back to their sessions, while a CHALLENGE, a READY and an unbound HOLDER carry the sequence they echo and take none. The owner keeps such a frame while it is still eligible and offers it again at a later poll behind the recovery, under that poll's own checks, which is no promise that it leaves: the turn whose device returns ran the recovery and left the transport open ends behind them and sends nothing, so a frame that waited leaves in a later poll at the earliest, and a spent budget, a closed serving window, a full ring, a deadline, a device loss, a retirement or an ended session can each stand before the offer. The frame of the uncertain post itself is the transport's, counted sent, and its peer's retry covers it where the device did not send it.
 //! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates from one send round to the next, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame and reports no error does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. One that the transport refuses as recovery due ends the batch there, since nothing leaves ahead of the recovery, and the next round of its class starts at that reply. After a turn in which a control reply takes a send and the transport accepts zero frames of the data round's offer, the next turn's data round leads with the whole batch. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
-//! - `NoAckBeforeAuthoritative`: [`Owner::cover_end`], which [`Owner::cover_pending`] runs, queues an INVALIDATE's INVALIDATED only once it applies the acknowledged success of a page write that carried the INVALIDATE's entry or committed the entry's page saturated. An INVALIDATED the owner keeps for a full reply ring is one that call offered, or one [`Owner::hold_invalidation`] offered for a repeat.
+//! - `NoAckBeforeAuthoritative`: [`Owner::cover_commit`] ends an INVALIDATE entry when it applies a successful reply for a write that carried the entry or committed its page as saturated. [`Owner::cover_answers`] acknowledges each ended entry by queuing INVALIDATED. When the reply ring is full, the owner retains the reply offered by [`Owner::cover_answers`] or, for a repeated INVALIDATE, by [`Owner::hold_invalidation`].
 //! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
 //! - HELD-COVERED: The scan guard in [`Owner::hold_invalidation`] requires available coverage to cover every held entry at its low version.
 
@@ -46,9 +46,11 @@ use crate::storage::checkpoint::{StagedCheckpoint, UnitTerms, Units};
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw, page_of,
 };
-use crate::storage::store::{Client, Store, StoreError, WatermarkLog};
+use crate::storage::store::StoreError;
+#[cfg(test)]
+use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    AHEAD, ByteBound, Cache, ChecksApartRefusal, ControlRefusal, Disk, EngineBudget,
+    AHEAD, AllocationId, ByteBound, Cache, ChecksApartRefusal, ControlRefusal, Disk, EngineBudget,
     EngineBudgetExceeded, Grant, Holder, JoinError, JoinedReadError, JoinedRefusal, KeyRead,
     KeyReadError, LookupError, Platform, Preparation, PreparedLookup, PutClass, ReadEvent, ReadOp,
     ReadRefusal, ReadStatus, Refusal, Registration, ValidatedChunk, Volume, WorkBudget,
@@ -70,13 +72,14 @@ use super::datagram::{
 };
 use super::frame::{
     AUTHENTICATED_LEN, DATA_DIGEST_LEN, Direction, FLAGS_AT, Foreign, Frame, Header, InRun,
-    KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, Status,
+    KIND_AT, Kind, Leader, MAX_SLOT_CAP, MAX_WINDOW, MacInput, PUT_AHEAD, REQUEST_AT, Status,
     accepted_put_data, canonical_put_data, encode, encode_with_body_crc, following_put_data, parse,
     principal_and_key_epoch, put_body_at, put_data_header, raw_count_and_flags, raw_sequence,
     same_upload, seal,
 };
 use super::geometry::{
-    BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs, gets_backed,
+    BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
+    buffers_a_read, gets_backed,
 };
 use super::held::{HeldPairs, Pair};
 use super::hit_walk::Hits;
@@ -130,6 +133,8 @@ pub struct OwnerConfig {
     pub caller_maintains: bool,
     /// When set, a maintenance call takes the storage's maintenance minimum while the volume has room, and `maintain_work` steps under need: the last call's report reads the volume in need ([`OwnerConfig::need`]), or a PUT waits for room. When clear, every call takes `maintain_work` steps.
     pub maintain_by_marks: bool,
+    /// The most uploads live beside which the owner holds a longer body's fragments from the checking threads until the turn has rung for its write commands. With more live, fragments come in nearly every turn and their acknowledgments would wait for the hold's end. At zero each turn hands its fragments over as it takes them.
+    pub held_uploads: u32,
     pub put: PutConfig,
     /// Caps on GETs parked behind a fill in progress and the wake pass's per-turn visits.
     pub follow: FollowConfig,
@@ -247,6 +252,7 @@ mod verification {
             maintain_work: 0,
             caller_maintains: false,
             maintain_by_marks: false,
+            held_uploads: 0,
             put: PutConfig {
                 puts,
                 peer_puts,
@@ -327,7 +333,7 @@ pub enum OwnerError {
     /// - `put.puts` times `put.window` exceeds the receive pool's data cap;
     /// - `put.publish_tries` or `put.publish_work` is zero, at any `put.puts`;
     /// - `put.commands` is zero and the volume's `write_join` is nonzero;
-    /// - with `put.puts` positive, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
+    /// - with `put.puts` positive, the request slots pass 65,535, the most uploads whose write commands the volume counts apart, `put.commands` is zero, `put.get_backlog` is zero, the volume's write share (its queue depth less the read, metadata and reservation shares) numbers fewer than the peers, `put.command_bytes` is below one segment, `put.copy_bytes` is below two maximum datagrams, or `put.window` lies outside `1..=MAX_WINDOW`.
     Puts,
     /// `put.puts` is positive and `put.run_waiters` lies outside `1..=put.puts`.
     RunWaiters {
@@ -491,6 +497,8 @@ pub struct OwnerReport {
     /// such a frame. A turn that unwound inside a datagram leaves the frames it handled in `get_frames` and that
     /// datagram out of this count.
     pub get_datagrams: u64,
+    /// `run_fragments` counts the PUT DATA frames for which `take_run` claimed a place.
+    pub run_fragments: u64,
     /// Refused frames of packed datagrams by the reason of the first check each failed, indexed by [`DropReason`]:
     /// `Version`, `Malformed`, `Unauthenticated` or `Session`. Receive refusals by reason are
     /// `dropped_by[r] + packed_dropped_by[r]`.
@@ -591,14 +599,23 @@ pub struct RetainedCensus {
     pub packets: u32,
 }
 
-/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Ahead of that time a released PUT, a PUT admitted as a run waiter under the cap, a wake pass in which a parked GET leaves, a successful publication or invalidation the owner forwards, a replay that reaches `Live` and a resume that reopens admission end the rest. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
+/// Microseconds of turn time the maintenance stage rests after the storage reported no more work. Ahead of that time a released PUT, a PUT admitted as a run waiter under the cap, a wake pass in which a parked GET leaves, a successful publication or invalidation the owner forwards, a replay that reaches `Live` and a resume that reopens admission end the rest. Changes the owner does not forward wait out the rest: an expiry, a fill attempt dropped outside the owner, a mark a lease drop parked, a reservation that leaves the volume short, and a placement that splits a free run into fewer whole charges each meet the next call by at most the rest, a deferral of [`MAINTAIN_PASS_TURNS`] turns, on a full volume of [`MAINTAIN_PASS_US`] microseconds or beside a longer body of [`MAINTAIN_BODY_US`], and the calls its stage needs to reach it. Lookups refuse an object from its deadline on. An expired object keeps its slot, its units and its index entry until a call's sweep reads the volume short or owes the index a pass.
 pub(crate) const MAINTAIN_REST_US: u64 = 1_000;
 
-/// An ended fill's publication or a PUT BEGIN can defer maintenance for at most this many consecutive turns.
+/// An ended fill's publication, a PUT BEGIN or a fragment of a longer body can defer maintenance for at most this many consecutive turns, and such a fragment the checking threads' verdicts for at most as many.
 pub(crate) const MAINTAIN_PASS_TURNS: u32 = 4;
 
-/// An ended fill's publication or a PUT BEGIN can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
+/// A claimed fragment defers maintenance and the checking threads' verdicts only when its body has more than `SHORT_FRAGMENTS` fragments.
+pub(super) const SHORT_FRAGMENTS: u32 = 2;
+
+/// An ended fill's publication, a PUT BEGIN or a volume at its marks can defer maintenance only if fewer than this many microseconds of turn time have elapsed since the last turn that reached the stage.
 pub(crate) const MAINTAIN_PASS_US: u64 = 15;
+
+/// A longer body defers maintenance from its PUT READY to its last write command, for at most this many microseconds, and never this many behind the stage's last turn: one for each fragment of the largest body.
+pub(crate) const MAINTAIN_BODY_US: u64 = 32;
+
+/// A volume at its marks defers maintenance only while fewer than this many PUT PREPAREs came since the last turn that reached the stage. A full volume lacks one slot and its units behind each fill, so without the deferral every turn calls for the one victim.
+pub(crate) const MAINTAIN_PASS_PREPARES: u32 = 8;
 
 /// While the maintenance stage rests until a watermark moves, a turn reads the watermarks once this many microseconds of turn time have passed since the last read.
 pub(super) const MAINTAIN_LOOK_US: u64 = 2;
@@ -635,6 +652,7 @@ thread_local! {
     pub(super) static PAIRED_BARE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// PUT DATA frames passed to authentication as a group of three.
     pub(super) static TRIPLED_DATA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OPENED_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// When `HELD_PLACES` is `Some`, `accept_data` queues claimed places for [`Owner::settle_held`].
     pub(super) static HELD_PLACES: std::cell::RefCell<Option<Vec<Place>>> = const { std::cell::RefCell::new(None) };
     /// Planted: a request is released while the device command of its read still holds its response buffers.
@@ -642,6 +660,7 @@ thread_local! {
     pub(super) static TURN_STEPS: std::cell::RefCell<Option<Vec<Step>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static HOLD_VERDICTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static VERDICT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static VERDICTS_A_TURN: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     pub(super) static HAND_OVER_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(HAND_OVER) };
 }
 
@@ -694,13 +713,16 @@ const SMALL_BYTES: u64 = 16_384;
 /// An upload of `SMALL_BYTES` has at most `SHORT_BODY` fragments, because a first fragment shorter than [`FRAGMENT_LEN`] adds one.
 const SHORT_BODY: u32 = (SMALL_BYTES / FRAGMENT_LEN as u64) as u32 + 1;
 
+/// A GET that waits for a read seat: its request, its record bytes and, where the GET joined a fill and its read of the published version found no seat, that version's identity. Such a GET holds no right on the version while it waits, so the read its seat starts checks the identity against the object its lookup of the key finds.
+type Waiter = (RequestId, u64, Option<AllocationId>);
+
 /// `most` and `out` count reads, record bytes and response buffers, in that order. A read counts its record bytes while the drive holds it, and its place and its buffers until its request releases it.
 struct Seats {
     most: (u32, u64, u32),
     out: (u32, u64, u32),
     span: u64,
     held: u32,
-    waits: [VecDeque<(RequestId, u64)>; 2],
+    waits: [VecDeque<Waiter>; 2],
     costs: Box<[Cost]>,
 }
 
@@ -729,7 +751,7 @@ impl Seats {
     }
 
     fn charge(shape: &ReadShape, slots: u32) -> Option<usize> {
-        let each = 2 * size_of::<(RequestId, u64)>() + size_of::<Cost>();
+        let each = 2 * size_of::<Waiter>() + size_of::<Cost>();
         Self::waiters(shape, slots).checked_mul(each)
     }
 
@@ -755,11 +777,12 @@ impl Seats {
         (cost, self.fits(cost) && !behind)
     }
 
-    fn wait(&mut self, id: RequestId, bytes: u64) -> bool {
+    /// Queues request `id`, whose read of `bytes` record bytes found no seat, in its list and returns `true`, or returns `false` where the list is full; `version` is the version a woken follower joined, and `None` for a GET that never parked.
+    fn wait(&mut self, id: RequestId, bytes: u64, version: Option<AllocationId>) -> bool {
         let waits = &mut self.waits[usize::from(bytes <= SMALL_BYTES)];
         let room = waits.len() < waits.capacity();
         if room {
-            waits.push_back((id, bytes));
+            waits.push_back((id, bytes, version));
         }
         room
     }
@@ -767,13 +790,14 @@ impl Seats {
     fn forget(&mut self, id: RequestId) {
         for waits in &mut self.waits {
             if !waits.is_empty() {
-                waits.retain(|(waiter, _)| *waiter != id);
+                waits.retain(|(waiter, ..)| *waiter != id);
             }
         }
     }
 
+    /// Whether request `id` waits for a seat, by a scan of both lists. A live GET stands in the lists at most once and holds no read while it does, so the scan reads at most as many entries, of 48 bytes each, as the owner holds live GETs without a read, which its read-backed GET count bounds. The lists of an owner that does not count its GETs by bytes hold none.
     fn waits(&self, id: RequestId) -> bool {
-        (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, _)| *waiter == id))
+        (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, ..)| *waiter == id))
     }
 
     /// An owner whose GETs are counted by bytes keeps the cost of the read at each request slot.
@@ -851,6 +875,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     offered: [Option<RequestId>; DATA_GROUP],
     unoffered: [Option<RequestId>; HAND_OVER],
     unoffered_len: usize,
+    /// Set where `handing` holds a copied fragment, whose write waits for its check, or one of a short body.
+    hands_now: bool,
     run: Option<Run>,
     /// `handing` holds placed fragments pending [`hand_over`](Self::hand_over).
     handing: [Option<(Place, NicHold<'a>, PeerId)>; HAND_OVER],
@@ -904,10 +930,20 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     turn_ended: bool,
     /// Set when the turn's receive step takes a PUT BEGIN.
     turn_begun: bool,
+    /// `turn_fragment` records whether any look in the turn claimed a fragment from a body with more than [`SHORT_FRAGMENTS`] fragments.
+    turn_fragment: bool,
+    /// Consecutive turns that left the checking threads' verdicts.
+    verdicts_passed: u32,
+    /// The verdicts out that the write of a copied fragment waits for.
+    copied_out: u32,
     /// Consecutive turns that deferred the maintenance stage.
     maintain_passed: u32,
     /// The turn time of the last turn that reached the maintenance stage.
     maintained_us: u64,
+    /// The PUT PREPAREs taken since then.
+    maintain_prepares: u32,
+    /// Whether the last maintenance call left a volume with no room above its marks and no need under their line, with nothing else to work for, and no event has asked for a call since ([`Owner::full_passes`]).
+    maintain_full: bool,
     /// The turn time of the last watermark read of a rest that waits for a watermark.
     maintain_looked_us: u64,
     /// Consecutive turns of that rest that passed the watermark read.
@@ -924,6 +960,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     maintain_pressed: bool,
     /// The storage's maintenance minimum, which is its configuration's and stands for the tenure.
     maintain_least: usize,
+    /// The units of the largest record. A fragment leaves the maintenance call for later only while the free units stand no further under their mark than that: by what the last call read, and what uploads took since.
+    largest_units: u64,
+    /// The units under the low mark at the last domain report, with the units of evictions in flight counted as free.
+    units_short: u64,
     /// Steps the last maintenance call was funded with, and the calls funded with more than the storage's minimum.
     #[cfg(test)]
     maintain_funded: (usize, u64),
@@ -939,6 +979,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]
     pass_visits: (u64, u64),
+    #[cfg(test)]
+    release_asks: u64,
     /// `reply_rounds` counts calls to `send_replies` over the owner's lifetime.
     #[cfg(test)]
     reply_rounds: u64,
@@ -1927,7 +1969,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let read_backed = gets_backed(
             shape.read_ops,
             shape.response_buffers,
-            shape.read_ahead,
+            buffers_a_read(shape.read_ahead, shape.record_commands),
             by_bytes,
         );
         if slots - puts > read_backed {
@@ -2034,6 +2076,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let headers = batch.min(SEND_ROUND);
         let window = window_width(&config, storage);
         let maintain_least = storage.maintain_minimum();
+        let largest_units = storage.floor_terms().map_or(0, |terms| terms.record_units);
         let fragments = FragmentGeometry::fragments(storage.payload_cap() as u64) as u32;
         let turn = Self::charges(&config, &bundle.volume, peers)
             .map_or(usize::MAX, |charges| charges.request_table);
@@ -2075,13 +2118,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             staged.charge(checks.unwrap_or(usize::MAX))?;
             Ok((sessions, requests, serve, put))
         });
-        let (sessions, requests, serve, put) = match built {
+        let (sessions, requests, serve, mut put) = match built {
             Ok(parts) => parts,
             Err(error) => return refuse(OwnerError::Budget(error), bundle, transport),
         };
         *budget = staged;
         let pays = config.put.commands >= 2 && config.put.command_bytes >= 2 * segment_len;
         bundle.volume.turns_pay_a_pair(pays);
+        bundle.volume.count_clients(put.take_clients());
         let Bundle {
             cache,
             registration,
@@ -2089,6 +2133,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         } = bundle;
         let reaped_at = volume.response_holds_ended();
         let authority_seen = (volume.authority_state(), volume.serving_token());
+        let large_places = config.put.puts.saturating_sub(config.put.small_puts);
+        volume.storage().set_large_places(large_places);
         let checks = BodyCheckers::start(checks_capacity(&config.put), &[], &ring)
             .expect("the inline checker starts no thread");
         Ok(Self {
@@ -2127,6 +2173,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             offered: [None; DATA_GROUP],
             unoffered: [None; HAND_OVER],
             unoffered_len: 0,
+            hands_now: false,
             run: None,
             handing: [const { None }; HAND_OVER],
             handed: 0,
@@ -2165,14 +2212,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             service_waits: false,
             turn_ended: false,
             turn_begun: false,
+            turn_fragment: false,
+            verdicts_passed: 0,
+            copied_out: 0,
             maintain_passed: 0,
             maintained_us: 0,
+            maintain_prepares: 0,
+            maintain_full: false,
             maintain_looked_us: 0,
             maintain_look_passed: 0,
             maintain_owed: false,
             maintain_room: 0,
             maintain_pressed: true,
             maintain_least,
+            largest_units,
+            units_short: 0,
             #[cfg(test)]
             maintain_funded: (0, 0),
             #[cfg(test)]
@@ -2183,6 +2237,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             run_wait_woke: false,
             #[cfg(test)]
             pass_visits: (0, 0),
+            #[cfg(test)]
+            release_asks: 0,
             #[cfg(test)]
             reply_rounds: 0,
             #[cfg(test)]
@@ -2539,6 +2595,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     #[cfg(test)]
+    pub(crate) fn release_asks(&self) -> u64 {
+        self.release_asks
+    }
+
+    #[cfg(test)]
     pub(crate) fn reply_rounds(&self) -> u64 {
         self.reply_rounds
     }
@@ -2763,6 +2824,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.serve.lift_get_bound();
     }
 
+    #[cfg(test)]
+    pub(super) fn expected_at(&self) -> Option<u64> {
+        self.volume.expected_at()
+    }
+
     /// Reconfiguring the byte limit preserves `seats.out`.
     #[cfg(test)]
     pub(super) fn bound_gets(&mut self, bytes: Option<u64>) {
@@ -2771,7 +2837,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let backed = gets_backed(
             shape.read_ops,
             shape.response_buffers,
-            shape.read_ahead,
+            buffers_a_read(shape.read_ahead, shape.record_commands),
             bytes.is_some(),
         );
         let out = self.seats.out;
@@ -2811,7 +2877,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = true;
         self.observe_gap(now_us);
         self.turn_start = self.turn_sources();
-        (self.turn_ended, self.turn_begun) = (false, false);
+        (self.turn_ended, self.turn_begun, self.turn_fragment) = (false, false, false);
         self.answered = 0;
         // The volume counts the turn's payload commands against the PUT core's command allowance, so its flushes submit at most that many runs and the rest wait for the next turn.
         let commands = u32::try_from(self.config.put.commands).unwrap_or(u32::MAX);
@@ -2854,9 +2920,22 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.scratch.iter_mut().for_each(|slot| *slot = None);
             self.deferred = 0;
         }
-        self.take_verdicts(now_us);
+        if !self.verdicts_wait() {
+            self.take_verdicts(now_us);
+        }
+        if self.put.has_checked() {
+            self.put.take_checked(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                now_us,
+            );
+        }
         self.serve.tick(&mut self.requests, now_us);
-        self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        if self.put.owes_progress() {
+            self.put.tick(&mut self.requests, &mut self.serve, now_us);
+        }
         self.cancel_ended();
         self.wake(now_us);
         // Chunks whose last device reference returned drop before drain and grants read the retained counts; a holder's chunk becomes droppable only after such a return, which the pool's count records.
@@ -2919,16 +2998,20 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if self.held.unremoved() != 0 {
             self.remove_waiting();
         }
-        self.put.progress(
-            &mut self.requests,
-            &mut self.serve,
-            &mut self.volume,
-            self.receive,
-            self.coverage.as_ref(),
-            now_us,
-        );
-        if self.put.granted_ahead() {
-            self.take_granted_ahead(now_us);
+        if self.put.owes_progress() {
+            self.put.progress(
+                &mut self.requests,
+                &mut self.serve,
+                &mut self.volume,
+                self.receive,
+                self.coverage.as_ref(),
+                now_us,
+            );
+            if self.put.granted_ahead() {
+                self.take_granted_ahead(now_us);
+            }
+            let company = self.put.take_company(self.volume.uploads_writing());
+            self.volume.expect_company(company);
         }
         // Runs opened during PUT progress can submit in the same turn while payload allowance remains.
         self.volume.flush_writes();
@@ -2939,7 +3022,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let _ = self.volume.take_refusal_saved();
         }
         self.volume.ring();
-        self.put.flush_acks(&mut self.requests, &mut self.serve);
+        if self.put.owes_acks() {
+            self.put.flush_acks(&mut self.requests, &mut self.serve);
+        }
         if self.admission == Admission::Closed {
             if !self.quiesced() {
                 self.quiesce = Some(self.volume.close_for_terminals());
@@ -2950,6 +3035,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if self.foreign_waiting > 0 {
                 self.answer_foreign(now_us);
             }
+        }
+        // A longer body's fragments stay for a further turn while the body has a write command to send that their hand-over would delay.
+        if self.handed > 0 && !(self.turn_fragment && self.body_unsent().is_some()) {
+            self.hand_over(now_us);
+        }
+        if self.put.take_whole() {
+            self.volume.expect_publication(now_us);
         }
         self.release(now_us);
         if now_us >= self.timed_at_us {
@@ -2976,6 +3068,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.armed = false;
         #[cfg(test)]
         debug_assert_eq!(self.put.check_waits(&self.requests, &self.volume), Ok(()));
+        #[cfg(test)]
+        debug_assert_eq!(self.put.check_rest(&self.volume), Ok(()));
     }
 
     #[cold]
@@ -3062,6 +3156,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.ownership_view.rebind(active);
         }
         self.authority_seen = seen;
+        self.maintain_full = false;
         if let Some(exit) = self.exit.as_mut().filter(|_| withdrawn) {
             exit.withdrawn();
         }
@@ -3238,9 +3333,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ) -> Option<crate::failover::report::VolumeEntry> {
         use crate::failover::records::MAX_ATTACHED;
         use crate::failover::report::{
-            Backlog, Coverage, ExitTracker, Gauge, Hold, Holdings, Metadata, Pressure, Recovery,
-            RecoveryIo, RecoveryTimes, Refusal, Registrants, StoreOutcomes, VolumeEntry, Watermark,
-            Withdrawal,
+            Backlog, Coverage, Exceeded, ExitTracker, Gauge, GetRefusals, Hold, Holdings, Metadata,
+            Pressure, PutRefusals, Recovery, RecoveryIo, RecoveryTimes, Refusal, Registrants,
+            StoreOutcomes, VolumeEntry, Watermark, Withdrawal,
         };
         let recorded = self.ownership_view.recorded()?;
         let recovery = self.volume.recovery_record();
@@ -3249,6 +3344,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let late = self.volume.authority_report_counts().given_up;
         let metadata = self.volume.metadata_outcome();
         let census = self.coverage.as_ref().and_then(Fencing::census);
+        let puts = self.put.report();
+        let device = self.volume.report();
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
         let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
         let attach = self.volume.tenure().target();
@@ -3364,12 +3461,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .map(|pool| crate::failover::report::wide_count(pool.holds_refused)),
             holdings: (self.volume.storage().domain_report())
                 .map_or(Holdings::UNAVAILABLE, |domain| Holdings::of(&domain)),
-            connect_us: None,
-            put_refusals: crate::failover::report::PutRefusals::UNAVAILABLE,
-            fills_waiting: None,
-            store_silent: None,
-            exceeded: None,
-            grown_bytes: None,
+            connect_us: observed.recovery.and_then(|status| status.connect_us()),
+            put_refusals: PutRefusals::of(&puts),
+            fills_waiting: Some(puts.run_waiters.saturating_add(puts.record_waiters)),
+            store_silent: observed
+                .store_silent
+                .map(crate::failover::report::wide_count),
+            exceeded: device.statistics.as_ref().map(Exceeded::of),
+            grown_bytes: device.notes.grown.map(|grown| grown.now),
+            unanswered: None,
+            get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
         })
     }
 
@@ -3653,6 +3754,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.storage().await_runs(waiting, refused, now_us);
         self.volume.names_runs();
         let maintained = self.volume.storage().maintain(&mut work);
+        self.put.maintained();
         #[cfg(test)]
         {
             // The steps the call debited: the sum of the budget's per-kind counters, which equals its spend.
@@ -3678,10 +3780,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         report.more_work || report.domain.is_some_and(|domain| domain.short());
                     if let Some(domain) = report.domain {
                         self.maintain_room = self.room(&domain);
+                        let free = domain.free_units + domain.in_flight_units;
+                        self.units_short =
+                            (domain.low_units + domain.escrow_units).saturating_sub(free);
                     }
                     if let Some(need) = OwnerConfig::need(&report) {
                         self.maintain_pressed = need;
                     }
+                    // This call served an upload that ended unpublished ahead of it.
+                    self.put.take_unpublished();
+                    self.maintain_full = self.maintain_room == 0
+                        && !self.maintain_pressed
+                        && report.lets_turns_pass()
+                        && report
+                            .domain
+                            .is_some_and(|domain| self.takes_a_pass(&domain));
                     if report.headroom.ran {
                         self.put.window_rests(report.window_resting);
                     }
@@ -3693,7 +3806,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
             Err(error) => {
-                self.maintain_owed = true;
+                (self.maintain_owed, self.maintain_full) = (true, false);
                 self.report.maintenance_refused += 1;
                 self.report.last_maintenance_refusal = Some(error);
             }
@@ -3737,20 +3850,83 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         waits
     }
 
+    /// Whether the turn took a fragment of a body whose other fragments may stand behind it, on an owner whose bodies a thread checks. An owner with no such thread checks each body in the turn that would take its verdict, and the device behind it answers later than its turns. Its free units stay within one fill of their mark.
+    fn leaves_for_fragments(&self) -> bool {
+        self.turn_fragment && self.checks.threads() > 0
+    }
+
+    /// Whether a turn that took a fragment leaves the checking threads' verdicts to a later one, at most [`MAINTAIN_PASS_TURNS`] in a row, so the fragments behind it meet a look sooner. The publication of an upload waits for its last write as well as for its last verdict, so a write of that many turns or more hides the wait. Each turn takes them while the write of a copied fragment waits for one.
+    fn verdicts_wait(&mut self) -> bool {
+        let waits = self.leaves_for_fragments()
+            && self.verdicts_passed < MAINTAIN_PASS_TURNS
+            && self.copied_out == 0;
+        self.verdicts_passed = if waits { self.verdicts_passed + 1 } else { 0 };
+        waits
+    }
+
+    fn body_unsent(&mut self) -> Option<u64> {
+        self.put.body_unsent(&self.requests, &self.volume)
+    }
+
     fn maintenance_waits(&mut self, now_us: u64) -> bool {
-        let waits = (self.turn_ended || self.turn_begun)
-            && !self.maintain_owed
-            && self.maintain_room > u64::from(self.put.live())
-            && self.maintain_passed < MAINTAIN_PASS_TURNS
-            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US
-            && !self.put.waits_for_run();
+        // A turn that took nothing over a volume that is not full, beside no longer body, asks no further term.
+        let took = self.turn_ended || self.turn_begun || self.turn_fragment;
+        let waits = (took || self.maintain_full || self.put.follows_body())
+            && self.passes_maintenance(now_us);
         if waits {
             self.maintain_passed += 1;
         } else {
-            self.maintain_passed = 0;
+            (self.maintain_passed, self.maintain_prepares) = (0, 0);
             self.maintained_us = now_us;
         }
         waits
+    }
+
+    fn passes_maintenance(&mut self, now_us: u64) -> bool {
+        let unpublished = self.put.take_unpublished();
+        self.maintain_full &= !unpublished && self.admission == Admission::Open;
+        let recent = now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
+        let ends = (self.turn_ended || self.turn_begun)
+            && !self.maintain_owed
+            && self.maintain_room > u64::from(self.put.live())
+            && recent;
+        // A fragment passes a call that is owed as well: a full volume owes one in nearly every turn.
+        let behind = self.units_short.saturating_add(self.put.taken_units());
+        let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
+        let few = (ends || fragment) && self.maintain_passed < MAINTAIN_PASS_TURNS;
+        let body = self.checks.threads() > 0
+            && behind <= self.largest_units
+            && self.maintain_prepares < MAINTAIN_PASS_PREPARES
+            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_BODY_US
+            && (self.body_unsent())
+                .is_some_and(|ready_us| now_us.saturating_sub(ready_us) < MAINTAIN_BODY_US);
+        (few || body || (self.full_passes() && recent)) && !self.put.waits_for_run()
+    }
+
+    /// Whether the volume of `domain` holds free what its uploads can claim before the next maintenance call, and as much of the retired allowance (`FloorTerms::claimed_in_passes`). A slot mark as small as its floor does not.
+    fn takes_a_pass(&self, domain: &crate::storage::DomainReport) -> bool {
+        let put = &self.config.put;
+        let small = put.small_puts.min(put.puts);
+        let claimed = (self.volume.storage().floor_terms()).and_then(|terms| {
+            terms.claimed_in_passes(put.puts - small, small, MAINTAIN_PASS_PREPARES)
+        });
+        let retired = domain.retired_limit.saturating_sub(domain.retired_units);
+        claimed.is_some_and(|(slots, units)| {
+            domain.free_slots as u64 >= slots && domain.claimable_units.min(retired) >= units
+        })
+    }
+
+    /// Whether a full volume lets this turn pass: it has no room above its marks ([`Self::room`]) and stands above their line ([`OwnerConfig::need`]), its last call left it nothing else to work for ([`MaintainReport::lets_turns_pass`](crate::storage::MaintainReport::lets_turns_pass)), and fewer than [`MAINTAIN_PASS_PREPARES`] PREPAREs came behind that call. The marks hold the volume's room meanwhile.
+    ///
+    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, unless a longer body defers it ([`MAINTAIN_BODY_US`]). An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
+    fn full_passes(&self) -> bool {
+        self.maintain_full && self.maintain_prepares < MAINTAIN_PASS_PREPARES
+    }
+
+    /// Ends the maintenance stage's rest and the passes of a full volume, so that this turn's stage makes its call.
+    fn call_for_maintenance(&mut self) {
+        self.maintain_rest_until_us = None;
+        self.maintain_full = false;
     }
 
     fn receive_batch(&mut self, now_us: u64) {
@@ -3912,6 +4088,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.turn_begun |= is_put_begin(lease.bytes());
             if is_put_prepare(lease.bytes()) {
                 self.maintain_room = self.maintain_room.saturating_sub(1);
+                self.maintain_prepares = self.maintain_prepares.saturating_add(1);
             }
             let outcome = self.accept(lease.bytes(), meta, prepared, tag, now_us);
             self.tally(outcome);
@@ -3920,7 +4097,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     /// The lookup context and window tag of the frame at `ordinal`, which the window `run` holds. A window frame
@@ -4141,11 +4318,28 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
         now_us: u64,
     ) {
-        let outcomes = self.accept_data(group, now_us);
+        // The lone-fragment branch limits each `accept_data` pass to one array slot.
+        match group {
+            [lone @ Some(_), None, None, None] => {
+                let outcomes = self.accept_data(&mut [lone.take()], now_us);
+                self.took_group(outcomes, now_us);
+            }
+            group => {
+                let outcomes = self.accept_data(group, now_us);
+                self.took_group(outcomes, now_us);
+            }
+        }
+    }
+
+    fn took_group<const N: usize>(
+        &mut self,
+        outcomes: [Option<Result<(), DropReason>>; N],
+        now_us: u64,
+    ) {
         for outcome in outcomes.into_iter().flatten() {
             self.tally(outcome);
         }
-        for at in 0..DATA_GROUP {
+        for at in 0..N {
             let Some(table) = self.offered[at].take() else {
                 continue;
             };
@@ -4192,8 +4386,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             &mut self.handing[keep..hand_over_at()],
         );
         if taken > 0 {
+            self.turn_fragment = true;
+            self.hands_now |=
+                (self.handing[keep].as_ref()).is_some_and(|(place, ..)| place.copied());
             self.handed += taken;
             self.report.handled += taken as u64;
+            self.report.run_fragments += taken as u64;
             self.offer_granted(run.table, now_us);
         }
         taken
@@ -4216,14 +4414,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let frame = following_put_data(self.crc, &run.header, first)?;
             Some((frame, run.opening))
         });
-        let (first, opening) = match known {
-            Some((frame, opening)) => (frame, Some(opening)),
+        let (first, opening, opens) = match known {
+            Some((frame, opening)) => (frame, opening, false),
             None => {
                 let second = leases[1].as_ref()?.bytes();
                 if !same_upload(first.first_chunk()?, second.first_chunk()?) {
                     return None;
                 }
-                (canonical_put_data(self.crc, first, false)?, None)
+                let first = canonical_put_data(self.crc, first, false)?;
+                let header = first.header();
+                let opened = self.sessions.opens(peer, &header)?;
+                let table = self.put.taking(&mut self.requests, opened, &header)?;
+                (first, Opening { opened, table }, true)
             }
         };
         let mut frames = [first; DATA_GROUP];
@@ -4236,18 +4438,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if verified.iter().any(Result::is_err) {
             return None;
         }
-        let opening = match opening {
-            Some(opening) => opening,
-            None => {
-                let header = first.header();
-                let opened = self.sessions.opens(peer, &header)?;
-                let table = self.put.taking(&mut self.requests, opened, &header)?;
-                let opening = Opening { opened, table };
-                let header = *first.encoded();
-                self.run = Some(Run { opening, header });
-                opening
-            }
-        };
+        if opens {
+            #[cfg(test)]
+            OPENED_RUNS.set(OPENED_RUNS.get() + 1);
+            let header = *first.encoded();
+            self.run = Some(Run { opening, header });
+        }
         let asked = frames
             .iter()
             .all(|frame| self.sessions.asks(opening.opened, frame.sequence()));
@@ -4298,7 +4494,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let Some(lease) = self.scratch[at].take() else {
                 continue;
             };
-            if !is_offered_data(lease.bytes()) || self.ages_deferred(lease.bytes(), meta) {
+            if !is_offered_data(lease.bytes())
+                || self.ages_deferred(lease.bytes(), meta)
+                || self.prepare_waits(0..self.deferred, lease.bytes(), meta)
+            {
                 self.scratch[self.deferred] = Some(lease);
                 self.meta[self.deferred] = meta;
                 self.deferred += 1;
@@ -4314,7 +4513,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if count > 0 {
             self.take_group(&mut group, now_us);
         }
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     fn short_bodies_first(&mut self, end: usize) {
@@ -4326,7 +4525,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 &mut front,
             ) {
                 (_, None) if lease.is_some_and(|lease| is_long(lease.bytes())) => front = Some(at),
-                (Some(count), Some(front)) if count <= SHORT_BODY => {
+                (Some(count), Some(front))
+                    if count <= SHORT_BODY
+                        && !lease.is_some_and(|lease| {
+                            self.prepare_waits(*front..at, lease.bytes(), self.meta[at])
+                        }) =>
+                {
                     self.scratch[*front..=at].rotate_right(1);
                     self.meta[*front..=at].rotate_right(1);
                     *front += 1;
@@ -4334,6 +4538,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 _ => {}
             }
         }
+    }
+
+    fn prepare_waits(&self, waiting: std::ops::Range<usize>, bytes: &[u8], meta: Received) -> bool {
+        let (leases, metas) = (&self.scratch[waiting.clone()], &self.meta[waiting]);
+        leases.iter().zip(metas).any(|(lease, before)| {
+            let own = |lease: &PacketLease<'_>| {
+                is_put_prepare(lease.bytes()) && raw_request(lease.bytes()) == raw_request(bytes)
+            };
+            before.peer == meta.peer && lease.as_ref().is_some_and(own)
+        })
     }
 
     fn ages_deferred(&self, bytes: &[u8], meta: Received) -> bool {
@@ -4421,7 +4635,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn take_behind_hits(&mut self, now_us: u64) {
         let mut group = [None, None, None, None];
         self.take_set_aside(&mut group, &mut 0, now_us);
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     #[inline(never)]
@@ -4432,8 +4646,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
     ) {
         let aside = std::mem::take(&mut self.set_aside);
-        for at in 0..aside {
+        let mut at = 0;
+        while at < aside {
+            if *count == 0 && at + DATA_GROUP <= aside {
+                let taken = self.take_run(at, now_us);
+                if taken > 0 {
+                    at += taken;
+                    continue;
+                }
+            }
             group[*count] = self.scratch[at].take().map(|lease| (lease, self.meta[at]));
+            at += 1;
             *count += 1;
             if *count == DATA_GROUP {
                 self.take_group(group, now_us);
@@ -4466,16 +4689,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    /// `accept_data` returns each datagram's outcome at its index in `group`, with `None` for an absent datagram. Header verification precedes [`PutCore::claim_place`]; [`settle_data`](Self::settle_data) checks the frame tags for claimed and resent packets.
+    /// `accept_data` returns outcomes at the corresponding indices in `group`, with `None` for absent datagrams. Header verification precedes [`PutCore::claim_place`]; [`settle_data`](Self::settle_data) checks frame tags for claimed and resent packets. A single-fragment upload qualifies for [`PutCore::claim_lone`] only after both tags, the body CRC, and session admission pass.
     #[inline(never)]
-    fn accept_data(
+    fn accept_data<const N: usize>(
         &mut self,
-        group: &mut [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
+        group: &mut [Option<(PacketLease<'m>, Received)>; N],
         now_us: u64,
-    ) -> [Option<Result<(), DropReason>>; DATA_GROUP] {
-        let mut opened: [Option<Result<Opened, DropReason>>; DATA_GROUP] = [None; DATA_GROUP];
+    ) -> [Option<Result<(), DropReason>>; N] {
+        let mut opened: [Option<Result<Opened, DropReason>>; N] = [None; N];
+        let mut lone: [Option<Place>; N] = [None; N];
         {
-            let mut parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = [None; DATA_GROUP];
+            let mut parsed: [Option<(Frame<'_>, PeerId)>; N] = [None; N];
             for (at, received) in group.iter().enumerate() {
                 let Some((lease, meta)) = received else {
                     continue;
@@ -4497,11 +4721,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     opened[at] = Some(self.open_put_data(verdict));
                 }
             }
+            self.pass_lone(&mut parsed, &opened, &mut lone);
         }
-        let mut outcomes = [None; DATA_GROUP];
-        let mut places = [None; DATA_GROUP];
+        let mut outcomes = [None; N];
+        let mut places = [None; N];
         let mut unsettled = false;
         for (at, received) in group.iter_mut().enumerate() {
+            if let Some(place) = lone[at] {
+                let taken = self.put.claim_lone(&mut self.requests, place, received);
+                if taken {
+                    self.count_run(place.table(), now_us);
+                }
+                *received = None;
+                outcomes[at] = Some(declined(taken));
+                continue;
+            }
             let (Some((lease, meta)), Some(opened)) = (&*received, opened[at]) else {
                 continue;
             };
@@ -4526,6 +4760,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 &mut self.handing[keep],
                 now_us,
             );
+            self.turn_fragment |=
+                header.count > SHORT_FRAGMENTS && matches!(claim, Claim::Claimed(_));
             match claim {
                 Claim::Claimed(place) => {
                     self.offered[at] = Some(place.table());
@@ -4537,6 +4773,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         continue;
                     }
                     if self.handing[keep].is_some() {
+                        self.hands_now |= place.copied() || header.count <= SHORT_FRAGMENTS;
                         self.handed = keep + 1;
                         outcomes[at] = Some(Ok(()));
                     } else {
@@ -4553,9 +4790,49 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         if unsettled {
-            self.settle_data(places, std::mem::take(group), &mut outcomes, now_us);
+            let resent = std::array::from_fn(|at| group[at].take());
+            self.settle_data(places, resent, &mut outcomes, now_us);
         }
         outcomes
+    }
+
+    /// Within a group, only the first candidate for a given [`Place`] reaches frame-tag verification. `pass_lone` keeps its `lone` entry only if the frame tag, body CRC, and session admission pass.
+    #[inline]
+    fn pass_lone<const N: usize>(
+        &mut self,
+        parsed: &mut [Option<(Frame<'_>, PeerId)>; N],
+        opened: &[Option<Result<Opened, DropReason>>; N],
+        lone: &mut [Option<Place>; N],
+    ) {
+        #[cfg(test)]
+        if HELD_PLACES.with_borrow(Option::is_some) {
+            return;
+        }
+        if self.volume.is_lost() {
+            return;
+        }
+        for at in 0..N {
+            let place = match (&parsed[at], opened[at]) {
+                (Some((frame, _)), Some(Ok(opened))) => {
+                    (self.put).lone_place(&mut self.requests, opened, &frame.header())
+                }
+                _ => None,
+            };
+            let place = place.filter(|place| !lone[..at].contains(&Some(*place)));
+            lone[at] = place;
+            if place.is_none() {
+                parsed[at] = None;
+            }
+        }
+        let pass = BodyPass(&self.ring, self.config.endpoint);
+        for (at, verdict) in in_groups(&pass, parsed).into_iter().enumerate() {
+            let passed = verdict.and_then(Result::ok).is_some_and(|frame| {
+                frame.check_body(self.crc).is_ok() && self.sessions.admit_checked(&frame).is_ok()
+            });
+            if !passed {
+                lone[at] = None;
+            }
+        }
     }
 
     /// When `handing` reaches the handover threshold, `next_handed` hands it over before returning the next free index.
@@ -4567,13 +4844,30 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.handed
     }
 
-    /// `hand_over` processes pending fragments in reverse insertion order.
-    fn hand_over(&mut self, now_us: u64) {
+    /// Ends a loop over received datagrams. It offers the uploads whose fragments the loop took and hands the fragments in `handing` to the checking threads. With at most [`OwnerConfig::held_uploads`] uploads live, longer bodies' fragments stay until the turn has rung for its write commands, those of earlier turns among them.
+    fn end_takes(&mut self, now_us: u64) {
+        let stay = self.checks.threads() > 0
+            && !self.hands_now
+            && self.put.live() <= self.config.held_uploads;
+        match stay {
+            true => self.offer_unoffered(now_us),
+            false => self.hand_over(now_us),
+        }
+    }
+
+    fn offer_unoffered(&mut self, now_us: u64) {
         for at in 0..std::mem::take(&mut self.unoffered_len) {
             if let Some(table) = self.unoffered[at] {
                 self.offer(table, now_us);
             }
         }
+        self.run = None;
+    }
+
+    /// `hand_over` processes pending fragments in reverse insertion order.
+    fn hand_over(&mut self, now_us: u64) {
+        self.offer_unoffered(now_us);
+        self.hands_now = false;
         let (key_epoch, endpoint) = (self.ring.epoch(), self.config.endpoint);
         #[cfg(test)]
         if self.handed > 0 {
@@ -4594,17 +4888,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             if let Some(job) = job
                 && self.checks.push(hold, job).is_ok()
             {
+                self.copied_out += u32::from(place.copied());
                 continue;
             }
-            let mut outcomes = [None; DATA_GROUP];
-            let places = [Some(place), None, None, None];
-            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            let mut outcomes = [None];
+            self.settle_data([Some(place)], [None], &mut outcomes, now_us);
             if let Some(Err(reason)) = outcomes[0] {
                 self.report.handled -= 1;
                 self.drop_as(reason, 1);
             }
         }
-        self.run = None;
         self.checks.publish();
     }
 
@@ -4622,16 +4915,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         step(Step::Verdicts);
         // The verdicts of one upload come in runs, and the upload is looked at once behind each run.
         let mut run = None;
+        let mut first = None;
+        #[cfg(test)]
+        let mut left = VERDICTS_A_TURN.get();
         while let Some(verdict) = self.checks.take() {
+            self.copied_out -= u32::from(verdict.place.copied());
             let table = verdict.place.table();
             if let Some(ended) = run.take_if(|open| *open != table) {
                 self.count_run(ended, now_us);
+                first = None;
             }
-            match self.settle_verdict(&verdict, now_us) {
+            match self.settle_verdict(&verdict, &mut first, now_us) {
                 Ok(()) => run = Some(table),
                 Err(reason) => {
+                    first = None;
                     self.report.handled -= 1;
                     self.drop_as(reason, 1);
+                }
+            }
+            #[cfg(test)]
+            {
+                left -= 1;
+                if left == 0 {
+                    break;
                 }
             }
         }
@@ -4641,37 +4947,54 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.publish_ended(now_us);
     }
 
-    fn settle_verdict(&mut self, verdict: &Verdict<Place>, now_us: u64) -> Result<(), DropReason> {
+    /// Settles one verdict with one look at its upload: the frame's checks, its session and its sequence, and then the upload's own terms.
+    ///
+    /// `first` holds the header of the fragment that this call of [`take_verdicts`](Self::take_verdicts) settled just ahead of this one, where that fragment passed and belongs to the same upload. A frame whose header agrees with it in every field of the session, the upload and the manifest ([`same_upload`]) passes the checks of those fields with it, since nothing between the two verdicts changes a session or an upload. Every other frame is checked whole, and its header takes the place in `first` once it passes.
+    fn settle_verdict(
+        &mut self,
+        verdict: &Verdict<Place>,
+        first: &mut Option<[u8; HEADER_LEN]>,
+        now_us: u64,
+    ) -> Result<(), DropReason> {
         let place = verdict.place;
         let lost = self.volume.is_lost();
-        if !verdict.passed {
-            let refused = match verdict.checked().tagged() {
-                true => Unsettled::upload(DropReason::Body),
-                false => Unsettled::frame(DropReason::Unauthenticated),
+        let failed = match verdict.checked().tagged() {
+            _ if verdict.passed => None,
+            true => Some(Unsettled::upload(DropReason::Body)),
+            false => Some(Unsettled::frame(DropReason::Unauthenticated)),
+        };
+        let Some((put, packet)) = self.put.placed_mut(&mut self.requests, place) else {
+            return Err(failed.map_or(DropReason::Declined, |refused| refused.reason));
+        };
+        let checked = failed.map_or(Ok(()), Err).and_then(|()| {
+            let (head, rest) =
+                (packet.bytes().split_first_chunk()).ok_or(Unsettled::upload(DropReason::Body))?;
+            let frame = accepted_put_data(head, rest).ok_or(Unsettled::upload(DropReason::Body))?;
+            let frame = (self.ring)
+                .authenticate_checked(&frame, put.peer(), verdict)
+                .map_err(|_| Unsettled::upload(DropReason::Unauthenticated))?;
+            (frame.check_body(self.crc)).map_err(|_| Unsettled::upload(DropReason::Body))?;
+            let further = (first.as_ref()).is_some_and(|first| same_upload(first, head));
+            let session = match further {
+                true => self.sessions.admit_further(&frame),
+                false => self.sessions.admit_checked(&frame).map(|_| ()),
             };
-            let held = self.put.placed(&self.requests, place).is_some();
-            self.settle_checked(place, held.then_some(Err(refused)), lost, now_us);
-            return Err(refused.reason);
-        }
-        let checked = self
-            .put
-            .placed(&self.requests, place)
-            .map(|(packet, peer)| {
-                let frame = (packet.bytes().split_first_chunk())
-                    .and_then(|(head, rest)| accepted_put_data(head, rest))
-                    .ok_or(Unsettled::upload(DropReason::Body))?;
-                let frame = (self.ring)
-                    .authenticate_checked(&frame, peer, verdict)
-                    .map_err(|_| Unsettled::upload(DropReason::Unauthenticated))?;
-                (frame.check_body(self.crc)).map_err(|_| Unsettled::upload(DropReason::Body))?;
-                let session = (self.sessions.admit_checked(&frame)).map_err(Unsettled::session)?;
-                Ok((session, frame.header()))
-            });
-        let passed = self.settle_checked(place, checked, lost, now_us);
-        match checked {
-            Some(Err(refused)) => Err(refused.reason),
-            _ => declined(passed),
-        }
+            session.map_err(Unsettled::session)?;
+            Ok((head, frame.header(), further))
+        });
+        let refused = match checked {
+            Ok((head, header, further)) if !lost && put.settles(place, &header, further) => {
+                if !further {
+                    *first = Some(*head);
+                }
+                self.put.pass_place(put, place);
+                return Ok(());
+            }
+            Ok(_) => Unsettled::upload(DropReason::Declined),
+            Err(refused) => refused,
+        };
+        self.settle_checked(place, Some(Err(refused)), lost, now_us);
+        Err(refused.reason)
     }
 
     /// `checked` is `None` where the lane no longer holds the frame of `place`; the call then changes nothing. The return value indicates whether the upload accepted the frame, whose caller then owes the upload one [`count_run`](Self::count_run). Volume loss takes precedence over a check's result and ends the upload with `OwnerUnavailable`. Otherwise, a refusal with `ends == false` affects only the frame; a refusal with `ends == true` ends the upload with `IntegrityError`.
@@ -4714,9 +5037,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub(super) fn settle_held(&mut self, now_us: u64) -> Vec<Option<Result<(), DropReason>>> {
         let held = HELD_PLACES.with(|held| held.borrow_mut().as_mut().map(std::mem::take));
         let mut settle = |place| {
-            let mut outcomes = [None; DATA_GROUP];
-            let places = [Some(place), None, None, None];
-            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            let mut outcomes = [None];
+            self.settle_data([Some(place)], [None], &mut outcomes, now_us);
             outcomes[0]
         };
         held.unwrap_or_default()
@@ -4727,7 +5049,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     fn take_granted_ahead(&mut self, now_us: u64) {
         self.settle_ahead(now_us);
-        self.hand_over(now_us);
+        self.end_takes(now_us);
     }
 
     fn settle_ahead(&mut self, now_us: u64) {
@@ -4744,9 +5066,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 self.offer_behind(place.table(), now_us);
                 continue;
             }
-            let mut outcomes = [None; DATA_GROUP];
-            let places = [Some(place), None, None, None];
-            self.settle_data(places, [None, None, None, None], &mut outcomes, now_us);
+            let mut outcomes = [None];
+            self.settle_data([Some(place)], [None], &mut outcomes, now_us);
             if let Some(Err(reason)) = outcomes[0] {
                 self.report.handled -= 1;
                 self.drop_as(reason, 1);
@@ -4786,17 +5107,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .map_err(|_| DropReason::Session)
     }
 
-    fn settle_data(
+    fn settle_data<const N: usize>(
         &mut self,
-        places: [Option<Place>; DATA_GROUP],
-        resent: [Option<(PacketLease<'m>, Received)>; DATA_GROUP],
-        outcomes: &mut [Option<Result<(), DropReason>>; DATA_GROUP],
+        places: [Option<Place>; N],
+        resent: [Option<(PacketLease<'m>, Received)>; N],
+        outcomes: &mut [Option<Result<(), DropReason>>; N],
         now_us: u64,
     ) {
         let lost = self.volume.is_lost();
-        let mut checked: [Option<Result<AdmittedData, Unsettled>>; DATA_GROUP] = [None; DATA_GROUP];
+        let mut checked: [Option<Result<AdmittedData, Unsettled>>; N] = [None; N];
         {
-            let parsed: [Option<(Frame<'_>, PeerId)>; DATA_GROUP] = std::array::from_fn(|at| {
+            let parsed: [Option<(Frame<'_>, PeerId)>; N] = std::array::from_fn(|at| {
                 let (bytes, peer) = match (&places[at], &resent[at]) {
                     (Some(place), _) => {
                         let (packet, peer) = self.put.placed(&self.requests, *place)?;
@@ -5009,7 +5330,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         self.serve
                             .supersede(&mut self.requests, session.peer, wire, now_us);
                         // Release ended requests whose reads the volume confirms have drained so their slots are available for GET admission.
-                        if self.requests.census().draining > 0 {
+                        if self.requests.census().draining > 0 && self.serve.take_release_due() {
                             self.release(now_us);
                         }
                         if self
@@ -5257,7 +5578,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Looks `key` up afresh and starts the read of the object it finds for request `id` of `peer`, the lookup's right handed straight to the read, or parks the request as a follower of the key's fill when the lookup proves the key missing and the follower caps admit it, or ends the request with the refusal's status. The lookup starts from the route in `prepared`, the context the frame's window took for it, when that context is for `key`, the authenticated key, and validates and reserves as an unrouted lookup does either way.
-    /// With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send `unsent` plus the object's byte bound by the request's deadline.
+    /// With shaped egress, [`ServeCore::admit_bytes`] admits a read only if the shaper can send the bytes ahead of it and the object's byte bound 1.6 ms ahead of the request's deadline.
     fn start_read(
         &mut self,
         (id, peer): (RequestId, PeerId),
@@ -5321,7 +5642,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 return self.bind(id, op, cost);
             }
             Err(KeyReadError::Read(ReadRefusal::Declined))
-                if asked.is_some_and(|(cost, fits)| !fits && self.seats.wait(id, cost.bytes)) =>
+                if asked
+                    .is_some_and(|(cost, fits)| !fits && self.seats.wait(id, cost.bytes, None)) =>
             {
                 return;
             }
@@ -5533,7 +5855,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     } = self.parked.take(slot);
                     self.waking = Some(id);
                     let (serve, requests) = (&mut self.serve, &mut self.requests);
-                    let (seats, mut asked) = (&self.seats, None);
+                    let (seats, mut asked, mut version) = (&self.seats, None, None);
                     let joined = self.volume.read_joined(
                         follower,
                         Holder::new(peer.0),
@@ -5543,6 +5865,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         |bound| {
                             let (cost, fits) = seats.asks(bound.bytes(false), false);
                             asked = Some((cost, fits));
+                            version = Some(bound.id());
                             fits && serve.admit_bytes(
                                 requests,
                                 id,
@@ -5561,9 +5884,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             self.bind(id, op, cost);
                             continue;
                         }
+                        // The declined read released its right and its follower detached, so the key's object can change before a seat comes: the request waits with the identity of the version it joined.
                         Err(JoinedRefusal::Read(ReadRefusal::Declined))
                             if asked.is_some_and(|(cost, fits)| {
-                                !fits && self.seats.wait(id, cost.bytes)
+                                !fits && self.seats.wait(id, cost.bytes, version)
                             }) =>
                         {
                             self.parked.woke(id);
@@ -5599,7 +5923,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .read_refused(&mut self.requests, id, status, now_us);
         }
         if left {
-            self.maintain_rest_until_us = None;
+            self.call_for_maintenance();
         }
     }
 
@@ -5614,9 +5938,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             by_op,
             parked,
             seats,
+            #[cfg(test)]
+            release_asks,
             ..
         } = self;
         serve.release_drained(requests, now_us, |id| {
+            #[cfg(test)]
+            {
+                *release_asks += 1;
+            }
             // A parked request's slot is released once the wake pass detached its follower.
             let held = parked.holds(id);
             #[cfg(test)]
@@ -5655,11 +5985,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
+    /// Starts the reads of the requests that wait for a seat, each list in its order while its first request's bytes fit, at most `batch` of a list in a turn. A request that ended leaves its list, and one whose deadline passed ends `TimedOut`. A GET that never parked is looked up by its key afresh; a GET that joined a fill reads the version it joined or ends, as [`read_version`](Self::read_version) states.
     fn seat_waiting(&mut self, now_us: u64) {
         for list in 0..2 {
             let mut starts = self.config.batch;
             while starts > 0 {
-                let Some(&(id, bytes)) = self.seats.waits[list].front() else {
+                let Some(&(id, bytes, version)) = self.seats.waits[list].front() else {
                     break;
                 };
                 let live = (self.requests.serve(id))
@@ -5680,9 +6011,72 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
                 self.seats.waits[list].pop_front();
                 starts -= 1;
-                self.start_read((id, peer), &key, None, deadline_us, now_us, true);
+                match version {
+                    None => self.start_read((id, peer), &key, None, deadline_us, now_us, true),
+                    Some(version) => {
+                        self.read_version((id, peer), &key, version, deadline_us, now_us);
+                    }
+                }
             }
         }
+    }
+
+    /// Starts the read of `version`, the version request `id` of `peer` joined at its fill's end and then waited for a seat on with no right held: a lookup of `key` that joins no fill, whose read begins only where the object it finds is `version`. The request therefore reads the version it joined or ends with a status, and no byte of another object is read for it. An owner that no longer admits reads ends the request with the admission's status ahead of the lookup. The lookup goes by the key's fingerprint and compares no full key, so the object it finds is `version`, a later upload's object of the key, or another key's object under the same fingerprint. A lookup that ends with no right ends the request with the lookup's status ([`lookup_status`]): `Missing` or `Expired` where it finds no live object, and its own refusal's status otherwise. The read's checks of the object found stand ahead of the comparison (the volume's admission, the holder's rights, the layout, the response buffer and the operation record), and one that refuses ends the request with its refusal's status ([`refusal_status`]), whichever object was found. The comparison opens the read's last check: where the object found is not `version` the read is declined and the request ends `RequestPressure`, the status of a declined read. A read of `version` asks for its seat as a request that waited, so it stands behind no request of its list; one that again finds no seat goes back to its list with its version, and one whose bytes the shaped egress cannot send 1.6 ms ahead of its deadline ends `RequestPressure`, as any read does. Under a pressure status a client's GET ends with no byte, and its caller may submit a fresh GET, which the owner looks up by its key as it does any GET.
+    fn read_version(
+        &mut self,
+        (id, peer): (RequestId, PeerId),
+        key: &[u8; 32],
+        version: AllocationId,
+        deadline_us: u64,
+        now_us: u64,
+    ) {
+        if let Err(status) = self.read_admission() {
+            return self
+                .serve
+                .read_refused(&mut self.requests, id, status, now_us);
+        }
+        let prepared = self.preparation.scalar(key);
+        let mut work = WorkBudget::new(self.config.lookup_work);
+        let (serve, requests) = (&mut self.serve, &mut self.requests);
+        let (seats, mut asked) = (&self.seats, None);
+        let started = self.volume.read_key_prepared(
+            &mut self.registration,
+            &prepared,
+            Holder::new(peer.0),
+            self.config.lookup_retries,
+            &mut work,
+            deadline_us,
+            |bound| {
+                if bound.id() != version {
+                    return false;
+                }
+                let (cost, fits) = seats.asks(bound.bytes(false), true);
+                asked = Some((cost, fits));
+                fits && serve.admit_bytes(requests, id, |look| bound.bytes(look), now_us)
+            },
+        );
+        let status = match started {
+            Ok(op) => {
+                let cost = asked.map_or(self.seats.cost(0), |(cost, _)| cost);
+                return self.bind(id, op, cost);
+            }
+            Err(KeyReadError::Read(ReadRefusal::Declined))
+                if asked.is_some_and(|(cost, fits)| {
+                    !fits && self.seats.wait(id, cost.bytes, Some(version))
+                }) =>
+            {
+                return;
+            }
+            Err(KeyReadError::Lookup(error)) => lookup_status(error),
+            Err(KeyReadError::Read(refusal)) => self.read_refusal(refusal),
+            // `read_key_prepared` joins nothing, and `start` checked that the registration and the volume serve one storage.
+            Err(KeyReadError::Join(_) | KeyReadError::ForeignRegistration) => {
+                self.report.defects += 1;
+                Status::OwnerUnavailable
+            }
+        };
+        self.serve
+            .read_refused(&mut self.requests, id, status, now_us);
     }
 
     /// Cancels the read of every request that ended while its read runs.
@@ -5737,7 +6131,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             }
         }
         #[cfg(test)]
-        if !self.poisoned {
+        if cfg!(debug_assertions) && !self.poisoned {
             for (slot, read) in self.bound.iter().enumerate() {
                 let wants = read.is_some_and(|read| {
                     !read.done
@@ -6392,11 +6786,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let lease = published?;
         self.published_locally = true;
         self.maintain_room = 0;
-        self.maintain_rest_until_us = None;
+        self.call_for_maintenance();
         Ok(lease)
     }
 
-    /// Invalidates `key`'s object in RAM; a read already running finishes with the version it acquired, and later GETs look the key up afresh. Coverage and its page writes belong to [`Owner::invalidate_interval`] and [`Owner::cover_pending`], or [`Owner::cover_begin`] and [`Owner::cover_end`], which carry an INVALIDATE to its acknowledgment.
+    /// Invalidates `key`'s object in RAM; a read already running finishes with the version it acquired, and later GETs look the key up afresh. Coverage and its page writes belong to [`Owner::invalidate_interval`], [`Owner::cover_begin`], [`Owner::cover_commit`] and [`Owner::cover_answers`], which carry an INVALIDATE to its acknowledgment.
     ///
     /// # Errors
     ///
@@ -6455,7 +6849,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.put.revoked();
         }
         let invalidation = removed?;
-        self.maintain_rest_until_us = None;
+        self.call_for_maintenance();
         Ok(invalidation)
     }
 
@@ -6586,6 +6980,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.unit_share_holds(units)
     }
 
+    pub(crate) fn joins_runs(&self) -> bool {
+        self.volume.joins_runs()
+    }
+
+    pub(crate) fn unit_write_fills(&self) -> bool {
+        self.volume.unit_write_fills()
+    }
+
     pub(crate) fn price_units(&mut self, price: Option<(u64, u64)>, paired: bool) {
         self.volume.price_units(price, paired);
     }
@@ -6705,7 +7107,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.warm_layout()
     }
 
-    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_end`], directly or through [`Owner::cover_pending`], acknowledges the held entry.
+    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_answers`] acknowledges the held entry once [`Owner::cover_commit`] ended it.
     ///
     /// # Errors
     ///
@@ -6876,7 +7278,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_end`] acknowledges the interval, directly or through [`Owner::cover_pending`], the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
+    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_answers`] acknowledges the interval, the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {
@@ -6900,6 +7302,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// # Errors
     ///
     /// The fencing's withdrawal, which drops every held entry unacknowledged.
+    #[cfg(test)]
     pub fn cover_pending<S: Store, L: WatermarkLog>(
         &mut self,
         client: &mut Client<S, L>,
@@ -6956,7 +7359,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && (self.coverage.as_ref()).is_some_and(|fencing| fencing.awaits(request))
     }
 
-    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_end`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_end`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are those held on the page behind their removal when it starts, in the order they were held, up to the first one behind 64 whose key the write already carries; the page's other held entries, and an entry held on the page later, wait for a later write or for this write's commit of a saturated page. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
+    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_commit`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_commit`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are those held on the page behind their removal when it starts, in the order they were held, up to the first one behind 64 whose key the write already carries; the page's other held entries, and an entry held on the page later, wait for a later write or for this write's commit of a saturated page. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
     ///
     /// `Ok(None)` when [`Owner::cover_open`] is `false`, no held page without a write in flight lies above `after`, no fencing is installed, or the fencing has a page unfenced, which issues no request.
     ///
@@ -7004,11 +7407,45 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
+    /// Starts a read of coverage page `page` and returns its request. [`Owner::cover_end`] takes the reply: a read
+    /// value becomes the page's next write basis ([`Cover::Rebased`]), and the page's held entries stay held.
+    ///
+    /// `Ok(None)` when [`Owner::cover_open`] is `false`, no fencing is installed, `page` holds no entry, or `page`
+    /// has a request in flight.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Owner::cover_begin`].
+    pub fn cover_reread(
+        &mut self,
+        page: u16,
+        now_us: u64,
+    ) -> Result<Option<PageRequest>, Withdraw> {
+        if !self.cover_open() {
+            return Ok(None);
+        }
+        let Some(fencing) = self.coverage.as_mut() else {
+            return Ok(None);
+        };
+        if self.held.next_page(page.checked_sub(1), &[]) != Some(page) {
+            return Ok(None);
+        }
+        match fencing.cover_reread(page) {
+            Ok(Some(request)) => {
+                self.held.fly(page, 0);
+                Ok(Some(request))
+            }
+            Ok(None) => Ok(None),
+            Err(withdraw) => Err(self.withdraw_coverage(withdraw, now_us)),
+        }
+    }
+
     /// Applies `reply`, the store's reply to the last request of the write [`Owner::cover_begin`] started, and returns the fencing's decision. `Cover::Next` continues the same write with its next request, returned only while the write is in flight and [`Owner::cover_open`] holds; otherwise the write ends as `Cover::Unresolved` and the continuation is dropped, so no store request leaves the owner after its authority ended. A caller that defers a returned request issues it only while [`Owner::cover_continues`] holds. `Cover::Unresolved`, `Cover::Throttled` and `Cover::Rebased` end the write with its entries still held for a later write, discarded instead when [`Owner::cover_open`] is then `false` under a terminal state. `Cover::Done` reports the write's acknowledged commit, which the fencing adopts: if [`Owner::cover_open`] is then `true`, every held entry the write carried, and every entry held on the write's page behind its removal when the committed value is saturated, is ended, once per write however many sessions held it. The call then answers up to 256 ended entries in the order they ended, appended to `acknowledged` with INVALIDATED queued for each wire asker, a later asker of such an entry included, and later calls answer the rest; otherwise nothing is acknowledged. So `Done` alone does not mean an entry was acknowledged: the entries appended to `acknowledged` are the acknowledgment. An INVALIDATED its asker's full reply ring refuses is kept while the asker's session is its peer's active one, in the order offered, and each poll offers it again behind its send until a ring takes it or its peer is retired; a refused INVALIDATED of a session that ended while its pair was held is not kept.
     ///
     /// # Errors
     ///
     /// `Withdraw::Unpaired`, with nothing applied and the write still in flight, when `reply` answers no request the fencing awaits. Any other withdrawal ends the write and discards every held entry unacknowledged; a newer fence or store regression also withdraws the owner's serving authority at `now_us`.
+    #[cfg(test)]
     pub fn cover_end(
         &mut self,
         reply: PageReply,
@@ -7020,6 +7457,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(ended)
     }
 
+    /// [`Owner::cover_commit`] ends a held INVALIDATE entry only when it applies a successful reply for a write that carried the entry or committed its page as saturated.
     pub(crate) fn cover_commit(
         &mut self,
         reply: PageReply,
@@ -7064,6 +7502,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         Ok(Cover::Done)
     }
 
+    /// Queuing INVALIDATED acknowledges an INVALIDATE from a wire asker whose session is its peer's active session.
     pub(crate) fn cover_answers(&mut self, acknowledged: &mut Vec<CoverageEntry>) {
         for _ in 0..ANSWERS_A_TURN {
             let Some((place, pair)) = self.held.next_ended() else {
@@ -7178,12 +7617,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.replacing()
     }
 
-    /// The capture duty found `named` current on the turn at `now_us` and deferred a start. Where the last accepted
-    /// shard read names that checkpoint, the checkpoint age of [`Self::report_entry`] counts from `now_us`. While
-    /// the duty reaches its deferrals, the age of a tenure with nothing to publish stays below one deferral's
-    /// distance and the age of a tenure whose pass waits keeps counting. While the duty reaches none, because it is
-    /// not ready for a start (its last view did not read the tenure's record, as in a store outage), the age of an
-    /// unchanged tenure keeps counting too.
+    /// The capture duty found `named` current on the turn at `now_us`: it deferred a start there, or the capture
+    /// policy's triggers alone made a start due and it reached no decision, because its last view did not read
+    /// the tenure's record or a planned exit held every elective start. Where the last accepted shard read names
+    /// that checkpoint, the checkpoint age of [`Self::report_entry`] counts from `now_us`. So the age of a tenure
+    /// with nothing to publish stays below one deferral's distance, through a store outage or a requested exit it
+    /// restarts about once a view period, and the age of a tenure whose pass waits keeps counting. The age of an
+    /// unchanged tenure keeps counting where the duty makes this call on no turn: between two time ceilings of
+    /// its capture policy, with no capture policy, while the tenure's open has not reached `Opened`, while the
+    /// duty holds no read of the record or a settling write waits, while the tenure owes a publication, while a
+    /// roll is due at the tenure's bound and the log stands within the exit reach of the cut, and once the tenure
+    /// refuses every later start.
     pub(crate) fn checkpoint_current(
         &mut self,
         named: crate::failover::records::NamedCheckpoint,
@@ -7282,7 +7726,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         moved: Result<crate::storage::Readiness, crate::storage::ReadinessError>,
     ) {
         if moved == Ok(crate::storage::Readiness::Live) {
-            self.maintain_rest_until_us = None;
+            self.call_for_maintenance();
         }
     }
 
@@ -7435,6 +7879,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks.taken()
     }
 
+    #[cfg(test)]
+    pub(super) fn checks_answered(&self) -> bool {
+        self.checks.answered()
+    }
+
     /// The verdicts that the owner's turns took back from the checks of fills and of hits.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn verdicts_taken(&self) -> u64 {
@@ -7524,6 +7973,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(test)]
     pub(super) fn maintain_passed(&self) -> u32 {
         self.maintain_passed
+    }
+
+    /// Whether the turns ask for the write commands of a longer body.
+    #[cfg(test)]
+    pub(super) fn follows_body(&self) -> bool {
+        self.put.follows_body()
     }
 
     /// The key epoch of this owner's ring, which every frame it seals names.
@@ -7652,7 +8107,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// drain that installs a stage or meets the owner draining records `draining` on the exit that
     /// [`Owner::exit_received`] recorded, so an operation that replaced the tracked one during the drain reads
     /// `draining` after the next request.
-    /// `DrainStage::Mutations` refuses each payload run that waits for a flush.
     /// An unwind during the drain's volume-loss check poisons the owner.
     pub fn drain(&mut self, stage: DrainStage, now_us: u64) {
         self.observe_unwind();
@@ -7678,6 +8132,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             Admission::Lost | Admission::Closed => return,
         };
         self.admission = Admission::Draining(stage);
+        self.volume.page_waits(false);
         if open {
             #[cfg(test)]
             super::owner_drain_tests::left_open();
@@ -7733,7 +8188,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         if reopen {
             self.admission = Admission::Open;
-            self.maintain_rest_until_us = None;
+            self.volume.page_waits(true);
+            self.call_for_maintenance();
         }
         if let Some(exit) = self.exit.as_mut() {
             exit.resumed(reason);
@@ -7758,6 +8214,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// yet to be sent the result. A replay of a retained terminal stays out of the count. Reads one counter.
     pub fn put_results_queued(&self) -> bool {
         self.serve.put_results_queued()
+    }
+
+    pub(crate) fn fills_unrecorded(&self) -> bool {
+        self.volume.pages_stand()
+    }
+
+    pub(crate) fn unrecorded_fills(&self) -> u64 {
+        self.volume.unrecorded_fills()
     }
 
     /// Records the planned transfer to `target` the driver submitted, while [`Owner::close`] has closed admission,
@@ -7920,7 +8384,8 @@ pub struct Shutdown<'s, P: Platform, D, T> {
     pub tail: Tail,
 }
 
-/// One reading of the journal's pending records at an owner's shutdown.
+/// One reading, at an owner's shutdown, of the journal's pending records and of the answered fills that no
+/// record names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tail {
     Records(u64),
@@ -8035,13 +8500,12 @@ impl<'f, 'b: 'f> DataPass<'f, 'b> for BodyPass<'_> {
     }
 }
 
-fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
+fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>, const N: usize>(
     pass: &V,
-    parsed: &'f [Option<(Frame<'b>, PeerId)>; DATA_GROUP],
-) -> [Option<Result<V::Verified, AuthError>>; DATA_GROUP] {
-    let mut verdicts: [Option<Result<V::Verified, AuthError>>; DATA_GROUP] =
-        std::array::from_fn(|_| None);
-    let mut pending = [0usize; DATA_GROUP];
+    parsed: &'f [Option<(Frame<'b>, PeerId)>; N],
+) -> [Option<Result<V::Verified, AuthError>>; N] {
+    let mut verdicts: [Option<Result<V::Verified, AuthError>>; N] = std::array::from_fn(|_| None);
+    let mut pending = [0usize; N];
     let mut count = 0;
     for (at, frame) in parsed.iter().enumerate() {
         if frame.is_some() {
@@ -8054,8 +8518,8 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>>(
         (frame, *peer)
     };
     let mut next = 0;
-    if count == DATA_GROUP {
-        let verified = pass.verify::<DATA_GROUP>(std::array::from_fn(frame));
+    if count == N {
+        let verified = pass.verify::<N>(std::array::from_fn(frame));
         for (at, verdict) in pending.into_iter().zip(verified) {
             verdicts[at] = Some(verdict);
         }
@@ -8137,6 +8601,12 @@ fn is_put_begin(bytes: &[u8]) -> bool {
 #[inline]
 fn is_put_prepare(bytes: &[u8]) -> bool {
     bytes.get(KIND_AT) == Some(&(Kind::PutPrepare as u8))
+}
+
+#[inline]
+fn raw_request(bytes: &[u8]) -> Option<u64> {
+    let field = bytes.get(REQUEST_AT..)?.first_chunk()?;
+    Some(u64::from_be_bytes(*field))
 }
 
 /// Whether the kind byte of `bytes` says GET; false for bytes that end before it.

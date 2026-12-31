@@ -32,7 +32,8 @@ pub(crate) enum End {
     /// or at a bring-up that was refused with nothing in reach.
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused,
-    /// the layout among them where the configuration's table holds no record of the volume.
+    /// the layout among them where the configuration's table holds no record of the volume, or the build
+    /// names another host as its builder.
     Refused = 2,
     /// The incarnation ended for a cause the next one resolves from the records, or left its park so.
     Rerun = 3,
@@ -77,7 +78,8 @@ pub(crate) const ENDS: [(End, u8, &str); 12] = [
     (
         End::Refused,
         End::Refused.status(),
-        "the command line, the configuration, the key file or a value the start is planned from is refused",
+        "the command line, the configuration, the key file or a value the start is planned from is refused, or \
+         another host built this program",
     ),
     (
         End::Rerun,

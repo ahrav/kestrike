@@ -49,7 +49,7 @@ use kestrike::host::lab::{
     LabListing, LabStop, lab_clock, lab_layout, lab_seed, lab_store, lab_unlocked_assignment,
 };
 use kestrike::host::plan::Plan;
-use kestrike::host::{HostGate, LabQualification};
+use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{ClockScale, Trust};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
@@ -84,11 +84,16 @@ pub(crate) fn verified() -> AuthenticatedAssignment {
     assignment::verify(&signed(), &KEY).expect("the stored assignment verifies under its key")
 }
 
+/// What a simulated case states in the place of the host's answer: it opens no device.
+pub(crate) fn simulated(_: &Host) -> Result<BuiltHere, BuiltElsewhere> {
+    Ok(BuiltHere::no_device())
+}
+
 /// The stored assignment names another instance as its owner, so a qualification that took the owner's name
 /// fails here.
 #[test]
 fn a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment() {
-    let qualification = LabQualification::new(&verified());
+    let qualification = LabQualification::new(&verified(), BuiltHere::no_device());
     assert_eq!(
         (qualification.instance(), qualification.volume()),
         ("i-0123456789abcdef0", "vol-0123456789abcdef0")
@@ -97,13 +102,14 @@ fn a_qualification_names_the_instance_and_the_volume_of_its_verified_assignment(
 
 #[test]
 fn the_host_gate_s_lab_constructor_returns_a_gate_for_a_qualification() {
-    let gate: HostGate = HostGate::lab(&LabQualification::new(&verified()));
+    let gate: HostGate = HostGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
     assert_eq!(size_of_val(&gate), 0);
 }
 
 #[test]
 fn the_standby_gate_s_lab_constructor_returns_a_gate_for_a_qualification() {
-    let gate: StandbyGate = StandbyGate::lab(&LabQualification::new(&verified()));
+    let gate: StandbyGate =
+        StandbyGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
     assert_eq!(size_of_val(&gate), 0);
 }
 
@@ -166,6 +172,7 @@ fn configured(attachment: &str) -> Config {
         keys_max: 1024,
         object_bytes: 1 << 20,
         engine_bytes: 1 << 28,
+        engine_absent: false,
         clock: ClockSource::Fixture,
         store_call_us: 0,
         volume_iops: None,
@@ -968,19 +975,7 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
     // 300 ms loads and gives the open its client's settings.
     let (files, state, fixture) = lab_host("table-served", None);
     let text = std::fs::read_to_string(&fixture).expect("the fixture's file");
-    let lines = [
-        ("view_us=50000\n", "view_us=2500000\n"),
-        ("listing_us=1000000\n", "listing_us=2500000\n"),
-        ("store_deadline_us=5000\n", "store_deadline_us=400000\n"),
-        (
-            "store_request_deadline_us=4000\n",
-            "store_request_deadline_us=300000\n",
-        ),
-    ];
-    let served = lines.iter().fold(text, |text, (from, to)| {
-        assert_eq!(text.matches(from).count(), 1, "{from:?}");
-        text.replace(from, to)
-    });
+    let served = served(&text);
     let path = files.join("served.conf");
     let mut file = std::fs::OpenOptions::new();
     let file = file.write(true).create_new(true).mode(0o600).open(&path);
@@ -1264,6 +1259,25 @@ pub(crate) fn lab_host(
     (files, state, config)
 }
 
+/// The text `fixture` of [`lab_host`]'s file with four lines changed: a view and a listing period of 2.5 s,
+/// a store call of 400 ms and a request of 300 ms, which the loader takes and the store client's settings
+/// take.
+pub(crate) fn served(fixture: &str) -> String {
+    let lines = [
+        ("view_us=50000\n", "view_us=2500000\n"),
+        ("listing_us=1000000\n", "listing_us=2500000\n"),
+        ("store_deadline_us=5000\n", "store_deadline_us=400000\n"),
+        (
+            "store_request_deadline_us=4000\n",
+            "store_request_deadline_us=300000\n",
+        ),
+    ];
+    lines.iter().fold(fixture.to_owned(), |text, (from, to)| {
+        assert_eq!(text.matches(from).count(), 1, "{from:?}");
+        text.replace(from, to)
+    })
+}
+
 /// Each regular file of `dirs` by path, mode and bytes, in path order, and each other entry by its path.
 pub(crate) fn snapshot(dirs: [&Path; 2]) -> Vec<(PathBuf, u32, Vec<u8>)> {
     let mut entries: Vec<_> = dirs
@@ -1400,6 +1414,7 @@ fn invoked_by(
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host,
+        built: &simulated,
         identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
         metadata,
         store,
@@ -1467,7 +1482,7 @@ fn init_writes_files_the_loaders_accept_and_a_second_init_changes_no_byte() {
     let lock = OwnerLock::acquire(&state).expect("the owner lock");
     let verified = lock.verified_assignment().expect("the assignment verifies");
     drop(lock);
-    let qualification = LabQualification::new(&verified);
+    let qualification = LabQualification::new(&verified, BuiltHere::no_device());
     assert_eq!(
         (qualification.instance(), qualification.volume()),
         (INSTANCE, "vol-0123456789abcdef0")
@@ -1553,6 +1568,87 @@ fn the_unlocked_read_refuses_a_file_of_a_wider_mode_with_the_lock_s_error() {
         for dir in [files, state] {
             std::fs::remove_dir_all(dir).expect("the directory's removal");
         }
+    }
+}
+
+/// `init` over the root of a drive that two owners share writes the host key and an assignment in each `owner.<k>`,
+/// and its one line names each owner, its range and its directory. A staging file that it sweeps out of an owner's
+/// directory is named there. A second `init` keeps every file, and a `reset` keeps them too and removes each owner's
+/// local records.
+#[test]
+fn init_over_a_root_of_two_owners_names_each_owner_s_files_in_its_one_line() {
+    let _locks = locking();
+    let (files, state, config) = lab_host("init-owners", None);
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    record(&state, Some(&drive));
+    let owners = [0, 1].map(|owner| state.join(format!("owner.{owner}")));
+    for owner in &owners {
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(owner)
+            .expect("an owner's directory");
+        record(owner, None);
+    }
+    let left = owners[1].join("host.key.tmp");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&left)
+        .expect("a staging file");
+    file.write_all(&[7; 32]).expect("a whole host key");
+    let text = std::fs::read_to_string(&config).expect("the configuration");
+    std::fs::write(&config, text + "owners=2\n").expect("the count of owners");
+    let words = ["init", "--config", config.to_str().expect("a path of text")];
+    let line = |word: &str| {
+        let [first, second] = [0, 1].map(|owner: usize| {
+            let dir = owners[owner].display();
+            format!(
+                "owner {owner} of vol-0123456789abcd2{owner} in {dir}: the host key {word}, the assignment {word}"
+            )
+        });
+        format!(
+            "init: the principal key file {word}, the host key {word}, the assignment {word}; {first}; {second}; \
+             no shipped build starts several owners\n"
+        )
+    };
+    let (status, out, err) = invoked(&words, Some(INSTANCE));
+    assert_eq!((status, out), (Some(DONE), line("written")), "{err}");
+    let user = std::fs::metadata(&state)
+        .expect("the state directory")
+        .uid();
+    assert_eq!(
+        err,
+        format!(
+            "kestrike-owner: init: removed the staging entry \"host.key.tmp\" in {}: a file of user {user} with \
+             one name, 32 bytes that its record's proof accepts\n",
+            owners[1].display()
+        )
+    );
+    let before = [
+        snapshot([&files, &state]),
+        snapshot([&owners[0], &owners[1]]),
+    ];
+    let second = invoked(&words, Some(INSTANCE));
+    assert_eq!(second, (Some(DONE), line("kept"), String::new()));
+    let behind = [
+        snapshot([&files, &state]),
+        snapshot([&owners[0], &owners[1]]),
+    ];
+    assert_eq!(behind, before);
+    for owner in &owners {
+        std::fs::write(owner.join("authority"), b"a local record").expect("a local record");
+    }
+    let config = config.to_str().expect("a path of text");
+    let reset = invoked(&["reset", "--config", config], Some(INSTANCE));
+    let removed = "reset: 2 entries removed\n".to_owned();
+    assert_eq!(reset, (Some(DONE), removed, String::new()));
+    assert_eq!(snapshot([&owners[0], &owners[1]]), before[1]);
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }
 
@@ -1678,8 +1774,8 @@ fn init_and_reset_refuse_a_link_under_a_name_they_remove_and_leave_it_as_it_was(
 /// with the usage. Each leaves both directories as they stood, with no lock file. An invocation whose first
 /// word is none of the lab module's four, `init`, `reset`, `retire` and `abandon`, `run` among them,
 /// prints nothing here and is left to the binary's entry, which
-/// answers `run`, `supervise`, `status` and `launch` through their own modules, `format-set` through the lab module's
-/// `format_set` and the exercise's six words through the module `exercise`, and refuses every other.
+/// answers `run`, `supervise`, `status`, `launch` and `page` through their own modules, `format-set` through the lab
+/// module's `format_set` and the exercise's six words through the module `exercise`, and refuses every other.
 #[test]
 fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
     let _locks = locking();
@@ -2112,9 +2208,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
         .expect("the configuration's places");
     let mut other = OwnerLock::acquire(&other_state).expect("the other host's lock");
     let before = snapshot([&state, &other_state]);
-    let refused = provision
-        .reset(&mut other)
-        .expect_err("another directory's lock");
+    let (refused, _) = provision.reset(&mut other);
+    let refused = refused.expect_err("another directory's lock");
     assert!(
         refused.starts_with("the owner lock is of another directory"),
         "{refused}"
@@ -2440,7 +2535,10 @@ fn reset_fresh_on_a_host_with_an_owner_host_numbered_below_it_is_refused_by_name
 /// configuration listed host 3 as an owner below host 7, so the assignment signs incarnation 2; that
 /// line is then taken out, and the list ranks host 7 the lowest. Nothing is removed and the table, which
 /// the word opened ahead of the lock, is sent no request. A seed word that held the list alone would
-/// remove the local record and seed a first attach entry whose key no start of this host accepts. A
+/// remove the local record and seed a first attach entry whose key no start of this host accepts. An
+/// assignment that stands and does not verify, here the signed one with its last byte changed, is
+/// refused the same way by its own line: a seed word that read every failed read of the assignment as
+/// an absent name would remove the local record and seed under an assignment that a start refuses. A
 /// plain `reset` runs over that assignment as over any other.
 #[test]
 fn reset_fresh_over_an_assignment_of_another_incarnation_is_refused_by_name_with_nothing_removed() {
@@ -2470,6 +2568,16 @@ fn reset_fresh_over_an_assignment_of_another_incarnation_is_refused_by_name_with
         (1, (0, 0), 0),
         "the table is opened and sent no request"
     );
+    assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
+    let assignment = state.join("assignment");
+    let mut torn = std::fs::read(&assignment).expect("the assignment's bytes");
+    *torn.last_mut().expect("an assignment of some bytes") ^= 1;
+    std::fs::write(&assignment, &torn).expect("an assignment that does not verify");
+    let before = snapshot([&files, &state]);
+    let unverified = "kestrike-owner: reset: the assignment that stands does not verify, and a start \
+                      behind a seed refuses it\n";
+    let fresh = invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
+    assert_eq!(fresh, (Some(FAILED), String::new(), unverified.to_owned()));
     assert_eq!(snapshot([&files, &state]), before, "nothing is removed");
     let (status, out, _) = invoked(&["reset", "--config", config], Some(INSTANCE));
     assert_eq!(
@@ -2526,6 +2634,7 @@ fn nominate_on(words: &[&str], identity: Option<(&str, &str)>) -> (Option<u8>, S
     let status = Nominate {
         store: &opened,
         identity: &|| identity.map(|(instance, boot)| (instance.to_owned(), boot.to_owned())),
+        built: &|| Ok(BuiltHere::no_device()),
         running: &|_| false,
         pause: &|_| panic!("a nomination that is refused waits for nothing"),
         out: &mut out,
@@ -2700,6 +2809,116 @@ fn nominate_holds_its_assignment_to_the_running_host_ahead_of_the_table_s_open()
     }
 }
 
+/// BUILT-HERE: with a configuration and a signed assignment that agree, on the assignment's own host,
+/// `nominate` ends at status 1 with the answer's one line where the host did not build the program. The
+/// case's host shows the binder's reader no instance, so `BuiltHere::ask` refuses it whatever instance the
+/// build named. No table is opened, none of the three premise lines is written, nothing is reported and
+/// no entry of either directory changes. A word that stated that it opens no device, or that asked behind
+/// the table's open, opens the table here.
+#[test]
+fn nominate_on_a_host_that_did_not_build_it_ends_with_status_1_ahead_of_the_table_s_open() {
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-built", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let before = snapshot([&files, &state]);
+    let opens = table.opens();
+    // The host's trees are no `sysfs` mount, so the binder's reader takes no instance from them.
+    let (host, trees) = identity_host(Some((INSTANCE, BOOT)));
+    let words = ["nominate", "--config", config].map(OsString::from);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let status = Nominate {
+        store: &opened,
+        identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+        built: &|| BuiltHere::ask(&host),
+        running: &|_| false,
+        pause: &|_| panic!("a nomination that is refused waits for nothing"),
+        out: &mut out,
+        err: &mut err,
+    }
+    .invoked(&words);
+    let said = String::from_utf8(err).expect("the line is text");
+    assert_eq!((status, out.as_slice()), (Some(FAILED), &[][..]), "{said}");
+    assert!(
+        said.starts_with("kestrike-owner: nominate: this lab build names "),
+        "{said}"
+    );
+    let act = "and the running host shows no instance: build it on the host that runs it\n";
+    assert!(said.ends_with(act) && said.lines().count() == 1, "{said}");
+    assert_eq!(table.opens(), opens, "no table is opened");
+    assert_eq!(snapshot([&files, &state]), before);
+    std::fs::remove_dir_all(trees).expect("the host's trees");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// Three ends of `nominate` at status 1 behind a configuration it accepted and an assignment that
+/// verifies, each by its one line, with no report, none of the three lines of a run that reaches the
+/// nomination and no watermark log of one. OWN-HOST-ALONE: under a configuration whose own host line and
+/// `attachment` name another instance than the assignment's, the word ends by name with no table opened;
+/// one that named whatever instance the configuration lists goes on to the table. A table whose open is
+/// refused ends the word with the open's words, behind that one open and no request; a word that wrote
+/// its three lines ahead of the open prints them here. And a state directory with no mappings file ends
+/// the word with the mappings' refusal and no table opened; a word that took an unread file for mappings
+/// that map no volume names the volume instead.
+#[test]
+fn nominate_ends_at_status_1_by_name_for_another_listed_instance_a_shut_table_and_absent_mappings()
+{
+    let _locks = locking();
+    let (files, state, path) = lab_host("nominate-short", None);
+    let config = path.to_str().expect("a path of text");
+    let table = tabled(&state);
+    for word in [
+        &["init", "--config", config][..],
+        &["reset", "--config", config, "fresh"],
+    ] {
+        let (status, ..) = invoked(word, Some(INSTANCE));
+        assert_eq!(status, Some(DONE), "{word:?}");
+    }
+    let words = ["nominate", "--config", config];
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: nominate: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let log = state.join("nominate-watermark");
+    const OTHER: &str = "i-0fedcba9876543210";
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let listed = text.replace(INSTANCE, OTHER);
+    assert_eq!(
+        listed.matches(OTHER).count(),
+        2,
+        "the attachment and the own host line"
+    );
+    std::fs::write(&path, listed).expect("the configuration");
+    let (opens, calls) = (table.opens(), table.calls());
+    let another =
+        "the assignment names another instance than the configuration lists for its own host";
+    assert_eq!(nominate(&words), failed(another));
+    assert_eq!((table.opens(), table.calls()), (opens, calls));
+    std::fs::write(&path, text).expect("the configuration");
+    table.set_away(false, true);
+    assert_eq!(nominate(&words), failed(SHUT));
+    assert_eq!((table.opens(), table.calls()), (opens + 1, calls));
+    table.set_away(false, false);
+    std::fs::remove_file(kestrike::bind::mappings_path(&state)).expect("the mappings' removal");
+    let absent =
+        "the mappings: Io(Os { code: 2, kind: NotFound, message: \"No such file or directory\" })";
+    assert_eq!(nominate(&words), failed(absent));
+    assert_eq!((table.opens(), table.calls()), (opens + 1, calls));
+    assert!(!log.exists(), "{}", log.display());
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 /// A standard error that takes `self.0` writes whole and refuses each write behind them, and whose flush
 /// fails where `self.1` is set, as a closed pipe's and a full disk's do.
 struct Closing(usize, bool);
@@ -2751,7 +2970,7 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         opened.expect("the null device")
     };
     let (mut write, mut flush) = (Closing(0, false), Closing(1, true));
-    let mut unwritable = super::nominate::checked(&null(false));
+    let mut unwritable = super::exercise::checked(&null(false));
     let rows: [(&str, &mut dyn Write); 3] = [
         ("the write", &mut write),
         ("the flush", &mut flush),
@@ -2762,6 +2981,7 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         let status = Nominate {
             store: &opened,
             identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
+            built: &|| Ok(BuiltHere::no_device()),
             running: &|_| false,
             pause: &|_| panic!("a nomination that was not started waits for nothing"),
             out: &mut out,
@@ -2773,7 +2993,7 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
         let log = state.join("nominate-watermark");
         assert!(!log.exists(), "{row}: {}", log.display());
     }
-    let mut writable = super::nominate::checked(&null(true));
+    let mut writable = super::exercise::checked(&null(true));
     let taken = writable.write_all(b"a line\n");
     assert!(taken.and_then(|()| writable.flush()).is_ok());
     for dir in [files, state] {
@@ -3104,6 +3324,7 @@ fn an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_ow
         let mut err = Vec::new();
         let mut lab = Lab {
             host: &host,
+            built: &simulated,
             identity: &|| None,
             metadata: &Reader(None),
             store: &opened,

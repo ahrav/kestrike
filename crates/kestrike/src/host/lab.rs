@@ -128,7 +128,9 @@
 //! scale is another than the local contract's (`AttachError::ClockScale`) and tells no provider of that
 //! scale from another. So every tenure that loads a retained checkpoint and its suffixes, a restart's, a
 //! takeover's or another program's over the same state directory, must read under the provider that wrote
-//! them, which no code checks: the wipe of the volume and the `reset` are the rule for it. That covers a
+//! them, which no code checks: a new cycle is the rule for it, the wipe of the volume with, for one
+//! owner, the emptying of the table's records of the volume and the seed behind the `reset`, and for
+//! several owners of one drive the `reset`, which empties their file store. That covers a
 //! deadline a newer checkpoint carries over from an older one. What a load under the other provider does
 //! stands behind that load's own clock checks, which come ahead of every entry: an untrusted reading, a
 //! reading wider than the host's bound and a load with no monotonic sample ahead of its reading each refuse,

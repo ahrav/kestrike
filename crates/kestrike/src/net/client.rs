@@ -45,7 +45,7 @@ use super::ownership::{OwnershipBody, Shard, Tenure, Validity};
 use super::packet::{PacketLease, PacketPool};
 use super::requests::{RequestId, RequestTable};
 use super::serve::header;
-use super::session::{Admitted, Bootstrap, Caps, Role, Sessions};
+use super::session::{Admitted, Bootstrap, Caps, RekeyError, Role, Sessions, quiescent};
 use super::upload::{
     PrepareRefused, SourceSlot, SupplyRefused, UploadConfig, UploadCore, UploadOutcome,
 };
@@ -184,7 +184,7 @@ impl<D> std::fmt::Debug for ClientRefusal<D> {
 /// Where the client's session stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionState {
-    /// No session was asked for.
+    /// No session was asked for, or a rekey ended every session and handshake and none was asked for since.
     Idle,
     /// A handshake is under way; an active session, if any, still serves GETs while the shard route admits it.
     Opening,
@@ -548,6 +548,45 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         let _unsent = self.sessions.hello(OWNER);
     }
 
+    /// What [`rekey`](Self::rekey) would answer for `entries` at `key_epoch`, with nothing changed: it reads the census of this client's own request table and asks the key ring whether it would take the entries. A caller that rekeys several clients asks each of them here first, and a `rekey` that follows with no other call on this client between the two does not refuse.
+    ///
+    /// # Errors
+    ///
+    /// As [`rekey`](Self::rekey) refuses: `Busy` with the census while a request is active or draining, else `Keys` as the ring refuses the entries, a replacement at the ring's own key epoch among them.
+    pub fn can_rekey(&self, entries: &[KeyEntry<'_>], key_epoch: u32) -> Result<(), RekeyError> {
+        quiescent(self.requests.table().census())?;
+        (self.ring.replaceable(entries, key_epoch)).map_err(RekeyError::Keys)
+    }
+
+    /// Re-keys this quiescent client in place, over [`Sessions::rekey`]: the ring holds `entries` at `key_epoch`, every session and pending handshake has ended, and the client's next HELLO bears the boot nonce `nonce`, which its caller holds to no zero. The active session ends as a replaced one does, with the reports it still owed of its retired requests. The bootstrap frame that waited to leave belonged to an ended handshake and is discarded, with the retry time of a send that the transport refused, and the state reads [`SessionState::Idle`], as on a client that asked for no session. So no frame leaves under the earlier key epoch behind the call, a frame that arrives under it is dropped at the ring's epoch check, and the next session is the one a later [`session`](Self::session) opens. The count of activating READYs, the request fields and every charged array stay.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` with the census while a request is active or draining, else `Keys` as the ring refuses the entries; either leaves the client as it was.
+    pub fn rekey(
+        &mut self,
+        entries: &[KeyEntry<'_>],
+        key_epoch: u32,
+        nonce: [u8; 16],
+    ) -> Result<(), RekeyError> {
+        let census = self.requests.table().census();
+        let ended = self.sessions.active(OWNER);
+        (self.sessions).rekey(&mut self.ring, entries, key_epoch, nonce, census)?;
+        if let Some(session) = ended {
+            end_requests(
+                &mut self.fetch,
+                &mut self.upload,
+                &mut self.requests,
+                session.epoch,
+            );
+        }
+        self.bootstrap = None;
+        // A send the transport refused bore a frame of a session or a handshake that ended here, so its retry names a time for nothing.
+        self.refused_retry_us = None;
+        self.state = SessionState::Idle;
+        Ok(())
+    }
+
     /// Transmission requires an active session, its nonces, and a shard. The WHO HOLDS frame names the shard and session tenure, carries the session's nonces and epoch, and uses sequence 0 to preserve the session's send sequence. `who_holds` returns `true` exactly when the transport takes the frame.
     pub fn who_holds(&mut self) -> bool {
         let nonces = self.sessions.nonces(OWNER);
@@ -591,7 +630,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         ) == Sent::Taken
     }
 
-    /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes and ending by `now_us + wait_us`.
+    /// Starts a GET for `key` under the active session, accepting at most `metadata_cap` and `body_cap` bytes, with the deadline `now_us + wait_us`, saturating. The client ends nothing between its polls: the first [`poll`](Self::poll) at or past the deadline ends a request that is still undecided, `TimedOut`, at that poll's time, which is later than the deadline where the caller polls late; an answer, an ERROR, a cancel, the session's end or a spent retry count can end it sooner. Each GET frame carries the time left to the deadline when it is sent, as a count of milliseconds in the wire's 32-bit wait field, rounded up and held to the field's range, 1 to `u32::MAX`, about 49.7 days: a frame sent while more than that is left names `u32::MAX` milliseconds, and a later frame names what is left then. The field's range shortens no deadline here. The owner bounds its own wait for the request by the time a frame names and by its longest wait.
     ///
     /// # Errors
     ///
@@ -821,7 +860,24 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         index: u32,
         bytes: &[u8],
     ) -> Result<usize, SupplyRefused> {
-        self.upload.supply(&mut self.requests, id, index, bytes)
+        let Self {
+            upload,
+            requests,
+            sessions,
+            session_wires,
+            ring,
+            config,
+            ..
+        } = self;
+        upload.supply_with(requests, id, index, bytes, |epoch, wire, to| {
+            if !cfg!(target_arch = "aarch64") {
+                return None;
+            }
+            let nonces = of_session(sessions, *session_wires, epoch, wire)?;
+            ring.with_data_hash(OWNER, config.endpoint, nonces, |hash| {
+                hash.digest_with_crc_into(bytes, to)
+            })
+        })
     }
 
     pub fn put_outcome(&self, id: RequestId) -> Option<UploadOutcome> {
@@ -1110,11 +1166,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             let Some((other, other_meta)) = partner else {
                 let accepted = match inbox.alone(&first, lent(sink, aim)) {
                     Some(frame) if !frame.copied() => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
                     Some(frame) => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
                     }
                     None => refused(aim, sink),
@@ -1124,15 +1180,23 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 continue;
             };
             at += 1;
-            let Some(second) = inbox.parsed(&other, other_meta) else {
-                report.dropped += 1;
+            let second = inbox.parsed(&other, other_meta);
+            let beside = second.as_ref().and_then(|second| inbox.aim(second));
+            let shared = aim.is_some_and(|aim| beside.is_some_and(|beside| aim.shares(&beside)));
+            let Some(second) = second.filter(|_| !shared) else {
+                if shared {
+                    at -= 1;
+                    scratch[at] = Some(other);
+                } else {
+                    report.dropped += 1;
+                }
                 let accepted = match inbox.alone(&first, lent(sink, aim)) {
                     Some(frame) if !frame.copied() => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish(taken, frame.header(), lease, now_us)
                     }
                     Some(frame) => {
-                        let taken = inbox.dispatch(&frame, now_us);
+                        let taken = inbox.dispatch(&frame, aim, now_us);
                         inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
                     }
                     None => refused(aim, sink),
@@ -1141,9 +1205,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 report.dropped += u32::from(!accepted);
                 continue;
             };
-            let beside = inbox.aim(&second).filter(|beside| {
-                aim.is_none_or(|aim| (aim.request, aim.offset) != (beside.request, beside.offset))
-            });
             let (verified_first, verified_second) = inbox.ring.authenticate_pair_into(
                 (&first, OWNER),
                 (&second, OWNER),
@@ -1156,11 +1217,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             );
             let accepted = match verified_first {
                 Ok(frame) if !frame.copied() => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, aim, now_us);
                     inbox.finish(taken, frame.header(), lease, now_us)
                 }
                 Ok(frame) => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, aim, now_us);
                     inbox.finish_copied(taken, frame.header(), lease, (aim, sink), now_us)
                 }
                 Err(_) => refused(aim, sink),
@@ -1169,11 +1230,11 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             report.dropped += u32::from(!accepted);
             let accepted = match verified_second {
                 Ok(frame) if !frame.copied() => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, beside, now_us);
                     inbox.finish(taken, frame.header(), other, now_us)
                 }
                 Ok(frame) => {
-                    let taken = inbox.dispatch(&frame, now_us);
+                    let taken = inbox.dispatch(&frame, beside, now_us);
                     inbox.finish_copied(taken, frame.header(), other, (beside, sink), now_us)
                 }
                 Err(_) => refused(beside, sink),
@@ -1534,12 +1595,21 @@ impl<D> Client<'_, D> {
     pub(super) fn reread(&mut self, read: fn(u16) -> u16) {
         self.upload.reread(read);
     }
+
+    pub(super) fn change_source(&mut self, slot: usize, at: usize) {
+        self.upload.slots_mut()[slot].change(at);
+    }
 }
 
 impl<D> Client<'_, D> {
     /// The transport, for its counters and device state.
     pub fn transport(&self) -> &D {
         &self.transport
+    }
+
+    /// Frames refused below the replay window of the session they name, over the client's life.
+    pub(super) fn stale(&self) -> u64 {
+        self.sessions.report().stale
     }
 
     /// The fetch core's counters over the client's life.
@@ -1614,6 +1684,12 @@ struct Aim {
     request: RequestId,
     offset: u64,
     len: usize,
+}
+
+impl Aim {
+    fn shares(&self, other: &Self) -> bool {
+        (self.request, self.offset) == (other.request, other.offset)
+    }
 }
 
 struct Lent<'s, S> {
@@ -1710,7 +1786,7 @@ impl<'m> Inbox<'_, 'm> {
 
     #[inline(always)]
     fn aim(&self, frame: &Frame<'_>) -> Option<Aim> {
-        if frame.kind() != Kind::Data || frame.raw_body().len() < super::data_hash::COPIES_FROM {
+        if frame.kind() != Kind::Data || frame.raw_body().is_empty() {
             return None;
         }
         self.aimed(frame)
@@ -1822,7 +1898,7 @@ impl<'m> Inbox<'_, 'm> {
     }
 
     /// Hands one authenticated datagram to the session table, the shard route and the fetch or upload core, or merges an ownership frame into the shard routes, where the session table decides only whether a WrongOwner may withdraw a binding; an admitted DATA frame comes back for its lease once its body crc passed, when the fetch core wants it.
-    fn dispatch(&mut self, frame: &Authenticated<'_, '_>, now_us: u64) -> Taken {
+    fn dispatch(&mut self, frame: &Authenticated<'_, '_>, aim: Option<Aim>, now_us: u64) -> Taken {
         let header = frame.header();
         match header.kind {
             Kind::Challenge => match self.sessions.on_challenge(frame) {
@@ -1869,7 +1945,10 @@ impl<'m> Inbox<'_, 'm> {
                 };
                 match header.kind {
                     Kind::Data => {
-                        let wanted = self.fetch.wants(self.requests, session, &header);
+                        let wanted = match aim {
+                            Some(aim) => Some(aim.request.into()),
+                            None => self.fetch.wants(self.requests, session, &header),
+                        };
                         if wanted.is_some() && frame.check_body(self.crc).is_err() {
                             return Taken::Dropped;
                         }
@@ -2018,10 +2097,8 @@ pub(super) fn seal_data(
     }
     let mut digests = [[0; DATA_DIGEST_LEN]; GROUP];
     seal_tagged(ring, endpoint, frames, &mut digests, |at| {
-        staged[at]
-            .2
-            .and_then(|slot| slots.get(usize::from(slot)))
-            .map(SourceSlot::bytes)
+        let slot = slots.get(usize::from(staged[at].2?))?;
+        Some((slot.bytes(), slot.digest()))
     })
 }
 
@@ -2030,7 +2107,7 @@ fn seal_headers(ring: &KeyRing, endpoint: u32, frames: &mut [[u8; HEADER_LEN]]) 
     if let [frame] = frames {
         return usize::from(tag_frame(ring, endpoint, &[], frame));
     }
-    seal_tagged(ring, endpoint, frames, &mut [], |_| Some(&[]))
+    seal_tagged(ring, endpoint, frames, &mut [], |_| Some((&[], None)))
 }
 
 /// Whether a [`KeyRing::tags`] call of sixteen frames gives its last frame to the next call, given the `after` frames that follow it: when exactly one follows and `vector` reports no vector pass, so the last call tags a pair together. With the pass the call keeps its sixteenth frame, which fills a lane the pass runs whatever the count, and the frame that follows hashes alone. `vector` is asked only when one frame follows.
@@ -2048,7 +2125,7 @@ fn seal_tagged<'b>(
     endpoint: u32,
     frames: &mut [[u8; HEADER_LEN]],
     digests: &mut [[u8; DATA_DIGEST_LEN]],
-    body: impl Fn(usize) -> Option<&'b [u8]>,
+    body: impl Fn(usize) -> Option<(&'b [u8], Option<&'b [u8; DATA_DIGEST_LEN]>)>,
 ) -> usize {
     let mut sealed = 0;
     while sealed < frames.len() {
@@ -2060,15 +2137,14 @@ fn seal_tagged<'b>(
         let mut taken = 0;
         let mut scratch = digests.iter_mut();
         let mut input = |at: usize| {
-            let payload = [body(at)?, &[]];
+            let travels = (endpoint, Direction::ClientToOwner);
+            let (bytes, kept) = body(at)?;
+            if let Some(digest) = kept {
+                return ring.mac_input_digested(&frames[at], bytes.len(), travels, digest);
+            }
+            let payload = [bytes, &[]];
             match scratch.next() {
-                Some(digest) => ring.mac_input(
-                    OWNER,
-                    &frames[at],
-                    payload,
-                    (endpoint, Direction::ClientToOwner),
-                    digest,
-                ),
+                Some(digest) => ring.mac_input(OWNER, &frames[at], payload, travels, digest),
                 None => mac_input_for(&frames[at], payload, endpoint, Direction::ClientToOwner),
             }
         };

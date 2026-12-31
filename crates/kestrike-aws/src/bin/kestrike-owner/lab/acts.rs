@@ -14,8 +14,8 @@ use kestrike::bind::OwnerLock;
 use kestrike::failover::acts::{self, Act};
 use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
 use kestrike::failover::records::VolumeId;
-use kestrike::host::LabQualification;
 use kestrike::host::lab::{lab_provision, lab_store};
+use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::Store;
 
@@ -75,6 +75,7 @@ fn acted<S: Store + Send>(
     words: &Words<'_>,
     store: impl FnOnce() -> Result<S, String>,
     call_us: u64,
+    built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
 ) -> Result<Act, String> {
     let assignment =
         (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
@@ -88,7 +89,8 @@ fn acted<S: Store + Send>(
     Ok(match words.asked {
         Asked::Retire => acts::retire(&mut reconciler, shard, volume),
         Asked::Abandon(others) => {
-            let gate = StandbyGate::lab(&LabQualification::new(&assignment));
+            let here = built().map_err(|refused| refused.to_string())?;
+            let gate = StandbyGate::lab(&LabQualification::new(&assignment, here));
             acts::abandon(&mut reconciler, &gate, shard, volume, others)
         }
     })
@@ -152,11 +154,13 @@ impl<S: Store + Send> Lab<'_, S> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
         let (mut lock, swept) = self.locked(word, &config)?;
+        let built = || (self.built)(self.host);
         let act = acted(
             &mut lock,
             words,
             || (self.store)(&config),
             config.store_call_us,
+            built,
         );
         drop(lock);
         self.swept(word, &swept, &config.state);

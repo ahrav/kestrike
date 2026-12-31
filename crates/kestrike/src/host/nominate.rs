@@ -74,7 +74,9 @@
 //! - PAIR-HELD: the pair and the volume are those of the first read. Each later read of the target
 //!   takes the whole record and ends the nomination by name where its owner is neither that read's
 //!   owner nor the standby's host, or where its active volume is another: the fence is written for
-//!   the owner whose instance the pair holds and for no other. The entries of a third host are read
+//!   the owner whose instance the pair holds and for no other. The wait for the pair makes that read
+//!   at each look, ahead of its pause, so a record that leaves the pair ahead of the standby's
+//!   enrollment ends the wait by name. The entries of a third host are read
 //!   at the first read alone: the attach record is conditioned on no version of the volume's record
 //!   that a later read could pass.
 //! - NOTHING-OF-THE-OWNER: a nomination takes no status, record or report of the shard's owner and no
@@ -281,6 +283,7 @@ fn candidate(holder: &Holder) -> HostReport {
             unstarted_owners: None,
         },
         entries: Vec::new(),
+        second_owners: Vec::new(),
     }
 }
 
@@ -476,6 +479,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         if held.value().enrolled(host).is_some() {
             break;
         }
+        target(reconciler)?;
         pause().map_err(Unnominated::Look)?;
     }
     let candidate = candidate(&holder);

@@ -3,12 +3,12 @@
 //! starts the hardware lane, which writes the same log and markers.
 //!
 //! - [`Observer::append`] writes one JSON object and a line feed behind the log's last byte under an
-//!   exclusive `flock`, so the event stands on a line of its own where the log is empty or ends at a
-//!   line boundary, and numbers each event one past the count of nonblank lines it read under that
+//!   exclusive `flock`, and refuses a log that holds text and does not end at a line boundary, so
+//!   the event stands on a line of its own, and numbers each event one past the count of nonblank lines it read under that
 //!   lock, so two writers never assign one ordinal twice; a caller's field named `ordinal` takes the
 //!   place of the assigned one.
 //!   [`Observer::events`] reads under a shared `flock`. Every open of the log refuses a link at its
-//!   name.
+//!   name, does not wait on a FIFO there, and takes a regular file alone.
 //! - A lock is taken by nonblocking attempts. One reading of the monotonic clock before the first
 //!   attempt fixes the deadline; each attempt another holder refuses is followed by one reading, which
 //!   ends the wait at or past the deadline, and else by a sleep of [`POLL`] that reads the signal
@@ -86,8 +86,11 @@ mod within;
 pub use clock::{Clocks, System};
 pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
 pub(crate) use custody::{group_census, holds_memory, is_pid_name, pid, stat_fields};
-pub(crate) use facts::read_within;
-pub use facts::{FactsError, Kernel, device_identities, host_facts, read};
+pub use facts::{
+    FactsError, Kernel, LOG_BYTES, RECEIPT_BYTES, TRANSCRIPT_BYTES, device_identities, host_facts,
+    read,
+};
+pub(crate) use facts::{Refused, bytes_within, read_made, read_within};
 pub(crate) use launch::{MappingsRead, MappingsRefusal, facts, mappings_read};
 pub use launch::{RevisionError, git_revision, git_revision_until, mappings_facts};
 pub use marker::{

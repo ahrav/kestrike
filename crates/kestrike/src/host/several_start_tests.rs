@@ -3,13 +3,15 @@
 
 use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::{Readied, Site, Unreadied, readied};
 use crate::bind::authority_tests::Setup;
-use crate::bind::fixture::owner_dir;
+use crate::bind::fixture::{acquired_once_free, once_free, owner_dir};
 use crate::bind::mappings_tests::{eni, sample};
+use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
     BOOT_MARK_NAME, DEVICE_LOCKS, DeviceKind, Mappings, NvmeBinding, OWNER_PROCESSORS, OwnerLock,
     PAGED_RANGES, Seating, ahead_of,
@@ -17,6 +19,7 @@ use crate::bind::{
 use crate::host::config::Config;
 use crate::host::plan::tests::{cpus, shared_by};
 use crate::host::recover_reach_tests::mapped;
+use crate::host::several::tests::UNCONTAINED;
 use crate::host::several::{Road, Several, road};
 
 const EARLIER: &str = "f0e1d2c3-b4a5-4968-8776-5a4b3c2d1e0f";
@@ -83,9 +86,7 @@ impl World {
         for (owner, record) in owners.iter().enumerate() {
             world.recorded(owner, record);
         }
-        let memory = world.several.cost().unwrap().memory() / 1024;
-        let meminfo = format!("MemTotal: {memory} kB\n");
-        fs::write(world.setup.host().proc.join("meminfo"), meminfo).unwrap();
+        world.memory(world.several.cost().unwrap().memory() / 1024);
         world.free(1_000);
         world
     }
@@ -96,6 +97,11 @@ impl World {
 
     fn recorded(&self, owner: usize, record: &Mappings) {
         record.write(&self.owner(owner).join("mappings")).unwrap();
+    }
+
+    fn memory(&self, kib: u64) {
+        let meminfo = format!("MemTotal: {kib} kB\n");
+        fs::write(self.setup.host().proc.join("meminfo"), meminfo).unwrap();
     }
 
     /// Sets the host's count of free pages of 2 MiB.
@@ -132,6 +138,7 @@ impl World {
             },
             pool: &self.pool,
             shown: Some((&self.record.instance, &self.record.boot)),
+            observed: UNCONTAINED,
             rings: Ok(()),
             gate: Ok(()),
         };
@@ -335,14 +342,19 @@ fn a_refusal_behind_the_mark_s_lay_leaves_no_directory_and_no_mark() {
     let mut moved = world.drive.clone();
     moved.nvme.as_mut().unwrap().bdf = "0000:00:1e.0".to_owned();
     moved.write(&world.root.join("mappings")).unwrap();
+    // The owner's record is refused as well, so the line shows that the drive's record is read ahead of it.
+    world.recorded(1, &earlier);
     let another = "the mappings record another device entry under the owner lock than the owners were planned on: ";
     let refused = world.refused();
     assert!(refused.starts_with(another), "{refused}");
 }
 
+/// The host has no free page. An admission ahead of the mark's judgment would answer with the pages, which is no act
+/// for a person and another status.
 #[test]
-fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_every_owner_s_lock() {
+fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_the_host_s_table_and_every_owner_s_lock() {
     let world = World::new(true);
+    world.free(0);
     fs::write(world.mark(), "no boot's id").unwrap();
     let touched = Rc::new(Cell::new(false));
     let seen = Rc::clone(&touched);
@@ -351,5 +363,109 @@ fn a_mark_that_the_lift_left_refuses_the_start_ahead_of_every_owner_s_lock() {
         panic!("the mark holds no boot's id");
     };
     assert!(line.contains("holds no boot's id"), "{line}");
+    fs::write(world.mark(), &world.record.boot).unwrap();
+    let unread = world.changed(|site| site.shown = None, |_| Ok(()));
+    let Err(Unreadied::Marked(line)) = unread.map(drop) else {
+        panic!("the host's boot id does not read, so the lift passes the mark over");
+    };
+    assert!(
+        line.contains("the host's boot id cannot be read; reboot the host"),
+        "{line}"
+    );
     assert!(!touched.get() && world.mark().exists());
+}
+
+#[test]
+fn a_listed_host_whose_boot_does_not_read_is_refused_with_no_mark_and_no_directory() {
+    let world = World::new(true);
+    let started = world.changed(|site| site.shown = None, |_| Ok(()));
+    let Err(Unreadied::Failed(line)) = started.map(drop) else {
+        panic!("a mark that names no boot cannot hold a later start");
+    };
+    assert!(
+        line.starts_with("the host's boot id cannot be read, so no mark of the boot is laid"),
+        "{line}"
+    );
+    assert_eq!((world.mark().exists(), world.starts()), (false, 0));
+}
+
+/// A process that served from `owner.<k>` by itself, or a client there, ended with no stop shown. Its mark stands in
+/// that directory alone.
+#[test]
+fn an_owner_s_own_mark_refuses_the_process_ahead_of_its_record_and_each_later_start_of_that_owner()
+{
+    let world = World::new(true);
+    PAGED_RANGES.set(Some(PAGE));
+    let own = world.owner(0).join(BOOT_MARK_NAME);
+    let earlier = Mappings {
+        boot: EARLIER.to_owned(),
+        ..world.record.clone()
+    };
+    world.recorded(0, &earlier);
+    let (at, boot) = (own.clone(), world.record.boot.clone());
+    let refused = world.acting("ownerLockHeld", move || fs::write(&at, boot).unwrap());
+    let Err(Unreadied::Marked(line)) = refused.map(drop) else {
+        panic!(
+            "a mark that reaches the directory ahead of its lock's holder is read behind the lock"
+        );
+    };
+    let named = format!(
+        "owner 0 in {}: {BOOT_MARK_NAME} holds this boot's id: ",
+        world.owner(0).display()
+    );
+    let act = "reboot the host before the next start";
+    assert!(line.starts_with(&named) && line.ends_with(act), "{line}");
+    assert!(own.exists(), "the owner's mark stays");
+    assert_eq!((world.starts(), world.mark().exists()), (0, false));
+
+    world.recorded(0, &world.record);
+    fs::write(&own, EARLIER).unwrap();
+    let started = world.ready();
+    assert!(!own.exists(), "a mark of an earlier boot ends with it");
+    let state = world.owner(0);
+    let lock = || started.cards.lock(0, &state).map(drop);
+    assert_eq!(lock(), Ok(()), "the first start takes the kept lock");
+    fs::write(&own, &world.record.boot).unwrap();
+    let refused = lock().expect_err("a process served there between two starts of the owner");
+    assert!(refused.contains("holds this boot's id"), "{refused}");
+}
+
+#[test]
+fn a_start_that_finds_no_mark_leaves_an_earlier_start_s_files_and_goes_on_where_the_host_has_room()
+{
+    let world = World::new(false);
+    ready(world.started(|_| Ok(())));
+    let locks = world.setup.host().under_root(Path::new(DEVICE_LOCKS));
+    let left = {
+        let lock = OwnerLock::acquire(&world.root).unwrap();
+        let two = std::num::NonZeroU32::new(2).unwrap();
+        lock.held_ranges(&world.pool, two).unwrap()
+    };
+    let range = left.range(0).unwrap().made().unwrap();
+    range.mapped("arena", 4096, |_| Ok(())).unwrap();
+    let (state, dir) = (world.owner(0), range.path().to_owned());
+    let line = format!("4096 \"0\" {}\n", state.display());
+    fs::write(locks.join("budgets.0"), line).unwrap();
+    let held = locks.join("budgets.0.held");
+    fs::write(&held, format!("{}\n", dir.display())).unwrap();
+    left.killed_but(u32::MAX);
+    let start = left.start().made().unwrap().path().to_owned();
+
+    let counted = format!("(ended, its files stand under {})", dir.display());
+    let room = world.several.cost().unwrap().memory() / 1024;
+    for mode in [0o1700, 0o5700] {
+        fs::set_permissions(&start, fs::Permissions::from_mode(mode)).unwrap();
+        world.memory(room);
+        let short = world.started(|_| Ok(())).map(drop);
+        let Err(Unreadied::Failed(short)) = short else {
+            panic!("{mode:o}: the host has no room beside the file: {short:?}");
+        };
+        assert!(
+            short.contains(&counted) && !short.contains("went back"),
+            "{mode:o}: {short}"
+        );
+        world.memory(2 * room);
+        ready(world.started(|_| Ok(())));
+        assert!(dir.join("arena").exists(), "{mode:o}: the file stays");
+    }
 }

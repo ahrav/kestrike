@@ -698,13 +698,11 @@ fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot
     );
 }
 
-/// When fragments 1 and 2 arrive before session loss and fragment 0 is missing, the failed get clears any object bytes copied into the caller's buffer. `Plant::LentKept` exposes retained object bytes only when `copies` is true.
+/// When fragments 1 and 2 arrive before session loss and fragment 0 is missing, the failed get clears any object bytes copied into the caller's buffer. `Plant::LentKept` leaves those bytes in place.
 #[test]
 fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
     const MARK: u8 = 0xEE;
     let fragment = crate::net::geometry::FRAGMENT_LEN as usize;
-    let copies = cfg!(target_endian = "little")
-        && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present;
     let stored: Vec<u8> = payload(6 * fragment, 8)
         .into_iter()
         .map(|byte| if byte == 0 || byte == MARK { 1 } else { byte })
@@ -760,7 +758,7 @@ fn a_get_that_fails_behind_fragments_held_out_of_order_gives_no_byte() {
                 .count();
             assert_eq!(
                 foreign > 0,
-                kept && copies,
+                kept,
                 "bytes of the object in the buffer, planted: {kept}: {foreign}"
             );
             scene.drain();
@@ -856,8 +854,6 @@ fn a_late_fragment_of_a_cancelled_get_changes_no_byte_of_the_next_get_of_its_wir
 fn a_get_cancelled_with_its_fragments_on_the_link_gives_no_byte() {
     const MARK: u8 = 0xEE;
     let fragment = crate::net::geometry::FRAGMENT_LEN as usize;
-    let copies = cfg!(target_endian = "little")
-        && crate::isa_witness::detected!(aarch64: "neon", "aes", "sha3", "crc").present;
     let stored = unmarked(payload(3 * fragment, 8), MARK);
     for kept in [true, false] {
         scene_with(0x1AF, slot_zero, &[(key(1), 0, &stored)], |mut scene| {
@@ -890,7 +886,7 @@ fn a_get_cancelled_with_its_fragments_on_the_link_gives_no_byte() {
                 .count();
             assert_eq!(
                 foreign > 0,
-                kept && copies,
+                kept,
                 "bytes of the object in the buffer, planted: {kept}: {foreign}"
             );
             drop(_planted);

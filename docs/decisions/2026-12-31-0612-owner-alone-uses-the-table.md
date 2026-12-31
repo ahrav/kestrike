@@ -1,0 +1,88 @@
+# 2026-12-31. An owner alone on its drive keeps its records in the table that two hosts read, and several owners of one drive keep the file store
+
+A lab build of `kestrike-owner` whose configuration names one owner opens
+the DynamoDB table that the configuration names, in `run`, in `retire`,
+in `abandon` and in `reset --config FILE fresh`: the AWS client with the
+host role's credentials, the table by `Table::open`, the kernel crate's
+`Dynamo` over it (`table.rs` of the owner program), and the store
+session's client under a file-backed watermark log, `watermark`, in the
+state directory. The one function that opens the session is the kernel
+crate's (`lab_store`, from `crates/kestrike/src/host/owner_store.rs`),
+generic over the store, compiled for tests and under the lab cfg and
+listed in the source rule.
+
+A configuration of several owners of one drive keeps the file store, as
+the change that brought that form made it. Its `run` takes the road of
+the ranges (`run/ranges.rs` of the owner program), which opens the one
+file store at the root of the drive's state directory under the root's
+owner lock (`RangesStore::open` in `crates/kestrike/src/soak/store.rs`),
+writes each range's first records there and gives each owner a client of
+it. Such a run opens no table and no store session, and a reset of such a
+root records no watermark log. The key `owners` selects the form, and
+each form has one store: no key selects a store.
+
+Reason for the table: a takeover needs conditional writes that two hosts
+see, and the tree holds one such store. The file store's compare is
+conditional only while one process writes the files, so it does not stay
+as a second backend of the owner that a second host can take over.
+
+Reason for the file store under several owners: that form runs its owners
+in one process on one host. A configuration names several owners only
+over a local NVMe drive (`AttachShape::owners_most`), which one host
+reaches, the store's files stand in that host's state directory, and the
+process writes them under the root's owner lock. No second host reads
+them and no takeover of a range by another host goes through them, so the
+file store's compare holds for that form. Moving the form to the table is
+a change of its own.
+
+What leaves with this change: the lab constructor of the one owner's
+file-store client (`lab_client` of `crates/kestrike/src/soak/store.rs`),
+its export from the lab door and its rows of the source rule. What stays:
+the file store itself, for the soak and for the ranges, and the reset's
+emptying of the file store's directory of a state directory. Under
+several owners that directory is the cycle's store; under one owner the
+emptying clears a directory that an earlier build or the soak wrote.
+
+The least time of a store call that the key `store_call_us` states, which
+held the file store to a table's pace, is given to the session's client
+as it is to the ranges' store, so a file that states it keeps what it
+states. The session admits a mapping of a single reach where the build's
+device acceptance serves its kind, as the file store's client did.
+
+`retire` and `abandon` open the table and no other store. Neither word
+reaches the file store of several owners, and a word that retires or
+abandons a range's volume there is not part of this change.
+
+This narrows four entries of [Decisions](../DECISIONS.md) and replaces
+none.
+
+- The entry of 2026-12-26 that opens "The device table accepts the kind
+  `nvme` in every build, and no shipped build serves it" says that
+  `soak::policy::admitted` refuses a mapping whose reach is not `Shared`
+  "in the bound soak and in the lab owner's store client (`lab_client`)".
+  The lab owner has no such client. Its store session refuses a mapping
+  of a single reach that the build's device acceptance does not serve
+  (MAPPING-BEFORE-STORE in `crates/kestrike/src/host/owner_store.rs`).
+  The entry's words on the bound soak stand.
+- The entry of 2026-12-26 that opens "`kestrike-soak` opens an instance's
+  NVMe disk in every build, by a rule of the soak's own" says "The lab
+  owner's store client (`lab_client`) refuses every reach but `Shared` in
+  words of its own, since a lab owner fences by reservations." That
+  client is gone, and the session's rule is the one named above.
+- The entry of 2026-12-29 that opens "A lab build of `kestrike-owner`
+  answers `retire` and `abandon`" says "The words open the file store as
+  `run` does, so the records and the client's log stand in the one state
+  directory that the configuration names". The words open the table, as
+  the run of one owner does: the records stand in the table and the
+  client's watermark log in the state directory. That directory's owner
+  lock holds two such commands, or a command and an owner, apart on one
+  host, as the entry says.
+- The entry of 2026-12-29 that opens "The key `clock` of an owner's
+  configuration names the clock that a lab owner reads, `segment` or
+  `fixture`" says of a change of that word over a kept volume "the wipe
+  of the volume and the `reset` are the rule for it". For one owner the
+  rule is a whole new cycle: the volume wiped, the table's records of the
+  volume emptied, and the seed behind the reset. A `reset` empties no
+  record of the table, so behind a wipe and a `reset` alone a shard that
+  has served is refused at its next start. For several owners of one
+  drive the two acts stand, since the `reset` empties their file store.

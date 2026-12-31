@@ -446,6 +446,9 @@ fn owned(mutations: &[forms::Mutation]) -> Vec<(String, String)> {
     mutations.iter().map(pair).collect()
 }
 
+/// The deadline of `payload-safety`, in the place of the runner's.
+const SAFETY_SECONDS: u64 = 5400;
+
 fn searched(
     name: &str,
     invariant: &str,
@@ -487,7 +490,14 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         searched("misread-block-safety", "safety", MISREAD, &[])?,
         searched("misread-block-beside-safety", "safety", MISREAD_BESIDE, &[])?,
         searched("replace-safety", "safety", REPLACED, &[])?,
-        searched("safety", "safety", BROAD, &[])?,
+        forms::settled(
+            Case::try_from(CaseFields {
+                invariant: Some("safety".into()),
+                deadline: Some(SAFETY_SECONDS.into()),
+                ..named(format!("{FAMILY_NAME}-safety"))
+            })?,
+            BROAD,
+        )?,
         searched("beside-safety", "safety", REUSED_BESIDE, &[])?,
         searched("keyed-read-alone", HIT, MISREAD_KEYED, THREE_WAITS_OFF)?,
     ];

@@ -1666,7 +1666,7 @@ fn an_install_refuses_a_namespace_that_changed_behind_the_attach_or_under_its_ow
             SpdkAttachError::Identity(IdentityPart::Pci { read: None }),
         ),
         (
-            "0000:b8:1e.0",
+            "0000:b8:1f.1",
             |script| script.pci = Some((0x1d0f, 0x0065)),
             false,
             SpdkAttachError::Identity(IdentityPart::Pci {
@@ -2997,7 +2997,7 @@ fn the_driver_binds_one_disconnect_as_its_only_reset() {
     );
     assert_eq!(disk.matches("Self::start_disable(").count(), 2);
     assert!(
-        within("    fn quiesce(&mut self) -> QuiesceStatus {\n")
+        within("    pub(super) fn quiesced(&mut self, frees: bool) -> QuiesceStatus {\n")
             .contains("Self::start_disable(self.ctrlr)"),
         "the quiesce starts its disable"
     );
@@ -3215,7 +3215,7 @@ fn the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_
     assert_eq!(tenure.matches(".queues()").count(), 1);
     let line = "the controller granted {granted} of the {pairs} queue pairs the plan asked, and its driver \\\n             keeps {kept} of the {depth} commands: this owner serves over {granted} and {kept}";
     assert_eq!(tenure.matches(line).count(), 1, "the one line of the grant");
-    let part = "    if let Some((part, commands)) = pending.part_grant() {\n        said(\n            err,\n";
+    let part = "    if let Some(((read, write), commands)) = pending.part_grant() {\n        said(\n            err,\n";
     assert!(
         at(said) < at(part) && at(part) < at(installed),
         "the connect says the part length of a kind that sends parts once, ahead of the install"

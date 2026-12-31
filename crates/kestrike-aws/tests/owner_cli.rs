@@ -83,13 +83,14 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The fifteen command lines a lab build answers, `init --config FILE`,
+    /// started in, and named, stays empty. The eighteen command lines a lab build answers, `init --config FILE`,
     /// `reset --config FILE`, `reset --config FILE fresh`, `retire --config FILE --shard ID --volume ID`,
     /// `abandon --config FILE --shard ID --volume ID --others N`,
     /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
     /// `supervise --config FILE`, `status --config FILE`, `launch --config FILE`, `format-set`,
     /// `start --config FILE -- BIND-PROGRAM`, `kill --config FILE`, `supervised-restart --config FILE`,
-    /// `stop --config FILE` and `nominate --config FILE`, are
+    /// `stop --config FILE`, `page --config FILE --run NAME --at open|close`,
+    /// `nominate --config FILE`, `stop-proven --config FILE` and `start-kept --config FILE`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -108,7 +109,7 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 22] = [
+        let invocations: [&[&str]; 25] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
@@ -128,7 +129,10 @@ mod refusal {
             &["kill", "--config", named],
             &["supervised-restart", "--config", named],
             &["stop", "--config", named],
+            &["page", "--config", named, "--run", "span-1", "--at", "open"],
             &["nominate", "--config", named],
+            &["stop-proven", "--config", named],
+            &["start-kept", "--config", named],
             &serving,
             &["run"],
             &["--version"],
