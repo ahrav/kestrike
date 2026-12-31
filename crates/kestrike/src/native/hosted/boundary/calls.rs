@@ -393,6 +393,9 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         busy,
         late_results,
         strangers,
+        // The datagrams received and the frames refused as too late: the record has no member for either.
+        received: _,
+        stale: _,
         // The client port's six counts and the instant of their read: the record maps none of the seven and has no member for them. A C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
         bw_in_allowance_exceeded: _,
         bw_out_allowance_exceeded: _,
