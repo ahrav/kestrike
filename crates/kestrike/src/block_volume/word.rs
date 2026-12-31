@@ -23,7 +23,7 @@ pub(crate) const KEY_WORDS: usize = 1 + HEAD_WORDS + BLOCK / 8;
 pub struct CellKey(pub(crate) [u64; KEY_WORDS]);
 
 impl CellKey {
-    /// The word of `block` as request `index` of `lineage` wrote it at logical block `address`.
+    /// The word of `block` as the log entry `index` of `lineage` wrote it at logical block `address`.
     pub fn word(&self, lineage: Lineage, address: u64, index: Op, block: &[u8; BLOCK]) -> u32 {
         self.word_by(carryless::sum, lineage, address, index, block)
     }

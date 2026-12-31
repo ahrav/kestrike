@@ -66,7 +66,7 @@ impl Receive {
     /// Gives each bank's bytes to the other. This is the longer one: it has room for a part of one
     /// frame, all that it may have here, and for a longest frame behind it. The caller
     /// exchanges only where no beat waits in `other`, so that reads there end at its last byte.
-    /// The count of reads in a row begins anew on both.
+    /// The reads in a row begin anew on both.
     pub fn exchange(&mut self, other: &mut Self) {
         self.bytes.copy_within(self.start..self.end, 0);
         let (own, theirs) = (self.all().len(), other.all().len());
