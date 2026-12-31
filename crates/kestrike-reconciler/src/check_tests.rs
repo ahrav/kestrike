@@ -1140,7 +1140,17 @@ fn a_first_or_uncompared_candidate_that_lists_no_shard_is_refused_where_a_start_
         for (name, checked) in [("first", first), ("uncompared", over_failed)] {
             match capped {
                 true => assert!(checked.is_ok(), "{name}: {:?}", checked.err()),
-                false => assert!(matches!(checked, Err(Refused::Start)), "{name}"),
+                false => {
+                    assert!(matches!(checked, Err(Refused::Start)), "{name}");
+                    assert_eq!(
+                        checked.err().map(|refused| refused.to_string()).as_deref(),
+                        Some(
+                            "refused: it lists no shard and the configuration gives no `population_cap`, so a \
+                             start that reads it as its first directory refuses it"
+                        ),
+                        "{name}"
+                    );
+                }
             }
         }
         scratch.directory(|_| {});
