@@ -524,6 +524,8 @@ pub struct OwnerLock {
     _file: File,
     _held: Arc<DirectoryHold>,
     directory: HeldDirectory,
+    /// The user the lock file is held to, whose staged records a sweep of the directory judges.
+    owner: u32,
     state_dir: PathBuf,
     named: PathBuf,
     kept: Vec<KeptStaging>,
@@ -641,7 +643,7 @@ impl OwnerLock {
 
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
         let named = std::path::absolute(state_dir)?;
-        Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
+        Self::acquire_in(held.try_clone()?, state_dir, named, None, true, true)
     }
 
     /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
@@ -654,7 +656,21 @@ impl OwnerLock {
     ) -> io::Result<Self> {
         let named = std::path::absolute(state_dir)?;
         let directory = super::owners_root::own_directory(root, state_dir)?;
-        Self::acquire_in(directory, state_dir, named, None, make)
+        Self::acquire_in(directory, state_dir, named, None, make, make)
+    }
+
+    /// [`acquire_below`](Self::acquire_below) with `make`, but for the sweep: the directory's staging names
+    /// stand as the acquisition found them until [`sweep`](Self::sweep) runs. A caller that takes the locks
+    /// of several directories and is to remove nothing where one of them is refused sweeps behind its last
+    /// acquisition.
+    #[cfg(any(test, kestrike_lab))]
+    pub(crate) fn acquire_below_ahead_of_sweep(
+        root: &HeldDirectory,
+        state_dir: &Path,
+    ) -> io::Result<Self> {
+        let named = std::path::absolute(state_dir)?;
+        let directory = super::owners_root::own_directory(root, state_dir)?;
+        Self::acquire_in(directory, state_dir, named, None, true, false)
     }
 
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
@@ -680,17 +696,19 @@ impl OwnerLock {
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
         let directory = HeldDirectory::open(given)?;
-        Self::acquire_in(directory, given, named, owner, make)
+        Self::acquire_in(directory, given, named, owner, make, make)
     }
 
     /// `acquire_in` locks `directory` and applies each check that [`acquire`](Self::acquire) makes after its
-    /// open, with `given` as the state path and `named` as its absolute form.
+    /// open, with `given` as the state path and `named` as its absolute form. It sweeps the staging names
+    /// where `sweep` holds.
     fn acquire_in(
         directory: HeldDirectory,
         given: &Path,
         named: PathBuf,
         owner: Option<u32>,
         make: bool,
+        sweep: bool,
     ) -> io::Result<Self> {
         if !directory.is_local() {
             return Err(io::ErrorKind::PermissionDenied.into());
@@ -770,31 +788,40 @@ impl OwnerLock {
                 return Err(error);
             }
         };
-        let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
-        let [mappings, authority] = OWNER_RECORDS;
-        let kept = match make {
-            true => sweep(
-                &directory,
-                &[
-                    Family {
-                        whole: &own,
-                        ..mappings
-                    },
-                    authority,
-                ],
-            ),
-            false => Vec::new(),
-        };
-        Ok(Self {
+        let mut lock = Self {
             _file: file,
             _held: held,
             directory,
+            owner,
             state_dir: canonical,
             named,
-            kept,
+            kept: Vec::new(),
             lent: std::cell::OnceCell::new(),
             _one_thread: std::marker::PhantomData,
-        })
+        };
+        if sweep {
+            lock.kept = lock.sweep();
+        }
+        Ok(lock)
+    }
+
+    /// Sweeps the held directory's staging names of `OWNER_RECORDS` and returns the sweep's report, as
+    /// [`acquire`](Self::acquire) does behind its checks and [`take_kept`](Self::take_kept) returns it there.
+    #[must_use]
+    pub(crate) fn sweep(&self) -> Vec<KeptStaging> {
+        let (directory, owner) = (&self.directory, self.owner);
+        let own = |_: &[u8], staged: &File| Mappings::staged_beside(directory, owner, staged);
+        let [mappings, authority] = OWNER_RECORDS;
+        sweep(
+            directory,
+            &[
+                Family {
+                    whole: &own,
+                    ..mappings
+                },
+                authority,
+            ],
+        )
     }
 
     /// LOCK-FILE: makes the lock file of `directory`, where the caller's pin found no entry, for a caller that

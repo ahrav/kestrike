@@ -885,6 +885,14 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
     }
 }
 
+/// The words on the refusal of an owner's lock.
+fn unlocked(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::WouldBlock => "the state directory's lock is held".to_owned(),
+        _ => format!("the state directory's lock: {error}"),
+    }
+}
+
 /// The lock of the owner's directory `state` below the one that `root` holds, with its sweep's report behind `swept`.
 ///
 /// # Errors
@@ -892,10 +900,7 @@ fn linked(look: io::Result<std::fs::Metadata>) -> Option<bool> {
 /// The words on the lock's refusal.
 fn own_lock(root: &OwnerLock, state: &Path, swept: &mut Swept) -> Result<OwnerLock, String> {
     let own = OwnerLock::acquire_below(root.directory(), state, true);
-    let mut own = own.map_err(|error| match error.kind() {
-        io::ErrorKind::WouldBlock => "the state directory's lock is held".to_owned(),
-        _ => format!("the state directory's lock: {error}"),
-    })?;
+    let mut own = own.map_err(|error| unlocked(&error))?;
     swept.push((state.to_owned(), own.take_kept()));
     Ok(own)
 }
@@ -1257,33 +1262,49 @@ impl Provision {
     /// state directory's: it runs under the owner lock, so with no owner over the directory.
     /// Where the configuration names several owners it takes each owner's lock behind `lock`, in the owners' order,
     /// and removes the local records of each `owner.<k>` behind the root's: the one store holds every owner's shard,
-    /// so a local record that stayed would name a tenure of the ended cycle.
+    /// so a local record that stayed would name a tenure of the ended cycle. It takes those locks with no sweep and
+    /// sweeps each owner's directory behind the last of them, the read of the two kept files and the look at the
+    /// two record files, so a reset that one of those refuses has removed nothing of any owner's directory, a
+    /// staged file included, and reports no sweep there. What the acquisition of `lock` swept in the root's
+    /// directory stands ahead of the reset. The refusals of [`emptied_with`] ahead of its first removal stand
+    /// behind the owners' sweeps, and nothing removed there speaks of the entries a reset removes and counts,
+    /// the store directory's files and the local records: its read of a directory's local records lists and
+    /// pins the authority record's staging entries, which the sweep removes where they are whole or empty, so
+    /// it follows that directory's sweep, and its judgment of the store's entries reads what that read found.
     /// Returns the count of entries removed, which counts neither of the two record files.
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed; a
+    /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed
+    /// and no owner's directory swept; a
     /// configuration that does not stand at its
-    /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
+    /// path, or a kept file that cannot be read, with nothing removed and no owner's directory swept; a record file
+    /// of the supervisor that
     /// is no regular file, has more than one link or is a kept file under another name, with nothing
-    /// removed; then the failures of [`emptied_with`], and behind them a record file that did not empty.
+    /// removed and no owner's directory swept; then the failures of [`emptied_with`], and behind them a record
+    /// file that did not empty.
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
         let mut owners = Vec::with_capacity(self.owners.len());
         for (owner, state) in self.owners.iter().enumerate() {
-            let own = own_lock(lock, state, swept);
-            owners.push(own.map_err(|why| {
-                let state = state.display();
+            let own = OwnerLock::acquire_below_ahead_of_sweep(lock.directory(), state);
+            owners.push(own.map_err(|error| {
+                let (state, why) = (state.display(), unlocked(&error));
                 format!("owner {owner} in {state}: {why}; nothing is removed")
             })?);
         }
-        let owners: Vec<&OwnerLock> = owners.iter().collect();
         let held = self.kept()?;
         let kept: Vec<(Identity, &str)> = (held.iter())
             .map(|(_, numbers, what)| (*numbers, *what))
             .collect();
         let records = reset_files(lock.directory(), &kept)?;
+        // Every owner's lock is held and each refusal that reads no local record is past, so none of them stands
+        // behind a sweep of an owner's directory, which removes staged files.
+        for (own, state) in owners.iter().zip(&self.owners) {
+            swept.push((state.clone(), own.sweep()));
+        }
+        let owners: Vec<&OwnerLock> = owners.iter().collect();
         let ended = emptied_with(lock, &owners, &kept)
             .and_then(|removed| emptied_in_place(records).map(|()| removed));
         drop(held);
@@ -1796,13 +1817,17 @@ impl LabProvision {
     /// again at its first version, so the caller discards every such value ahead of the reset and uses none
     /// behind it; no code holds a caller to that duty. Where the configuration names several owners the reset takes
     /// each owner's lock too and removes the local records of each `owner.<k>`. Returns the count of entries
-    /// removed, and what the lock of each owner's directory swept there, by the directory's path.
+    /// removed, and what the reset swept in each owner's directory once it held every owner's lock, by the
+    /// directory's path: nothing where an owner's lock is refused. The acquisition of `lock` swept the root's
+    /// directory ahead of the reset, and a refusal behind the owners' locks stands behind the sweeps of their
+    /// directories.
     ///
     /// # Errors
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
     /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
-    /// longer stands at its path, with nothing removed; an owner's lock that is refused, with nothing removed; a
+    /// longer stands at its path, with nothing removed; an owner's lock that is refused, with nothing removed
+    /// and no owner's directory swept; a
     /// record file of the supervisor that is no regular
     /// file with one link, or is a kept file under another name, with nothing removed; then
     /// the failures of [`emptied_with`], and behind them a record file that did not empty.

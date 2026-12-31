@@ -19,7 +19,8 @@ use crate::bind::fixture::{acquired_once_free, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
-    DeviceKind, HeldDirectory, Host, Mappings, NvmeBinding, OwnerLock, PROCFS_USER, identity_reach,
+    DeviceKind, HeldDirectory, Host, KeptStaging, Mappings, NvmeBinding, OwnerLock, PROCFS_USER,
+    identity_reach,
 };
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -3301,6 +3302,64 @@ fn an_owner_s_file_of_another_host_drive_or_count_is_refused_by_name_and_nothing
     };
     let why = "the host key that stands is another than the one in the drive's state directory";
     refused(&other_key, why);
+}
+
+/// A reset that the lock of a later owner refuses has swept no owner's directory: a staged file of an earlier owner
+/// stands as it stood, the reset reports no sweep, and its line says that nothing is removed. So does a reset
+/// that holds every lock and finds a record file of the supervisor that is no regular file. The reset that goes
+/// on sweeps the staged file and reports it. Rejects a reset that sweeps each owner's directory as it takes that
+/// owner's lock, one that sweeps behind the last lock and ahead of its look at the record files, and one that
+/// sweeps none.
+#[test]
+fn a_refused_reset_of_a_root_of_two_owners_sweeps_no_staged_file_of_an_owner() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let staged = rig.owner(0, "mappings.tmp");
+    fs::write(&staged, b"").unwrap();
+    let before = rig.all();
+    let holder = rig.free("owner.1");
+    // Each reset is asked once, behind a wait for the owners' locks that it is to find free.
+    let reset = |free: &[&str]| {
+        free.iter().for_each(|below| rig.unheld(below));
+        let mut swept = Vec::new();
+        let ended = (rig.provision().0).reset_swept(&mut rig.free(""), &mut swept);
+        (ended, swept)
+    };
+    let (ended, swept) = reset(&["owner.0"]);
+    let dir = rig.state.path("owner.1");
+    let refused = format!(
+        "owner 1 in {}: the state directory's lock is held; nothing is removed",
+        dir.display()
+    );
+    assert_eq!(ended, Err(refused));
+    assert!(swept.is_empty(), "a sweep behind a held lock: {swept:?}");
+    assert_eq!(rig.all(), before, "the staged file and each lock file");
+    drop(holder);
+    let record = rig.state.path("supervisor");
+    private_dir(&record);
+    let before = rig.all();
+    let (ended, swept) = reset(&["owner.0", "owner.1"]);
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no regular \
+                   file, and a reset empties records alone; nothing is removed";
+    assert_eq!(ended, Err(refused.to_owned()));
+    assert!(swept.is_empty(), "a sweep behind a refusal: {swept:?}");
+    assert_eq!(rig.all(), before, "the staged file and each lock file");
+    fs::remove_dir(&record).unwrap();
+    let (ended, swept) = reset(&["owner.0", "owner.1"]);
+    assert_eq!(ended, Ok(0), "no local record stands");
+    let swept: Vec<(&Path, Vec<bool>)> = (swept.iter())
+        .map(|(dir, report)| {
+            let removed = report.iter().map(KeptStaging::removed);
+            (dir.as_path(), removed.collect())
+        })
+        .collect();
+    let [first, second] = [0, 1].map(|owner| rig.state.path(&format!("owner.{owner}")));
+    assert_eq!(
+        swept,
+        [(first.as_path(), vec![true]), (second.as_path(), vec![])],
+        "the sweep of each owner's directory, in the owners' order"
+    );
+    assert!(!fs::exists(&staged).unwrap(), "the staged file is swept");
 }
 
 /// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
