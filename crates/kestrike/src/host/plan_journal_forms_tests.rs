@@ -1,12 +1,13 @@
 //! These tests read each device kind's on-disk journal after its owner runs the same seeded history.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use sha2::{Digest, Sha256};
 
 use super::{
-    LAB, Reach, Round, Upload, UploadOutcome, Volume, VolumeRecord, configured, created,
-    first_generation, fresh_tests, hdd_facts, media, nvme_facts, opened, planned_on, put,
+    Fetched, LAB, Reach, Round, Upload, UploadOutcome, Volume, VolumeRecord, configured, created,
+    first_generation, fresh_tests, get, hdd_facts, media, nvme_facts, opened, planned_on, put,
     shared_table, single, single_reach_served, tenure, turning_key, volume_record,
 };
 use crate::bind::DeviceKind;
@@ -54,13 +55,33 @@ fn drawn() -> Vec<Step> {
 struct Journal {
     blocks: usize,
     digest: String,
-    kinds: std::collections::BTreeSet<u8>,
+    kinds: BTreeSet<u8>,
+}
+
+fn parts(page: &[u8]) -> Vec<(u8, &[u8])> {
+    const FIRST_SECTOR: usize = 512;
+    const HEADER: usize = 116;
+    const PART_HEADER: usize = 16;
+    let payload = &page[HEADER..];
+    let (mut parts, mut at) = (Vec::new(), 10);
+    for _ in 0..payload[8] {
+        let word = |from| u16::from_le_bytes([payload[at + from], payload[at + from + 1]]);
+        let (kind, len, index) = (payload[at], usize::from(word(2)), word(12));
+        let body = at + PART_HEADER;
+        at = body + len;
+        if index == 0 {
+            parts.push((kind, &payload[body..at]));
+        }
+    }
+    let sealed = &page[16..24] == b"IMGCKDS1";
+    assert!(
+        !sealed || HEADER + at <= FIRST_SECTOR,
+        "premise: a sealed block's records lie ahead of its second sector"
+    );
+    parts
 }
 
 fn journal_of(volume: &Volume, layout: &crate::failover::records::Layout) -> Journal {
-    const HEADER: usize = 116;
-    const PARTS_AT: usize = 10;
-    const PART_HEADER: usize = 16;
     let (media, units) = (volume.media.borrow(), journal_units(layout));
     let region = &media[units.start as usize * IO_UNIT..units.end as usize * IO_UNIT];
     let (mut read, mut digest) = (Journal::default(), Sha256::new());
@@ -68,16 +89,8 @@ fn journal_of(volume: &Volume, layout: &crate::failover::records::Layout) -> Jou
     for page in region.chunks(IO_UNIT).filter(written) {
         read.blocks += 1;
         digest.update(page);
-        let payload = &page[HEADER..];
-        let mut at = PARTS_AT;
-        for _ in 0..payload[8] {
-            let word = |from| u16::from_le_bytes([payload[at + from], payload[at + from + 1]]);
-            let (kind, len, index) = (payload[at], usize::from(word(2)), word(12));
-            if index == 0 {
-                read.kinds.insert(kind);
-            }
-            at += PART_HEADER + len;
-        }
+        read.kinds
+            .extend(parts(page).into_iter().map(|(kind, _)| kind));
     }
     let bytes = digest.finalize();
     read.digest = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -179,4 +192,173 @@ fn one_history_leaves_the_long_removals_on_ebs_and_hdd_and_the_short_ones_on_nvm
         FormatSet::current().versions(Family::SuffixRun).writes.1 == 7,
         "the format table declares the short form where an owner of some kind writes it"
     );
+}
+
+fn object_of(at: usize, len: usize) -> Vec<u8> {
+    let mut object = vec![0x5A; len];
+    object[..8].copy_from_slice(&(at as u64 + 1).to_le_bytes());
+    object
+}
+
+fn lived(
+    plan: &super::Plan,
+    (role, volume, bytes): (Role, &Volume, u64),
+    (from, history): (usize, &[Step]),
+) -> (u64, Vec<(Fetched, Vec<u8>)>) {
+    let (mut at, mut asked, mut installed) = (from, false, 0);
+    let (mut upload, mut fetch): (Upload, _) = (None, None);
+    let mut read = Vec::new();
+    let script = &mut |round: &mut Round<'_, '_>| {
+        installed = round.installed;
+        let log = round.storage.with_suffix(|log| log.is_open());
+        if !opened(volume) || log != Ok(true) {
+            return;
+        }
+        let client = &mut round.clients[0];
+        if let Some(&step) = history.get(at - from) {
+            let ended = match step {
+                Step::Put { key, len } => {
+                    let named = (turning_key(key), at as u64 + 1);
+                    let end = put(client, &mut upload, named, &object_of(at, len), round.now).0;
+                    let stored = end.is_none_or(|end| end == UploadOutcome::Published);
+                    assert!(stored, "step {at}: {end:?}");
+                    end.is_some()
+                }
+                Step::Invalidate { key } => {
+                    let through = at as u64;
+                    asked = asked || client.invalidate(turning_key(key), 0, through).is_ok();
+                    client.take_invalidated().is_some()
+                }
+            };
+            if ended {
+                (at, asked) = (at + 1, false);
+            }
+            return;
+        }
+        if read.len() < KEYS as usize {
+            let key = turning_key(read.len() as u32);
+            read.extend(get(client, &mut fetch, key, round.now));
+            return;
+        }
+        let pending = round.storage.with_suffix(|log| log.pending_records());
+        round.stop.store(pending == Ok(0), Ordering::Relaxed);
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(bytes));
+    let exit = single_reach_served(device, plan, bytes, (role, volume), (1, Some(LAB)), script);
+    assert_eq!((exit, at), (Exit::Stopped, from + history.len()));
+    (installed, read)
+}
+
+#[derive(Debug, Default)]
+struct Replayed {
+    own: usize,
+    earlier: usize,
+    again: usize,
+}
+
+fn short_removals_above_the_cut(
+    volume: &Volume,
+    layout: &crate::failover::records::Layout,
+) -> Replayed {
+    let (media, units) = (volume.media.borrow(), journal_units(layout));
+    let region = &media[units.start as usize * IO_UNIT..units.end as usize * IO_UNIT];
+    let lsn = |page: &[u8]| u64::from_le_bytes(page[48..56].try_into().unwrap());
+    let written = |page: &&[u8]| page.iter().any(|&byte| byte != 0);
+    let mut pages: Vec<_> = region.chunks(IO_UNIT).filter(written).collect();
+    pages.sort_by_key(|page| lsn(page));
+    let (mut found, mut keys) = (Replayed::default(), BTreeMap::new());
+    let (mut gone, cut) = (BTreeSet::new(), volume.shard().cut);
+    for page in pages {
+        for (kind, body) in parts(page) {
+            let new = match kind {
+                7 | 8 => {
+                    let earlier = body[8] & 0x80 != 0;
+                    if lsn(page) >= cut {
+                        found.own += usize::from(!earlier);
+                        found.earlier += usize::from(earlier);
+                        gone.extend(keys.get(&body[..8]).copied());
+                    }
+                    &body[if earlier { 17 } else { 9 }..]
+                }
+                _ => body,
+            };
+            if !new.is_empty() {
+                found.again += usize::from(gone.contains(&new[..32]));
+                keys.insert(&new[32..40], &new[..32]);
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn a_start_over_short_removals_misses_each_removed_key_and_serves_a_key_stored_again_behind_one() {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        volume_bytes: 1 << 28,
+        keys_max: HELD,
+        ..configured()
+    };
+    let (plan, bytes) = (planned_on(&config, DeviceKind::Nvme), config.volume_bytes);
+    let plan = plan.expect("the configuration plans");
+    let volume = blank_volume(DeviceKind::Nvme, &plan, bytes);
+    let history = drawn();
+    let (first, second) = history[..STEPS / 2 + 24].split_at(STEPS / 2);
+    let mut lasts = vec![(None, false); KEYS as usize];
+    let mut left = Vec::new();
+    for (tenure, (from, steps)) in [(0, first), (STEPS / 2, second), (STEPS / 2 + 24, &[][..])]
+        .into_iter()
+        .enumerate()
+    {
+        let role = if tenure == 0 {
+            Role::Fresh
+        } else {
+            Role::Restart
+        };
+        let shown = short_removals_above_the_cut(&volume, &plan.layout());
+        let (installed, read) = lived(&plan, (role, &volume, bytes), (from, steps));
+        for (at, step) in (from..).zip(steps) {
+            match *step {
+                Step::Put { key, len } => lasts[key as usize].0 = Some(object_of(at, len)),
+                Step::Invalidate { key } => lasts[key as usize] = (None, true),
+            }
+        }
+        let (mut removed, mut again, mut evicted) = (0, 0, 0);
+        for (key, ((stored, gone), (outcome, body))) in lasts.iter().zip(&read).enumerate() {
+            match (stored, outcome) {
+                (None, _) => {
+                    assert_eq!(*outcome, Fetched::Missing, "tenure {tenure}: key {key}");
+                    removed += usize::from(*gone);
+                }
+                (Some(_), Fetched::Missing) => evicted += 1,
+                (Some(object), _) => {
+                    assert_eq!(*outcome, Fetched::Complete, "tenure {tenure}: key {key}");
+                    assert!(
+                        body == object,
+                        "tenure {tenure}: key {key}: its last upload"
+                    );
+                    again += usize::from(*gone);
+                }
+            }
+        }
+        assert!(
+            removed > 0 && again > 0 && evicted > 0,
+            "premise: tenure {tenure}: {removed} removed, {again} stored again, {evicted} evicted"
+        );
+        if tenure > 0 {
+            assert!(
+                shown.own > 0 && shown.again > 0,
+                "premise: the start reads short removals, and a key stored again behind one: {shown:?}"
+            );
+            assert!(installed > 0, "tenure {tenure} started warm");
+        }
+        if tenure == 2 {
+            assert!(
+                shown.earlier > 0,
+                "premise: some name an earlier session: {shown:?}"
+            );
+            assert_eq!(read, left, "each key answers as it did ahead of the stop");
+        }
+        left = read;
+    }
 }
