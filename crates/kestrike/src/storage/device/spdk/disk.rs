@@ -3507,12 +3507,16 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
 /// so the place stays at the first entry the pair's next poll checks, which the picks read through
 /// [`Native::posted`]. On a device of kind `nvme`, `out - rung` also counts each read the driver accepted for
 /// the pair and still keeps (`SpdkDisk::issue`): such a read has its pair and no entry in the pair's
-/// submission queue, and `ring` sends it to the pair ahead of its count (`SpdkDisk::submit_held`). A poll is
-/// healthy where `certify::certifies` holds for it and the cell has counted no
-/// crossed terminal, one staged while the cell's poll names no pair or another pair than its command's. A
-/// healthy poll certifies every staged terminal and any other poll certifies nothing. The poll then fails the
-/// driver with the controller event the cell keeps from a staged status, where it keeps one, and a poll that
-/// was not healthy fails the driver. The result is the native poll's result and whether the poll was healthy.
+/// submission queue, and a `ring` on a running driver tries to send it to the pair ahead of its count, as a
+/// pick with room does ahead of its polls (`SpdkDisk::submit_held`). The read stays kept, with the reads
+/// behind it, where the driver's registration is no longer ready, which turns the driver gone, and where the
+/// native layer refuses it, which fails the driver; `ring` then polls no pair and returns 0, as it does on a
+/// driver that does not run. A poll is healthy where `certify::certifies` holds for it and the cell has
+/// counted no crossed terminal, one staged while the cell's poll names no pair or another pair than its
+/// command's. A healthy poll certifies every staged terminal and any other poll certifies nothing. The poll
+/// then fails the driver with the controller event the cell keeps from a staged status, where it keeps one,
+/// and a poll that was not healthy fails the driver. The result is the native poll's result and whether the
+/// poll was healthy.
 ///
 /// The body is a macro and no function generic over the native poll, so each of the two polls expands its own
 /// body, with no generic call between the poll and that body.

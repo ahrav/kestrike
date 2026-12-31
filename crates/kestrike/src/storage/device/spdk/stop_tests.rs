@@ -220,7 +220,7 @@ fn quiesced_terminals_are_the_accepted_commands_left_undelivered() {
 
 /// Certified terminals the output had no room for stay in custody through the stop: each accepted command reaches the table exactly once, as a delivered read or a quiesced buffer.
 ///
-/// The scripted poll ends all three reads while it returns 1, the output's room (`fanout`). The case leaves the script's `posts` off: with it on, that poll would take a posted entry of the scripted completion ring for each read it ended, where its return moves the driver's place in the ring by one.
+/// The scripted poll ends all three reads while it returns 1, the output's room (`fanout`). The case leaves the script's `posts` off. With it on and three entries posted, that poll would take all three from the scripted completion ring, one for each read it ended, where its return moves the driver's place in the ring by one. With it on and nothing posted, the poll would end no read.
 #[test]
 fn certified_terminals_held_back_by_room_reach_the_table_once_across_the_stop() {
     let arena = arena();

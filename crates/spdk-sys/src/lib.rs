@@ -113,10 +113,15 @@
 //! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`, which no
 //! constant of the crate states.
 //!
-//! `INSTALL_PATCHES` states the patch set of the install's build record
-//! where the build found a usable one. It says where the install came from,
-//! and the twelve checks read the linked archives with or without it. The
-//! build accepts a mismatch between `INSTALL_PATCHES` and `COMMIT_PATCHES`.
+//! `INSTALL_PATCHES` states what the install's build record says of its
+//! patch set, where the build found a usable record. The build compares
+//! that digest with nothing, and the digest binds no byte of a linked
+//! archive: a manual install over a controlled build's prefix keeps that
+//! build's record beside the archives the manual install wrote, and the
+//! constant states that build's patch set there unless a clause of its own
+//! text withholds it. The twelve checks read the linked archives with or
+//! without it. The build accepts a mismatch between `INSTALL_PATCHES` and
+//! `COMMIT_PATCHES`.
 //!
 //! The prefix is the installer's choice, apart from the ones the build
 //! refuses. One is a prefix whose include root `pkg-config` leaves out of

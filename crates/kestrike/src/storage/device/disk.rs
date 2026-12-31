@@ -434,7 +434,7 @@ pub unsafe trait Disk {
     }
 
     /// Asks the driver to release to the device each submission it accepted and holds unreleased, such as a queue entry that waits for its doorbell.
-    /// Returns how many such entries stood unreleased where the call rang for them, 0 where none did. The number counts no completion and proves nothing of a command's end or of the device's taking the entries: each released command ends through a later pick, as any command does (I2).
+    /// Returns how many such entries stood unreleased where the call rang for them, and 0 where it rang for none. The number counts no completion and proves nothing of a command's end or of the device's taking the entries: each released command ends through a later pick, as any command does, unless a [`quiesce`](Self::quiesce) returns `Stopped` first (I2).
     fn ring(&mut self) -> u32;
 
     /// `lost()` returns `true` while the driver runs with a latched device loss.
