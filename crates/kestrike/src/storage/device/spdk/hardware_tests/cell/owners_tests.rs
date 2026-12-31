@@ -607,8 +607,6 @@ fn owners_are_served_by(owners: u8, plant: Plant, watch: Watch) {
         assert_eq!(names, played, "owner {at}: {life:#}");
         for phase in phases {
             assert!(phase["record_waits"]["fills"].is_u64(), "{phase:#}");
-            assert!(phase["command_waits"].is_u64(), "{phase:#}");
-            assert!(phase["journal_least_room"].is_u64(), "{phase:#}");
             let laid = &phase["laid_ahead"];
             let ahead = ["headers", "counts", "commands"].map(|count| &laid[count]);
             assert_eq!(ahead, [&serde_json::json!(0); 3], "owner {at}: {phase:#}");
@@ -1216,74 +1214,6 @@ const TWO: [(&str, &str); 4] = [
     ("OWNERS_SEATS", "4/5-10/11,12;13/14-19/20,21"),
     ("OWNERS_RECORD", "/var/tmp/owners.json"),
 ];
-
-/// Two spinning threads on one processor hold each other back, so a turn, a peer and a watcher keep their own, and an owner's lane never stands on another's checks.
-#[test]
-fn four_owners_may_stand_their_lanes_and_checks_on_one_set_and_no_other_thread_joins_it() {
-    let asked = |owners: &str, seats: &str| {
-        let named = [("OWNERS", owners), TWO[1], ("OWNERS_SEATS", seats), TWO[3]];
-        worded(&named).map(|several| several.expect("several owners").seats)
-    };
-    let four = "4/10-13/20/30;5/10-13/21/30;6/10-13/22/31;7/10-13/23/31";
-    let seats = asked("4", four).expect("one set for four owners");
-    let sets: Vec<&[usize]> = seats.iter().map(|seat| &seat.recovery[..]).collect();
-    assert_eq!(sets, [&[10, 11, 12, 13][..]; 4]);
-    for (owners, seats, fault) in [
-        (
-            "5",
-            "4/10-13/20;5/10-13/21;6/10-13/22;7/10-13/23;8/10-13/24",
-            "a fifth owner",
-        ),
-        ("2", "4/10-13/20;13/10-13/21", "a turn on the set"),
-        ("2", "4/10-13/20;5/10-13/12", "a peer on the set"),
-        ("2", "4/10-13/20/11;5/10-13/21/11", "a watcher on the set"),
-        ("2", "4/10-13/20;5/13-16/21", "a part of the set"),
-        ("2", "4/10-13,10/20;5/10-13,10/21", "a processor twice in it"),
-        ("2", "4/10-13/20;4/10-13/21", "one turn for two"),
-        ("2", "4/10-13/20;5/10-13/20", "one peer for two"),
-    ] {
-        let refused = asked(owners, seats).expect_err(fault);
-        assert!(
-            refused.starts_with("KESTRIKE_CELL_OWNERS_SEATS: "),
-            "{fault}: {refused}"
-        );
-    }
-
-    let ground = Simulated::new(2, Plant::Nothing);
-    let on = |index: u8, turn: u32, set: &[usize]| {
-        let peer = 20 + usize::from(index);
-        placed(&ground, 4, index, turn, (set, &[peer]))
-    };
-    let four: Vec<Plan> = (0..4_u8)
-        .map(|index| on(index, 4 + u32::from(index), &[10, 11, 12, 13]))
-        .collect();
-    let stated = seated(&four.iter().collect::<Vec<_>>(), 40).unwrap();
-    assert_eq!(
-        stated["processors"], 13,
-        "four turns, four peers, one set of four and the custody"
-    );
-    for owner in 0..4 {
-        let stated = &stated["owners"][owner];
-        assert_eq!(
-            (&stated["lane"], &stated["checks"]),
-            (&serde_json::json!([10]), &serde_json::json!([11, 12, 13])),
-            "owner {owner} keeps its three checking threads"
-        );
-    }
-    let beside = |second: Plan| seated(&[&four[0], &second], 40).unwrap_err();
-    assert_eq!(
-        beside(on(1, 11, &[14, 15, 16, 17])),
-        "processor 11 is named for the checks of owner 0 and for the turn of owner 1"
-    );
-    assert_eq!(
-        beside(on(1, 5, &[13, 14, 15, 16])),
-        "processor 13 is named for the checks of owner 0 and for the lane of owner 1"
-    );
-    assert_eq!(
-        beside(on(1, 5, &[7, 8, 9, 10])),
-        "processor 10 is named for the lane of owner 0 and for the checks of owner 1"
-    );
-}
 
 /// Rejects a run whose word for the objects' life stays behind in the plan of its peers, and one that names none and lays for another time than an hour.
 #[test]

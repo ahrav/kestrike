@@ -162,10 +162,7 @@ impl Unit {
 
     fn release(&mut self, word: &str) {
         let go = self.go.as_mut().expect("an open gate");
-        if let Err(error) = go.write_all(format!("{word}\n").as_bytes()) {
-            let status = self.child.wait();
-            panic!("{word}: {error}: the unit ended, {status:?}: {}", self.left());
-        }
+        go.write_all(format!("{word}\n").as_bytes()).unwrap();
     }
 
     fn ended(mut self) -> (ExitStatus, Vec<Value>) {
@@ -189,12 +186,15 @@ fn answers_ended_ns(dir: &Path, life: u64, index: usize, phase: &str) -> Vec<u64
 
 fn volumes_are_served_together(case: &str, count: usize) {
     let scratch = Scratch::new();
-    let mut units: Vec<Unit> = (0..count)
-        .map(|at| Unit::started(case, scratch.path(), at, false))
-        .collect();
+    let mut units = Vec::new();
+    for at in 0..count {
+        let unit = Unit::started(case, scratch.path(), at, false);
+        assert_eq!(unit.word().as_deref(), Some(WORDS[0]), "unit {at}");
+        units.push(unit);
+    }
     let mut released = Vec::new();
-    for word in WORDS {
-        for unit in &units {
+    for (at, word) in WORDS.into_iter().enumerate() {
+        for unit in units.iter().filter(|_| at > 0) {
             let said = unit.word();
             assert_eq!(said.as_deref(), Some(word), "{}", unit.left());
         }

@@ -1879,7 +1879,7 @@ pub(super) fn run(
             }
         }
         if here.publish(shared) {
-            phase.take().into_iter().for_each(|done| shared.keep(done));
+            phase = None;
         }
     }
     Ok(())

@@ -1809,9 +1809,6 @@ fn loaded_beside(load: Load) -> Loaded {
     let layout = shape.admitted().unwrap();
     let storage = tenure.volume().storage();
     let (volume, _) = tenure.parts();
-    if shares {
-        storage.pool().tail_units().permit();
-    }
     let mut journal = Journal::begun(&mut rig, volume, (layout, None), &mut || Ok(())).unwrap();
     journal.held = held;
     if fails {

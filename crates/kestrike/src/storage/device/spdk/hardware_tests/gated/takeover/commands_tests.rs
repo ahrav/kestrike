@@ -7,13 +7,12 @@ use super::super::super::cell::commands::{own_euid, refusal};
 use super::super::super::cell::exercise::{open_record, record_name, start_record, tenure_record};
 use super::super::super::cell::measure::Stopped;
 use super::super::super::cell::state;
-use super::super::commands::demanded;
 use super::super::commands_tests::FIRST_BOOT;
 use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Flight, Given, Journal, Record, line, recorded};
 use super::super::owner_tests::{Doubled, shape};
-use super::commands::{issuing, pending};
+use super::commands::pending;
 use super::disk_tests::{OWN, roomy};
 use super::form::{Form, lodged};
 use super::records::{ASK, Ask, Ended, Pending};
@@ -77,7 +76,6 @@ fn answering(
                 first: 1,
                 together: true,
                 ended: None,
-                store_files: None,
             };
             if let Some(record) = streams(running) {
                 let name = record_name("pending", 1);
@@ -165,8 +163,7 @@ fn pending_asks_for_the_stream_only_behind_an_answer_that_shows_the_journal_idle
 
 /// The command prints the record of a stream that runs for its own ask over the named extents, and ends with 1 and no
 /// line at once behind another record of that ask: one that has ended, one of another session, one of other extents,
-/// one with no first sequence number, one of another start record, one that states no four writes out together and one
-/// that lists a store beside a word that takes no made mark. The number of an ask is above the last ask's and
+/// one with no first sequence number and one of another start record. The number of an ask is above the last ask's and
 /// the last answer's, so an answer that stands from before answers nothing, also where the ask it answered is lost, and
 /// the last number is used once. A record that stands from before and is of another session, of another start record or
 /// of other extents ends the command ahead of both asks and stays, since the next answer would take its name.
@@ -179,15 +176,13 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
         terminals: Vec::new(),
         outstanding: 4,
     };
-    let others: [&dyn Fn(&mut Pending); 8] = [
+    let others: [&dyn Fn(&mut Pending); 6] = [
         &|record| record.ended = Some(ended.clone()),
         &|record| record.of.session += 1,
         &|record| record.extents = vec![[0, 4096]],
         &|record| record.extents.truncate(3),
         &|record| record.first = 0,
         &|record| record.of.started = "0".repeat(64),
-        &|record| record.together = false,
-        &|record| record.store_files = Some(None),
     ];
     let mut answer = idle;
     let mut run = |streams: &dyn Fn(Pending) -> Option<Pending>| {
@@ -220,15 +215,15 @@ fn pending_takes_the_answer_of_a_running_stream_to_its_own_ask_and_no_other() {
             .unwrap()
             .map(|ask| ask.of.ask)
     };
-    assert_eq!((run(&Some).0, number()), (0, Some(9)));
+    assert_eq!((run(&Some).0, number()), (0, Some(7)));
     std::fs::remove_file(dir.join(record_name(ASK, 1))).unwrap();
     let (exit, out, _) = run(&|_| None);
     assert_eq!(
         (exit, out.as_str()),
         (1, ""),
-        "the answer to the ask 9 stands"
+        "the answer to the ask 7 stands"
     );
-    assert_eq!(number(), Some(10));
+    assert_eq!(number(), Some(8));
     let mut standing = recorded::<Pending>(dir, "pending", 1, base)
         .unwrap()
         .unwrap();
@@ -339,36 +334,4 @@ fn pending_refuses_a_workload_that_lies_in_the_state_directory_ahead_of_its_asks
         0,
         "the same bytes outside"
     );
-}
-
-/// `late` judges the former by the first host's pair, and `successor` the fence by the pair of the host that the form's
-/// successor runs on. Held as text: each needs a root caller on a cell.
-#[test]
-fn the_cell_s_commands_judge_by_the_pair_of_the_host_they_run_on() {
-    let first = demanded();
-    assert_eq!(issuing(Form::Own), first);
-    for form in [Form::Foreign, Form::Refused] {
-        assert_eq!(issuing(form), super::super::successor::pair());
-    }
-    assert_ne!(first, super::super::successor::pair());
-    let source = include_str!("commands.rs");
-    let body = |name: &str| {
-        let opens = format!("\npub(crate) fn {name}(");
-        let (_, body) = source.split_once(&opens).unwrap();
-        body.split_once("\n}\n").unwrap().0
-    };
-    let held = [
-        (
-            "successor_command",
-            "successor(exercise, by, issuing(by.1), timing, out)",
-        ),
-        (
-            "late_command",
-            "let of = (demanded(), exercise.base.bytes);",
-        ),
-        ("late_command", "late(exercise, by, of, timing, out)"),
-    ];
-    for (name, line) in held {
-        assert_eq!(body(name).matches(line).count(), 1, "{name}: {line}");
-    }
 }

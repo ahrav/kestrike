@@ -1,6 +1,6 @@
 //! What a characterization says to its operator: the note behind the cell's usage text, and what `RECORD` states of a writer or a mark that stays.
 
-/// What a refused run prints behind the cell's usage text: how the entry departs from that text, and what the operator keeps while a run or a fio it left can write. Its paragraph on the device quotes one line of the help of `measure-judge` and the name that `fio-run` hands fio; both are words of `crates/kestrike-tools/src/tools/measure_judge.rs` and change with them.
+/// What a refused run prints behind the cell's usage text: how the entry departs from that text, and what the operator keeps while a run or a fio it left can write.
 pub(super) const NOTE: &str = "\
 The shared usage text names the cell's own case. This entry characterizes the raw volume of the kind io2 under the
 ids of another measure: it measures no cache and binds no device. Run the ignored case that was started here in
@@ -23,31 +23,10 @@ stands on its mount. fio-run opens fio's path again by its name, so keep the pat
 are until the writers' end. The path of the workload file is not held so: RECORD's workload_sha256 says which bytes
 the run took.
 KESTRIKE_CELL_DEVICE is the volume's kernel node, with no binding on record and one block of 4096 bytes behind the
-span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. The
-node is then opened by its name again, and what stands at the name by then, another volume or a regular file, can be
-written: fio-run compares no serial, so exit 0 does not show that the volume written is the named one. The tools at
-KESTRIKE_CELL_TOOLS decide how long the name stays open to that. The run seals a copy of that file and states its
-digest, tools_sha256; it does not check how the copy hands --device to fio. So start a run only with tools whose
-fio-run hands fio the name of a descriptor that it holds of --device, and with none whose help does not say so. For
-such tools alone
-  \"$KESTRIKE_CELL_TOOLS\" \"$KESTRIKE_CELL_TOP\" measure-judge --help
-prints a line that opens with \"FILE and JOBFILE each read /proc/self/fd/0/N\". The help states what the tools are
-written to do and proves nothing of the file. Keep that file and its path unchanged from this check until the run
-has ended. Other tools hand fio the node's name: fio opens it itself, and what takes the name ahead of fio's own
-opens can be written. With the tools named here the name stays open to that up to fio-run's first open of it and no
-longer: fio's standard input is fio-run's own descriptor directory, the name that fio is handed is /proc/self/fd/0/N
-with N the held node's number in it, and a volume that takes the node's name later is not written through it. That
-rests on the kernel leading the descriptor's name to the held node, which fio-run does not check, and on two facts
-read of fio 3.32 alone: it keeps standard input as inherited, by processes and by threads, and opens a file name
-with open(2). Such a fio-run opens the node's name twice more and writes through neither open: directly ahead of
-fio's start and behind an exit 0 of fio. Where the name shows another file there or none, or is not read, it exits 1
-with no receipt. Neither that exit nor RECORD's cut shows whether fio wrote: at every end of this command but
-exit 2, take whatever could have stood at the name at the tools' first open of it as written. Unless the tools that
-ran are known to have handed fio the name of a descriptor that they held of --device, take whatever could have
-stood at the name at any of fio's own opens as written as well. No check reads the
-serial of what fio writes. A regular file at the tools' first open can be written, but its receipt is refused.
-Another volume that stood at the name for the tools' opens alone, with the named volume at the name again behind
-fio-run, can stay unseen, and the lines can then print.
+span. Its serial is compared with the named one once, ahead of fio-run, and another volume is refused there. fio-run
+and fio then open the node by its name, so a volume that takes the name behind that check is written, and no check
+prevents that. The lines are withheld where the name shows another volume behind fio-run. A volume that stood at the
+name for fio's open alone is not seen, and the lines then print: exit 0 does not show that the name stayed.
 KESTRIKE_CELL_LIMIT_S lies above the seconds of the raw run's five timed sections, three of durations.steady_s
 and two of durations.saturation_s; the job that fills the span ahead of them takes its own time on top.
 The state directory is of mode 0700 and root's, and holds no cell-owner and no cell-identity: the cell's pass that

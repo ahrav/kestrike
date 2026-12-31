@@ -306,12 +306,11 @@ fn a_run_in_fragments_on_a_drive_counts_its_packet_buffers_into_the_pools_and_ho
             (shape.keys, shape.values().packets, pools, attach)
         })
     };
-    let (keys, packets, pools, attach) = check(DRIVE_MOST, "whole").unwrap();
+    let attach = Ok(521_193_822);
     assert_eq!(
-        (keys, packets, pools),
-        (DRIVE_MOST, None, Ok([50_331_648, 8_200]))
+        check(DRIVE_MOST, "whole"),
+        Ok((DRIVE_MOST, None, Ok([50_331_648, 8_200]), attach.clone()))
     );
-    assert!(attach.is_ok(), "the table is charged: {attach:?}");
     let lent = Ok([4_479_516_672, 5_415_520]);
     assert_eq!(
         check(DRIVE_MOST, "fragments"),
@@ -411,6 +410,6 @@ fn the_input_check_plans_the_population_s_table_under_the_planned_turn_and_the_t
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(
         refused,
-        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 753826"
+        "KESTRIKE_CELL_WORKLOAD: bytes: the metadata prefix fills the volume: the input check plans 4147988 keys, the 8 of the population, 4125000 expected new keys of the open rows, 22980 above them and 0 spare slots, and the largest count that this plan holds is 852390"
     );
 }

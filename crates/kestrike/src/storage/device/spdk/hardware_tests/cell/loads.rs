@@ -163,10 +163,6 @@ pub(super) mod turns {
         SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
     }
 
-    pub(in super::super) fn seated() -> bool {
-        SEAT.with_borrow(Option::is_some)
-    }
-
     pub(in super::super) fn now() -> Option<u64> {
         SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clock().now))
     }
@@ -1577,8 +1573,6 @@ impl Stated {
             hashed: (tag, crc),
             evicted,
             record_waits,
-            command_waits,
-            journal_least_room,
             dropped_by,
             work,
             turned_away,
@@ -1628,7 +1622,6 @@ impl Stated {
             "sent_again": {"gets": self.again[0], "puts": self.again[1]},
             "frames_written_ahead": self.written_ahead,
             "record_waits": {"fills": record_waits, "from": RECORD_WAITS},
-            "journal_least_room": journal_least_room,
             "began_with_prepare": self.with_prepare,
             "began_with_data": self.with_data,
             "fills_offered": self.fills_offered,
@@ -1644,7 +1637,6 @@ impl Stated {
         if let Some((_, span)) = self.cuts {
             stated["span"] = json!({"ns": span, "left_out": self.left[0], "overdue": self.left[1]});
         }
-        stated["command_waits"] = command_waits.into();
         stated["gets_asked_again"] = json!(self.gets_asked_again);
         stated["dropped_by"] = dropped_by.clone();
         if let Some(allowed) = self.allowed {
@@ -1734,10 +1726,6 @@ pub(super) struct Told {
     pub(super) evicted: u64,
     /// The growth of the owner's `PutReport::record_waits` over the phase.
     pub(super) record_waits: u64,
-    /// The growth of the owner's `PutReport::command_waits` over the phase.
-    pub(super) command_waits: u64,
-    /// The fewest free blocks of the owner's log in the phase, or null where its log was not open.
-    pub(super) journal_least_room: Option<u64>,
     pub(super) work: Value,
     pub(super) turned_away: u64,
     pub(super) passes: Value,
@@ -1895,12 +1883,6 @@ pub(super) fn record(
     let evicted = evicted.ok_or("the owner's report states no count in evicted")?;
     let waits: Option<Vec<u64>> = phased("record_waits")?.iter().map(Value::as_u64).collect();
     let waits = waits.ok_or("the owner's report states no count in record_waits")?;
-    let held: Option<Vec<u64>> = phased("command_waits")?.iter().map(Value::as_u64).collect();
-    let held = held.ok_or("the owner's report states no count in command_waits")?;
-    let rooms = phased("journal_least_room")?;
-    if !rooms.iter().all(|room| room.is_u64() || room.is_null()) {
-        return Err("the owner's report states no count in journal_least_room".to_owned());
-    }
     let dropped = phased("dropped_by")?;
     if !dropped.iter().all(Value::is_object) {
         return Err("the owner's report states no object in dropped_by".to_owned());
@@ -2015,8 +1997,6 @@ pub(super) fn record(
         work: work.clone(),
         evicted,
         record_waits: waits[at],
-        command_waits: held[at],
-        journal_least_room: rooms[at].as_u64(),
         turned_away: turned_away[at],
         passes: passes[at].clone(),
         drain: drains.get(at).cloned().unwrap_or_default(),
@@ -2070,8 +2050,6 @@ pub(super) fn record(
                     | "stood"
                     | "commands"
                     | "record_waits"
-                    | "command_waits"
-                    | "journal_least_room"
                     | "dropped_by"
             )
         })
@@ -2166,10 +2144,6 @@ impl Waits<'_> {
             }
             if self.now()? > until {
                 return Err(late.to_owned());
-            }
-            #[cfg(test)]
-            if turns::seated() {
-                continue;
             }
             std::thread::sleep(PAUSE);
         }

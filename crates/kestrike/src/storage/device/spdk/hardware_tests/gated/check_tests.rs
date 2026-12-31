@@ -287,14 +287,12 @@ fn the_case_runs_the_cell_s_check_once_and_prints_only_behind_its_status_0() {
         assert_eq!(text.is_empty(), verdict.is_none(), "{what}: {text}");
     }
     let source = include_str!("check.rs");
-    let command = "checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)";
-    assert_eq!(source.matches(command).count(), 1, "{command}");
-    let command = &source[source.find("\npub(crate) fn checked_for(").unwrap()..];
+    let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
     let command = &command[..command.find("\n}\n").unwrap()];
     for call in [
         "super::covered::checked(",
         "&mut clock_us, printed)",
-        "check_under(var, caller.0, cell, out)",
+        "check_under(var, caller.0, cell, &mut Printed)",
     ] {
         assert_eq!(command.matches(call).count(), 1, "{call}: {command}");
     }

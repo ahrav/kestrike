@@ -45,13 +45,6 @@
 //!   publication of the other to the tenure's worker and waits for neither, so neither holds up a pick or a Report,
 //!   however slow the state directory is. The owner waits for the worker at the driver's hand-back alone, behind which
 //!   no turn comes.
-//! - LATE-LAST: the disk of a former armed `refused` submits one write and behind its terminal one read of each named
-//!   extent as the tenure hands its driver back, the one exception to ONE-STREAM. It does so only where a Report behind
-//!   the gate pass listed no registration of the own pair, so each comes behind that Report. A driver that was asked for
-//!   its stop, that is lost or that still has a command of the stream gets none, and the record states none. A disk with
-//!   a record that its worker could not confirm, or whose worker is gone, sends none either, since nothing could state
-//!   them. The rig's stop comes behind them. The second host's disk sends none in any form: its named extents hold the
-//!   blocks that it verified.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -68,7 +61,6 @@ use super::block::{Block, Tag, extents};
 use super::desk::Shared;
 use super::fence::{Issuer, Noted};
 use super::form::{EXTENTS, UNIT};
-use super::late::{Attempt, Attempts, Late, Terminal};
 use super::records::{
     Act, Ask, Ended, Of, Overwrite, Pending, Raw, Readback, Reread, Terminals, Written,
 };
@@ -169,13 +161,6 @@ struct Verified {
     blocks: [Block; EXTENTS],
 }
 
-/// The late commands of a hand-back. `rows` is what their record states. `fresh` holds the status of each command that the
-/// last pick ended, until the clock's reading behind that pick tells whether it came inside its wait.
-struct Trying {
-    rows: [Attempts; EXTENTS],
-    fresh: [Option<DeviceStatus>; EXTENTS],
-}
-
 /// The token of the disk's command on the extent `extent`.
 fn token(extent: usize) -> CommandToken {
     CommandToken::from_raw(u64::MAX - ((extent as u64 + 1) << 16))
@@ -193,8 +178,7 @@ fn extent_of(token: CommandToken) -> Option<usize> {
 /// `deposed` is set at the first status that deposes the owner, `halted` at the first request for the driver's stop and
 /// behind a pick of it that unwound, and `stopped` behind a proven stop. `preempt` is the cache's own Preempt that is
 /// with the driver: its status is no verdict on the owner. `reserved` holds each reservation command of the open that is
-/// with the driver, by its token and its place in `noted`. `last` is the last ask that the disk took, and `late` holds
-/// the late commands while the hand-back submits them (LATE-LAST).
+/// with the driver, by its token and its place in `noted`.
 pub(super) struct Recorder<'a, D> {
     disk: D,
     own: Issuer,
@@ -211,8 +195,6 @@ pub(super) struct Recorder<'a, D> {
     check: Option<Check>,
     verified: Option<Verified>,
     failed: bool,
-    last: Option<Of>,
-    late: Option<Trying>,
     deposed: bool,
     preempt: Option<CommandToken>,
     halted: bool,
@@ -244,8 +226,6 @@ impl<'a, D: Disk> Recorder<'a, D> {
             check: None,
             verified: None,
             failed: false,
-            last: None,
-            late: None,
             deposed: false,
             preempt: None,
             halted: false,
@@ -288,18 +268,14 @@ impl<'a, D: Disk> Recorder<'a, D> {
         }
     }
 
-    /// `landed` takes the terminal of the command on `extent` for the late commands once the hand-back submits them, for
-    /// the stream while one is there, also behind the stream's end (COUNTED), and else for the check.
+    /// `landed` takes the terminal of the command on `extent` for the stream while one is there, also behind the stream's
+    /// end (COUNTED), and else for the check.
     fn landed(&mut self, extent: usize, status: DeviceStatus) {
         self.deposed |= status.deposes();
         let Some(slot) = self.slots.get_mut(extent) else {
             return;
         };
         (slot.out, slot.taken) = (false, false);
-        if let Some(late) = &mut self.late {
-            late.fresh[extent] = Some(status);
-            return;
-        }
         if let Some(stream) = &mut self.stream {
             *stream.terminals.entry(status.into()).or_default() += 1;
             return;
@@ -329,7 +305,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// `ceased` is whether the disk submits no further command of its own in this tenure (ONE-STREAM), of a stream or
     /// of a check. It reads the desk, which no caller holds borrowed across the call.
     fn ceased(&self) -> bool {
-        self.deposed || self.halted || !self.desk.borrow().confirms() || self.disk.lost()
+        self.deposed || self.halted || self.desk.borrow().unconfirmed || self.disk.lost()
     }
 
     /// `ending` is whether the stream that runs takes no further write: it ceased, or an ask for a check ended it.
@@ -383,7 +359,6 @@ impl<'a, D: Disk> Recorder<'a, D> {
             && (ask.act == Act::Fence || self.lent())
         {
             self.desk.borrow_mut().answered = ask.of.ask;
-            self.last = Some(ask.of.clone());
             self.asked(ask);
         }
         self.streamed(sink)?;
@@ -703,7 +678,6 @@ impl<'a, D: Disk> Recorder<'a, D> {
             first: stream.first,
             together: stream.together,
             ended: ended.then(left),
-            store_files: None,
         };
         self.desk.borrow_mut().put(&record);
     }
@@ -765,8 +739,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
         // ahead of the call, so a submit that unwinds leaves it set. `memory` and the slot's range are both one unit,
         // which `lent` found to be a multiple of the device's block size ahead of the first slot, and a driver's
         // geometry is constant for its life. The token is the extent's alone: `slot.out` was unset, so no
-        // other command is out under it (OWN-TOKENS). `returned` alone drops a slot whose command is out, and
-        // `last_tried` lends again only where none was. The disk hands the driver on only through `returned`.
+        // other command is out under it (OWN-TOKENS). The disk hands the driver on only through `returned`.
         let submitted = unsafe { submit(&mut self.disk, token(extent), slot.range, memory) };
         slot.out = submitted.is_ok();
         slot.taken = slot.out;
@@ -794,170 +767,26 @@ impl<'a, D: Disk> Recorder<'a, D> {
     /// it reaches the device behind the tenure's last turn. The cache's table released the driver idle or stopped, so no
     /// completion it picks here is one the cache waits for. A pick of the driver that unwinds here is the last: its
     /// payload comes back beside the driver, which the rig still has to stop. A stream that ended ahead of the hand-back
-    /// states here what it counted since. In a start armed `refused` the late commands follow
-    /// ([`last_tried`](Self::last_tried)).
+    /// states here what it counted since.
     pub(super) fn returned(mut self) -> (D, thread::Result<()>) {
         self.ceasing();
         self.desk.borrow_mut().settled();
-        let mut picked = self.awaited(|_, _| {});
-        self.closed();
-        let idle = picked.is_ok() && self.outstanding() == 0;
-        self.freed();
-        self.desk.borrow_mut().settled();
-        if picked.is_ok() {
-            picked = self.last_tried(idle);
-        }
-        self.freed();
-        self.desk.borrow_mut().settled();
-        (self.disk, picked)
-    }
-
-    /// `awaited` picks for the disk's own commands that are out, inside the armed patience. `behind` runs behind each pick,
-    /// one that unwound among them, with whether the clock's reading there is inside that patience too.
-    ///
-    /// # Errors
-    ///
-    /// The payload of a pick that unwound, behind which it makes none.
-    fn awaited(&mut self, mut behind: impl FnMut(&mut Self, bool)) -> thread::Result<()> {
         let (clock, patience) = {
             let desk = self.desk.borrow();
             (desk.clock, desk.patience_us)
         };
-        let mut now = clock();
-        let until = now.map_or(0, |now| now.saturating_add(patience));
+        let until = clock().map_or(0, |now| now.saturating_add(patience));
         let room = self.fresh.capacity();
         let mut unwanted = Vec::with_capacity(room);
-        while !self.stopped && self.outstanding() > 0 && inside(now, until) {
+        let mut picked = Ok(());
+        while !self.stopped && picked.is_ok() && self.outstanding() > 0 && inside(clock(), until) {
             unwanted.clear();
-            let picked = self.picked(&mut CompletionSink::new(&mut unwanted, room));
-            now = clock();
-            behind(self, inside(now, until));
-            picked?;
+            picked = (self.picked(&mut CompletionSink::new(&mut unwanted, room))).map(drop);
         }
-        Ok(())
-    }
-
-    /// `last_tried` submits the late commands where LATE-LAST has them, takes the terminals that come inside the armed
-    /// patience of the writes and of the reads, and leaves their record on the desk, also where a call of the driver unwound
-    /// behind the four places. An `idle` driver holds no command of the disk. With no such Report and with no ask that the
-    /// disk took it does nothing.
-    ///
-    /// # Errors
-    ///
-    /// The payload of a pick, a submit or a query of the driver that unwound, behind which it submits nothing: the driver
-    /// goes back all the same.
-    fn last_tried(&mut self, idle: bool) -> thread::Result<()> {
-        let (late, limit_us, confirms) = {
-            let desk = self.desk.borrow();
-            (desk.late, desk.patience_us, desk.confirms())
-        };
-        let gone = self.noted.get_mut().gone.take();
-        let (true, Some(gone), Some(of)) = (late, gone, self.last.take()) else {
-            return Ok(());
-        };
-        let named = || extents(self.disk.geometry().capacity);
-        let Some(starts) = catch_unwind(AssertUnwindSafe(named))? else {
-            return Ok(());
-        };
-        let row = |start| Attempts {
-            range: [start, start + UNIT as u64],
-            write: None,
-            read: None,
-        };
-        self.late = Some(Trying {
-            rows: starts.map(row),
-            fresh: [None; EXTENTS],
-        });
-        let sends = idle && confirms && !self.halted;
-        let tried = match sends {
-            true => catch_unwind(AssertUnwindSafe(|| self.tried(of.session))).unwrap_or_else(Err),
-            false => Ok(()),
-        };
-        if let Some(Trying { rows: extents, .. }) = self.late.take() {
-            self.desk.borrow_mut().put(&Late {
-                of,
-                gone,
-                limit_us,
-                extents,
-            });
-        }
-        tried
-    }
-
-    /// `tried` submits the four late writes, and behind their wait a read of each extent whose write ended inside it.
-    fn tried(&mut self, session: u64) -> thread::Result<()> {
-        if !self.lent() {
-            return Ok(());
-        }
-        for extent in 0..EXTENTS {
-            self.sequence += 1;
-            let block = Block {
-                tag: Tag::Late,
-                session,
-                extent: extent as u64,
-                sequence: self.sequence,
-            };
-            self.attempted(
-                extent,
-                |disk| disk.written(extent, &block),
-                |row| &mut row.write,
-            );
-        }
-        self.timely(|row| &mut row.write)?;
-        for extent in 0..EXTENTS {
-            let ended = |late: &Trying| late.rows[extent].write.is_some_and(Attempt::ended);
-            if self.late.as_ref().is_some_and(ended) {
-                self.attempted(extent, |disk| disk.reread(extent), |row| &mut row.read);
-            }
-        }
-        self.timely(|row| &mut row.read)
-    }
-
-    /// `timely` waits for the late commands that stand at `place` of their rows. A terminal counts for one of them where
-    /// the clock's reading behind the pick that brought it is inside the wait. Any other, of a write whose own wait is
-    /// over among them, gives its extent back and leaves the row as it is.
-    fn timely(&mut self, place: fn(&mut Attempts) -> &mut Option<Attempt>) -> thread::Result<()> {
-        self.awaited(|disk, inside| {
-            let Some(Trying { rows, fresh }) = &mut disk.late else {
-                return;
-            };
-            for (row, status) in rows.iter_mut().zip(fresh) {
-                if let (Some(status), Some(attempt), true) = (status.take(), place(row), inside) {
-                    attempt.terminal = Raw::from(status).into();
-                }
-            }
-        })
-    }
-
-    /// `attempted` notes one late command on `extent` with the clock's reading and has `submit` hand it to the driver. The
-    /// note stands ahead of the submit, which can unwind behind the driver's take, and a refusal takes it back. Without a
-    /// reading, and for a driver that is lost by then, there is neither.
-    fn attempted(
-        &mut self,
-        extent: usize,
-        submit: impl FnOnce(&mut Self) -> bool,
-        place: fn(&mut Attempts) -> &mut Option<Attempt>,
-    ) {
-        let clock = self.desk.borrow().clock;
-        let Some(submitted_us) = clock().filter(|_| !self.disk.lost()) else {
-            return;
-        };
-        let note = |disk: &mut Self, attempt| {
-            if let Some(late) = &mut disk.late {
-                *place(&mut late.rows[extent]) = attempt;
-            }
-        };
-        let terminal = Terminal::NONE;
-        note(
-            self,
-            Some(Attempt {
-                submitted_us,
-                terminal,
-            }),
-        );
-        if !submit(self) {
-            note(self, None);
-        }
+        self.closed();
+        self.freed();
+        self.desk.borrow_mut().settled();
+        (self.disk, picked)
     }
 }
 

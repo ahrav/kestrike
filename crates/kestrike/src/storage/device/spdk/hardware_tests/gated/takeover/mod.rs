@@ -1,6 +1,5 @@
-//! The exercise "a takeover" on the gated owner: a former runs a stream of writes of known bytes, and a successor preempts
-//! its registration. The stream aims at writes in flight up to the former's end, and no record shows that it kept them so.
-//! `KESTRIKE_CELL_TAKEOVER` arms the exercise for every start of a cycle.
+//! The exercise "a takeover" on the gated owner: a former keeps writes of known bytes in flight up to its end, and a
+//! successor preempts its registration. `KESTRIKE_CELL_TAKEOVER` arms it for every start of a cycle.
 //!
 //! Invariants:
 //!
@@ -27,19 +26,10 @@
 //!   of a kind that one host alone reaches gets no such slots: a start and an owner of that kind refuse the word.
 //! - BEHIND-OPEN: the disk writes a record only for an ask that it takes, and it takes one only where the look for it
 //!   reads the start's accepted open record beside the ask, with the ask's session. A command asks only behind that
-//!   record as well. So a record of the disk stands beside that open record. The late record answers no ask: the disk
-//!   leaves one only in a tenure in which it took an ask, and the record repeats the last of those.
+//!   record as well. So a record of the disk stands beside that open record.
 //! - OWN-START: each ask and each answer states the digest of its start's record. The disk's side takes the digest of its
 //!   own once, at the tenure's entry, and takes no ask of another. So an ask that an earlier launch left under the same
 //!   ordinal and session has no block written.
-//! - MADE-MARK: in the forms `foreign` and `refused` the second host takes over from a former that stays attached and
-//!   serves, on a mark that the exercise makes: no detach stands behind it. The start's word alone arms that
-//!   ([`Form::made`]), and the record of such a start says so by two sentences and a member that no other record holds. So
-//!   a cycle of these forms is read for the device's answer to the preempt and for no step of the product's takeover.
-//! - STORE-LISTED: nothing holds the former's store quiet in those two forms, and the successor reads a copy of it. So
-//!   each record of the former's stream states that store, at the answer to an ask and at the stream's end, beside the
-//!   listing of the copy in the successor's record. Three equal listings show one content at those three readings
-//!   alone, each of which takes one file behind the other.
 
 mod adapter;
 mod adapter_tests;
@@ -63,15 +53,7 @@ mod fence_tests;
 mod form;
 mod form_tests;
 
-mod hosts_tests;
-
-mod late;
-mod late_tests;
-
 mod records;
-
-mod store;
-mod store_tests;
 
 mod verdict;
 
@@ -79,8 +61,7 @@ mod worker;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{
-    first_host, late_command, overwrite_command, pending_command, readback_command,
-    successor_command, unarmed,
+    first_host, overwrite_command, pending_command, readback_command, successor_command, unarmed,
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};

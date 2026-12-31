@@ -276,7 +276,6 @@ fn lived(
             platform: &storage.platform,
             connects: 0,
             turns: Vec::new(),
-            life: None,
         },
         volume: Volume {
             stalls: stalls.to_vec(),

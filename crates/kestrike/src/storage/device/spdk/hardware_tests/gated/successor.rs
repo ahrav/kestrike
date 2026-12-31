@@ -19,8 +19,7 @@ use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
 use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
-use super::instant::{self, once};
-use super::instants::{Given, Instant};
+use super::instant::once;
 use super::relay::Tap;
 use super::takeover::{self, Form};
 use crate::bind::FreshRecords;
@@ -72,28 +71,10 @@ pub(crate) const PLAYED: &str = "the harness established the mark this takeover 
                                  again, so the exercise shows nothing of an attach between the two: the \
                                  caller holds every attachment of the volume and lists them once more \
                                  behind this act";
-/// What `zone_loop` states in the place of [`PLAYED`] in the record of a start that takes over on a made mark
-/// ([`Form::made`]). The sentence TAKEOVER-FENCE did not hold in a cycle of these forms: the product's compare-and-swap
-/// and its preempt were issued with no control-plane detach of the predecessor, on a mark that the harness wrote in the
-/// zone loop's place. The made words are a false word of the control plane.
-pub(crate) const MADE: &str = "the harness made the mark this takeover starts from: it played the zone loop's \
-                               record writes through the product's reconciler on an end time and two listings \
-                               that the exercise gave with no detach of the former behind them. The former \
-                               stayed attached and served up to the fence. This cycle shows what the device \
-                               answers to a Preempt-and-Abort of a live registrant's key; it shows nothing of \
-                               the takeover fence and not that the product takes over a live host";
-/// The member that the record of a takeover on a made mark holds and no other record does, and its one value.
-pub(crate) const DETACH: &str = "detach";
-const NO_DETACH: &str = "none";
 pub(crate) const WAITED: &str = "the enrollment ran in a first call of the product's wait and the takeover in a \
                                  second one, as a standby's process that was started again between the two";
 pub(crate) const WRITERS: &str = "one host at a time wrote the store: the former owner's directory was copied \
                                   and no two hosts wrote one store";
-/// What `writers` states in the place of [`WRITERS`] in the record of a start that takes over on a made mark. The former
-/// serves up to the fence and can still publish to its own directory while the second host writes the copy: the sentence
-/// claims one writer of each directory and no order of the two hosts' writes.
-pub(crate) const MADE_WRITERS: &str = "no two hosts wrote one store: the former owner's directory was copied while \
-                                       the former served";
 
 pub(crate) fn host() -> Host {
     Host::new(2).expect("a nonzero host")
@@ -211,7 +192,6 @@ pub(crate) struct Behind {
 
 pub(crate) struct Taking {
     pub(crate) words: Option<Words>,
-    made: bool,
     wall_us: Rc<dyn Fn() -> Option<u64>>,
     acts: RefCell<Vec<Played>>,
     reports: Rc<RefCell<Vec<Reported>>>,
@@ -240,44 +220,15 @@ fn text_of(dir: &Path, name: &str) -> Result<String, String> {
     }
 }
 
-/// `filed` holds one row of a store's listing behind the row of the name `last`: the names rise, and the digest is 64
-/// lowercase hexadecimal digits.
-///
-/// # Errors
-///
-/// The one of the two that the row breaks.
-pub(super) fn filed(last: &str, (name, sha256): (&str, &str)) -> Result<(), String> {
-    if name <= last {
-        return Err("the listed files' names do not rise".to_owned());
-    }
-    let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
-    match sha256.len() == 64 && sha256.bytes().all(digit) {
-        true => Ok(()),
-        false => Err("a listed file's sha256 is no 64 lowercase hexadecimal digits".to_owned()),
-    }
-}
-
-/// `digests` lists each file of the store of the state directory `state`, by its name and the SHA-256 of its bytes, in
-/// the order of the names. It opens the store directory once, with no link followed, and reads each file through that
-/// one.
-///
-/// Limit: it reads the directory that stands at the store's name then. The store's client opens that name by itself, and
-/// nothing here holds the two to one directory.
-pub(super) fn digests(state: &Path) -> Result<Digests, String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let dir = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(state.join(crate::soak::STORE_DIR));
-    let entries = dir.and_then(|dir| Ok((std::fs::read_dir(pinned(&dir))?, dir)));
-    let (entries, dir) = match entries {
+fn digests(lock: &crate::bind::OwnerLock) -> Result<Digests, String> {
+    let dir = lock.directory().anchored().join(crate::soak::STORE_DIR);
+    let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err("soak store: the state directory holds no store directory".to_owned());
         }
         Err(error) => return Err(format!("the store directory: {:?}", error.kind())),
     };
-    let dir = &pinned(&dir);
     let mut files = Digests::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("the store directory: {:?}", error.kind()))?;
@@ -288,7 +239,7 @@ pub(super) fn digests(state: &Path) -> Result<Digests, String> {
                 "the store directory holds more than {STORE_FILES} files"
             ));
         }
-        let bytes = match state::read_bounded(dir, &name, state::TEXT_LIMIT) {
+        let bytes = match state::read_bounded(&dir, &name, state::TEXT_LIMIT) {
             Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT => bytes,
             Ok(Some(_)) => return Err(format!("the store's {name} passes a record file's size")),
             Ok(None) => return Err(format!("the store's {name} went behind its listing")),
@@ -345,11 +296,6 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
         ));
     }
     record.held_to(&open)?;
-    if record.made {
-        return Err(format!(
-            "start {before} took over on a mark that the exercise made, and no restart stands behind one"
-        ));
-    }
     let session = record.session.ok_or("the takeover names no tenure")?;
     Ok(Behind {
         ordinal: before,
@@ -363,7 +309,6 @@ impl Taking {
     pub(crate) fn new(words: Option<Words>, wall_us: Rc<dyn Fn() -> Option<u64>>) -> Self {
         Self {
             words,
-            made: false,
             wall_us,
             acts: RefCell::new(Vec::with_capacity(ACTS.len())),
             reports: Rc::new(RefCell::new(Vec::with_capacity(REPORTS))),
@@ -374,13 +319,6 @@ impl Taking {
             barrier: Cell::new(None),
             unmarked: Cell::new(false),
         }
-    }
-
-    /// `armed` is `self` for a start of the form `given`, whose record states a made mark for the forms that take one.
-    /// The form alone decides it: nothing here tells made words from the provider's readings.
-    pub(crate) fn armed(self, given: Option<Form>) -> Self {
-        let made = given.is_some_and(Form::made);
-        Self { made, ..self }
     }
 
     pub(crate) fn tap(&self) -> Tap {
@@ -400,7 +338,7 @@ impl Taking {
         (dir, start): (&Path, (&str, u64, u64)),
     ) -> Result<(), String> {
         if self.words.is_some() {
-            *self.carried.borrow_mut() = Some(digests(&lock.directory().anchored())?);
+            *self.carried.borrow_mut() = Some(digests(lock)?);
         }
         let bound = (crate::failover::records::VolumeId::new(&binding.volume))
             .zip(InstanceId::new(&binding.instance));
@@ -912,37 +850,20 @@ impl Taking {
         value["settle_us"] = SETTLE_US.into();
         value["listings"] = listings.into();
         value["acts"] = acts.into();
-        value["zone_loop"] = mark_of(self.made).into();
-        if self.made {
-            value[DETACH] = NO_DETACH.into();
-        }
+        value["zone_loop"] = PLAYED.into();
         value["waits"] = WAITED.into();
-        value["writers"] = writers_of(self.made).into();
+        value["writers"] = WRITERS.into();
         format!("{value}\n")
     }
-}
-
-/// The sentence of a takeover's record on where its mark came from.
-fn mark_of(made: bool) -> &'static str {
-    if made { MADE } else { PLAYED }
-}
-
-/// The sentence of a takeover's record on who wrote the store, which goes with the sentence of [`mark_of`].
-fn writers_of(made: bool) -> &'static str {
-    if made { MADE_WRITERS } else { WRITERS }
 }
 
 pub(crate) fn record_name(ordinal: u64) -> String {
     format!("cell-successor.{ordinal}")
 }
 
-/// `made` is whether a takeover's record states that the exercise made its mark. The reader takes it only as one whole
-/// pairing: the member [`DETACH`] with its one value beside [`MADE`] and [`MADE_WRITERS`], or no such member beside
-/// [`PLAYED`] and [`WRITERS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) takeover: bool,
-    pub(crate) made: bool,
     pub(crate) run: String,
     pub(crate) cycle: u64,
     pub(crate) ordinal: u64,
@@ -1034,8 +955,6 @@ impl Record {
             true => &TAKEOVER[..],
             false => &RESTARTED[..],
         });
-        let made = takeover && value.get(DETACH).is_some();
-        names.extend(made.then_some(DETACH));
         let object = members(&value, &names, "the record")?;
         let number =
             |name: &str| (object[name].as_u64()).ok_or_else(|| format!("{name} is no number"));
@@ -1090,7 +1009,6 @@ impl Record {
         }
         let mut record = Self {
             takeover,
-            made,
             run: word("run")?,
             cycle: number("cycle")?,
             ordinal: number("ordinal")?,
@@ -1142,20 +1060,24 @@ impl Record {
             let mut last = "";
             for file in files {
                 let file = members(file, &["name", "sha256"], "a carried file")?;
-                let name = file["name"].as_str().unwrap_or_default();
+                let name = file["name"].as_str().filter(|name| *name > last);
+                last = name.ok_or("the carried files' names do not rise")?;
                 let sha256 = file["sha256"].as_str().unwrap_or_default();
-                filed(last, (name, sha256))?;
-                last = name;
+                let digits = sha256
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+                if !digits || sha256.len() != 64 {
+                    return Err(
+                        "a carried file's sha256 is no 64 lowercase hexadecimal digits".to_owned(),
+                    );
+                }
             }
             record.carried = Some(files.len());
         }
-        if made && word(DETACH)? != NO_DETACH {
-            return Err(format!("{DETACH} states another word than {NO_DETACH}"));
-        }
         for (name, sentence) in [
-            ("zone_loop", mark_of(made)),
+            ("zone_loop", PLAYED),
             ("waits", WAITED),
-            ("writers", writers_of(made)),
+            ("writers", WRITERS),
         ] {
             if word(name)? != sentence {
                 return Err(format!("{name} states another sentence"));
@@ -1312,11 +1234,6 @@ impl Record {
             );
         }
         let one = |host: &Option<Registered>| host.clone().map(|host| vec![host]);
-        if self.hosts.1.is_none() {
-            return Err(
-                "the record of an accepted takeover names no pair of the successor".to_owned(),
-            );
-        }
         let before = self.holders.first().map(|(_, holding)| holding.clone());
         let after = self.holders.get(1).filter(|(rows, _)| *rows == 1);
         let after = after.map(|(_, holding)| holding.clone());
@@ -1486,63 +1403,27 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
     }
 }
 
-/// `worded` reads the takeover's word at a command of this host, whose successor takes over on a made mark for the forms
-/// that take one ([`Form::made`]). `takes` is whether the command takes the volume over: a restart takes no form. The
-/// word arms a start here as it arms the former's, and the rule on one form a cycle holds it to this host's own starts
-/// alone: this directory holds no record of the former's form.
-///
-/// # Errors
-///
-/// The variable with the word, for each other pairing of the two, and [`unjoined`]'s refusal.
-pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> {
-    let form = match Form::read(var)? {
-        None => return Ok(None),
-        Some(form) if takes && form.made() => return unjoined(var, form).map(|()| Some(form)),
-        Some(form) => form,
-    };
-    let rule = match takes {
-        true => "the successor of this form is the former's own host",
-        false => "the second host's restart takes no form of a takeover",
-    };
-    Err(Reader::refused(takeover::TAKEOVER, form.word(), rule))
-}
-
-/// `unjoined` refuses a held instant beside `form` at a command of the second host. A takeover from a former that ended
-/// at such an instant is an exercise that no command here runs: a start that took both words would hold a tenure of its
-/// own, and its record would state a former that served up to the fence. The crash's reader takes the instant's word or
-/// the point's under either arm, and the writes record's reader takes a state of the write path under the event arm
-/// alone, so a word that arms no hold passes.
-///
-/// # Errors
-///
-/// The takeover's variable with the form, and the refusal of an instant's word or an arm's that does not read.
-pub(super) fn unjoined(var: Var<'_>, form: Form) -> Result<(), String> {
-    let crash = Given::read(&instant::crash_words(var)).map_err(|why| instant::beside(&why))?;
-    let held = crash.instant.is_some_and(Instant::held) || instant::named(var)?.is_some();
-    let rule = "the second host's takeover stands beside no held instant";
-    match held {
-        true => Err(Reader::refused(takeover::TAKEOVER, form.word(), rule)),
-        false => Ok(()),
+/// `unarmed` refuses each form of a takeover's word. These commands take over behind the provider's detach. This
+/// host's directory holds no record of the former's form, so no rule here could hold a start of theirs to it.
+pub(super) fn unarmed(var: Var<'_>) -> Result<(), String> {
+    match Form::read(var)? {
+        None => Ok(()),
+        Some(form) => Err(Reader::refused(
+            takeover::TAKEOVER,
+            form.word(),
+            "the second host's commands take no form of a takeover",
+        )),
     }
-}
-
-/// `taking_of` is what the owner's command takes the volume over with, or restarts with: the takeover's five words where
-/// it `takes`, and the mark that its form gives ([`worded`]).
-///
-/// # Errors
-///
-/// As [`worded`], and ahead of a start's own words; and the name of a word of the five that does not read.
-pub(super) fn taking_of(var: Var<'_>, takes: bool) -> Result<Taking, String> {
-    let form = worded(var, takes)?;
-    Ok(Taking::new(taken(var, takes)?, Rc::new(wall_us)).armed(form))
 }
 
 fn owner_of(var: Var<'_>, takes: bool) -> i32 {
     let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
-    match taking_of(var, takes) {
-        Ok(taking) => commands::owner_taking(var, &commands::ebs, Some(&taking)),
-        Err(why) => usage(&why),
-    }
+    let words = match unarmed(var).and_then(|()| taken(var, takes)) {
+        Ok(words) => words,
+        Err(why) => return usage(&why),
+    };
+    let taking = Taking::new(words, Rc::new(wall_us));
+    commands::owner_taking(var, &commands::ebs, Some(&taking))
 }
 
 pub(super) fn owner_command(var: Var<'_>) -> i32 {
@@ -1553,19 +1434,13 @@ pub(super) fn restart_owner_command(var: Var<'_>) -> i32 {
     owner_of(var, false)
 }
 
-/// `recorded_as` reads the record that the start behind the ordinal `before` left, beside its open record. `takes` is
-/// whether that start takes the volume over, and `given` its form: the record states a made mark where that form takes
-/// one, and the played mark elsewhere.
-pub(super) fn recorded_as(dir: &Path, (takes, given): (bool, Option<Form>), before: u64) -> i32 {
+pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
     let checked = commands::launched_start(dir, before).and_then(|ordinal| {
         let record = Record::parse(&text_of(dir, &record_name(ordinal))?)?;
         let open = Opening::parse(&text_of(dir, &format!("cell-open.{ordinal}"))?);
         let open = open.ok_or("the open record does not parse")?;
         if record.takeover != takes {
             return Err("the record is of another start than this command's".to_owned());
-        }
-        if record.made != given.is_some_and(Form::made) {
-            return Err("the record states another mark than the start's word gives".to_owned());
         }
         if record.ordinal != ordinal {
             return Err("the record states another start".to_owned());
@@ -1607,10 +1482,9 @@ pub(super) fn start_over<U: Units>(
     launch: commands::Launch<'_, U>,
 ) -> i32 {
     let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
-    let form = match worded(var, takes) {
-        Ok(form) => form,
-        Err(why) => return usage(&why),
-    };
+    if let Err(why) = unarmed(var) {
+        return usage(&why);
+    }
     let read = match takes {
         true => {
             let words: Var<'_> = &once_each(var, Words::names());
@@ -1643,7 +1517,7 @@ pub(super) fn start_over<U: Units>(
                 }
             };
             match launch(exercise, held, manifest, units, &binder, workload_sha256) {
-                0 => recorded_as(&pinned(held), (takes, form), before),
+                0 => recorded(&pinned(held), takes, before),
                 exit => exit,
             }
         },
