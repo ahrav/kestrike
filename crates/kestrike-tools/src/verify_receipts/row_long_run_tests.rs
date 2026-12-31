@@ -7,7 +7,7 @@ use super::super::pointer_sides::Tree;
 use super::super::quint_cases::Runner;
 use super::super::quint_declaration::QuintDeclaration;
 use super::super::row::{Mutant, Run};
-use super::super::row_workspace::{entries, pin, pinned};
+use super::super::row_workspace::{entries, pin};
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
 use super::{COUNTS, LONG_RUN, RERUN_BUILD, reruns, steps};
@@ -22,7 +22,7 @@ fn own(path: &str) -> String {
 
 /// The hosted job states its lane, its summary and its receipt step in that order, and the
 /// recipe is the first two as the job's own text holds them, each behind its `run:`. The
-/// workflow states each value that the recipe sets, once and in a form the reader takes.
+/// workflow states both counts that the recipe sets, once and in a form the reader takes.
 #[test]
 fn the_recipe_is_the_checkout_s_own_two_steps_ahead_of_the_receipt_step() {
     let workflow = own(WORKFLOW);
@@ -46,7 +46,6 @@ fn the_recipe_is_the_checkout_s_own_two_steps_ahead_of_the_receipt_step() {
             .unwrap_or_else(|| panic!("the job holds, in order: {step}"));
         rest = behind;
     }
-    assert!(pinned(&mut Environ::new(), &workflow).is_ok());
     let stated = entries(&workflow).expect("the workflow's values read");
     for name in COUNTS {
         assert!(pin(&stated, name).is_ok(), "the workflow states {name}");
@@ -54,7 +53,9 @@ fn the_recipe_is_the_checkout_s_own_two_steps_ahead_of_the_receipt_step() {
 }
 
 /// A workflow whose job is not the recipe that the hosted run takes gives none: each change of
-/// one line is refused by its own ground, and the workflow without the change is read.
+/// one line is refused by its own ground, and the workflow without the change is read. A line that
+/// opens with `#` inside the folded command is part of its text, as YAML reads it, so the shell
+/// starts no lane under it here as it starts none in the hosted job.
 #[test]
 fn a_job_that_states_no_recipe_of_the_two_steps_is_refused_by_its_ground() {
     const STATED: &str = "env:
@@ -75,9 +76,12 @@ jobs:
           timeout 70m
           bash scripts/rust-lane.sh long-run
 
+        timeout-minutes: 80
       - name: Summary
         run: bash scripts/rust-lane.sh summary long-run
   loom:
+    env:
+      RUST_TEST_THREADS: \"1\"
     steps:
       - run: bash scripts/rust-lane.sh loom route_model
 ";
@@ -97,6 +101,15 @@ jobs:
         STATED.replace(old, new)
     };
     let value = |line: &str| changed("      EVIDENCE: evidence\n", line);
+    let noted = changed("timeout 70m\n", "timeout 70m\n          # the runner\n");
+    let noted = steps(&noted).unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    assert_eq!(
+        noted[0],
+        "timeout 70m # the runner bash scripts/rust-lane.sh long-run"
+    );
+    let given = "gives a step what the recipe does not run under";
+    let no_lane = "states 0 steps that end in `bash scripts/rust-lane.sh long-run`";
+    let no_summary = "states 0 steps that end in `bash scripts/rust-lane.sh summary long-run`";
     for (workflow, ground) in [
         (
             changed("  long-run:\n", "  long-runs:\n"),
@@ -106,35 +119,57 @@ jobs:
             changed("  loom:\n", "  long-run:\n"),
             "holds 2 of them, not one",
         ),
+        (value("      CARGO_BUILD_JOBS: \"8\"\n"), given),
         (
-            value("      CARGO_BUILD_JOBS: \"8\"\n"),
-            "names CARGO_BUILD_JOBS",
+            value("      EVIDENCE: evidence\n      RUSTFLAGS: -g\n"),
+            given,
         ),
         (
             value("      EVIDENCE: evidence\n    env: {RUST_TEST_THREADS: \"2\"}\n"),
-            "names RUST_TEST_THREADS",
+            given,
+        ),
+        (
+            changed("    env:\n      EVIDENCE: evidence\n", "    env: *heavy\n"),
+            given,
         ),
         (
             changed(
                 "      - name: Lane\n",
                 "      - name: Lane\n        env:\n          CARGO_BUILD_JOBS: \"1\"\n",
             ),
-            "names CARGO_BUILD_JOBS",
+            given,
+        ),
+        (
+            changed(
+                "      - name: Lane\n",
+                "      - run: echo RUST_TEST_THREADS=2 >> \"$GITHUB_ENV\"\n      - name: Lane\n",
+            ),
+            given,
+        ),
+        (
+            changed(
+                "      - name: Lane\n",
+                "      - name: Lane\n        working-directory: crates\n",
+            ),
+            given,
         ),
         (
             changed("timeout 70m", "timeout ${{ env.LIMIT }}"),
             "states a step with an expression",
         ),
+        (changed("run: >-", "run: |"), no_lane),
+        (changed("timeout 70m\n", "timeout 70m\n\n"), no_lane),
+        (changed("timeout 70m\n", "timeout 70m\n  "), no_lane),
         (
-            changed("run: >-", "run: |"),
-            "states 0 steps that end in `bash scripts/rust-lane.sh long-run`",
+            changed(&own, &format!("{own}          || true\n")),
+            no_summary,
         ),
         (
             changed(
                 &own,
                 "        run: bash scripts/rust-lane.sh summary loom\n",
             ),
-            "states 0 steps that end in `bash scripts/rust-lane.sh summary long-run`",
+            no_summary,
         ),
         (
             changed(&own, &format!("{own}      - run: {summary}\n")),
@@ -175,19 +210,16 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 
 /// A record's cases are rerun in the record's order under the package and the target of the
 /// lane's own entry, and in no other lane's. A record whose rerun would show nothing of the
-/// lane is refused: one with no case, one with a case that no row of the lane lists, one whose
-/// case's id holds the row's expected text, and every record under an inventory that gives the
-/// lane no target.
+/// lane is refused: one with no case, one whose case's id holds the row's expected text, and
+/// every record under an inventory that gives the lane no target.
 #[test]
 fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const LANES: &str = r#"{"qualified": {
-        "campaigns": {"crate": "other", "target": "other_it", "rows": [{"tests": ["camp::apart"]}]},
-        "long-run": {"crate": "replay", "target": "replay_it",
-          "rows": [{"tests": ["camp::first"]}, {"tests": ["camp::second", "camp::third"]}]}}}"#;
+        "campaigns": {"crate": "other", "target": "other_it"},
+        "long-run": {"crate": "replay", "target": "replay_it"}}}"#;
     const CATALOG: &str = r#"{"records": [
         {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"], "controls": []},
         {"id": "bare", "job": "long-run", "tests": [], "controls": []},
-        {"id": "apart", "job": "long-run", "tests": ["camp::first", "camp::apart"], "controls": []},
         {"id": "worded", "job": "long-run", "tests": ["camp::second"], "controls": []}]}"#;
     let scratch = Scratch::new("row-long-run-reruns");
     let top = scratch.0.as_path();
@@ -237,14 +269,10 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
         "replay replay_it camp::first",
     ];
     assert_eq!(taken(LANES, "two"), Ok(two.map(str::to_owned).to_vec()));
-    let untargeted = LANES.replace(r#""target": "replay_it","#, "");
+    let untargeted = LANES.replace(r#", "target": "replay_it""#, "");
+    assert_ne!(untargeted, LANES);
     for (inventory, id, ground) in [
         (LANES, "bare", "holds no test to rerun"),
-        (
-            LANES,
-            "apart",
-            "no row of the qualified lane long-run of scripts/test-inventory.json lists the case camp::apart of the record apart",
-        ),
         (
             LANES,
             "worded",
@@ -254,11 +282,6 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             &untargeted,
             "two",
             "declares no qualified lane long-run with a crate and a target",
-        ),
-        (
-            r#"{"qualified": {}}"#,
-            "two",
-            "declares no qualified lane long-run",
         ),
     ] {
         let refused = taken(inventory, id).expect_err(ground);

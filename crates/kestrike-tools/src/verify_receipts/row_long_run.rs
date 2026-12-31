@@ -3,9 +3,10 @@
 //! target. A case's outcome is the lane's own, through the shared judgment of the command.
 //!
 //! The recipe of a clean-tree run is the hosted job's own: its two steps of the lane and of the
-//! lane's summary, and the values of the names that those steps read, are read of the judged
-//! commit's workflow. A mutant run reruns the record's cases, each built as the lane builds its
-//! one target, by the package alone.
+//! lane's summary, the workflow's pins and its counts of Cargo's jobs and of test threads are
+//! read of the judged commit's workflow, and the place of the native install stays the caller's.
+//! A mutant run reruns the record's cases, each built as the lane builds its one target, by the
+//! package alone, and reads no witness line of a case.
 
 use std::path::Path;
 
@@ -39,6 +40,9 @@ pub(super) const LONG_RUN: &str = "long-run";
 /// steps run under.
 const COUNTS: [&str; 2] = ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"];
 
+/// The keys, beside `env:`, by which a job or a step says how its commands run.
+const SETTINGS: [&str; 3] = ["shell:", "working-directory:", "defaults:"];
+
 /// The build of a rerun: the lane builds its target by its package alone, so the reproducer is
 /// given no selection over the workspace's packages. The watchdog of a case is the lane's own
 /// limit for its whole run, 30 minutes.
@@ -48,13 +52,15 @@ const RERUN_BUILD: Build = Build {
 };
 
 /// `commands` is the command of each step of the job [`LONG_RUN`] of `workflow` that states one
-/// as a plain value or in the folded form `>-`, its lines joined by one space, in the job's
-/// order. A step that states its command in another form gives none.
+/// on its own line, or in the folded form `>-` with its lines at one indent and none blank, those
+/// lines joined by one space as YAML joins them, in the job's order. A step that states its
+/// command in another form, or goes on behind its line, gives none.
 ///
 /// # Errors
 ///
-/// `workflow` holds no such job, or more than one; or a line of the job names one of [`COUNTS`]:
-/// the hosted step can then run under another value than the workflow's.
+/// `workflow` holds no such job, or more than one; or the job gives a step what the recipe does
+/// not run under: an environment entry other than `EVIDENCE`, a line for the file `GITHUB_ENV`,
+/// or one of [`SETTINGS`]. A key is read in its bare form.
 fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
     let unread = |why: String| {
         refusal(format!(
@@ -62,46 +68,53 @@ fn commands(workflow: &str) -> Result<Vec<String>, Fault> {
         ))
     };
     let indent = |line: &str| line.len() - line.trim_start_matches(' ').len();
-    let blank = |line: &str| {
-        let said = line.trim();
-        said.is_empty() || said.starts_with('#')
-    };
-    let lines: Vec<&str> = workflow.lines().collect();
+    let blank = |line: &str| line.trim().is_empty();
     let heads = format!("  {LONG_RUN}:");
-    let jobs = lines.iter().position(|line| *line == "jobs:");
-    let jobs = jobs.map_or(&[][..], |at| &lines[at..]);
-    let found = jobs.iter().filter(|line| line.trim_end() == heads).count();
+    let jobs = workflow.lines().skip_while(|line| *line != "jobs:");
+    let found = jobs.clone().filter(|line| line.trim_end() == heads).count();
     if found != 1 {
         return Err(unread(format!(
             "the workflow holds {found} of them, not one"
         )));
     }
-    let own = jobs.iter().skip_while(|line| line.trim_end() != heads);
-    let own = own
-        .skip(1)
-        .take_while(|line| blank(line) || indent(line) > 2);
-    let own: Vec<&str> = own.copied().filter(|line| !blank(line)).collect();
-    for name in COUNTS {
-        if let Some(line) = own.iter().find(|line| line.contains(name)) {
-            let line = line.trim();
-            return Err(unread(format!("its line {line:?} names {name}")));
-        }
-    }
+    let own = jobs.skip_while(|line| line.trim_end() != heads).skip(1);
+    let inside = |line: &&str| blank(line) || line.trim().starts_with('#') || indent(line) > 2;
+    let own: Vec<&str> = own.take_while(inside).collect();
     let mut commands = Vec::new();
     for (at, line) in own.iter().enumerate() {
         let said = line.trim_start_matches([' ', '-']);
+        let depth = line.len() - said.len();
+        let below = own[at + 1..].iter().copied();
+        let below = below.take_while(|line| blank(line) || indent(line) > depth);
+        let mut below: Vec<&str> = below.collect();
+        while below.pop_if(|line| blank(line)).is_some() {}
+        let kept = |line: &&str| {
+            let entry = line.trim();
+            entry.is_empty() || entry.starts_with('#') || entry.starts_with("EVIDENCE:")
+        };
+        let environment = said.strip_prefix("env:");
+        let environment = environment.is_some_and(|value| !blank(value) || !below.iter().all(kept));
+        let setting = SETTINGS.iter().any(|key| said.starts_with(key));
+        if environment || setting || said.contains("GITHUB_ENV") {
+            let line = line.trim();
+            return Err(unread(format!(
+                "its line {line:?} gives a step what the recipe does not run under"
+            )));
+        }
         let Some(value) = said.strip_prefix("run:").map(str::trim) else {
             continue;
         };
-        let depth = line.len() - said.len();
-        match value {
-            ">-" => {
-                let folded = own[at + 1..].iter().take_while(|line| indent(line) > depth);
-                let folded: Vec<&str> = folded.map(|line| line.trim()).collect();
-                commands.push(folded.join(" "));
+        let form = value.is_empty() || value.starts_with(['|', '>', '"', '\'', '*', '&']);
+        match (value, &below[..]) {
+            (">-", [first, ..]) => {
+                let even = |line: &&str| !blank(line) && indent(line) == indent(first);
+                if below.iter().all(even) {
+                    let folded: Vec<&str> = below.iter().map(|line| line.trim()).collect();
+                    commands.push(folded.join(" "));
+                }
             }
-            _ if value.is_empty() || value.starts_with(['|', '>', '"', '\'']) => {}
-            _ => commands.push(value.to_owned()),
+            (_, []) if !form => commands.push(value.to_owned()),
+            _ => {}
         }
     }
     Ok(commands)
@@ -118,39 +131,41 @@ fn steps(workflow: &str) -> Result<[String; 2], Fault> {
     let commands = commands(workflow)?;
     let step = |words: &str| {
         let ends = format!("bash {LANE_SCRIPT} {words}");
-        let own = |command: &&String| {
+        let own = |(_, command): &(usize, &String)| {
             let ahead = command.strip_suffix(ends.as_str());
             ahead.is_some_and(|ahead| ahead.is_empty() || ahead.ends_with(' '))
         };
-        let found = commands.iter().filter(own).count();
-        let at = commands.iter().position(|command| own(&command));
-        match at.filter(|_| found == 1) {
-            Some(at) if !commands[at].contains(['$', '`']) => Ok(at),
-            Some(at) => Err(refusal(format!(
-                "the job {LONG_RUN} of {WORKFLOW} at the judged commit states a step with an expression, which the lane's recipe has no value for: {}",
-                commands[at]
-            ))),
-            None => Err(refusal(format!(
-                "the job {LONG_RUN} of {WORKFLOW} at the judged commit states {found} steps that end in `{ends}`, not one, so the lane has no recipe"
-            ))),
+        let found: Vec<(usize, &String)> = commands.iter().enumerate().filter(own).collect();
+        let [(at, command)] = found[..] else {
+            return Err(refusal(format!(
+                "the job {LONG_RUN} of {WORKFLOW} at the judged commit states {} steps that end in `{ends}`, not one, so the lane has no recipe",
+                found.len()
+            )));
+        };
+        if command.contains(['$', '`']) {
+            return Err(refusal(format!(
+                "the job {LONG_RUN} of {WORKFLOW} at the judged commit states a step with an expression, which the lane's recipe has no value for: {command}"
+            )));
         }
+        Ok((at, command.clone()))
     };
-    let [lane, summary] = [step(LONG_RUN)?, step(&format!("summary {LONG_RUN}"))?];
-    if summary < lane {
+    let (lane, summary) = (step(LONG_RUN)?, step(&format!("summary {LONG_RUN}"))?);
+    if summary.0 < lane.0 {
         return Err(refusal(format!(
             "the job {LONG_RUN} of {WORKFLOW} at the judged commit states the lane's summary ahead of the lane"
         )));
     }
-    Ok([lane, summary].map(|at| commands[at].clone()))
+    Ok([lane.1, summary.1])
 }
 
 /// `reruns` is each case of the judge's record as the reproducer takes it: under the package
-/// and the target of the inventory's `qualified` entry for the lane.
+/// and the target of the inventory's `qualified` entry for the lane. The admission holds the
+/// record's cases to the rows of that entry.
 ///
 /// # Errors
 ///
-/// The inventory holds no such entry with a package and a target; a case of the record stands in
-/// no row of the entry, so the lane runs no such case; and the refusals of [`rerunnable`].
+/// The inventory holds no such entry with a package and a target; and the refusals of
+/// [`rerunnable`].
 fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
     let lane = held(&run.checkout.inventory, "qualified").and_then(|lanes| held(lanes, LONG_RUN));
     let named = |name: &str| match lane.and_then(|lane| held(lane, name)) {
@@ -162,20 +177,9 @@ fn reruns<'a>(run: &Run<'a>) -> Result<Vec<Rerun<'a>>, Fault> {
             "{INVENTORY} declares no qualified lane {LONG_RUN} with a crate and a target"
         )));
     };
-    let rows = match lane.and_then(|lane| held(lane, "rows")) {
-        Some(Value::Array(rows)) => rows.as_slice(),
-        _ => &[],
-    };
-    let cases = |holder: &'a Value| texts(held(holder, "tests")).unwrap_or_default();
-    let listed: Vec<&str> = rows.iter().flat_map(cases).collect();
     let id = run.judge.record().unwrap_or_default();
-    let own = record(&run.checkout.catalog, id)?.map_or_else(Vec::new, cases);
-    if let Some(test) = own.iter().find(|test| !listed.contains(test)) {
-        return Err(refusal(format!(
-            "no row of the qualified lane {LONG_RUN} of {INVENTORY} lists the case {test} of the record {id}, so the lane runs no such case"
-        )));
-    }
-    let own = own.into_iter().map(|test| Rerun {
+    let own = record(&run.checkout.catalog, id)?.and_then(|own| texts(held(own, "tests")));
+    let own = own.unwrap_or_default().into_iter().map(|test| Rerun {
         package,
         target,
         test,

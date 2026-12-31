@@ -3518,7 +3518,8 @@ fn by_the_command(
 /// not declare is refused with the target and the crate, and a control on it has no text,
 /// though the library of a crate that no entry names holds a test of that path with the
 /// control's violation. A lane whose entry names no crate and no target has no source to
-/// read: its citation is refused.
+/// read: its citation is refused, and so is a qualified lane's citation of a test that no row of
+/// its entry lists.
 #[test]
 fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names_or_refused() {
     let absent = [
@@ -3568,6 +3569,9 @@ fn a_citation_that_no_list_places_is_read_from_the_target_its_lane_s_entry_names
         &[control("m::t", "assert!(library())")],
     );
     assert_eq!(found, expected);
+    let unlisted = "m::t is not in the inventory for job nightly";
+    let unlisted = [("nonexistent-test".to_owned(), unlisted.to_owned())];
+    assert_eq!(by_its_lane("nightly", &["m::t"], &[]), unlisted);
 }
 
 /// An inventory in which holders and committed lists hold the ids that the lanes' records

@@ -84,16 +84,23 @@ const SOURCE: (&str, &str) = (
     "mod camp {\n    #[test]\n    #[ignore = \"a long run\"]\n    fn endures() {}\n}\n",
 );
 /// The stand-in of the lane, behind the stand-in of the other lanes: it holds its environment to
-/// the values that the workflow states, holds the copy to its commit, and leaves the lane's
-/// evidence; under `kill-long-run` it ends its own shell with SIGKILL in its place.
+/// the values that the workflow states and to Cargo's plain terminal settings, holds the copy to
+/// its commit, and leaves the lane's evidence; under `link-home` it then leaves a link in the
+/// place of its home directory, and under `kill-long-run` it ends its own shell with SIGKILL in
+/// the place of all this.
 const SCRIPT: &str = r#"case "${1-}:${ROW_STANDIN-}" in
   long-run:kill-long-run) kill -KILL "$$" ;;
   long-run:*)
     [ "$HOME" = "${PWD%/tree}/home" ] && [ "$EVIDENCE" = "${PWD%/tree}/evidence" ] || exit 1
     [ "${STABLE-}:${NIGHTLY-}" = 1.99.0:nightly-2026-07-27 ] || exit 1
     [ "${CARGO_BUILD_JOBS-}:${RUST_TEST_THREADS-}" = 3:5 ] || exit 1
+    [ "${SPDK_VERSION-}:${DPDK_VERSION-}:${SPDK_COMMIT-}:${DPDK_COMMIT-}" = 25.5.1:25.03.0:44b23be7:cf36799c ] || exit 1
+    [ "${CARGO_TERM_COLOR-}:${CARGO_TERM_QUIET-}:${CARGO_TERM_VERBOSE-}" = never:false:false ] || exit 1
     [ -z "${GITHUB_STEP_SUMMARY-}$(git status --porcelain)" ] || exit 1
-    mkdir -p "$EVIDENCE" && git rev-parse HEAD > "$EVIDENCE/commit.txt" && cp fixture/e/* "$EVIDENCE"/ ;;
+    mkdir -p "$EVIDENCE" && git rev-parse HEAD > "$EVIDENCE/commit.txt" && cp fixture/e/* "$EVIDENCE"/ || exit 1
+    if [ "${ROW_STANDIN-}" = link-home ]; then
+      rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$HOME" || exit 1
+    fi ;;
 esac
 "#;
 /// The lane's evidence beside its commit and its receipt.
@@ -158,6 +165,17 @@ const CASES: &[Case] = &[
         shows: "a stopped run is no verdict: a signal that ended the lane's step is an interruption; exit 3",
         row: ROW, standin: "kill-long-run", stored: false, exit: 3,
         said: "long-run-holds: long-run interrupted: a signal ended the lane's step lane-0", leaves: "incomplete", ..GOOD },
+    Case { name: "a lane step of the long-run lane that leaves a link in the place of its home",
+        shows: "the recipe: the summary's step runs behind the lane's, under a home that is the copy's own directory or not at all; exit 2",
+        row: ROW, standin: "link-home", stored: false,
+        said: "the entry home of the scratch copy is no directory of the caller's alone", ..REFUSED },
+    Case { name: "a row of the long-run lane under a configuration that names a lock file",
+        shows: "one full commit: the lane resolves from the judged commit's lock file alone; exit 2 ahead of its first step",
+        row: ROW, standin: "home-lock", stored: false, said: "names a lock file", ..REFUSED },
+    Case { name: "a mutant of a long-run row whose target the judged commit does not hold",
+        shows: "the mutant: a rerun that cannot start is refused ahead of the live judgment, which this run would lose to its failed case; exit 2",
+        evidence: FAILED, judged: true, mutated: true,
+        row: ROW, standin: "dashed-target", said: "the package replay holds no integration test replay_it", ..REFUSED },
     Case { name: "a row of the long-run lane that selects an exact case",
         shows: "one interface a lane: the arm judges records alone, so a judge of the lane that selects exact tests is refused; exit 2",
         row: EXACT, standin: LANE, said: "the judge selects exact tests, which the arm of the job long-run does not judge", ..REFUSED },
