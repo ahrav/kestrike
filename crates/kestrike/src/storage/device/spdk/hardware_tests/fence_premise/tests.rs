@@ -355,7 +355,7 @@ fn a_kept_report_names_its_generation_its_persistence_state_and_its_registrants(
 fn a_rig_made_directory_is_removed_below_a_link_to_the_directory_above_it() {
     let real = crate::scratch::own_dir(&std::env::temp_dir(), "fence-premise-linked", 0o700);
     let link = beside(&real, "-link");
-    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::os::unix::fs::symlink(real.file_name().unwrap(), &link).unwrap();
     let dir = link.join("rig");
     std::fs::create_dir(&dir).unwrap();
     std::fs::write(dir.join("record"), "a line").unwrap();
@@ -365,7 +365,7 @@ fn a_rig_made_directory_is_removed_below_a_link_to_the_directory_above_it() {
     let kept = real.join("kept");
     std::fs::create_dir(&kept).unwrap();
     std::fs::write(kept.join("file"), "another tree").unwrap();
-    std::os::unix::fs::symlink(&kept, real.join("rig")).unwrap();
+    std::os::unix::fs::symlink(kept.file_name().unwrap(), real.join("rig")).unwrap();
     remove_made(&dir, identity(&kept).expect("the tree the link leads to"));
     let link_left = std::fs::symlink_metadata(real.join("rig"));
     assert!(
