@@ -11,6 +11,9 @@
 //!   controller, and under a custody mark of this boot its environment starts only behind the proof of a quiet
 //!   controller, as an owner's does. It takes no record, no mark and no earlier start's end as showing a disable.
 //! - NO-VOLUME: the step attaches no volume, commits no record of the store and writes at most one unit.
+//! - ONE-DAMAGE: an attempt of the step, `cell-struck.<ordinal>`, stands on disk ahead of its one write and stays
+//!   there. No later step runs in a cycle that holds one, so a device that a step wrote and did not show gives the
+//!   cycle no record.
 //! - NO-VERDICT-UNSHOWN: `check` judges a cycle only by a whole record of the step that names the run, the cycle,
 //!   the start that followed the step and the variable's word.
 //! - READS-ALONE: behind a warm open no request but a read reaches the owner ahead of the verdict.
@@ -82,8 +85,11 @@ const DAMAGE: &str = "DAMAGE";
 /// The kind of the step's record, `cell-damage.<ordinal>`, whose ordinal is that of the start that follows the step.
 const RECORD: &str = "damage";
 
-/// The step's entries of the state directory: its record and the record's staging name.
-const RESERVE: usize = 2;
+/// The kind of the step's attempt, `cell-struck.<ordinal>`, which stands on disk ahead of the step's one write.
+const ATTEMPT: &str = "struck";
+
+/// The step's entries of the state directory: its attempt and its record, each with its staging name.
+const RESERVE: usize = 4;
 
 /// The bytes the damage changes: one burst of 32 bits, which a crc32c never misses.
 const BURST: usize = 4;
@@ -691,24 +697,26 @@ impl Reading<'_> {
 }
 
 /// `struck` starts a driver of `rig`, reads what `stored` names, writes the damage of `word`, shows it by a second
-/// read of all it read, and stops the driver on every way out.
+/// read of all it read, and stops the driver on every way out. It calls `attempt` with the target and its device
+/// bytes ahead of the write, and writes only behind its success.
 ///
 /// # Errors
 ///
 /// [`Unstruck::Refused`] with nothing written: for a shard record with no checkpoint, a layout whose slots or journal
 /// end past the metadata prefix ([`Stored::slot`]), a root area with no whole root, a slot that reads damaged already
 /// and a device that holds no target of the word. [`Unstruck::Failed`] for a driver
-/// that did not start, a command that failed, a read behind the write that shows another damage than the word's, and a
-/// stop that is not proven.
+/// that did not start, a command that failed, an attempt that did not stand, a read behind the write that shows
+/// another damage than the word's, and a stop that is not proven.
 pub(super) fn struck<'a, R: CellRig<'a>>(
     rig: &mut R,
     stored: &Stored,
     pattern: &Pattern,
     word: Word,
+    attempt: &Attempting<'_>,
 ) -> Result<Found, Unstruck> {
     let mut medium = Medium::over(rig)
         .map_err(|cut| Unstruck::Failed(format!("the step's driver: {}", cut.what)))?;
-    let found = strike(&mut medium, stored, pattern, word);
+    let found = strike(&mut medium, stored, pattern, word, attempt);
     let Err(cut) = medium.ended() else {
         return found;
     };
@@ -724,6 +732,7 @@ fn strike<'a, R: CellRig<'a>>(
     stored: &Stored,
     pattern: &Pattern,
     word: Word,
+    attempt: &Attempting<'_>,
 ) -> Result<Found, Unstruck> {
     let refused = |why: &str| Unstruck::Refused(why.to_owned());
     let failed = |why: String| Unstruck::Failed(format!("the device: {why}"));
@@ -755,6 +764,8 @@ fn strike<'a, R: CellRig<'a>>(
     let (at, before) = (unit * UNIT, sha256_of(bytes));
     burst(bytes);
     let bytes: &[u8; IO_UNIT] = bytes.as_slice().try_into().map_err(|_| missing())?;
+    let range = [at, at + UNIT];
+    attempt(chosen.target, range).map_err(Unstruck::Failed)?;
     medium.write(at, bytes).map_err(failed)?;
     let after = sha256_of(bytes);
     let shown = Image::read(medium, stored, (checkpoint, slot)).map_err(failed)?;
@@ -778,7 +789,7 @@ fn strike<'a, R: CellRig<'a>>(
     };
     found.damage = Some(Struck {
         target: chosen.target,
-        range: [at, at + UNIT],
+        range,
         before,
         after,
         class: class.map_err(failed)?,
@@ -788,12 +799,16 @@ fn strike<'a, R: CellRig<'a>>(
     Ok(found)
 }
 
+/// Puts the step's attempt on disk, ahead of its write of a target over the device bytes `[start, end)`.
+type Attempting<'s> = dyn Fn(Target, [u64; 2]) -> Result<(), String> + 's;
+
 /// What the step took of the cycle ahead of the device.
 pub(super) struct Stepping<'c> {
     pub(super) exercise: &'c Exercise,
     pub(super) pattern: &'c Pattern,
     pub(super) stored: Stored,
     pub(super) word: Word,
+    pub(super) attempt: &'c Attempting<'c>,
 }
 
 /// The damage exercise's cycles are plain ones: no event, no peer and no takeover.
@@ -804,7 +819,8 @@ fn plain(exercise: &Exercise) -> Result<(), String> {
     }
 }
 
-/// The ordinal of the start that follows the step, in a cycle whose last start opened as the cache's owner.
+/// The ordinal of the start that follows the step, in a cycle whose last start opened as the cache's owner and in which
+/// no step went ahead of a write (ONE-DAMAGE).
 ///
 /// # Errors
 ///
@@ -831,6 +847,14 @@ fn following(exercise: &Exercise) -> Result<u64, String> {
     let next = last
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
+    let attempts = ordinals(dir, ATTEMPT);
+    let attempts = attempts.map_err(|error| format!("the step's attempts: {:?}", error.kind()))?;
+    if let Some(&attempt) = attempts.first() {
+        let name = record_name(ATTEMPT, attempt);
+        return Err(format!(
+            "{name} stands: a step of this cycle went ahead of its write, and a cycle takes one damage"
+        ));
+    }
     let name = record_name(RECORD, next);
     match std::fs::symlink_metadata(dir.join(&name)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(next),
@@ -860,8 +884,9 @@ fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
 ///
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with nothing written for a state directory the cell's rule
 /// refuses, a lifecycle or an owner lock that another holds, an active unit of the cycle, a cycle with no accepted
-/// open ahead of the step, a store it cannot read and a device with no target. It exits 1 where the units do not
-/// list, where a device step failed, with no record, and where the record or the line cannot be written.
+/// open ahead of the step or with a step's attempt or record in place, a store it cannot read and a device with no
+/// target. It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and
+/// where the record or the line cannot be written.
 pub(super) fn stepped<U: Units>(
     mut exercise: Exercise,
     (owner, word): (u32, Word),
@@ -909,6 +934,20 @@ pub(super) fn stepped<U: Units>(
         pattern: &pattern,
         stored,
         word,
+        attempt: &|target, range| {
+            let name = record_name(ATTEMPT, ordinal);
+            let attempt = json!({
+                "form": FORM,
+                "run": base.run,
+                "cycle": base.cycle,
+                "ordinal": ordinal,
+                "word": word,
+                "target": target,
+                "range": range,
+            });
+            state::lodged_first(dir, &name, line(&attempt).as_bytes())
+                .map_err(|error| format!("{name}: {:?}", error.kind()))
+        },
     };
     let found = match device(&stepping, lock) {
         Ok(found) => found,
@@ -1089,7 +1128,13 @@ fn driven(
         started: Vec::new(),
         limits: Some(limits),
     };
-    let found = struck(&mut rig, &stepping.stored, stepping.pattern, stepping.word);
+    let found = struck(
+        &mut rig,
+        &stepping.stored,
+        stepping.pattern,
+        stepping.word,
+        stepping.attempt,
+    );
     device::reported(&mut rig.started);
     let idle = rig.idle();
     drop(rig);

@@ -3720,6 +3720,12 @@ the suffix holds. So does a slot that reads damaged already. Such a cycle gives 
 target's crc32c never misses. The header ends at or below that byte and stays whole, so the target fails its chunk
 check, twice alike.
 
+**The attempt.** Ahead of its write the step puts `cell-struck.<ordinal>` on disk, one line of the members `form`,
+`run`, `cycle` and `ordinal` of its record with the word, the target and the device range that it is about to write.
+The attempt stays, behind a step that ended well too. No later step of the cycle runs beside it, whatever its word:
+the device can hold a damage that no record shows. A step that failed behind its attempt, or was cut there, so ends
+the cycle with no result: wipe it and begin again.
+
 **The showing.** The step reads the slot and the suffixes again. It ends with a record only where the target reads
 the damaged bytes, the cache's decode of the target fails with the class `chunk`, and every other unit and block
 reads as before the write. It writes the record behind the driver's proven stop and the device's hand-back, so a
@@ -3728,10 +3734,10 @@ step that was cut leaves none.
 It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`,
 the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
 held owner lock and a held lifecycle lock; for a cycle with an event or a peer, a cycle of a takeover, a cycle
-whose last start left no accepted open of the gated owner, and one in which a step ran ahead of the next start
-already; and for a store or a state directory that it cannot take. It exits 1 with no record where the units do
-not list and where a step on the device failed. It exits 1 as well where the record or the line cannot be written.
-A step that failed behind its write leaves the damage with no record: wipe the cycle and begin again.
+whose last start left no accepted open of the gated owner, one in which a step ran ahead of the next start
+already, and one that holds an attempt; and for a store or a state directory that it cannot take. It exits 1 with
+no record where the units do not list, where the attempt does not stand and where a step on the device failed. It
+exits 1 as well where the record or the line cannot be written.
 
 It hands the device back on every way out but three, which leave the binding for `stop`: a bind that left no
 record, a driver whose stop is not proven, behind which it writes the custody mark, and a mark that the proof did

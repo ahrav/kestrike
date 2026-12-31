@@ -213,9 +213,27 @@ impl<'a> Cell<'a> {
         }
     }
 
+    /// The device part of the step under `word`. The step's attempt, which names the target and the bytes that the step
+    /// then states, stands ahead of its write.
     fn struck(&mut self, word: Word) -> Result<Found, Unstruck> {
-        let stored = self.stored();
-        damage::struck(&mut self.rig, &stored, &self.cycle.acts, word)
+        let (stored, ahead, noted) = (self.stored(), self.device(), RefCell::new(None));
+        let media = std::rc::Rc::clone(&self.rig.media);
+        let attempt = |target: Target, range: [u64; 2]| {
+            assert!(
+                *media.borrow() == ahead,
+                "{word:?}: a write stands ahead of the attempt"
+            );
+            assert_eq!(noted.replace(Some((target, range))), None, "{word:?}");
+            Ok(())
+        };
+        let found = damage::struck(&mut self.rig, &stored, &self.cycle.acts, word, &attempt);
+        let damage = found.as_ref().ok().and_then(|found| found.damage.as_ref());
+        assert_eq!(
+            noted.into_inner(),
+            damage.map(|damage| (damage.target, damage.range)),
+            "{word:?}"
+        );
+        found
     }
 
     fn device(&self) -> Vec<u8> {
@@ -270,7 +288,8 @@ impl<'a> Cell<'a> {
 
 /// The device part of the step over the cell's rig.
 fn over_the_rig(stepping: &Stepping<'_>, rig: &mut Sim<'_>) -> Result<Found, Unstruck> {
-    damage::struck(rig, &stepping.stored, stepping.pattern, stepping.word)
+    let (stored, pattern) = (&stepping.stored, stepping.pattern);
+    damage::struck(rig, stored, pattern, stepping.word, stepping.attempt)
 }
 
 /// The units that stand beside the step, which stops none and reads no unit's environment.
@@ -580,7 +599,8 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
             layout: Layout { units, ..layout },
         };
         for word in Word::ALL {
-            let found = damage::struck(&mut cell.rig, &short, &cell.cycle.acts, word);
+            let attempt = |_, _| panic!("{word:?}: an attempt");
+            let found = damage::struck(&mut cell.rig, &short, &cell.cycle.acts, word, &attempt);
             let Err(Unstruck::Refused(why)) = &found else {
                 panic!("{left:?} {word:?} over a prefix that ends in the slot: {found:?}");
             };
@@ -1078,7 +1098,9 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 }
 
 /// The step's own refusals and failures. Each leaves no record of the step and no line, and the device part runs in
-/// the last two alone.
+/// the last ones alone. A step that failed behind its attempt leaves the cycle to no later step, whatever its word.
+///
+/// Rejects a step that writes a second damage beside one that no record shows.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
     let arena = Left::Suffix.arena();
@@ -1141,14 +1163,42 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     cell.cycle.exercise.event = Event::Plain;
 
     let pristine = cell.device();
+    let attempt = record.with_file_name("cell-struck.2");
+    let unattempted = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
+        let (stored, pattern) = (&stepping.stored, stepping.pattern);
+        let failing = |_, _| Err("the attempt".to_owned());
+        damage::struck(rig, stored, pattern, stepping.word, &failing)
+    };
+    let failing = cell.freed(|cell| cell.stepped(word, idle(), unattempted));
+    ended(failing, 1, "an attempt that did not stand");
+    assert!(cell.device() == pristine, "no write without its attempt");
     cell.rig.stop_refuses = true;
-    let unproven = cell.freed(|cell| cell.stepped(word, idle(), over_the_rig));
-    assert!(
-        cell.device() != pristine,
-        "premise: the step wrote its damage"
-    );
-    ended(unproven, 1, "a driver whose stop is refused");
+    let uncertified = Word::JournalUncertified;
+    let unproven = cell.freed(|cell| cell.stepped(uncertified, idle(), over_the_rig));
     cell.rig.stop_refuses = false;
+    let written = cell.device();
+    assert!(written != pristine, "premise: the step wrote its damage");
+    ended(unproven, 1, "a driver whose stop is refused");
+    let held = std::fs::read_to_string(&attempt).unwrap();
+    let held: Value = serde_json::from_str(held.trim_end()).unwrap();
+    let blocks = delta_blocks(&cell.stored().layout);
+    let start = (cell.stored().layout.units - blocks + CERTIFIED % blocks) * IO_UNIT as u64;
+    let stated = json!({
+        "form": 1,
+        "run": "simulated",
+        "cycle": 1,
+        "ordinal": 2,
+        "word": "journal-uncertified",
+        "target": {"lsn": CERTIFIED},
+        "range": [start, start + IO_UNIT as u64],
+    });
+    assert_eq!(held, stated);
+    for later in [word, Word::None] {
+        let again = cell.freed(|cell| cell.stepped(later, idle(), over_the_rig));
+        ended(again, 2, "a step behind one that did not end");
+        assert!(cell.device() == written, "{later:?}");
+    }
+    std::fs::remove_file(&attempt).unwrap();
     cell.rig.media.borrow_mut().copy_from_slice(&pristine);
     let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
     let failing = cell.freed(|cell| cell.stepped(word, idle(), device));
