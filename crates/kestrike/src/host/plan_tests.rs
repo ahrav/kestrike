@@ -6143,7 +6143,8 @@ const PUTS_AT_ONCE: usize = 4;
 
 /// Each tenure looks up drawn keys in the owner's storage. Lanes share at most one pending PUT per missing key.
 /// When no GET is pending and a lookup finds a key whose object an earlier counted tenure published, a client issues
-/// a GET for that key, which must return the bytes that the key's PUT supplied.
+/// a GET for that key, which must return the bytes that the key's PUT supplied. The lookup's lease has ended by then, so an
+/// eviction may take the key first: a GET that ends `Missing` counts as no answer, and the next such key is asked for.
 fn churned(mix: &Mix) -> Churned {
     crate::storage::warm_sim::ONE_THREAD.set(true);
     let sized = |volume_bytes| Config {
@@ -6199,12 +6200,15 @@ fn churned(mix: &Mix) -> Churned {
             if let Some(index) = asked {
                 let (client, key) = (&mut round.clients[0], turning_key(index));
                 if let Some((outcome, read)) = get(client, &mut fetch, key, round.now) {
-                    assert_eq!(
-                        (outcome, read == supplied(index)),
-                        (Fetched::Complete, true),
-                        "the GET of key {index} in tenure {turn} returns the bytes that its PUT supplied"
-                    );
-                    (asked, returned) = (None, returned + 1);
+                    asked = None;
+                    if (outcome, read.is_empty()) != (Fetched::Missing, true) {
+                        assert_eq!(
+                            (outcome, read == supplied(index)),
+                            (Fetched::Complete, true),
+                            "the GET of key {index} in tenure {turn} returns the bytes that its PUT supplied"
+                        );
+                        returned += 1;
+                    }
                 }
             }
             if refused >= 2 || left == 0 || filled >= 1_027 {
