@@ -2229,6 +2229,7 @@ impl SpdkDisk<'_, super::disk_tests::Scripted> {
         lease: Option<DeviceLease>,
         ready: Readiness,
     ) -> Self {
+        super::attach_tests::take_address(address);
         assert!(
             attached().insert(address.to_owned()),
             "{address} is already attached"
