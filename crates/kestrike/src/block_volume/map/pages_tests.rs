@@ -136,6 +136,30 @@ fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
     }
 }
 
+/// 205 blocks have two leaves below one directory, and block 204 is alone in the second one.
+#[test]
+fn a_page_that_loses_its_last_entry_leaves_the_path_and_an_absent_leaf_reads_as_holes() {
+    let tree = Tree::new(205).unwrap();
+    let mut pages = Kept(Vec::new());
+    let value = Some(entry(5, 0));
+    let (root, _) = tree.replace(&mut pages, None, 204, &[value]).unwrap();
+    assert_eq!(root, PageId::new(2));
+    let (emptied, lost) = tree.replace(&mut pages, root, 204, &[None]).unwrap();
+    assert_eq!(emptied, None);
+    let leaf_first = [1, 2].map(|old| PageChange {
+        old: PageId::new(old),
+        new: None,
+    });
+    assert_eq!(lost.as_slice(), &leaf_first);
+    assert_eq!(pages.0.len(), 2, "an emptied page is not written");
+    // The buffer holds an entry ahead of each read, which a hole has to take away.
+    for (top, want) in [(root, [None, value]), (emptied, [None; 2])] {
+        let mut pair = [value; 2];
+        tree.read(&mut pages, top, 203, &mut pair).unwrap();
+        assert_eq!(pair, want);
+    }
+}
+
 #[test]
 fn an_unrepresentable_entry_writes_neither_leaf_of_the_span() {
     let tree = Tree::new(409).unwrap();
@@ -171,10 +195,15 @@ fn an_unrepresentable_entry_writes_neither_leaf_of_the_span() {
             Err(Error::Refused(Refused::Entry))
         );
     }
-    for (first, n) in [(0, 0), (204, 206), (409, 1), (u64::MAX, 2)] {
-        let rows = vec![Some(good); n];
+    // The second span ends with the booking, so its length alone refuses it.
+    for (first, n) in [(0, 0), (204, 205), (409, 1), (u64::MAX, 2)] {
+        let mut rows = vec![Some(good); n];
         assert_eq!(
             tree.replace(&mut pages, None, first, &rows),
+            Err(Error::Refused(Refused::Span))
+        );
+        assert_eq!(
+            tree.read(&mut pages, None, first, &mut rows),
             Err(Error::Refused(Refused::Span))
         );
     }
