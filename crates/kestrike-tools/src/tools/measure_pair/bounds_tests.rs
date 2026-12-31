@@ -171,19 +171,16 @@ fn a_latency_line_s_note_states_the_rise_of_the_client_s_get_retries_or_that_it_
 }
 
 /// A driver's file of the earlier form, whose phase lines state a stamp alone and which holds
-/// no line of the read-back, states no count of the poll's turns at any bound. A driver's file
-/// is a candidate's, and the kind's rule refuses a candidate's file without the count: the
-/// command refuses the earlier form at exit 1 by its line 2, the opening line of the load,
-/// with an empty standard output and no record, at the fixture's wide rate and at the kind's.
-/// The same rows in the form that states counters, with a count on every phase line, give
-/// their lines at exit 0.
+/// no line of the read-back, reads as that form: the command prints the lines it prints from
+/// the same rows in the form that states counters, the record's `counters` is `null` where the
+/// other record states the port's readings, and each latency line's note states the rise of
+/// the GET retries as unknown. The two records differ in no other member but the digest of
+/// the file's bytes.
 #[test]
-fn a_driver_s_file_of_the_earlier_form_states_no_count_and_is_refused() {
+fn a_driver_s_file_of_the_earlier_form_gives_the_same_lines_and_states_no_counters() {
     let desk = Desk::new();
     let driver = driver();
-    let base = desk.lines(&driver, &[]);
-    assert_eq!(base.code, 0, "{:?}", base.err);
-    assert_eq!(targets(&base.out), kind_rows(&ROWS));
+    let (base, stated) = recorded(&desk, &driver, "stated.json");
     let unstated = earlier(&driver);
     assert_eq!(
         unstated.len() + 2,
@@ -191,22 +188,31 @@ fn a_driver_s_file_of_the_earlier_form_states_no_count_and_is_refused() {
         "the read-back's two lines"
     );
     assert!(!text(&unstated).contains("counters"), "a stamp alone");
-    assert!(!text(&unstated).contains("poll_turns"), "and no count");
-    let path = desk.path("samples.jsonl");
-    let refusal = format!(
-        "measure-pair: {path:?}: line 2: is the opening line of the phase load and states no \
-         poll_turns"
-    );
-    let record = desk.path("unstated.json");
-    let recorded_at = ["--record", record.to_str().expect("UTF-8")];
-    let at_class = [SUSTAINED, CLASS, recorded_at[0], recorded_at[1]];
-    for words in [&recorded_at[..], &at_class[..]] {
-        let ended = desk.lines(&unstated, words);
-        assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
-        assert_eq!(ended.err, std::slice::from_ref(&refusal));
-        let entry = fs::symlink_metadata(&record).expect_err("a refused input creates no record");
-        assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
-    }
+    let (ended, record) = recorded(&desk, &unstated, "unstated.json");
+    assert_eq!(ended.out, base.out);
+    let others = noted(&base);
+    let notes: Vec<String> = others
+        .into_iter()
+        .chain(retried(&ROWS[..5], "is unknown"))
+        .collect();
+    assert_eq!(ended.err, notes);
+    assert_eq!(held(&record, &["counters"]), "null");
+    let (Value::Object(stated), Value::Object(record)) = (stated, record) else {
+        panic!("a record is no object");
+    };
+    let differing = stated
+        .iter()
+        .zip(record.iter())
+        .filter(|(one, other)| one != other);
+    let differing: Vec<String> = differing.map(|((key, _), _)| key.to_string()).collect();
+    assert_eq!(differing, ["samples_sha256", "counters"]);
+    assert_eq!(stated.len(), record.len());
+    // The cap holds the lines of the earlier form as it holds the other's: at the kind's rate
+    // both files print the same lines, the fill line at its cap of 453,357,029.
+    let capped = desk.lines(&driver, &[SUSTAINED, CLASS]);
+    let earlier_capped = desk.lines(&unstated, &[SUSTAINED, CLASS]);
+    assert_eq!(earlier_capped.out, capped.out);
+    assert_eq!(line_of(&earlier_capped.out, ROWS[6])[0], 453_357_029.0);
 }
 
 /// The command refuses a driver's file by its count of the poll's turns, one fault of each

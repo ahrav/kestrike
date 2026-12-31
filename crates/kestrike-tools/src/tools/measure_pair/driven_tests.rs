@@ -136,8 +136,8 @@ fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome, order: u64) -> E
 /// poll's turns is held to a whole number and to the kind's rule on a candidate's file, and
 /// kept for nothing: the file is refused with the count taken off the steady phase's opening
 /// line, and with the saturation's closing count fallen under its opening one. The same rows
-/// in the earlier form, whose phase lines state a stamp alone, state no count at any bound:
-/// the file is refused at its line 2, the opening line of the load.
+/// in the earlier form, whose phase lines state a stamp alone, read as that form: no count is
+/// asked of a file that states no counters.
 #[test]
 fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let span = |line, begin_us, end_us, entries| Span {
@@ -185,8 +185,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
             read_back: 1,
         },
     };
-    let unstated = "line 2: is the opening line of the phase load and states no poll_turns";
-    assert_eq!(read(fixture().as_bytes()), Err(unstated.to_owned()));
+    assert_eq!(read(fixture().as_bytes()).as_ref(), Ok(&expected));
     let port = |second, fourth, last| {
         [
             Some(0),
@@ -872,7 +871,8 @@ fn the_command_refuses_a_closed_phase_s_row_intended_ahead_of_its_start() {
     }
 }
 
-/// A driver's file is a candidate's, and the kind's rule refuses a candidate's file that lacks
+/// A file whose phase lines state counters is one offered for a candidate, and the kind's rule
+/// refuses a candidate's file that lacks
 /// the count of the poll's turns at either bound of a phase or whose count falls from a phase's
 /// opening line to its closing line. The made file states a count on every phase line and
 /// reads. From it each fault is made alone, for the load, the steady phase and the saturation:
@@ -885,11 +885,14 @@ fn the_command_refuses_a_closed_phase_s_row_intended_ahead_of_its_start() {
 /// load with 0 on both lines does; so does a count that falls from the load's closing line to
 /// the steady phase's opening line, since no order is held between two phases; and so does
 /// the read-back's pair with no count and with a count that falls, since the pair opens no
-/// phase. Of two faults the reader names the one that stands first in the file, and a fault of
+/// phase. The same rows in the earlier form, whose phase lines state a stamp alone and no
+/// count, read: that form stands for no candidate, and the rule asks no count of it. Of two
+/// faults the reader names the one that stands first in the file, and a fault of
 /// a line's form is named ahead of a fault of a count that stands before it.
 ///
 /// The case rejects a reader that holds the member to a whole number alone, which takes all
-/// nine files.
+/// nine files, and one that asks the count of every driver's file, which refuses the earlier
+/// form at its line 2.
 #[test]
 fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count_that_falls() {
     let counted = counted();
@@ -898,6 +901,10 @@ fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count
         whole.is_ok(),
         "a count on every phase line reads: {whole:?}"
     );
+    let earlier = fixture();
+    assert!(!earlier.contains("counters") && !earlier.contains("poll_turns"));
+    let earlier = read(earlier.as_bytes());
+    assert!(earlier.is_ok(), "the earlier form reads: {earlier:?}");
     let lines: Vec<&str> = counted.lines().collect();
     // The made file with its line `at`, counted from 1, replaced.
     let with = |changes: &[(usize, String)]| {

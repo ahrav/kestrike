@@ -39,12 +39,13 @@
 //! bound, outside the phase's span: `counters`, six counts of its port, and `handle_counters`,
 //! its own counters by name, with `poll_turns`, the count of turns of the thread that turns
 //! its poll; and the read-back's two lines stand between the steady
-//! phase and the saturation. A driver's file is a candidate's: `driven` refuses one whose
-//! opening or closing line of a phase states no `poll_turns` and one whose count falls from a
-//! phase's opening line to its closing line, and requires no count of the read-back's two
-//! lines. `driven` states both forms of a driver's file, the one whose phase lines
+//! phase and the saturation. `driven` states both forms of a driver's file, the one whose phase lines
 //! state counters and the earlier one that states none, and tells them apart by the load's
-//! opening line; a file of the earlier form states no count and gives no line. The record holds each phase's two readings of the port's counts with each
+//! opening line. A file that states counters is one offered for a candidate: `driven` refuses
+//! it where an opening or a closing line of a phase states no `poll_turns` and where the count
+//! falls from a phase's opening line to its closing line, and requires no count of the
+//! read-back's two lines. A file of the earlier form states no count, reads as that form and
+//! stands for no candidate. The record holds each phase's two readings of the port's counts with each
 //! count's difference, which is missing where a reading is missing or the later is the lower.
 //! The owner's port is not read in a driven run: an owner reports no counters to a client.
 //! Beside each latency line of a driver's file the tool notes, on standard error, how far the

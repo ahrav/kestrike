@@ -1,9 +1,10 @@
 //! [`read`] reads a measuring driver's samples file, form 2, and refuses the whole file at the
 //! first fault it detects. A fault in a line is reported with that line's number, and a file
 //! that ends ahead of its closing line without one. A row that ends past its phase's
-//! `end_us` is detected at the phase's closing line and reported at the row's line. A phase's
-//! count of the poll's turns is held behind the file's last line, once every line stands in
-//! its form, and a fault of it is reported at the phase line that holds it.
+//! `end_us` is detected at the phase's closing line and reported at the row's line. In a file
+//! whose phase lines state counters, a phase's count of the poll's turns is held behind the
+//! file's last line, once every line stands in its form, and a fault of it is reported at the
+//! phase line that holds it.
 //!
 //! Line 1 is `{"form":2,"kind":K,"seed":S,"workload_sha256":H,"run":RUN,"members":{NAME:NUMBER,
 //! ...},"zero_unix_us":Z,"patches":P,"caller":C,"debug_assertions":B}`. The file holds
@@ -61,7 +62,8 @@
 //! turns the client's poll, read at the line's bound: a line whose driver has no count states
 //! no such member, and a header whose `members` name it is refused, since the count belongs to
 //! a phase's bound. The reader holds the member to a whole number where a line states it. A
-//! driver's file is a candidate's, and the kind's rule refuses a candidate's file that lacks
+//! file whose phase lines state counters is one offered for a candidate, and the kind's rule
+//! refuses a candidate's file that lacks
 //! the count at either bound of a phase or whose count falls: the reader refuses the file at
 //! the first line, in the file's order, that is the opening or the closing line of `load`, of
 //! `steady` or of `saturation` and states no count, or is a closing line whose count stands
@@ -101,9 +103,10 @@
 //! the two forms the file is, and every later phase line is held to that form whole: a file
 //! that states counters on some of its phase lines alone, one of the earlier form that holds a
 //! line of `read_back` and one that states counters and holds no such pair are each refused at
-//! the first line outside its form. A file of the earlier form is held to that form and gives
-//! no line: its phase lines state no count of the poll's turns, so a file of it that is
-//! otherwise whole is refused at its line 2, the opening line of `load`.
+//! the first line outside its form. A file of the earlier form reads as that form: its phases
+//! carry no counters, so the record's `counters` is `null` and the rise of every counter is
+//! unknown. Its phase lines state no count of the poll's turns and none is asked of them: the
+//! file stands for no candidate.
 //!
 //! The last line is `{"closed":{"hits":H,"compared_bytes":B,"fills":F,"read_back":R}}`.
 //! Each line holds one JSON value and ends in a line feed, and an object's members stand in any
@@ -328,7 +331,8 @@ impl Driven {
 /// state no build that vouches for its lines with the digests they state. `the file holds no
 /// closing
 /// line` for a file that ends ahead of it. Behind those, for a file whose every line stands in
-/// the form, what [`turned`] refuses: a phase's opening or closing line that states no count of
+/// the form and whose phase lines state counters, what [`turned`] refuses: a phase's opening
+/// or closing line that states no count of
 /// the poll's turns and a closing line whose count stands under its opening line's, each with
 /// its line and its phase.
 pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
@@ -439,8 +443,12 @@ pub(super) fn read(bytes: &[u8]) -> Result<Driven, String> {
                             if let (Some(counters), Some(behind)) = (&mut span.counters, behind) {
                                 counters[1] = behind;
                             }
-                            // The count of the poll's turns is held for the three phases alone.
-                            if let Some((word, Some(_))) = section {
+                            // The count of the poll's turns is held for the three phases of a
+                            // file whose phase lines state counters: the earlier form states
+                            // none and stands for no candidate.
+                            if counted == Some(true)
+                                && let Some((word, Some(_))) = section
+                            {
                                 turns.push(Turns {
                                     word,
                                     opens: opening,
@@ -475,7 +483,8 @@ struct Turns {
     closes: (usize, Option<u64>),
 }
 
-/// Holds the phases of a file that stands in its form to the kind's rule on a candidate's
+/// Holds the phases of a file that stands in its form and states counters to the kind's rule
+/// on a candidate's
 /// count of the poll's turns: each opening and each closing line states the count, and the
 /// count does not fall from a phase's opening line to its closing line. Equal counts are
 /// taken, and no order is held between two phases.
