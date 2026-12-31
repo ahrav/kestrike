@@ -26,6 +26,15 @@
 //!   the report counts the cap. A GET whose lookup misses with no joinable fill
 //!   ends `Missing`, and so does one whose join runs out of the lookup work
 //!   behind the proved miss, which the report counts apart from the caps.
+//!   A rise of that count, [`ParkedReport::work_exhausted`], proves one
+//!   join attempt that ended on its budget behind a proved miss, with a
+//!   joinable fill of the key in the table or with none: the join pays a
+//!   visit for every record of the shard's fill table, free records and
+//!   other keys' records among them, and the work can run out before the
+//!   scan has shown which of the two holds. The count is therefore an upper
+//!   bound on the joins lost to the budget. A join whose scan finishes and
+//!   finds no joinable fill leaves the count as it stood, and its GET ends
+//!   `Missing` too.
 //! - A parked GET's deadline is its request's, `min(remaining, max_wait)`
 //!   from admission; a duplicate only tightens it, and the deadline, a
 //!   cancellation or a session retirement ends the request with its own
@@ -455,6 +464,15 @@ pub struct ParkedReport {
     /// lookup work below the least that funds a miss and a join
     /// (`OwnerError::LookupWork`), and `OwnerConfig::lookup_work` lists what
     /// can still end a join on its budget at or above it.
+    ///
+    /// A rise proves one join attempt that ended on its budget, with a
+    /// joinable fill of the key in the shard's fill table or with none: the
+    /// join pays a visit for every record of that table, whichever key the
+    /// record holds, and can run out before its scan has shown which of the
+    /// two holds. The count is therefore an upper bound on the joins lost
+    /// to the budget. A GET whose join scans the whole table and finds no
+    /// joinable fill is answered `Missing` too and leaves the count as it
+    /// stood.
     pub work_exhausted: u64,
     /// The most GETs parked at once.
     pub high_water: u32,
