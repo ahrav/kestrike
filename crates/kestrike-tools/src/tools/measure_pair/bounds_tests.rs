@@ -3,8 +3,8 @@
 //! difference, the note on the client's GET retries beside each latency line, the earlier
 //! form of the file, the flag of the client class's sustained rate, the two caps and the
 //! figure ahead of the cap in the record, also where a row gives no line, the bound of a
-//! driven workload's sizes, and a header that names the count of the poll's
-//! turns.
+//! driven workload's sizes, a header that names the count of the poll's
+//! turns, and a phase line that names that count inside the client's own counters.
 
 use std::fs;
 
@@ -1157,5 +1157,60 @@ fn one_time_on_one_line_puts_the_whole_file_under_the_rule_of_the_two_times() {
         );
         assert_eq!(ended.err, [refusal], "{time}");
         desk.unrecorded(&text(&one), &ended);
+    }
+}
+
+/// The count of the poll's turns stands beside a phase line's two maps and inside neither: the
+/// command refuses a driver's file with a phase line whose `handle_counters` name
+/// `poll_turns`, at exit 1, with one sentence on standard error that names the file, the line
+/// and the member, an empty standard output and no entry at the record's path, with
+/// `--record` and without it. Each of the fixture's eight phase lines, the read-back's two
+/// among them, is refused so with the name inside its map, beside the count that the line
+/// states behind the maps and with that count taken off the line.
+///
+/// The case rejects a command that takes every name of the client's counters, which gives the
+/// file whose line states its count beside the maps its seven lines at exit 0, and one that
+/// refuses the name only on a line that states no count beside the maps.
+#[test]
+fn the_command_refuses_a_phase_line_whose_handle_counters_name_the_count_of_the_poll_s_turns() {
+    let desk = Desk::new();
+    let driver = driver();
+    let path = desk.path("samples.jsonl");
+    let record = desk.path("refused.json");
+    let recorded_at = ["--record", record.to_str().expect("UTF-8")];
+    let bounds = (0..driver.len()).filter(|at| driver[*at].starts_with("{\"phase\":"));
+    let bounds: Vec<usize> = bounds.collect();
+    assert_eq!(
+        bounds.len(),
+        8,
+        "the two lines of three phases and of the read-back"
+    );
+    for at in bounds {
+        let (maps, count) = driver[at]
+            .split_once("},\"poll_turns\":")
+            .expect("the line states its count behind the client's counters");
+        let count = count.strip_suffix('}').expect("the count ends the line");
+        let inside = format!("{maps},\"poll_turns\":{count}}}");
+        let refusal = format!(
+            "measure-pair: {path:?}: line {}: is a phase line whose handle_counters name \
+             poll_turns, a count that stands beside counters and handle_counters and inside \
+             neither",
+            at + 1
+        );
+        for line in [
+            format!("{inside},\"poll_turns\":{count}}}"),
+            format!("{inside}}}"),
+        ] {
+            let mut lines = driver.clone();
+            lines[at] = line;
+            for words in [&[][..], &recorded_at[..]] {
+                let ended = desk.lines(&lines, words);
+                assert_eq!((ended.code, ended.out.as_str()), (1, ""), "{:?}", ended.err);
+                assert_eq!(ended.err, std::slice::from_ref(&refusal));
+                let entry =
+                    fs::symlink_metadata(&record).expect_err("a refused input creates no record");
+                assert_eq!(entry.kind(), std::io::ErrorKind::NotFound, "{entry}");
+            }
+        }
     }
 }

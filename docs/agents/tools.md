@@ -6396,7 +6396,11 @@ its longest turn of it, as the phase's two lines state `poll_cpu_us`, `poll_turn
 `poll_longest_us`. Each of the three is `null` by itself where it is unknown, and never 0: `cpu_us` where a line
 lacks its CPU time, and `longest_us` where the closing line states none; `turns` is unknown in no
 record, since `read` refuses the file where a line of a phase lacks its count or the count fell
-over the phase. A CPU time that does not
+over the phase. The count stands beside a phase line's two maps, `counters` and `handle_counters`,
+and inside neither: `read` refuses, at the line and with the member's name, a phase line whose
+`handle_counters` name `poll_turns`, a line of the read-back among them, whether the line states
+its count beside the maps or not, and `lines` then ends at exit 1 with no line and no record. A CPU
+time that does not
 move over a phase is a reading and is stated as 0. Behind
 the phases stands `longest_span`, the fixed word `turn-call`: a longest turn is the call of one
 turn of the polling thread. It opens at the turn's own time, which the thread reads as the turn

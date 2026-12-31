@@ -181,8 +181,10 @@ fn retries_noted(ended: &Ended, rise: &str) {
 /// holds, the two of each phase, states `null` for each of the six counts, and so does each
 /// difference: a missing count is never 0. Each latency line's note states the rise of the
 /// client's GET retries as unknown. The driver's thread turns the stand-in's poll, so each of
-/// the file's eight opening and closing lines states the driver's count of its turns, which
-/// the reader keeps for the record's `poll`.
+/// the file's eight opening and closing lines states the driver's count of its turns. The
+/// reader holds six of the eight, those of `load`, `steady` and `saturation`, to the rule on
+/// a phase's two counts and keeps them for the record's `poll`, and keeps the two of
+/// `read_back` for nothing.
 #[test]
 fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let (workload, tape) = taped();

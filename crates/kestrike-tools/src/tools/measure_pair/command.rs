@@ -107,11 +107,14 @@ frames, each a whole
 number or null where the client gave none, and handle_counters, the client's own counters, each
 a whole number under the name the client gives it, with a counter the client does not have
 absent. Behind those two a phase line states poll_turns, a whole number, the cumulative
-count of turns of the thread that turns the client's poll, read at that bound, and a header
-whose members name poll_turns is refused, since the count belongs to a phase's bound. A
+count of turns of the thread that turns the client's poll, read at that bound. The count
+stands beside the two maps and inside neither: the command refuses, with exit 1, no line and
+no record, a file with a phase line whose handle_counters name the count's member, a line of
+read_back among them, by one sentence that names the line and the member, whether the line
+states a count beside the maps or not. A
 file whose phase lines state counters is one offered for a candidate, and the command
 refuses, with exit 1, no line and no record, such a
-file whose opening or closing line of load, steady or saturation states no poll_turns and one
+file whose opening or closing line of load, steady or saturation states no count and one
 whose count stands lower on a phase's closing line than on its opening line, by one
 sentence that names the line, the phase and the fault. Equal counts are taken, and no order is
 held between two phases. The counts are held once every line of the file stands in its form,
@@ -120,8 +123,8 @@ Beside the count a phase line may state two times of the thread that turns the
 client's poll, each a whole number read at that bound: poll_cpu_us, its cumulative CPU time
 in microseconds; and, on a closing line
 alone, poll_longest_us, its longest turn of the phase in microseconds. A line with no such
-reading states no such member, and a header whose members name poll_turns, poll_cpu_us or
-poll_longest_us is refused,
+reading states no such member, and a header whose members name the member of the count or of
+one of the two times is refused,
 since each belongs to a phase's bound. In a file of which any phase line states poll_cpu_us or
 poll_longest_us, each opening and closing line of load, steady and saturation states
 poll_cpu_us and each of their closing lines poll_longest_us, but for a phase whose two lines
@@ -135,11 +138,11 @@ alone.
 Between the closing line of steady and the opening line of saturation stand the opening
 and the closing line of read_back, with the same members and no row between them; the two lines
 bound the read-back's checks and open no measured phase, and the command reads them for no
-span, count, width or rate and requires no poll_turns of them. A driver's file whose phase
+span, count, width or rate and requires no count of turns of them. A driver's file whose phase
 lines state no counters and that holds
 no lines of read_back is the earlier form: every phase line of a file is of the form of its
 first one, so a file that states counters on some lines alone is refused, and so is a row
-between the two lines of read_back. A file of the earlier form states no poll_turns, and none
+between the two lines of read_back. A file of the earlier form states no count of turns, and none
 is asked of it: it reads as that form and stands for no candidate. A file that states counters may hold one group of page
 lines directly ahead of the opening line of saturation and one directly behind its closing
 line, each a reading of the volume's statistics page at that bound of the span in the raw
