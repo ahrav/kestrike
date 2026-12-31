@@ -74,9 +74,10 @@
 //! answered; retention's bound, the tenure's first lookup of any key, is a
 //! conservative tenure-wide choice, and it bounds here as well a damage row
 //! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
-//! the member's own unit once that unit was read whole after it, as the
-//! retention module
-//! states. A damage row that names
+//! the member's own unit once evidence that binds that unit shows it read whole
+//! after the row: a restore from the judged cut, or a complete delivery behind a
+//! restore in its own tenure, whose captures of the member name that unit alone,
+//! as the retention module states. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage
 //! rows from the faults it injected, so recovery's own loss report excuses

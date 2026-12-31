@@ -1448,7 +1448,10 @@ fn a_complete_delivery_retires_the_damage_that_preceded_it() {
 /// read. Damage on A's payload unit excuses T1's missing restore of A in
 /// `check` though a later T2 restores and serves A whole. Damage on the row
 /// unit after T1's restore excuses T2's loss of A though T1 then served A
-/// whole, since a delivery reads the payload alone.
+/// whole, since a delivery reads the payload alone. T1's restore from a second
+/// cut retires no damage on the row unit under the first cut, whether the
+/// second cut captured A on another row unit or on one of the same number:
+/// each row unit is a unit of its own cut's checkpoint.
 #[test]
 fn retiring_evidence_counts_before_the_judged_activation_and_for_its_unit() {
     use super::preservation::preserved;
@@ -1503,10 +1506,7 @@ fn retiring_evidence_counts_before_the_judged_activation_and_for_its_unit() {
         }
     }
 
-    let (second, lost) = (
-        CutId(2),
-        "a retained entry outside every damage set was lost on host loss",
-    );
+    let second = CutId(2);
     for shared in [false, true] {
         let mut s = Script::new();
         s.publish(K, A, BODY);
@@ -1520,15 +1520,171 @@ fn retiring_evidence_counts_before_the_judged_activation_and_for_its_unit() {
         s.activate(RECOVERED, Some(t2), Some(cut));
         s.in_tenure(Some(t2));
         s.lookup(K, MISSING, None);
-        let history = s.finish();
-        if shared {
-            let verdict = preserved(&history).unwrap_err();
-            assert_eq!(verdict.violated(), Some((Obligation::Restart, lost)));
-        } else {
-            let accounts = preserved(&history).unwrap();
-            assert_eq!(&accounts[1].excused[..], &[(K, A)][..]);
-        }
+        let accounts = preserved(&s.finish()).unwrap();
+        assert_eq!(&accounts[1].excused[..], &[(K, A)][..], "{shared}");
     }
+}
+
+/// One row that [`damage_is_retired_only_by_evidence_that_binds_the_damaged_unit`] records between the entry's
+/// publication and the judged activation.
+#[derive(Clone, Copy)]
+enum UnitStep {
+    /// The cut's capture of the entry on a row unit and a payload unit.
+    Captured(CutId, (u32, u32)),
+    /// Damage on a unit.
+    Damaged(u32),
+    /// The earlier tenure's activation from the cut.
+    Activated(CutId),
+    /// The current tenure's restore of the entry from the cut.
+    Restored(CutId),
+    /// The current tenure's hit of the entry with a complete delivery.
+    Served,
+}
+
+/// A damage row on one of the entry's units is retired only by evidence that binds that unit. Each history
+/// publishes one entry and records its steps; a later tenure then activates from the first cut, never restores
+/// the entry and misses its key. The entry is excused where each of its capture rows stands on a unit whose
+/// damage nothing retired, and it reads lost otherwise.
+///
+/// A restore retires row-unit damage only from the judged cut, and only where the captures of the entry that
+/// stand ahead of the restoring tenure's activation name the damaged row unit and no other. A complete delivery
+/// retires payload-unit damage only behind a restore of the entry in its own tenure whose cut's captures, bounded
+/// the same way, name the damaged payload unit and no other. A row unit is a unit of its cut's checkpoint, so
+/// another cut's restore reads another unit, and a cut that holds the entry on two units leaves open which one
+/// was read.
+///
+/// The last history is the control: its evidence binds the unit, so the damage is retired and the entry reads
+/// lost. The judged cut's second capture stands behind the restoring tenure's activation, and that restore cannot
+/// have read it; a rule that reads captures with no bound takes it for a doubt and excuses the entry.
+#[test]
+fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
+    use super::preservation::preserved;
+    use super::recovery_tests::UnitStep::*;
+    let (cut, second) = (CutId(1), CutId(2));
+    let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    let excused = |rows| Ok(vec![(K, A); rows]);
+    let lost = Err(Some((
+        Obligation::Restart,
+        "a retained entry outside every damage set was lost on host loss",
+    )));
+    let histories = [
+        (
+            "a capture of the restoring cut behind its restore",
+            &[
+                Captured(cut, (0, 1)),
+                Captured(second, (2, 1)),
+                Damaged(0),
+                Activated(second),
+                Restored(second),
+                Served,
+                Captured(second, (0, 1)),
+            ][..],
+            excused(1),
+        ),
+        (
+            "a delivery from the payload unit of another cut's capture",
+            &[
+                Captured(cut, (0, 1)),
+                Captured(second, (2, 3)),
+                Damaged(1),
+                Activated(second),
+                Restored(second),
+                Served,
+            ],
+            excused(1),
+        ),
+        (
+            "a restore from a cut that captured the entry on two row units",
+            &[
+                Captured(cut, (0, 1)),
+                Captured(cut, (2, 1)),
+                Damaged(0),
+                Activated(cut),
+                Restored(cut),
+                Served,
+                Damaged(2),
+            ],
+            excused(2),
+        ),
+        (
+            "a delivery behind a restore from a cut that captured the entry on two payload units",
+            &[
+                Captured(cut, (0, 1)),
+                Captured(cut, (0, 3)),
+                Damaged(1),
+                Activated(cut),
+                Restored(cut),
+                Served,
+                Damaged(3),
+            ],
+            excused(2),
+        ),
+        (
+            "a delivery in the publishing tenure, which restored nothing",
+            &[Captured(cut, (0, 1)), Damaged(1), Served],
+            excused(1),
+        ),
+        (
+            "a delivery ahead of its tenure's restore",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                Served,
+                Restored(cut),
+            ],
+            excused(1),
+        ),
+        (
+            "the control: a capture of the judged cut behind the restore that read the damaged unit",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(0),
+                Activated(cut),
+                Restored(cut),
+                Served,
+                Captured(cut, (2, 1)),
+                Damaged(2),
+            ],
+            lost,
+        ),
+    ];
+    let judged = histories.each_ref().map(|(name, steps, _)| {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        for &step in *steps {
+            match step {
+                Captured(cut, units) => {
+                    s.captured(RECOVERED, (K, A), cut, units);
+                }
+                Damaged(unit) => s.damaged(RECOVERED, Some(unit)),
+                Activated(cut) => {
+                    s.activate(RECOVERED, Some(t1), Some(cut));
+                }
+                Restored(cut) => {
+                    s.restore(K, A, cut);
+                }
+                Served => {
+                    hit(&mut s, K, A);
+                }
+            }
+        }
+        s.activate(RECOVERED, Some(t2), Some(cut));
+        s.lookup(K, MISSING, None);
+        let last = |accounts: Vec<super::preservation::Preserved>| {
+            let account = accounts.last().expect("the judged activation's account");
+            account.excused.clone()
+        };
+        let judged = preserved(&s.finish());
+        (
+            *name,
+            judged.map(last).map_err(|verdict| verdict.violated()),
+        )
+    });
+    assert_eq!(
+        judged,
+        histories.map(|(name, _, expected)| (name, expected))
+    );
 }
 
 /// A hit or a complete delivery the client rejected serves no member, though
