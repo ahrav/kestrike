@@ -9518,6 +9518,15 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         ..unmet
     };
     assert_eq!(tail(unlogged), last("stopped", "free", "unread", "unread"));
+    // A record that did not read: the starts' one row reads `unread`, and the state directory is
+    // not shown to be this cycle's, with every other read as it stood.
+    let unrecorded = Unmet {
+        runs: None,
+        ..unmet
+    };
+    let mut unread = rows("RUN\tstart\tunread");
+    unread.extend(last("stopped", "free", "this-cycle", "unread"));
+    assert_eq!(unrecorded.rows(), unread);
 }
 
 /// The script ahead of the bind, which `KESTRIKE_OWNER_AHEAD_OF_BIND` names. With the word unset, and
