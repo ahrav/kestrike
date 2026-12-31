@@ -557,9 +557,9 @@ impl Load {
         }
         // The rows behind the `Activate` row, up to the first that ends the load's bootstrap: an `Activate`,
         // `Restore` or `Read` row of any tenure, or a row the tenure wrote behind its load, its own `LoadRefused` or
-        // `Dropped` row or a `Publish` or `Invalidate` row tagged with it. The damage rows among them open with the
-        // noted lies, which `activate` writes ahead of them all. A whole-volume row is a damage row here as it is in
-        // the window: it names no unit, so one in a lie's place is not that lie's row.
+        // `Dropped` row or a `Publish`, `Invalidate` or `InvalidateInterval` row tagged with it. The damage rows among
+        // them open with the noted lies, which `activate` writes ahead of them all. A whole-volume row is a damage row
+        // here as it is in the window: it names no unit, so one in a lie's place is not that lie's row.
         let behind = events.iter().skip(at + 1);
         let behind = behind.take_while(|event| {
             let later = match event {
@@ -567,9 +567,9 @@ impl Load {
                 Event::LoadRefused { tenure: by, .. } | Event::Dropped { tenure: by, .. } => {
                     *by == tenure
                 }
-                Event::Publish { tenure: by, .. } | Event::Invalidate { tenure: by, .. } => {
-                    *by == Some(tenure)
-                }
+                Event::Publish { tenure: by, .. }
+                | Event::Invalidate { tenure: by, .. }
+                | Event::InvalidateInterval { tenure: by, .. } => *by == Some(tenure),
                 _ => false,
             };
             !later

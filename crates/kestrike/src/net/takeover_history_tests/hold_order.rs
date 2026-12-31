@@ -22,9 +22,14 @@
 //! version 17, they are the hull [1, 30], which covers version 20. D serves object 9 only when the page write
 //! merges a page's entries in the order they were held, whatever the length of the burst.
 //!
-//! The INVALIDATEs of this history name versions other than the published one and keys of no object, and the
-//! world's history event for an INVALIDATE means the world's own interval [0, 0], so the history handed to the
+//! No INVALIDATE of this history names version 20 or a key of an object at version 0, so the history handed to the
 //! oracle holds none of them; each test also asserts directly that D serves object 9.
+//!
+//! The named versions. A second set of histories ([`named`]) hands the oracle one INVALIDATE by its interval
+//! ([`Event::InvalidateInterval`]). C publishes object 9 at version 20, seals the fill's record with a capture pass and
+//! acknowledges an INVALIDATE of [20, 20] or of [21, 21], or it acknowledges one of [5, 5] of object 1, which stands at
+//! version 0. The arms differ in the interval and in what C does behind it, and each is judged by the oracle, by the
+//! counts of D's load and by what D serves.
 //!
 //! The saturated page. A second history ([`saturating`]) puts INVALIDATEs of keys that no object has on the coverage
 //! page of object 1. Past the page's cap the acknowledging write stores the page saturated, and the next warm load
@@ -35,7 +40,7 @@
 use super::*;
 use crate::failover::records::{CoveragePage, PageFormat};
 use crate::oracle::{Rule, without};
-use crate::storage::page_coverage::{Interval, encode_entries, page_of};
+use crate::storage::page_coverage::{Interval, SHRINKS, encode_entries, page_of};
 use crate::storage::store::{Outcome as Wrote, Write};
 use crate::storage::{CacheVersion, WorkBudget};
 
@@ -280,6 +285,231 @@ fn a_takeover_serves_a_member_published_after_the_last_invalidate_of_its_key() {
             );
         }
     }
+}
+
+/// One INVALIDATE by interval of an object that C holds, and what C does behind it.
+#[derive(Debug, Clone, Copy)]
+struct Arm {
+    /// [`MEMBER`], which C publishes at [`PUBLISHED`], or an object of tenure A's cut, which stands at version 0.
+    n: u8,
+    /// The versions the INVALIDATE names, from the first to the last.
+    versions: (u64, u64),
+    /// Whether a capture pass, which seals the removal's record, and C's rounds stand behind the INVALIDATE.
+    sealed: bool,
+    /// Whether C acknowledges one more INVALIDATE, of a key of no object on the object's page, whose write keeps the
+    /// new entry alone (the plant `SHRINKS`).
+    shrunk: bool,
+}
+
+/// What a history of [`named`] shows.
+#[derive(Debug, PartialEq, Eq)]
+struct Named {
+    /// The entries that D's warm load installed, and those that it omitted.
+    load: (u64, u64),
+    /// Whether C's coverage admits the object at its version behind the INVALIDATE, and whether D's does.
+    admits: (bool, bool),
+    /// The objects that C served behind the INVALIDATE, and those that D served.
+    served: (Vec<u8>, Vec<u8>),
+}
+
+/// Runs the module's history of `arm`: C takes the shard over from A, loads warm, opens its suffix and serves every
+/// object, object 9 at version 20 among them where the arm names it, whose record a capture pass then seals. C
+/// acknowledges the arm's INVALIDATE, which removes the object, and is lost. D takes the shard over, loads warm and
+/// reads every object. Returns the world, whose history is not judged yet.
+fn named(arm: Arm) -> (World, Named) {
+    let mut world = World::new(4, false);
+    let version = match arm.n {
+        MEMBER => PUBLISHED,
+        _ => CacheVersion(0),
+    };
+    let admits = |serving: &mut Serving<'_>| {
+        let fencing = serving.owner.coverage_mut();
+        let fencing = fencing.expect("premise: the tenure's fencing is installed");
+        fencing.admits(&object_key(arm.n), version)
+    };
+    let writer = serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        assert!(
+            serving.open_suffix(&world.records),
+            "premise: C's suffix opens"
+        );
+        if arm.n == MEMBER {
+            assert!(
+                serving.fill_at(world, MEMBER, version),
+                "premise: the owner publishes the member at version 20"
+            );
+            serving.capture_pass();
+            serving.run_until_quiet();
+            assert!(
+                world.join_fill(serving, MEMBER),
+                "premise: the member is resident ahead of the INVALIDATE"
+            );
+        }
+        assert!(
+            admits(serving) && serving.read_all(world).contains(&arm.n),
+            "premise: C serves the object ahead of the INVALIDATE"
+        );
+        let (low, high) = arm.versions;
+        let interval = Interval::new(CacheVersion(low), CacheVersion(high)).expect("ordered");
+        assert_eq!(
+            hold_over(serving, arm.n, interval),
+            Ok(true),
+            "premise: the INVALIDATE removes the object"
+        );
+        let row = Event::InvalidateInterval {
+            n: arm.n,
+            label: first(arm.n),
+            tenure: Some(serving.tenure),
+            interval,
+            version: version.0,
+            durable: arm.sealed,
+        };
+        let mut client = store_client(&world.records);
+        assert!(
+            publish_as(world, serving, (arm.n, row), &mut client),
+            "premise: the owner acknowledges the INVALIDATE"
+        );
+        if arm.shrunk {
+            let pages = world.stored_record().pages;
+            let page = page_of(&object_key(arm.n), pages);
+            SHRINKS.with(|plant| plant.set(true));
+            hold(serving, &other_key(0, pages, page), one(1));
+            let acknowledged = acknowledge(world, serving);
+            SHRINKS.with(|plant| plant.set(false));
+            assert_eq!(
+                acknowledged, 1,
+                "premise: the owner acknowledges the other key"
+            );
+        }
+        if arm.sealed {
+            serving.capture_pass();
+            serving.run_until_quiet();
+        }
+        (admits(serving), serving.read_all(world))
+    });
+    world.designate_fresh();
+    let successor = serve_taken(&mut world, d_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
+        let warm = serving.owner.recovery_report().warm;
+        let load = (warm.installed, warm.omitted);
+        (load, admits(serving), serving.read_all(world))
+    });
+    let (load, admitted, served) = successor;
+    let seen = Named {
+        load,
+        admits: (writer.0, admitted),
+        served: (writer.1, served),
+    };
+    println!("{arm:?}: {seen:?}");
+    (world, seen)
+}
+
+/// Holds the history of `arm` to `expected` and to a pass of the oracle in which D's account holds the objects D
+/// served as its members, each served whole and none counted as omitted or excused.
+fn passes_as(arm: Arm, expected: Named) {
+    let (world, seen) = named(arm);
+    assert_eq!(seen, expected, "{arm:?}");
+    let accounts = world.judged();
+    let accounts = accounts.unwrap_or_else(|verdict| panic!("{arm:?}: {verdict:?}"));
+    let [_, successor] = accounts.as_slice() else {
+        panic!("one account for C and one for D: {accounts:?}");
+    };
+    let members = seen.served.1.len();
+    let counts = (successor.members as usize, successor.served as usize);
+    assert_eq!(counts, (members, members), "{arm:?}");
+    let apart = (successor.omitted.len(), successor.excused.len());
+    assert_eq!(apart, (0, 0), "{arm:?}");
+}
+
+/// The INVALIDATE that names the member's version, with C lost ahead of any capture pass behind it.
+const NAMES_THE_VERSION: Arm = Arm {
+    n: MEMBER,
+    versions: (20, 20),
+    sealed: false,
+    shrunk: false,
+};
+
+/// An acknowledged INVALIDATE that names the member's version excludes it from the next tenure with no record of its
+/// removal on the media: D's load omits the member, and D neither serves nor admits version 20.
+#[test]
+fn a_successor_neither_serves_nor_admits_the_version_that_an_acknowledged_invalidate_named() {
+    let four = || vec![1, 2, 3, 4];
+    let expected = Named {
+        load: (4, 1),
+        admits: (false, false),
+        served: (four(), four()),
+    };
+    passes_as(NAMES_THE_VERSION, expected);
+}
+
+/// An acknowledged INVALIDATE of version 21 names no version of the member at version 20. C removed the member, and
+/// the removal's record never reached the media, so D's load restores the member and D serves it.
+#[test]
+fn a_successor_serves_the_version_that_an_invalidate_above_it_removed_with_no_record_on_the_media()
+{
+    let expected = Named {
+        load: (5, 0),
+        admits: (true, true),
+        served: (vec![1, 2, 3, 4], vec![1, 2, 3, 4, 9]),
+    };
+    let arm = Arm {
+        versions: (21, 21),
+        ..NAMES_THE_VERSION
+    };
+    passes_as(arm, expected);
+}
+
+/// The same INVALIDATE with a capture pass behind it, which seals the removal's record, and C's rounds, which bring
+/// it to the media: D's load applies the removal and restores no entry of the member, though D's coverage admits
+/// version 20.
+#[test]
+fn a_removal_record_on_the_media_keeps_the_version_that_an_invalidate_above_it_removed_out() {
+    let expected = Named {
+        load: (4, 0),
+        admits: (true, true),
+        served: (vec![1, 2, 3, 4], vec![1, 2, 3, 4]),
+    };
+    let arm = Arm {
+        versions: (21, 21),
+        sealed: true,
+        ..NAMES_THE_VERSION
+    };
+    passes_as(arm, expected);
+}
+
+/// An object at version 0 is judged by its key: an acknowledged INVALIDATE of version 5 makes both tenures refuse
+/// version 0 of object 1. D's load counts no entry as omitted, since the removal's record on the media took the entry
+/// out ahead of the rule for version 0.
+#[test]
+fn an_invalidate_of_another_version_takes_an_object_at_version_0_out_of_both_tenures() {
+    let expected = Named {
+        load: (3, 0),
+        admits: (false, false),
+        served: (vec![2, 3, 4], vec![2, 3, 4]),
+    };
+    let arm = Arm {
+        n: 1,
+        versions: (5, 5),
+        sealed: true,
+        shrunk: false,
+    };
+    passes_as(arm, expected);
+}
+
+/// The control of the interval's row: a later page write that drops the member's interval lets D's load restore the
+/// member and D serve version 20, which an acknowledged INVALIDATE named, and the oracle fails the restore. C's own
+/// coverage keeps the interval that the stored page lost, so C still refuses the version.
+#[test]
+fn control_a_page_write_that_drops_the_named_version_fails_as_a_restore_of_a_covered_one() {
+    let (world, seen) = named(Arm {
+        shrunk: true,
+        ..NAMES_THE_VERSION
+    });
+    assert_eq!(seen.load, (5, 0), "{seen:?}");
+    assert_eq!(seen.admits, (false, true), "{seen:?}");
+    assert_eq!(seen.served.1, [1, 2, 3, 4, 9], "{seen:?}");
+    let covered = "a recorded restore of a covered version";
+    assert_eq!(violated(world.judged()), (Obligation::History, covered));
 }
 
 /// The INVALIDATEs held ahead of one run of the page writes, at most.

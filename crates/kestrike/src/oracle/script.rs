@@ -383,10 +383,22 @@ impl Script {
     }
 
     pub(crate) fn publish_sized(&mut self, key: KeyId, label: Label, metadata: u32, body: u64) {
+        self.publish_sized_at((key, label), (metadata, body), None);
+    }
+
+    /// [`Script::publish_sized`] with the client-supplied `version` on the
+    /// publication, which an invalidation by interval judges it by.
+    pub(crate) fn publish_sized_at(
+        &mut self,
+        (key, label): (KeyId, Label),
+        lengths: (u32, u64),
+        version: Option<u64>,
+    ) {
         let op = self.fresh();
-        self.fill_rows(op, key, label, (metadata, body), None);
+        self.fill_rows(op, key, label, lengths, None);
         self.written(op, key, label, None);
-        let publish = self.open(op, ActionKind::Publish, key, Some(label));
+        let mut publish = self.open(op, ActionKind::Publish, key, Some(label));
+        publish.0.version = version;
         self.close(publish, Some(Outcome::Acknowledged));
     }
 
@@ -409,6 +421,13 @@ impl Script {
     pub(crate) fn invalidate(&mut self, key: KeyId, outcome: Outcome) -> OpId {
         let open = self.begin_invalidate(key);
         self.close(open, Some(outcome))
+    }
+
+    /// An acknowledged invalidation of the versions `lo` to `hi` of `key`.
+    pub(crate) fn invalidate_range(&mut self, key: KeyId, (lo, hi): (u64, u64)) -> OpId {
+        let mut open = self.begin_invalidate(key);
+        open.set_covers(Cover::Range { lo, hi });
+        self.close(open, Some(Outcome::Acknowledged))
     }
 
     pub(crate) fn deliver(

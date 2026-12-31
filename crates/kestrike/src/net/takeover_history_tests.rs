@@ -62,6 +62,7 @@ pub(crate) mod fleet;
 mod gameday_export;
 pub(crate) mod held_write;
 mod hold_order;
+mod interval_rows;
 mod live_only;
 #[cfg(test)]
 test_module! { mod pair_histories; }
@@ -234,6 +235,20 @@ enum Event {
     Cut { cut: CutId },
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
     Invalidate { n: u8, tenure: Option<Tenure> },
+    /// An acknowledged INVALIDATE of an object over the wire's `interval`, before the host loss or in a successor's
+    /// tenure, with the object's `label` at `version`. The product judges version 0 by its key, so there the event
+    /// writes the rows of [`Event::Invalidate`]. At another version its row covers the interval, and the label's
+    /// publication takes the version ([`World::record_event`]). An INVALIDATE removes an entry up to the interval's
+    /// high end, so where the interval lies above the version an eviction row of the label follows, `durable` when the
+    /// removal's record reached the media. An interval below the version leaves the entry in place.
+    InvalidateInterval {
+        n: u8,
+        label: Label,
+        tenure: Option<Tenure>,
+        interval: Interval,
+        version: u64,
+        durable: bool,
+    },
     /// `tenure` stored the coverage page of an object saturated, and the history put more entries on that page than it
     /// holds ([`World::note_saturated`]): the next load omits the object at every version, whether or not an INVALIDATE
     /// named it.
@@ -498,6 +513,7 @@ impl Event {
             Self::Publish { n, .. }
             | Self::Captured { n, .. }
             | Self::Invalidate { n, .. }
+            | Self::InvalidateInterval { n, .. }
             | Self::PageSaturated { n, .. }
             | Self::Unanswered { n, .. }
             | Self::Evict { n, .. }
@@ -539,6 +555,26 @@ impl Event {
             Self::Invalidate { n, tenure } => {
                 script.in_tenure(*tenure);
                 script.invalidate(KeyId(*n), ACK);
+            }
+            Self::InvalidateInterval {
+                n,
+                label,
+                tenure,
+                interval,
+                version,
+                durable,
+            } => {
+                let (n, label, tenure) = (*n, *label, *tenure);
+                let (low, high) = (interval.low().0, interval.high().0);
+                if *version == 0 {
+                    return Self::Invalidate { n, tenure }.record_by(client, script);
+                }
+                script.in_tenure(tenure);
+                script.invalidate_range(KeyId(n), (low, high));
+                if *version < low {
+                    let durable = *durable;
+                    Self::Evict { n, label, durable }.record_by(client, script);
+                }
             }
             Self::PageSaturated { n, tenure } => {
                 script.page_saturated(EVIDENCE, *tenure, KeyId(*n));
@@ -1845,10 +1881,36 @@ impl World {
                     script.without_information_next();
                 }
                 let stale = self.stale_reads.contains(&at);
-                event.record_by(if stale { STALE_CLIENT } else { CLIENT }, &mut script);
+                let client = if stale { STALE_CLIENT } else { CLIENT };
+                self.record_event(event, client, &mut script);
             }
         }
         script.finish()
+    }
+
+    /// Writes the rows of `event`, one of the world's, as [`Event::record_by`] does. The publication of a label that
+    /// an [`Event::InvalidateInterval`] of the history names at another version than 0 carries that version: the
+    /// oracle admits no publication without one on a key that an interval row names.
+    fn record_event(&self, event: &Event, client: ClientId, script: &mut Script) {
+        let Event::Publish { n, label, tenure } = event else {
+            return event.record_by(client, script);
+        };
+        let version = self.events.iter().find_map(|event| match event {
+            Event::InvalidateInterval {
+                n: of,
+                label: under,
+                version,
+                ..
+            } if (of, under) == (n, label) => Some(*version),
+            _ => None,
+        });
+        script.in_tenure(*tenure);
+        script.publish_sized_at(
+            (KeyId(*n), *label),
+            (METADATA, BODY),
+            version.filter(|&version| version != 0),
+        );
+        script.in_tenure(None);
     }
 
     /// A qualifying event counts as use across key groups when its tenure matches the row's tenure. An untagged
@@ -1865,7 +1927,7 @@ impl World {
         }
         let mut script = Script::new();
         for event in &self.events {
-            event.record(&mut script);
+            self.record_event(event, CLIENT, &mut script);
         }
         crate::oracle::used_drops(&script.finish())
     }
@@ -1929,6 +1991,7 @@ impl World {
                 Event::Publish { n, .. } => (*n, "a publication"),
                 Event::Captured { n, .. } => (*n, "a capture"),
                 Event::Invalidate { n, .. } => (*n, "an invalidation"),
+                Event::InvalidateInterval { n, .. } => (*n, "an invalidation by interval"),
                 Event::PageSaturated { n, .. } => (*n, "a saturated page"),
                 Event::Unanswered { n, .. } => (*n, "an unanswered invalidation"),
                 Event::Evict { n, .. } => (*n, "an eviction"),
@@ -3884,8 +3947,13 @@ fn interval() -> Interval {
 /// ([`Members`]) with this call: the index no longer holds it, whatever becomes of the INVALIDATE's
 /// acknowledgement.
 fn hold(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
+    hold_over(serving, n, interval())
+}
+
+/// [`hold`] over `interval`.
+fn hold_over(serving: &mut Serving<'_>, n: u8, interval: Interval) -> Result<bool, String> {
     let mut budget = WorkBudget::new(1 << 20);
-    let held = (serving.owner).invalidate_interval(&object_key(n), interval(), 4, &mut budget);
+    let held = (serving.owner).invalidate_interval(&object_key(n), interval, 4, &mut budget);
     let held = held.map_err(|refused| format!("{refused:?}"))?;
     let removed = held.is_some_and(|invalidation| invalidation.removed.is_some());
     if removed {
@@ -3905,6 +3973,17 @@ fn publish<S: Store, L: WatermarkLog>(
     n: u8,
     client: &mut StoreClient<S, L>,
 ) -> bool {
+    let tenure = Some(serving.tenure);
+    publish_as(world, serving, (n, Event::Invalidate { n, tenure }), client)
+}
+
+/// [`publish`] with `row` as the event of the acknowledged INVALIDATE.
+fn publish_as<S: Store, L: WatermarkLog>(
+    world: &mut World,
+    serving: &mut Serving<'_>,
+    (n, row): (u8, Event),
+    client: &mut StoreClient<S, L>,
+) -> bool {
     let key = object_key(n);
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
@@ -3916,8 +3995,7 @@ fn publish<S: Store, L: WatermarkLog>(
             return false;
         }
         if acknowledged.iter().any(|(of, _)| *of == key) {
-            let tenure = Some(serving.tenure);
-            world.events.push(Event::Invalidate { n, tenure });
+            world.events.push(row);
             return true;
         }
     }
