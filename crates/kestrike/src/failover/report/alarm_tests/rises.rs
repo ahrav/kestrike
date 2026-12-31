@@ -1,5 +1,6 @@
 //! For both whole and partial counts, each `positive` row with `again` set to 0 fires again when a matching record's
-//! count exceeds the run's previous reading.
+//! count exceeds the run's previous reading. Over the histories that step 5 of the activation runbook states for
+//! those rows, each row fires on the records the step names, and a row without one of its guards fires elsewhere.
 
 use serde_json::{Value, json};
 
@@ -39,24 +40,38 @@ const RISING: [(&str, Set); 8] = [
     }),
 ];
 
+/// One status of a history: its count, with each source flag true and the warm-up flag false but for the one flag
+/// the variant names. `Partial` reads `zones.flags.store` false, `Unreported` `zones.flags.reports` false,
+/// `Unlisted` `zones.flags.instances` false and `Warming` `zones.flags.warm-up` true.
 #[derive(Debug, Clone, Copy)]
 enum Read {
     Whole(u32),
     Partial(u32),
+    Unreported(u32),
+    Unlisted(u32),
+    Warming(u32),
 }
-use Read::{Partial, Whole};
+use Read::{Partial, Unlisted, Unreported, Warming, Whole};
 
 fn fires(row: &Value, set: Set, reads: &[Read]) -> Vec<usize> {
     let status = |(at, &read): (usize, &Read)| {
-        let (Whole(count) | Partial(count)) = read;
+        let (Whole(count) | Partial(count) | Unreported(count) | Unlisted(count) | Warming(count)) =
+            read;
         let mut part = part(1, at as u64 + 1);
-        (part.flags.reports, part.flags.instances) = (true, true);
-        part.flags.store = matches!(read, Whole(_));
+        part.flags.reports = !matches!(read, Unreported(_));
+        part.flags.instances = !matches!(read, Unlisted(_));
+        part.flags.store = !matches!(read, Partial(_));
+        part.flags.warm_up = matches!(read, Warming(_));
         set(&mut part, count);
         controls::Step::Status(vec![part])
     };
     let steps: Vec<controls::Step> = reads.iter().enumerate().map(status).collect();
-    let (on, at) = firing_times(row, &steps);
+    fired_at(row, &steps)
+}
+
+/// The records of `steps`, counted from 0, that `row` fires on.
+fn fired_at(row: &Value, steps: &[controls::Step]) -> Vec<usize> {
+    let (on, at) = firing_times(row, steps);
     let position = |us: &u64| at.iter().position(|read| read == us).unwrap();
     on.iter().map(position).collect()
 }
@@ -178,6 +193,130 @@ fn a_row_whose_count_the_status_carries_reads_a_partial_record_as_a_whole_one() 
         ],
     );
     assert_eq!(read, ["moved-unserved", "stale-serving", "volume-lost"]);
+}
+
+/// A history of the activation check over the rows of [`RISING`]: the field of the one guard that a status of the
+/// history reads in the state the guard's filter names, `None` where every status is whole; the statuses; the
+/// statuses, counted from 0, that a row which states a guard on that field fires on, or every row where the field
+/// is `None`; and, where the check states the history for the other rows as well, the statuses such a row fires
+/// on.
+type History = (
+    Option<&'static str>,
+    &'static [Read],
+    &'static [usize],
+    Option<&'static [usize]>,
+);
+
+/// The histories that step 5 of the activation runbook states for the rows of [`RISING`]. Each position follows
+/// from the row and from `Rule`. A row of `again` 0 over a window of one report fires on a count above zero that
+/// opens a run and on a count above the run's last one, and a count of zero that the row reads ends the run. A
+/// guard on a source flag holds a status it matches whose count is zero or at most the run's last one, a guard on
+/// the warm-up flag holds every status it matches, and a held status leaves the run as it stands.
+const CHECK: [History; 9] = [
+    (None, &[Whole(0), Whole(1), Whole(2)], &[1, 2], None),
+    (None, &[Whole(0), Whole(1), Whole(1)], &[1], None),
+    (None, &[Whole(2), Whole(1), Whole(2)], &[0, 2], None),
+    (
+        Some("zones.flags.store"),
+        &[Whole(1), Partial(0), Whole(1)],
+        &[0],
+        Some(&[0, 2]),
+    ),
+    (
+        Some("zones.flags.store"),
+        &[Whole(2), Partial(1), Whole(2)],
+        &[0],
+        Some(&[0, 2]),
+    ),
+    (
+        Some("zones.flags.store"),
+        &[Whole(1), Partial(2), Whole(2)],
+        &[0, 1],
+        Some(&[0, 1]),
+    ),
+    (
+        Some("zones.flags.reports"),
+        &[Whole(1), Unreported(0), Whole(1)],
+        &[0],
+        None,
+    ),
+    (
+        Some("zones.flags.instances"),
+        &[Whole(1), Unlisted(0), Whole(1)],
+        &[0],
+        None,
+    ),
+    (
+        Some("zones.flags.warm-up"),
+        &[Whole(0), Warming(1), Whole(1)],
+        &[2],
+        None,
+    ),
+];
+
+/// An evaluator that skips one guard of a row fails the activation check: each row fires over each history of
+/// [`CHECK`] stated for it on the statuses the history names, and the row without any one of its guards fires
+/// elsewhere over one of those histories or more.
+#[test]
+fn each_guard_taken_out_of_a_rising_row_moves_a_firing_over_the_histories_of_the_activation_check()
+{
+    let catalog = catalog();
+    let mut unmoved = Vec::new();
+    for (id, set) in RISING {
+        let row = row(&catalog, id);
+        let guards: Vec<String> = (row["guard"].as_array().unwrap().iter())
+            .map(|filter| filter["field"].as_str().unwrap().to_owned())
+            .collect();
+        let stated = |&(field, reads, held, read): &History| match field {
+            Some(field) if !guards.iter().any(|guard| guard == field) => read.map(|on| (reads, on)),
+            _ => Some((reads, held)),
+        };
+        let histories: Vec<(&[Read], &[usize])> = CHECK.iter().filter_map(stated).collect();
+        for &(reads, expected) in &histories {
+            assert_eq!(fires(&row, set, reads), expected, "{id}: {reads:?}");
+        }
+        for guard in guards {
+            let mut blind = row.clone();
+            let kept = |filter: &Value| filter["field"] != guard.as_str();
+            blind["guard"].as_array_mut().unwrap().retain(kept);
+            let moved =
+                |&(reads, expected): &(&[Read], &[usize])| fires(&blind, set, reads) != expected;
+            if !histories.iter().any(moved) {
+                unmoved.push((id, guard));
+            }
+        }
+    }
+    assert_eq!(
+        unmoved,
+        [],
+        "a guard whose removal moves no firing over the row's histories"
+    );
+}
+
+/// The reports, counted from 0, that `owner-unstarted` fires on over reports of one host and one writer boot whose
+/// `unstarted_owners` reads `counts`.
+fn unstarted(counts: &[u64]) -> Vec<usize> {
+    let report = |&count: &u64| {
+        let mut state = controls::host_state();
+        state.unstarted_owners = Some(count);
+        controls::Step::Report {
+            host: 1,
+            state: Box::new(state),
+            entries: Vec::new(),
+        }
+    };
+    let steps: Vec<controls::Step> = counts.iter().map(report).collect();
+    fired_at(&row(&catalog(), "owner-unstarted"), &steps)
+}
+
+/// The histories that step 5 of the activation runbook states for `owner-unstarted`, the one report row of `again`
+/// 0, which states no guard: the row fires on a count above zero that opens a run and on each count above the
+/// run's last one. An evaluator that hears `again` 0 on a status row alone fires once over the first history.
+#[test]
+fn the_report_row_of_again_0_fires_on_the_reports_the_activation_check_names() {
+    assert_eq!(unstarted(&[0, 1, 2]), [1, 2]);
+    assert_eq!(unstarted(&[0, 1, 1]), [1]);
+    assert_eq!(unstarted(&[2, 1, 2]), [0, 2]);
 }
 
 #[test]
