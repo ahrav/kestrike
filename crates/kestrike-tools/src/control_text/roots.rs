@@ -42,7 +42,10 @@ static INCLUDE: LazyLock<regex::Regex> =
 /// another macro than the standard library's.
 const ROOTED: &str = "::core::include!";
 /// An `extern crate` item that gives a crate the name `core`, which [`ROOTED`] then names.
-/// Between its tokens stand the lexer's blanks.
+/// Between its tokens stand the lexer's blanks. Every such item of a build stands in the
+/// root's own text: the compiler refuses a macro-expanded `extern crate` that takes a name of
+/// the extern prelude, as `core` is, and one that an included file holds, so neither a
+/// macro's input nor a sibling makes the alias in a text that builds.
 pub(super) static ALIASING: LazyLock<regex::Regex> = LazyLock::new(|| {
     let gap = blank();
     compiled(&format!(

@@ -1647,3 +1647,47 @@ fn the_constants_of_a_nested_table_are_counted_in_the_body_of_its_module() {
     let unbound = read("inside").unwrap_err();
     assert!(unbound.contains("by `NAME`"), "{unbound}");
 }
+
+/// The compiler discards a file's interpreter line ahead of its lexer: nothing on the line
+/// opens a comment or a literal, and nothing on it is code. The table below such a line is
+/// the one the build compiles, and the reader gives its cases, below a line that opens a
+/// block comment or a string, below one that a later line's comment mark would close, and
+/// below one that spells a table of its own. A reader that masks the whole text reads the
+/// line's comment on through the table and finds none, and one that reads the line as code
+/// takes the table spelled there. A first line whose `#!` has a bracket as its next token,
+/// on that line or the next, is an inner attribute and no interpreter line.
+#[test]
+fn the_table_below_an_interpreter_line_is_the_one_the_compiler_builds() {
+    use std::ffi::OsStr;
+
+    use super::{Reader, Start, constant_gate};
+
+    let table = "const CASES: [(&str, fn()); 1] = [(\"below::the_line\", run)];\n";
+    let rest =
+        "fn run() {}\nfn cases(table: &[(&str, fn())]) {}\nfn main() {\n    cases(&CASES);\n}\n";
+    let spelled = "const CASES: [(&str, fn()); 1] = [(\"on::the_line\", run)];";
+    for (line, closed) in [
+        ("", ""),
+        ("#!/usr/bin/env tool\n", ""),
+        ("#!/usr/bin/env tool /*\n", ""),
+        ("#!/usr/bin/env tool \"\n", ""),
+        ("#!/usr/bin/env tool /*\n", "// */\n"),
+        (&*format!("#!/usr/bin/env tool {spelled} /*\n"), "// */\n"),
+        ("#! /* a note */ [allow(dead_code)]\n", ""),
+        ("#!\n[allow(dead_code)]\n", ""),
+    ] {
+        let root = format!("{line}{table}{closed}{rest}");
+        let top = planted(
+            "reader-table-below-a-line",
+            &[("crates/k/tests/probe.rs", &root)],
+        );
+        let mut reader = Reader::new(&top.0);
+        let gate = &mut constant_gate;
+        let found = reader.cases_from(OsStr::new("k"), Start::Target("probe"), "", gate);
+        assert_eq!(
+            found.unwrap(),
+            Ok(vec!["below::the_line".to_owned()]),
+            "{root}"
+        );
+    }
+}

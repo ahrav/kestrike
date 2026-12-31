@@ -288,7 +288,10 @@ impl<'a> Reader<'a> {
     /// with the file of the scope for a module or a scope on the way whose attributes the gate has
     /// no meaning for. `InvalidData` with the file's path for a root or a module file that
     /// resolves outside the checkout, and, with the file that holds the declarations, for a
-    /// module on the way that the build declares twice. `FileTooLarge` with the file of the
+    /// module on the way that the build declares twice and for the last module of the id
+    /// beside a declaration of it that gives no scope. `InvalidData` with the file's path
+    /// for an including file of a tools package and for a sibling file that the read
+    /// refuses. `FileTooLarge` with the file of the
     /// scope that takes the reader past the source it retains over its walks and builds,
     /// 1 GiB of texts, of masks and of what the index of a name's declarations copies: the
     /// reader then keeps none of the lookup's scopes, and the texts that the walk read on the
