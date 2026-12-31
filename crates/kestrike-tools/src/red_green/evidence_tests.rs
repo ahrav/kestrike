@@ -704,7 +704,7 @@ fn one_leg(scratch: &Scratch) -> (PathBuf, PathBuf) {
 }
 
 /// Holds the read of the leg's file `name`, whose length stands at `index` of the lengths read,
-/// to `bound`. A file of exactly the bound reads as before, to its last byte. A file of one byte
+/// to `bound`. A file of exactly the bound is read to its last byte. A file of one byte
 /// more is unreadable by its path, and no part of it is returned: a read to the file's end gives
 /// the leg's readings there. The case compares the lengths read and the sentence of an
 /// unreadable file, so a failure prints no file.

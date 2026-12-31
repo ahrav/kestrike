@@ -254,7 +254,7 @@ fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_wri
 /// The lane reads an artifact record within the bound that the plant runner holds for the same
 /// record, 16 MiB. Each record of the case is a whole record that names an executable, with
 /// white space behind it, written as bytes. A record of exactly the bound gives the executable's
-/// line, as before. A record of one byte more gives none, as one that cannot be read: a read to
+/// line. A record of one byte more gives none, as one that cannot be read: a read to
 /// the file's end takes it for its record and writes the line.
 ///
 /// A record of twice the bound holds the read to its length, which the summary does not show:
