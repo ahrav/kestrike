@@ -830,8 +830,8 @@ fn private_build(top: &Path, tree: &Path, revision: &Text) -> Result<Result<(), 
     Ok(Ok(()))
 }
 
-/// The nested chaos inputs need the workspace profile to fit the test threads' stacks.
-/// Other Cargo tests of the same tip use it too so they can reuse the library test build.
+/// Match the workspace lane so Cargo can reuse the library test build across commands.
+/// These defaults apply to dependencies without their own package settings.
 fn workspace_profile(cargo: &mut Command) {
     cargo
         .env("CARGO_PROFILE_DEV_OPT_LEVEL", "1")
