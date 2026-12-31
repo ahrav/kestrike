@@ -87,8 +87,9 @@ const STAT: &str = "9 0 72 1 9 0 72 1 0 1 1 9 0 72 1 0 0\n";
 pub(in crate::tools) const BOOT: &str = "0277bb5b-068b-4665-a6c7-dd39ec48f1cc\n";
 pub(in crate::tools) const PRODUCT: &str = "made.large\n";
 const COMMON: &str = "--cpus 0-1 --limit-s 600";
-/// An hour, far behind the starts of a sweep that runs to its end: such a sweep starts fio well
-/// over a hundred times, and no case holds it to its limit.
+/// The limit of a sweep whose case holds nothing of the limit. Such a sweep starts fio dozens of
+/// times, and well over a hundred where it runs to its end, and the limit counts each start, so
+/// it stands an hour off.
 const SWEEP_LIMIT_S: u64 = 3_600;
 
 pub(in crate::tools) struct Cell {
@@ -157,8 +158,9 @@ impl Cell {
                 runs_least: 6,
                 most: Duration::from_secs(5_400),
             },
-            // The stand-in returns at once and states a run of the seconds it was asked for, so
-            // the clock gives the command those seconds and none of the time that a start took.
+            // The clock gives the command the seconds it asked of fio, warm seconds among them
+            // and one at the least, and none of the time that a start took. The command's limit
+            // and the end of the overwrites read the host's clock and not this one.
             clock: |_, asked| asked.max(Duration::from_secs(1)),
             now_us,
             pause: std::thread::sleep,
