@@ -5393,6 +5393,9 @@ struct Kept<'r> {
     unit: (&'r str, &'r str),
     /// How many children of the supervisor's record run behind the release.
     running: usize,
+    /// How many processes the unit's control group holds behind the release ([`group_members`]),
+    /// `None` where that did not read.
+    members: Option<usize>,
     /// The running boot's id.
     boot: &'r str,
 }
@@ -5405,7 +5408,9 @@ impl Kept<'_> {
     /// and remedy alone: the tool takes the owner lock ahead of its read of the mark, so a release
     /// beside a process that holds the directory ends at the lock's refusal, which is another error.
     /// The mappings file read as a regular file ahead of the release and behind it, with one SHA-256.
-    /// The unit reads `failed` or `inactive`, and no child of the supervisor's record runs.
+    /// The unit reads `failed` or `inactive`, its control group holds no process, and no child of the
+    /// supervisor's record runs: the probe of a child reads every failure as a process that runs no
+    /// more, so the control group is the read that a probe which failed cannot pass.
     ///
     /// # Errors
     ///
@@ -5439,10 +5444,15 @@ impl Kept<'_> {
         };
         let sum: String = sum.iter().map(|byte| format!("{byte:02x}")).collect();
         let ((unit, state), running, boot) = (self.unit, self.running, self.boot);
-        if !(matches!(state, "failed" | "inactive") && running == 0) {
+        let stopped = matches!(state, "failed" | "inactive") && self.members == Some(0);
+        if !(stopped && running == 0) {
+            let members = self
+                .members
+                .map_or_else(|| "unread".to_owned(), |held| held.to_string());
             return Err(format!(
-                "a process of the owner runs behind the refused release: {unit} reads {state} and \
-                 {running} of the supervisor's children run"
+                "a process of the owner runs behind the refused release: {unit} reads {state}, the \
+                 processes of its control group read {members} and {running} of the supervisor's \
+                 children run"
             ));
         }
         Ok([
@@ -5451,13 +5461,36 @@ impl Kept<'_> {
                 "observe: custody: the mappings file stands with the SHA-256 it had ahead of the release, {sum}"
             ),
             format!(
-                "observe: custody: no process of the owner runs: unit={unit} state={state} and no child of the supervisor's record runs"
+                "observe: custody: no process of the owner runs: unit={unit} state={state}, its control group holds no process and no child of the supervisor's record runs"
             ),
             format!(
                 "observe: release refused under the mark of the running boot {boot}: custody of the \
                  owner's devices is kept to this host's boot, and the host gave no device back"
             ),
         ])
+    }
+}
+
+/// How many processes the control group of a unit holds, from the service manager's answer to
+/// `show --property=ControlGroup`, `control` with its status, and `text`, the read of a file: 0 where
+/// the unit has no control group, where the group is gone, and where its `cgroup.procs` holds no
+/// line, and the count of its lines otherwise. `None` where the answer did not end at 0 or the file
+/// did not read for another cause than its absence.
+fn group_members(
+    (status, control): (Option<i32>, &str),
+    text: &dyn Fn(&str) -> std::io::Result<String>,
+) -> Option<usize> {
+    let group = control.trim_end();
+    if status != Some(0) {
+        return None;
+    }
+    if group.is_empty() {
+        return Some(0);
+    }
+    match text(&format!("/sys/fs/cgroup{group}/cgroup.procs")) {
+        Ok(members) => Some(members.lines().count()),
+        Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
     }
 }
 
@@ -7202,11 +7235,16 @@ fn succeeded(side: Side) {
                 let runs = recorded_whole(directory).unwrap_or_else(|unread| {
                     unmet(&format!("the supervisor's record does not read: {unread}"))
                 });
+                let group = ["show", "--property=ControlGroup", "--value", unit.as_str()];
+                let (shown, control) = ran("systemctl", &group);
                 let kept = Kept {
                     release: (status, &out, &errors),
                     sums: [ahead, sum()],
                     unit: (&unit, active.trim_end()),
                     running: runs.iter().filter(running).count(),
+                    members: group_members((shown, &control), &|path| {
+                        std::fs::read_to_string(path)
+                    }),
                     boot: boot.as_deref().expect("the boot of the mark that was read"),
                 };
                 for line in kept.lines().unwrap_or_else(|failed| unmet(&failed)) {
@@ -10071,6 +10109,7 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
             sums,
             unit: (UNIT, state),
             running,
+            members: Some(0),
             boot: BOOT,
         }
     }
@@ -10085,8 +10124,8 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
             "ab".repeat(32)
         ),
         format!(
-            "observe: custody: no process of the owner runs: unit={unit} state=failed and no child \
-             of the supervisor's record runs"
+            "observe: custody: no process of the owner runs: unit={unit} state=failed, its control \
+             group holds no process and no child of the supervisor's record runs"
         ),
         format!(
             "observe: release refused under the mark of the running boot {boot}: custody of the \
@@ -10134,6 +10173,39 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
         let opening = "a process of the owner runs behind the refused release: ";
         assert!(failed.starts_with(opening), "{failed}");
     }
+    // The unit's control group holds no process: a unit that reads `failed` with no child that the
+    // probe shows running, and whose control group holds a process or did not read, gives no witness.
+    for (members, read) in [(Some(1), "1"), (None, "unread")] {
+        let held = Kept {
+            members,
+            ..kept(refused, sums, "failed", 0)
+        };
+        let failed = format!(
+            "a process of the owner runs behind the refused release: {unit} reads failed, the \
+             processes of its control group read {read} and 0 of the supervisor's children run"
+        );
+        assert_eq!(held.lines(), Err(failed));
+    }
+    // The control group's members ([`group_members`]): none for a unit with no group, for a group
+    // that is gone and for one whose `cgroup.procs` holds no line. An answer that did not end at 0,
+    // and a file that did not read for another cause, are no count.
+    let group = "/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service";
+    let procs = format!("/sys/fs/cgroup{group}/cgroup.procs");
+    let read = |answer: (Option<i32>, &str), file: Result<&str, std::io::ErrorKind>| {
+        group_members(answer, &|path| {
+            assert_eq!(path, procs);
+            file.map(str::to_owned).map_err(std::io::Error::from)
+        })
+    };
+    let gone = Err(std::io::ErrorKind::NotFound);
+    let listed = format!("{group}\n");
+    assert_eq!(read((Some(0), &listed), Ok("")), Some(0));
+    assert_eq!(read((Some(0), &listed), gone), Some(0));
+    assert_eq!(read((Some(0), &listed), Ok("41\n42\n")), Some(2));
+    let denied = Err(std::io::ErrorKind::PermissionDenied);
+    assert_eq!(read((Some(0), &listed), denied), None);
+    assert_eq!(read((Some(1), &listed), Ok("")), None);
+    assert_eq!(group_members((Some(0), "\n"), &|_| unreachable!()), Some(0));
 
     assert_eq!(booted_behind(None, Some(boot)), Ok(None));
     assert_eq!(booted_behind(None, None), Ok(None));
