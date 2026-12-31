@@ -2835,5 +2835,15 @@
           "drops no checkpoint",
           "Every host that owns the volume or stands by for it states one `engine_bytes`",
           "With N = 0 the plan has no figure"],
-   "out": ["start cold"]}
+   "out": ["start cold"]},
+  {"case": "the_committed_blocker_runbook_parks_a_warm_load_that_held_to_the_count_and_names_the_act_that_reruns_its_owner",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"section": "## A plan with no room for the tables of shared pages"}, {"flat": true}],
+   "in": ["The supervisor reruns such a start while the shard record counts fewer than five attempts past its manifest; the start that reaches five parks the owner ([a warm load that holds at every start](#a-warm-load-that-holds-at-every-start)), which then starts no more by itself: [step P1](#step-p1-read-the-park-and-rerun-the-owner) makes no rerun for a refusal for memory and escalates."]},
+  {"case": "the_committed_blocker_runbook_parks_a_warm_load_that_held_to_the_count_and_names_the_act_that_reruns_its_owner",
+   "document": "docs/runbooks/failover/RB-blocker.md",
+   "region": [{"step": "P1", "field": "Action"}],
+   "in": ["memory with no cause is of the volume's budget for the load, which refuses again at every start of one build, configuration and checkpoint, of the host's allocator, or of a plan with no room for the tables of shared pages, which refuses again at every start of that plan ([a plan with no room for the tables of shared pages](#a-plan-with-no-room-for-the-tables-of-shared-pages)).",
+          "The entry does not tell the three apart; the start's line names the third."],
+   "out": ["the entry does not tell the two apart"]}
 ]}

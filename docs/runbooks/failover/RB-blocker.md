@@ -1989,7 +1989,11 @@ object and ended. It installed nothing, and the checkpoint stands.
 
 **What the next start does by itself.** The same again. The refusal carries no cause, so
 [the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) holds (`decide`, module `host::fallback`) and
-drops no checkpoint. The shard serves nothing until the act below. A standby judges the tables on its own
+drops no checkpoint. The supervisor reruns such a start while the shard record counts fewer than five attempts
+past its manifest; the start that reaches five parks the owner
+([a warm load that holds at every start](#a-warm-load-that-holds-at-every-start)), which then starts no more by
+itself: [step P1](#step-p1-read-the-park-and-rerun-the-owner) makes no rerun for a refusal for memory and
+escalates. The shard serves nothing until the act below. A standby judges the tables on its own
 `engine_bytes` at its takeover.
 
 **What ends it.** Every host that owns the volume or stands by for it states one `engine_bytes`: that of the start
@@ -2451,8 +2455,10 @@ among them, is no hold: the supervisor reruns it, and its bump raises the figure
   `entries.load_cause` reads `saved` among them: make no rerun and escalate. Memory with the cause `limit` is
   [a warm plan the engine budget cannot hold](#a-warm-plan-that-the-engine-budget-cannot-hold); memory with no
   cause is of the volume's budget for the load,
-  which refuses again at every start of one build, configuration and checkpoint, or of the host's allocator, and
-  the entry does not tell the two apart. A saved state is refused again at every start of one
+  which refuses again at every start of one build, configuration and checkpoint, of the host's allocator, or of a
+  plan with no room for the tables of shared pages, which refuses again at every start of that plan
+  ([a plan with no room for the tables of shared pages](#a-plan-with-no-room-for-the-tables-of-shared-pages)).
+  The entry does not tell the three apart; the start's line names the third. A saved state is refused again at every start of one
   build, configuration and checkpoint, and behind a rerun the start's own fallback can clear the checkpoint
   ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). An end that read `unreadable` with no
   `entries.load_cause` is of a unit or block whose content the
