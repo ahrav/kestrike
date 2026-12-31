@@ -25,6 +25,9 @@ mod admission_tests;
 #[path = "duties_transfer_writes_tests.rs"]
 mod writes_tests;
 
+#[path = "duties_transfer_membership_tests.rs"]
+mod membership_tests;
+
 #[path = "handoff_replay_tests.rs"]
 mod handoff_replay_tests;
 
@@ -1063,8 +1066,16 @@ type Due = fn(&TestDuties<'_>) -> bool;
 /// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
 /// the first object or step that failed.
 fn standby_serves(left: &Requested) -> Result<(), String> {
-    use super::step_tests::{Choices, Reached, run_cycle_as, warm_objects};
-    let mut held = warm_objects();
+    standby_serves_exactly(left, super::step_tests::warm_objects())
+}
+
+/// [`standby_serves`] for the membership `held`: each object of `held` is served with its exact bytes, and each other
+/// key of [`KEYS`](super::step_tests::KEYS) answers missing.
+fn standby_serves_exactly(
+    left: &Requested,
+    mut held: super::step_tests::Held,
+) -> Result<(), String> {
+    use super::step_tests::{Choices, Reached, run_cycle_as};
     let (mut choices, mut reached) = (Choices::of(1), Reached::default());
     crate::host::serve::tests::inline(|| {
         run_cycle_as(
