@@ -157,7 +157,8 @@ mod clock_probe {
     use std::time::{Duration, Instant};
 
     use kestrike::storage::portable::{
-        ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, Reading, SegmentV2Inputs,
+        ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, ReaderSettings, Reading,
+        SegmentV2Inputs,
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
@@ -170,8 +171,7 @@ mod clock_probe {
     pub(super) struct Words {
         pub(super) segment: PathBuf,
         pub(super) marker: PathBuf,
-        /// The scale's word and the scale it names.
-        pub(super) scale: (&'static str, ClockScale),
+        pub(super) scale: ClockScale,
         pub(super) read_attempts: u32,
         pub(super) bracket_limit_ns: u64,
         pub(super) max_uncertainty_ns: u64,
@@ -211,8 +211,8 @@ mod clock_probe {
                 "--marker" => set(&mut marker, name, PathBuf::from(value()?))?,
                 "--scale" => {
                     let named = match value()?.to_str() {
-                        Some("utc-smeared") => ("utc-smeared", ClockScale::UtcSmeared),
-                        Some("utc-stepped") => ("utc-stepped", ClockScale::UtcStepped),
+                        Some("utc-smeared") => ClockScale::UtcSmeared,
+                        Some("utc-stepped") => ClockScale::UtcStepped,
                         _ => return Err("--scale needs utc-smeared or utc-stepped".into()),
                     };
                     set(&mut scale, name, named)?;
@@ -557,7 +557,7 @@ mod clock_probe {
         SegmentV2::from_files(
             segment,
             marker,
-            words.scale.1,
+            words.scale,
             words.read_attempts,
             words.bracket_limit_ns,
         )
@@ -645,16 +645,18 @@ mod clock_probe {
             Some(wait_ms) => format!("wait-ms={wait_ms}"),
             None => "no-wait-bound".to_owned(),
         };
-        // `Debug` escapes the bytes a path holds that are not UTF-8, so the line names each path exactly. The line
-        // goes out in one write.
+        // `ReaderSettings` prints the six settings under the names of their words. It escapes the bytes a path
+        // holds that are not UTF-8, so the line names each path exactly. The line goes out in one write.
+        let settings = ReaderSettings {
+            segment: &words.segment,
+            marker: &words.marker,
+            scale: words.scale,
+            read_attempts: words.read_attempts,
+            bracket_limit_ns: words.bracket_limit_ns,
+            max_uncertainty_ns: words.max_uncertainty_ns,
+        };
         let first = format!(
-            "clock-probe segment={:?} marker={:?} scale={} read-attempts={} bracket-limit-ns={} max-uncertainty-ns={} {bound} arch={} time-ns={} inputs={}\n",
-            words.segment,
-            words.marker,
-            words.scale.0,
-            words.read_attempts,
-            words.bracket_limit_ns,
-            words.max_uncertainty_ns,
+            "clock-probe {settings} {bound} arch={} time-ns={} inputs={}\n",
             standing.arch,
             standing.time_ns.word(),
             standing.inputs,
@@ -2529,7 +2531,7 @@ mod clock_probe_tests {
         let defaults = parsed(&[], "utc-stepped");
         assert_eq!(defaults.segment, Path::new(DEFAULT_SEGMENT));
         assert_eq!(defaults.marker, Path::new(DEFAULT_MARKER));
-        assert_eq!(defaults.scale, ("utc-stepped", ClockScale::UtcStepped));
+        assert_eq!(defaults.scale, ClockScale::UtcStepped);
         assert_eq!(
             (
                 defaults.read_attempts,
@@ -2542,7 +2544,7 @@ mod clock_probe_tests {
         let given = parsed(&["--marker", "/b", "--segment", "/a"], "utc-smeared");
         assert_eq!(given.segment, Path::new("/a"));
         assert_eq!(given.marker, Path::new("/b"));
-        assert_eq!(given.scale, ("utc-smeared", ClockScale::UtcSmeared));
+        assert_eq!(given.scale, ClockScale::UtcSmeared);
         for (arch, ordered) in [("x86_64", true), ("aarch64", true), ("riscv64", false)] {
             for opened in [true, false] {
                 assert_eq!(

@@ -26,7 +26,16 @@ device step.
 same paths, scale, read attempts, suspend-bracket limit and clock contract,
 and waits up to the start's `START_WAIT` (30 s) under the same stop. It then
 takes one monotonic sample and one reading and judges them by
-`Recovery::verdict`, the warm load's own check. The line on standard output
+`Recovery::verdict`, the warm load's own check. It prints two lines on
+standard output. The first opens with the word `clock-reading` and names
+what that reader is constructed with, in six members: `segment` and
+`marker`, the two paths in quotes, `scale`, `read-attempts`,
+`bracket-limit-ns` and `max-uncertainty-ns`. Each member stands under the
+name of the word of `kestrike-inspect clock-probe` that takes its value,
+without that word's two hyphens, in the order and the text of that probe's
+first line. So a probe of this program's reader takes its six words from
+this line, and a probe that was given them prints the same six members
+behind the word `clock-probe`. The second line
 names the trust and the reason, the earliest and latest bounds, the
 contract's maximum uncertainty, whether the monotonic sample stood ahead,
 and the daemon digest the reader parsed. Exit status 0 is a reading a warm

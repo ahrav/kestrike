@@ -29,7 +29,7 @@ use crate::storage::device::DeviceClaim;
 use crate::storage::device::ReservationLimits;
 use crate::storage::device::connect::{self, Unready, file_size_signal_blocked, hold, stop};
 use crate::storage::device::{ARENA, MAX_COMMAND};
-use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, START_WAIT};
+use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT, ReaderSettings, START_WAIT};
 use crate::storage::{
     AttachError, AttachShape, BufferArena, BufferConfig, Cleanup, ClockContract, ClockScale,
     CpuSet, Disk, EngineBudget, FeedContract, HugepageSize, IO_UNIT, InitError, InitPhase,
@@ -2043,20 +2043,37 @@ pub(super) fn attach<'s, 'a, P: Platform, D: Disk>(
     )
 }
 
+/// The settings of the reader that the soak's start constructs. [`owner_clock`] takes each of the six from here,
+/// and the first line of the word `clock-reading` prints them.
+fn owner_settings() -> ReaderSettings<'static> {
+    ReaderSettings {
+        segment: Path::new(DEFAULT_SEGMENT),
+        marker: Path::new(DEFAULT_MARKER),
+        scale: CLOCK.scale,
+        read_attempts: CLOCK_READ_ATTEMPTS,
+        bracket_limit_ns: CLOCK_BRACKET_NS,
+        max_uncertainty_ns: CLOCK.max_uncertainty_ns,
+    }
+}
+
 fn owner_clock(wait: Duration) -> Result<SegmentV2, String> {
+    let settings = owner_settings();
     SegmentV2::open_waiting(
-        Path::new(DEFAULT_SEGMENT),
-        Path::new(DEFAULT_MARKER),
-        CLOCK.scale,
-        CLOCK_READ_ATTEMPTS,
-        CLOCK_BRACKET_NS,
+        settings.segment,
+        settings.marker,
+        settings.scale,
+        settings.read_attempts,
+        settings.bracket_limit_ns,
         wait,
         Serving::requested,
-        CLOCK.max_uncertainty_ns,
+        settings.max_uncertainty_ns,
     )
     .map_err(|error| format!("clock: {error:?}"))
 }
 
+/// The exit status and the two lines of the word `clock-reading`: `clock-reading` and the settings of the reader
+/// that the soak's start constructs, as [`ReaderSettings`] prints them, then the line of one reading of that
+/// reader.
 pub fn owner_clock_reading() -> Result<(u8, String), String> {
     let _serving =
         Serving::try_installed().map_err(|error| format!("the stop signals: {error}"))?;
@@ -2064,11 +2081,11 @@ pub fn owner_clock_reading() -> Result<(u8, String), String> {
     let sample = LinuxPlatform.now_ticks();
     let reading = clock.read();
     let digest = clock.writer_digest();
-    Ok(crate::storage::portable::owner_clock::line(
-        &CLOCK,
-        sample,
-        &reading,
-        digest.as_ref(),
+    let (status, line) =
+        crate::storage::portable::owner_clock::line(&CLOCK, sample, &reading, digest.as_ref());
+    Ok((
+        status,
+        format!("clock-reading {}\n{line}", owner_settings()),
     ))
 }
 
