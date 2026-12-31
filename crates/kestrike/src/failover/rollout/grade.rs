@@ -52,8 +52,10 @@ pub enum Grade {
 /// host's own entry takes precedence over that grade.
 ///
 /// A healthy grade releases a restart. It releases a transfer only beside two readings the gate keeps across ticks:
-/// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which tell the transfer from
-/// a takeover that left the same record.
+/// the outgoing owner's reported exit and the target's lineage recovery ([`graded`]), which through report schema 9 do
+/// not tell the transfer from a takeover write that left the same record and device holder. From schema 10 a new
+/// positive lineage reading requires the end label `role-changed`; a completed lineage recovery labeled `takeover` or
+/// the owner's `overtaken` exit reads against the transfer. An ended-exit reading counts beside labeled lineage alone.
 pub fn grade(action: &Action, observation: &Observation<'_>, bounds: &Bounds) -> Grade {
     graded(action, observation, bounds, false, &|_| false, false).0
 }

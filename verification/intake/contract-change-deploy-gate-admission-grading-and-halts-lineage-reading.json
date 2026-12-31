@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-lineage-reading",
+  "kind": "contract-change",
+  "changed": "The clause of deploy-gate-admission-grading-and-halts on a transfer above the count its write leaves says that the recovery kind supplies the grade's reading of the target's takeover from the entry, and no longer that it is the gate's only reading of one. An entry that reports no kind or a restart halts nothing by that reading and leaves the transfer unreleased on basic evidence unless the gate already holds the lineage reading. The clause put the restart that a target ran after a takeover among the entries that wait. It says now that a takeover write of the withdrawn owner's tenure that ran no further leaves the target's restart to show a completed lineage recovery at the count of its own bump, as the transfer's write does, and what each report schema makes of that recovery: the unlabeled reading through schema 9, and from schema 10 the end label role-changed for the transfer and takeover against it, beside the owner's overtaken exit. The code stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "The listed case a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_recovery_at_its_own_bump holds the first four parts: the reading from the entry, the entry of no kind or of a restart that halts nothing, the transfer left unreleased unless the lineage reading is held, and that such an entry shows no lineage recovery. The listed cases of failover::rollout::tests::ended hold the labels: a_completed_lineage_recovery_counts_for_a_transfer_beside_role_changed_alone_in_schema_10, a_lineage_recovery_above_the_target_s_first_bump_reads_takeover_by_its_label_alone and an_owner_s_present_exit_that_reads_overtaken_halts_takeover_and_keeps_the_slot. The part on a takeover that ran no further than its write stands by reading, by recovered in crates/kestrike/src/failover/rollout/grade.rs and its doc, and by no case."
+  }
+}

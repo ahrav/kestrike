@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-deploy-phase-requests-transfer-hold",
+  "kind": "contract-change",
+  "changed": "The clause of zone-loop-deploy-phase-requests on an unreleased transfer bounds its hold of the shard's reservation, designation and release. It said that the hold stands until the transfer's slot ends. The hold stands only while the survey reads the shard's record as naming the outgoing owner at the admitted generation and attempt count and finds no need for a fresh takeover host, and not where the target reads unserved while the owner's report shows the request not taken. The clause gave a shard with such a fresh need to the hold, and says now that this transfer holds none of those steps, nor the shard's attach start, there. The code stands as it was.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-deploy-phase-requests",
+    "reason": "The listed case an_unreleased_transfer_holds_its_shard_only_at_its_admitted_tenure holds the hold at the admitted tenure and its end at one more attempt with the transfer still unreleased. It shows no change of the owner or of the generation alone, no need for a fresh takeover host and none of the three steps themselves: those stand by reading of held in crates/kestrike/src/failover/zone_loop/deploy.rs. The listed cases an_unreleased_transfer_whose_owner_and_target_both_read_lost_holds_no_shard and an_unreleased_transfer_whose_owner_reads_lost_beside_an_unenrolled_target_holds_no_shard hold the fresh need. The end of the hold beside an unserved target stands by the case the_final_entry_of_a_held_incarnation_at_the_admitted_tenure_keeps_the_transfer_s_shard_held of crates/kestrike/src/failover/zone_loop_tests/deploy.rs, whose last tick reads the owner's entry with no exit."
+  }
+}
