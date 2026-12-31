@@ -5992,7 +5992,8 @@ without words prints the rows, the states, the words of a void pair and of a ref
 ```sh
 bash scripts/tool.sh measure-raw-pair plan --workload FILE
 bash scripts/tool.sh measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE \
-  [--record FILE] --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
+  [--record FILE] [--page-lines first-unit-form] [--purpose pilot] \
+  --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
 ```
 
 The tool serves a device kind's ceiling run: three ignored cases of the cache crate's test build time the
@@ -6157,8 +6158,10 @@ between the two as `differences`, the ten tenth rates of the part's first `satur
 part's direction, the part's word, `baseline` or `peak`, or `null`, and each reason for which it names
 none; for each part of the volume, under `page_open` and
 `page_close`, its two readings of the statistics page and, under `page_look`, the case's look where the
-part holds one, with `page_lines` beside the header of a volume's file whose failed page lines hold no
-state; under `allowance` the four values as given and, for hits and for fills, the cap, the peak's term
+part holds one; beside the header of a volume's file of the first unit's form, one whose failed page
+lines hold no state or one that the call names with `--page-lines first-unit-form`, `page_lines` with the
+word `first-unit-form`, and in each part of such a file both readings as failed and no look; under
+`allowance` the four values as given and, for hits and for fills, the cap, the peak's term
 and the threshold in body bytes a second; under `paired`, for each of the five latency rows, the
 nearest-rank figure at the row's quantile over the sums of the volume's and the wire's latency at one
 tape position, with the count of the positions paired and of those left out, beside `by`, the word
@@ -6168,6 +6171,15 @@ under `reference`, the reference's commit and patch set. It holds the terms of t
 `low` and `high` as such: the least and the greatest of a wire part's ten tenths are the `low` and the
 `high`, ahead of the cap, of a throughput line that the wire's part gives. It holds none of the counts by
 record size that the bound on a throughput line reads.
+
+A volume's file of the first unit's form gives pilot lines alone. `lines` knows the form from the file
+where a failed page line holds no `state`, and from the call's `--page-lines first-unit-form`, which an
+order takes from the build record of the volume case, where every page read returned; it refuses, at
+exit 1, that word beside a failed page line with a `state` and beside a file with no page line. For a
+file of that form `lines` prints no line and creates no record, at exit 1, unless the call states
+`--purpose pilot`; with it, the lines are those of the file's rows and the record names the form. A call
+that states neither word beside a first unit's file whose every page read returned reads it as a second
+unit's: the form of such a file is the order's to state.
 
 The tool exits 0 once its output is written whole, 1 for an input that is unread or refused, for a
 reservation that finds no memory and for a record that is not created, a path that holds an entry among
