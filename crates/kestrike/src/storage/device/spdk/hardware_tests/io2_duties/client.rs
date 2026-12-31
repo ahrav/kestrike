@@ -71,10 +71,17 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// a poll at most. Where the watch steps a front once in each of its calls, at most four polls of this client stand
 /// between two of the owner on the same thread, so a stall of that thread spends four resends of the get's ladder at most.
 /// The session's opening gives up behind 50 resends 20 ms apart.
-pub(super) fn config(owner: &OwnerConfig, places: u32) -> ClientConfig {
-    let (retry_us, window) = (3_000, owner.caps.window);
+///
+/// # Errors
+///
+/// The cut names a wait of the owner with more resends of a fill than the product's client counts, whose fills would else
+/// end ahead of their deadline.
+pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, Cut> {
+    let (retry_us, window, wait_us) = (3_000, owner.caps.window, owner.serve.max_wait_us);
     let slots = owner.caps.slots.min(places.saturating_add(2));
-    ClientConfig {
+    let attempts = u32::try_from(wait_us / retry_us)
+        .map_err(|_| Cut::new(format!("client: {wait_us} us of resends of a fill")))?;
+    Ok(ClientConfig {
         endpoint: owner.endpoint,
         principal: PRINCIPALS[0],
         caps: Caps { slots, window },
@@ -84,14 +91,11 @@ pub(super) fn config(owner: &OwnerConfig, places: u32) -> ClientConfig {
             window,
             boxes: slots * window,
         },
-        upload: UploadConfig {
-            retry_us,
-            attempts: (owner.serve.max_wait_us / retry_us) as u32,
-        },
+        upload: UploadConfig { retry_us, attempts },
         bootstrap_retry_us: 20_000,
         bootstrap_attempts: 50,
         batch: owner.batch,
-    }
+    })
 }
 
 /// What a client borrows for its life.
@@ -114,9 +118,9 @@ impl Memory {
     ///
     /// # Errors
     ///
-    /// The cut names an arena that does not map, or the refused release board.
+    /// The cut is that of [`config`], or it names an arena that does not map or the refused release board.
     pub(super) fn new(owner: &OwnerConfig, places: u32) -> Result<Self, Cut> {
-        let config = config(owner, places);
+        let config = config(owner, places)?;
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
         let fragments = (EXTENT_PAYLOAD / u64::from(FRAGMENT_LEN)) as u32 + 1;

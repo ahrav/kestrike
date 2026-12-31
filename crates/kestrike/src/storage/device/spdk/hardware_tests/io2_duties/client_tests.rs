@@ -209,9 +209,9 @@ fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
         },
         ..endpoint
     };
-    let slots = config(&endpoint, places).caps.slots;
+    let slots = config(&endpoint, places).unwrap().caps.slots;
     assert_eq!(slots, places + 2);
-    assert_eq!(config(&wide, places).caps.slots, slots);
+    assert_eq!(config(&wide, places).unwrap().caps.slots, slots);
     let (count, first) = (slots as usize + 2, slots.min(endpoint.batch) as usize);
     let cancelled = slots.div_ceil(endpoint.batch);
     let objects = Objects {
@@ -290,15 +290,23 @@ fn a_request_that_the_client_refuses_for_good_ends_at_its_deadline() {
 
 /// The client holds its requests to the longest wait of its own owner's endpoint. Over a wait of 7 s a fill and a get that
 /// the owner leaves with no answer stand a microsecond ahead of 7 s behind their start and end failed in the turn that
-/// opens there. The product's client is given the resends of a fill's control frame for the same wait, one each 3 ms.
+/// opens there. The product's client is given the resends of a fill's control frame for the same wait, one each 3 ms. It
+/// counts them in 32 bits, so the longest wait that a client is made for is one of 4,294,967,295 resends. A longer one is
+/// refused: a count cut to those bits would be 0 at 3 ms more, and each fill would end at its first resend.
 #[test]
 fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     const OTHER_US: u64 = 7_000_000;
     let (shape, residents) = mixed(4);
     let mut plan = Plan::new(&shape, &residents, 8, 32).unwrap();
-    plan.host.owner.serve.max_wait_us = OTHER_US;
-    let configured = config(&plan.host.owner, plan.host.places.client_large);
-    assert_eq!(configured.upload.attempts, 2_333);
+    let places = plan.host.places.client_large;
+    let mut resends = |wait_us| {
+        plan.host.owner.serve.max_wait_us = wait_us;
+        config(&plan.host.owner, places).map(|configured| configured.upload.attempts)
+    };
+    assert_eq!(resends(12_884_901_887_999), Ok(4_294_967_295));
+    let why = Cut::new("client: 12884901888000 us of resends of a fill");
+    assert_eq!(resends(12_884_901_888_000), Err(why));
+    assert_eq!(resends(OTHER_US), Ok(2_333));
     let objects = Objects {
         seed: SEED,
         classes: &shape.classes,
