@@ -2575,12 +2575,14 @@ fn the_vetting_step_compares_the_volume_records_layout_with_the_plans() {
         a `keys_max` of 5000 plans the recorded layout";
     assert_eq!(more.vet(&recorded(narrow), &shard), Err(words.to_owned()));
     // A start that plans by the record refuses it as well, whichever of the two has more entries.
-    for (keys_max, record) in [(5_000, wider), (5_001, narrow)] {
+    for (keys_max, record, other) in [(5_000, wider, 5_001), (5_001, narrow, 5_000)] {
         let config = Config {
             keys_max,
             ..configured()
         };
-        assert!(recorded_on(&config, None, &record).is_err(), "{keys_max}");
+        let refused = recorded_on(&config, None, &record).expect_err("another entry count");
+        let words = format!("a `keys_max` of {other} plans the recorded layout");
+        assert!(refused.refusal.ends_with(&words), "{refused:?}");
     }
 
     let earlier = recorded(crate::failover::records::Layout {

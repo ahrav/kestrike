@@ -924,11 +924,13 @@ a smaller `engine_bytes` the plan can choose a layout of fewer entries: the
 volume and reads no record. Where the `layout:` line of the volume's record
 states more `entries` than the `layout` line that `plan` prints under the
 file's values, the budget does not hold the recorded layout, and the exit
-says nothing of that volume. Fewer `entries` in the record are no stop under
-the `keys_max` and the `object_bytes` that the volume's owner runs under.
-Where one of the two has changed, a record that parts from the printed line
-in any field is a stop: the start can find no layout that is the record's, and
-then ends with status 2. Leave
+says nothing of that volume. Fewer `entries` in the record are no stop by
+themselves: the start plans by the record and can open such a volume under the
+`keys_max` and the `object_bytes` that laid it out. A build may admit other
+layouts than the one that laid the volume out, and another `keys_max` or
+`object_bytes` lays out others too, and a start that finds none for the record
+ends with status 2. [RB-wave](runbooks/failover/RB-wave.md), "The code at step
+1", says which files a wave takes where the two lines differ. Leave
 1,048,576 bytes above the `requested` that a refusal printed: that holds
 65,536 moves of 16 bytes, and the host holds that much more for the owner. A build that changes
 what it charges for an entry moves the charge by that change for each entry,
