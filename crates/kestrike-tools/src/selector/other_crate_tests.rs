@@ -720,6 +720,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "running_file::tests::a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply",
     "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone",
     "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
+    "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`

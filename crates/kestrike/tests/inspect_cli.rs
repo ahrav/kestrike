@@ -6354,13 +6354,17 @@ family=SuffixBound reads=1-2 writes=2-2
     /// `because=` with the inspector's digest; a
     /// set that no output prints, here one under the owner's digest, a second set of one digest and a set
     /// with no row; and a row whose range runs high to low or whose family stands twice in its set. Each
-    /// record is the fixture with one line changed, but for three that are the fixture cut: behind its last
-    /// digest line, for the set with no row, and ahead of its last set, the soak program's, for an output
-    /// whose set the record does not hold and, with that output's line changed as well, for one that takes
-    /// the inspector's set with a `because=`. A reader that let any output take any printed set would read
-    /// the owner's line with the binder's digest and the last of the cuts as records. A capture that its
-    /// reader refuses ends 2 as well, with that reader's line. The laid files are whole in each run, so a
-    /// `built` that judged them beside a record it should refuse would print lines.
+    /// record is the fixture with one line changed, but for four. Three are the fixture cut at a line's
+    /// end: behind its last digest line, for the set with no row, and ahead of its last set, the soak
+    /// program's, for an output whose set the record does not hold and, with that output's line changed as
+    /// well, for one that takes the inspector's set with a `because=`. A reader that let any output take
+    /// any printed set would read the owner's line with the binder's digest and the last of those cuts as
+    /// records. The fourth is the fixture without its last byte: it holds every line of the record and no
+    /// line feed behind the last one, where the form ends each line by one, and is refused by its last
+    /// line. A reader that split the text at its line feeds and asked for none behind the last line would
+    /// read it as the record and print `laid=7/7`. A capture that its reader refuses ends 2 as well, with
+    /// that reader's line. The laid files are whole in each run, so a `built` that judged them beside a
+    /// record it should refuse would print lines.
     #[test]
     fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
         let files = Files::new("built-refused");
@@ -6531,6 +6535,14 @@ family=SuffixBound reads=1-2 writes=2-2
         assert_eq!(
             files.said(&words),
             refused("\"changed\": line 9 states because= for an output other than kestrike-owner")
+        );
+        let unended = record.strip_suffix('\n');
+        let unended = unended.expect("premise: a line feed ends the fixture's last line");
+        assert_eq!(unended.lines().count(), 177, "premise: the fixture's lines");
+        files.write("changed", unended);
+        assert_eq!(
+            files.said(&words),
+            refused("\"changed\": line 177 is not ended by a line feed")
         );
         let capture = files.write("refused.set", "release=1\n");
         assert_eq!(

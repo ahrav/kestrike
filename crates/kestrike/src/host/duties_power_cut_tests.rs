@@ -68,6 +68,7 @@ struct Left {
     store: Shared,
     media: Media,
     acked: Vec<Mutation>,
+    passes: PassNotes,
     pending: Option<(u8, Vec<u8>)>,
     durable: usize,
     certified: usize,
@@ -771,6 +772,7 @@ fn tenure_or_cut(
             let mut target = None::<(u8, Vec<u8>, bool)>;
             let (ended, dead) = (Cell::new(false), Cell::new(false));
             let acked = RefCell::new(Vec::<Mutation>::new());
+            let passes = RefCell::new(PassNotes::default());
             let pending = RefCell::new(None::<(u8, Vec<u8>)>);
             let floors = Cell::new((0, 0));
             let publications = Cell::new(0);
@@ -843,6 +845,7 @@ fn tenure_or_cut(
                             media: copied_media(&media),
                             image,
                             acked: acked.borrow().clone(),
+                            passes: passes.borrow().clone(),
                             pending: pending.borrow().clone(),
                             durable,
                             certified,
@@ -944,6 +947,8 @@ fn tenure_or_cut(
                         let before = floors.get().1;
                         floors.set((done, if own.certified == durable { done } else { before }));
                     }
+                    let pass = duties.capture.as_ref().map(|capture| &capture.pass);
+                    passes.borrow_mut().turned(storage, pass, session, acked.borrow().len());
                     if duties.open != Open::Opened || ended.get() {
                         return exit;
                     }
@@ -1013,6 +1018,9 @@ fn tenure_or_cut(
                             true => {
                                 let filled = fill_sized(owner, storage, &mut filling, (n, payload));
                                 pending.replace(filling.is_some().then(|| (n, payload.clone())));
+                                if matches!(filled, Some(Err(_))) {
+                                    passes.borrow_mut().refused = acked.borrow().len();
+                                }
                                 match filled {
                                     None if filling.is_none() => target = None,
                                     None => {}
@@ -1047,6 +1055,7 @@ fn tenure_or_cut(
                     }
                     if shape.walk.is_some() {
                         notes.borrow_mut().changed(storage, &acked.borrow());
+                        passes.borrow_mut().changed(storage, &acked.borrow());
                     }
                     if first_ack.get().is_none() && !acked.borrow().is_empty() {
                         first_ack.set(Some(turns));
@@ -1106,6 +1115,7 @@ fn tenure_or_cut(
                 store: stage.store.clone(),
                 media: stage.media.clone(),
                 acked: acked.take(),
+                passes: passes.take(),
                 pending: None,
                 durable,
                 certified,
@@ -1860,7 +1870,9 @@ fn prefix_and_marks(
     (prefix, marks)
 }
 
-/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart.
+/// `dropped` is `Reopened::dropped` and `refusal` is `Reopened::refusal` of the row's restart. `pass` is
+/// `PassNotes::at_cut` with the count of FILLs first, and `None` also at a cut in the teardown. `witnesses` counts the
+/// rows of `left_to_their_removes` in a shape that states its walk.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Row {
     round: u64,
@@ -1870,6 +1882,8 @@ struct Row {
     waiting: String,
     landed: String,
     named: bool,
+    pass: Option<(usize, [usize; 2])>,
+    witnesses: usize,
     ledger: usize,
     prefix: Option<usize>,
     covered: usize,
@@ -2279,6 +2293,7 @@ fn sweep(
                 line.push_str(&format!(" MARKS {marks:?}"));
             }
             lines.push(line);
+            let witnesses = (shape.walk).map_or(0, |_| left_to_their_removes(&left).len());
             rows.push(Row {
                 round,
                 draw: cut_seed,
@@ -2287,6 +2302,8 @@ fn sweep(
                 waits: left.waiting,
                 changed: left.landed,
                 named: left.record.checkpoint.is_some(),
+                pass: (left.passes.at_cut(&left.acked)).filter(|_| left.ended.is_none()),
+                witnesses,
                 ledger: left.acked.len(),
                 prefix: served_prefix,
                 covered: left.covers_acked.len(),
@@ -4897,6 +4914,7 @@ mod replacement_tests;
 
 #[path = "duties_later_walk_tests.rs"]
 mod later_walk_tests;
+use later_walk_tests::walk_removal_tests::{PassNotes, left_to_their_removes};
 
 pub(crate) use replacement_tests::single_reach_replacements;
 

@@ -1132,3 +1132,62 @@ fn a_process_that_joins_the_group_behind_the_listing_is_not_read() {
     assert_eq!(control.judged().expect("judged").len(), 1);
     assert!(control.stands());
 }
+
+/// A FIFO at a marker's name holds no census. The marker's open waits for no writer, and the
+/// marker reads as one that cannot be read, which holds the host and stays. A read whose open
+/// waits is released by a writer the case opens, and fails the case.
+#[test]
+fn a_fifo_at_a_marker_s_name_holds_the_host_as_unreadable_and_its_open_waits_for_no_writer() {
+    let one = One::new("custody-marker-fifo", "");
+    let marker = one.scratch.0.join("custody/m.json");
+    fs::remove_file(&marker).expect("the marker's file goes");
+    fifo(&marker);
+    let (custody, table, boot) = (
+        one.scratch.0.join("custody"),
+        one.proc(),
+        one.scratch.0.join("boot"),
+    );
+    let pipe = marker.clone();
+    let judged = released(
+        "the census beside a marker that is a FIFO with no writer",
+        move || held_custody(&custody, &table, &boot).map_err(|error| error.to_string()),
+        move || partner(&pipe),
+    );
+    assert_eq!(
+        judged.expect("judged"),
+        [Text::from(format!("{} (unreadable)", marker.display()))]
+    );
+    assert!(one.stands());
+}
+
+/// The census reads a marker within a bound of 1 MiB, and a longer marker reads as one that
+/// cannot be read, which holds the host and stays. Each marker of the case is a whole record of a
+/// durable marker with white space behind it, written as bytes, so a read to the file's end
+/// takes the longer one for its record: the case fails there for the missing bound and not for
+/// what the file holds. A marker of exactly the bound still reads as its record, which a bound
+/// that refuses its own length fails.
+#[test]
+fn a_marker_is_read_within_its_bound_and_one_byte_past_it_holds_the_host_as_unreadable() {
+    let bound = 1 << 20;
+    let record = r#"{"pgid": null, "durable": true, "profile": "p", "role": "r", "episode": "e", "custody": "c"}"#;
+    let judged = |length: usize| {
+        let one = One::new("custody-marker-bound", "");
+        let marker = one.scratch.0.join("custody/m.json");
+        let mut bytes = record.as_bytes().to_vec();
+        bytes.resize(length, b' ');
+        crate::hit_gate::test_support::fitting(&marker, length);
+        fs::write(&marker, bytes).expect("the marker is written");
+        let held = one.judged().expect("judged");
+        assert!(one.stands(), "{length}: the marker stays");
+        (held, one.marker())
+    };
+    let (held, marker) = judged(bound);
+    let durable = format!("p/r (episode e): c; remove {marker} once the hazard is confirmed over");
+    assert_eq!(held, [Text::from(durable)], "a marker of the bound");
+    let (held, marker) = judged(bound + 1);
+    assert_eq!(
+        held,
+        [Text::from(format!("{marker} (unreadable)"))],
+        "a marker one byte past the bound"
+    );
+}

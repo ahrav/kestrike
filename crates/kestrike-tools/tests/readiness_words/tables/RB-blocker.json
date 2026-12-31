@@ -390,7 +390,7 @@
   {"case": "a_committed_impaired_volume_clears_only_on_a_status_ok_in_a_state_the_loop_reads_available",
    "document": "docs/runbooks/failover/RB-hold-device.md",
    "region": [{"step": "V3"}],
-   "in": ["- **Precondition:** step V1 shows the impairment, or step D2's read of the volume's EC2 status, made with step V1's two reads, shows it. ",
+   "in": ["- **Precondition:** step V1 shows the impairment, or step D2's or step C2's read of the volume's EC2 status, made with step V1's two reads, shows it. ",
           "- **Action:** open a case with `{escalation_provider}` naming the volume id"],
    "out": ["step V1 shows the impairment. "]},
   {"case": "a_committed_impaired_volume_clears_only_on_a_status_ok_in_a_state_the_loop_reads_available",
