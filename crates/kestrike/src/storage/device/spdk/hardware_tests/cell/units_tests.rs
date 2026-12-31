@@ -2445,9 +2445,10 @@ fn stop_refuses_an_owner_s_record_above_the_last_start_ahead_of_that_start_s_cle
 /// below it, is what a lost open left: stop refuses it by name, where the history reads otherwise as one that never
 /// opened. Beside its open record it changes no answer. A loop over the ready records alone answers 0 for each of the
 /// other six. The gated owner's other
-/// seven are held to no open record: it writes its gated, loaded and successor records ahead of the open record, can write its
+/// eight are held to no open record: it writes its gated, loaded, adopted and successor records ahead of the open record,
+/// can write its
 /// instant and status records there, and leaves its tenure record and its status record with no open record where it is
-/// killed ahead of that one. A loop that took one of the seven would refuse the stop of such a start.
+/// killed ahead of that one. A loop that took one of the eight would refuse the stop of such a start.
 #[test]
 fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
     for kind in [
@@ -2478,6 +2479,7 @@ fn stop_refuses_a_record_written_behind_an_open_that_its_start_does_not_hold() {
                 "endings",
                 "instant",
                 "loaded",
+                "adopted",
                 "successor",
                 "returned",
                 "gated",

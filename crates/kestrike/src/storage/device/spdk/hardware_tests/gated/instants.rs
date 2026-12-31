@@ -622,7 +622,7 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 ///
 /// A start that left no open record and none of these is passed over, whatever other record of its owner
 /// stands: a kind whose writer can leave an entry ahead of the start's accepted open, or ahead of that open's
-/// record, is not counted. A tenure, took, loaded, successor or gated record is what an owner leaves that was
+/// record, is not counted. A tenure, took, loaded, adopted, successor or gated record is what an owner leaves that was
 /// cut ahead of its open, and a status, an end or a returned record stands behind a refused open as well. An
 /// instant record can stand ahead of the open record: a turn of the gated owner runs the instant's hook ahead of
 /// handing the accepted open to its record's writer. A gated owner writes a ready record behind its accepted open

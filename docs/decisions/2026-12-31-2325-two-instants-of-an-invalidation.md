@@ -43,7 +43,11 @@ because an answer would replace it under its one name. The owner of the start
 behind the interruption writes `cell-adopted.<ordinal>` at its first serving
 turn, ahead of the socket's bind: the intervals of that key in the coverage
 that its recovery adopted, and whether they exclude the version. Reason: a miss
-of the key does not prove that the recovery adopted the invalidation.
+of the key does not prove that the recovery adopted the invalidation. Only an
+owner that entered its tenure writes that record, so its kind joins `OWNED` of
+`storage/device/spdk/hardware_tests/cell/exercise.rs`, from which every reader
+of such records counts it, by the entry of 2026-12-27 that opens "A record that
+only an entered owner writes joins every reader of such records".
 
 **The fill.** `fill` sends the pattern through its first invalidation and no
 act behind it, prints the hold's record and the instant's word, and writes no

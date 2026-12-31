@@ -163,6 +163,7 @@ fn a_start_takes_the_form_of_each_start_that_entered_a_tenure_whatever_became_of
         "ready",
         "instant",
         "loaded",
+        "adopted",
         "successor",
         "returned",
         "gated",
