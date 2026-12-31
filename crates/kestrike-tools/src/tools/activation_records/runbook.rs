@@ -26,7 +26,7 @@ use std::fmt;
 use std::ops::Range;
 
 use super::form::{EFFECT_ITEM, Form, Line, REVISION};
-use crate::readiness::{EFFECT, HEADER};
+use crate::readiness::{EFFECT, blocked, header_cells, is_blank};
 
 /// The word an Effect item holds for the step that two persons decide.
 pub const MARK: &str = "TWO-PERSON-REQUIRED";
@@ -181,26 +181,24 @@ fn absent(row: &str) -> String {
 }
 
 /// `header_revision` reads the row [`REVISION`] of the runbook `text` from its header table and
-/// holds no other line to a form. The table stands under a first line that opens with `# ` and an
-/// empty line: its head is [`HEADER`], and its rows run to the next empty line.
+/// holds no other line to a form. The table stands under a first line that opens with `# ` and one
+/// or more blank lines, and it is read as the page shows it, by [`header_cells`]: it ends where
+/// another block starts, a heading or a fence among them, and not at an empty line alone.
 ///
 /// # Errors
 ///
 /// `header_revision` returns one sentence for a text with no such table, for a table with no row
-/// `| Revision | content |` or with two, and for a content that is no number.
+/// `Revision` or with two, and for a content that is no number.
 pub(super) fn header_revision(text: &str) -> Result<u64, String> {
-    let mut lines = lines(text);
-    let titled = lines.next().is_some_and(|line| line.starts_with("# "));
-    let headed = ["", HEADER[0], HEADER[1]].map(|line| lines.next() == Some(line));
-    let headed = titled && headed == [true; 3];
-    let row = format!("| {REVISION} | ");
-    let mut contents = lines
-        .take_while(|line| headed && !line.is_empty())
-        .filter_map(|line| line.strip_prefix(row.as_str())?.strip_suffix(" |"));
-    match (contents.next(), contents.next()) {
-        (Some(content), None) => numbered(content),
-        (None, _) => Err(absent(REVISION)),
-        (Some(_), Some(_)) => Err(format!("the header table holds two rows `{REVISION}`")),
+    let lines = blocked(text);
+    let blank = |line: &&(_, &str, _)| is_blank(line.1);
+    let gap = lines[1..].iter().take_while(blank).count();
+    let titled = gap > 0 && lines[0].1.starts_with("# ");
+    let table = if titled { &lines[1 + gap..] } else { &[] };
+    match header_cells(table, REVISION)[..] {
+        [content] => numbered(content),
+        [] => Err(absent(REVISION)),
+        _ => Err(format!("the header table holds two rows `{REVISION}`")),
     }
 }
 

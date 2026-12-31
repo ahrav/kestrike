@@ -8,7 +8,7 @@ use regex::Regex;
 
 use super::citations::BLOCK;
 use super::{
-    CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
+    Block, CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
     unescape, unled, unlinked, unspanned, visible,
 };
 use crate::classes;
@@ -220,14 +220,31 @@ fn row_cells(line: &str) -> Vec<&str> {
     cells
 }
 
-/// `stated_status` returns the second cell of each header-table row whose first cell is `Status`, in
-/// row order. Blank lines contain only spaces or tabs. The table opens when the input has at least
-/// five lines, the first line starts with `# `, the second line is blank, the third line's cells are
-/// `Row` and `Content`, and the fourth line holds two delimiter cells: hyphens with an optional colon
-/// on either side. The table body ends before the first line that has an assigned block or matches
-/// `BLOCK`.
+/// `is_blank` holds for a line of spaces and tabs alone.
+pub fn is_blank(line: &str) -> bool {
+    line.trim_matches([' ', '\t']).is_empty()
+}
+
+/// `stated_status` returns the cells of the row `Status` of the header table of `content`, as
+/// [`header_cells`] reads them. The table opens at the third line, where the first line starts with
+/// `# ` and the second is blank.
 pub fn stated_status(content: &str) -> Vec<&str> {
-    let empty = |line: &str| line.trim_matches([' ', '\t']).is_empty();
+    match &blocked(content)[..] {
+        [(_, title, _), (_, second, _), table @ ..]
+            if title.starts_with("# ") && is_blank(second) =>
+        {
+            header_cells(table, "Status")
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `header_cells` returns the second cell of each row whose first cell is `name`, in row order, of
+/// the header table that `lines`, lines as [`blocked`] gives them, open with. The table opens where
+/// `lines` holds at least three lines, the first line's cells are `Row` and `Content`, and the second
+/// line holds two delimiter cells: hyphens with an optional colon on either side. The table body ends
+/// before the first line that has an assigned block or matches `BLOCK`.
+pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -> Vec<&'c str> {
     let tagged = |line: &str| {
         let rest = line.trim_start_matches(' ');
         line.len() - rest.len() <= 3 && rest.starts_with('<')
@@ -238,20 +255,17 @@ pub fn stated_status(content: &str) -> Vec<&str> {
         let cell = cell.strip_suffix(':').unwrap_or(cell);
         !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')
     };
-    let lines = blocked(content);
-    let opens = lines.len() > 4
-        && lines[0].1.starts_with("# ")
-        && empty(lines[1].1)
-        && row_cells(lines[2].1) == HEADER_CELLS
-        && matches!(row_cells(lines[3].1)[..], [left, right] if ruled(left) && ruled(right));
+    let opens = lines.len() > 2
+        && row_cells(lines[0].1) == HEADER_CELLS
+        && matches!(row_cells(lines[1].1)[..], [left, right] if ruled(left) && ruled(right));
     if !opens {
         return Vec::new();
     }
-    lines[4..]
+    lines[2..]
         .iter()
         .take_while(|(_, line, block)| block.is_none() && !ends(line))
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
-            ["Status", cell, ..] => Some(cell),
+            [first, cell, ..] if first == name => Some(cell),
             _ => None,
         })
         .collect()

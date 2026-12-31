@@ -749,8 +749,8 @@ pub use committed::{Committed, context};
 pub use constants::{INPUT_LIMIT, README, RUNBOOKS};
 pub use decode::{decoded, unescape, unquote, unseen};
 pub use effect::{
-    EFFECT, Effect, HEADER, HEADER_ROWS, Readings, live_rungs, plain, plainly, read_lines,
-    readings, routed, shown, stated_effect, stated_status, unlived,
+    EFFECT, Effect, HEADER, HEADER_ROWS, Readings, header_cells, is_blank, live_rungs, plain,
+    plainly, read_lines, readings, routed, shown, stated_effect, stated_status, unlived,
 };
 pub use entry::{check_entry, check_rehearsal, entry_place, read_index};
 pub use fis_grade::{failed_injection, fis_grade, held_doubts, lane_events, witnessed};

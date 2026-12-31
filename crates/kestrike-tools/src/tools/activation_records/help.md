@@ -163,10 +163,12 @@ that both hold with different bytes reads a header row `Revision` at the head ab
 base. Name as the base the commit that the join lands on, such as its first parent, and no fork
 point: two branches that each raise a runbook from one number to the next join with no conflict,
 and that join stands above the fork point and not above the branch it lands on. The row is read
-from the table under the runbook's title, so a runbook outside the strict form is compared as well.
-A runbook that one of the two commits lacks, as behind a rename, is not compared. Where the row at
-the base gives no number, every number at the head stands above it. Both commits are read from
-Git's object store as `check` reads one.
+from the header table as a page shows it, so a runbook outside the strict form is compared as well:
+the table opens with the cells `Row` and `Content` behind a first line that opens with `# ` and one
+or more blank lines, and it ends at a blank line or where another block starts, such as a heading or
+a fence. A row behind that end is no row of it. A runbook that one of the two commits lacks, as
+behind a rename, is not compared. Where the row at the base gives no number, every number at the
+head stands above it. Both commits are read from Git's object store as `check` reads one.
 
 The word has three limits: it reserves no number among open branches, so two of them can hold one
 number until the second is joined; it recovers no undercount that the base holds; and it judges

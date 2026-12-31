@@ -1007,6 +1007,13 @@ fn revised(revision: &str) -> String {
     RUNBOOK.replace("| Revision | 4 |", &row)
 }
 
+/// `revisions` is the built tool's word `revisions` started with `args` in the work tree of `repo`.
+fn revisions(repo: &Repo, args: &[&str]) -> Run {
+    let mut command = repo.command(BINARY);
+    command.arg(&repo.temp).args([NAME, "revisions"]).args(args);
+    finished(spawn_with_input(&mut command, ""))
+}
+
 /// The word `revisions` holds a join against the commit it lands on. Two branches from one
 /// commit at 42 each change another line of one runbook and raise it to 43, and Git joins them
 /// with no conflict: against the first branch's tip the join is refused by the file and both
@@ -1018,11 +1025,7 @@ fn revised(revision: &str) -> String {
 #[test]
 fn a_join_is_refused_until_a_changed_runbook_reads_a_revision_above_the_commit_it_lands_on() {
     let repo = Repo::new("activation-records-revisions");
-    let compared = |args: &[&str]| {
-        let mut command = repo.command(BINARY);
-        command.arg(&repo.temp).args([NAME, "revisions"]).args(args);
-        finished(spawn_with_input(&mut command, ""))
-    };
+    let compared = |args: &[&str]| revisions(&repo, args);
     let pass = |changed: usize, base: &str| {
         format!("changed runbooks: {changed}; each reads a `Revision` above that of {base}\n")
     };
@@ -1083,14 +1086,62 @@ fn a_lower_revision_or_none_is_refused_over_a_number_and_no_other_base_asks_one(
             None => repo.base.clone(),
         };
         repo.commit(&[(PATH, revised(after))]);
-        let mut command = repo.command(BINARY);
-        let args = [NAME, "revisions", "--base", &base];
-        command.arg(&repo.temp).args(args);
-        let run = finished(spawn_with_input(&mut command, ""));
+        let run = revisions(&repo, &["--base", &base]);
         let said = run.stdout + &run.stderr;
         assert!(
             run.code == Some(code) && said.contains(words),
             "{before:?} {after}: {said}"
         );
+    }
+}
+
+/// A second empty line under the title leaves the header table where the page shows it, and the
+/// word `check` reads such a text. A change of that line alone is a changed runbook with the
+/// base's number, so it is refused in both directions.
+#[test]
+fn a_header_table_behind_two_empty_lines_is_read_on_either_side() {
+    let repo = Repo::new("activation-records-spaced-table");
+    let plain = revised("43");
+    let spaced = swapped(
+        &plain,
+        &[("\n\n| Row | Content |", "\n\n\n| Row | Content |")],
+    );
+    read_runbook(&spaced).expect("the text stands in the strict form");
+    let mut base = repo.commit(&[(PATH, &spaced)]);
+    for text in [&plain, &spaced] {
+        let head = repo.commit(&[(PATH, text)]);
+        let refusal = format!(
+            "activation-records: {PATH}: at the head `Revision` reads 43, and at the base {base} \
+             `Revision` reads 43; a changed runbook reads a number above its base's\n"
+        );
+        assert_eq!(refused(revisions(&repo, &["--base", &base])), refusal);
+        base = head;
+    }
+}
+
+/// The page ends a table where another block starts, with no empty line between them. A head that
+/// lost its row and holds a numbered example of one behind such a block reads no number.
+#[test]
+fn a_row_behind_the_block_that_ends_the_header_table_is_no_revision() {
+    let repo = Repo::new("activation-records-table-end");
+    let base = repo.commit(&[(PATH, revised("42"))]);
+    let last = "| Evidence | The record of steps 1 to 9. |\n";
+    for block in [
+        "## An example\n",
+        "```\n",
+        "> An example\n",
+        "---\n",
+        "- An example\n",
+    ] {
+        let example = format!("{last}{block}| Revision | 43 |\n");
+        let lost = revised("42").replace("| Revision | 42 |\n", "");
+        repo.commit(&[(PATH, lost.replace(last, &example))]);
+        let refusal = format!(
+            "activation-records: {PATH}: at the head the header table holds no row `Revision`, \
+             and at the base {base} `Revision` reads 42; a changed runbook reads a number above \
+             its base's\n"
+        );
+        let said = refused(revisions(&repo, &["--base", &base]));
+        assert_eq!(said, refusal, "{block:?}");
     }
 }
