@@ -111,10 +111,12 @@ the first as well. Where the digests differ, both routes go on:
 - Build again into a new, empty prefix, with what the record's host had: on
   x86-64 `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`,
   the portable install, with `--enable-asan` beside it for a sanitized
-  install, and on any host the development files named above. Give the build
-  the options of the refused install's own build, `--enable-asan` and
-  `--target-arch` among them: named bare it makes a native install of no
-  sanitizer, whose flags select another record.
+  install, and on any host the development files named above. A build that
+  repeats the refused install's kind takes the options of that install's own
+  build, `--enable-asan` and `--target-arch` among them: named bare it makes
+  a native install of no sanitizer, whose flags select another record. The
+  portable build takes `--target-arch=x86-64-v2` in the place of the
+  install's own.
   The command takes no prefix that holds an entry, so the refused install
   stays where it is; set `SPDK_PKG_CONFIG_PATH` to the new prefix's
   `lib/pkgconfig`.
