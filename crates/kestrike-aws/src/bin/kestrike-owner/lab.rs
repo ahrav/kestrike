@@ -60,7 +60,8 @@
 //!   directory records otherwise than the plan read it), each with nothing removed, and then the
 //!   assignment that stands: one that verifies and signs another incarnation than 1, as a host list that
 //!   lost a lower-numbered owner host behind `init` leaves it, ends the word at status 1 by name with
-//!   nothing removed and no record written, and so does one that stands and does not verify, which a
+//!   nothing removed by the reset and no record written, behind the report of what the lock's sweep
+//!   removed, and so does one that stands and does not verify, which a
 //!   start behind the seed would refuse; only an assignment's name that links nothing goes on. It then
 //!   runs the reset above and, behind
 //!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the

@@ -392,7 +392,10 @@
 //!   script. Ahead of its `start` it holds the path to a regular file that it can read, a link refused,
 //!   and prints `observe: ahead of the bind: <path> sha256=<digest>`. A script that ends above 0 ends
 //!   `start` with the bind's status not 0: the case fails by the word's name with the script's status,
-//!   makes no bind of its own and no second start, and reads nothing of what the script printed. With
+//!   makes no bind of its own and no second start, and reads nothing of what the script printed. What
+//!   the script writes on its standard error goes to the case's own, so it reaches the lane's matcher
+//!   of the readiness line, which reads by the phrase: the script is the caller's, and whoever names
+//!   it orders the run. With
 //!   the word unset the words of `start` are the ones they were, byte for byte. `KESTRIKE_OWNER_BIND`
 //!   keeps naming the binder: the first case's probe of the default build and every release run the
 //!   bind command's first word, never the script.
@@ -417,14 +420,21 @@
 //!   that minute begins. Inside the minute it runs every check that stands ahead of a kill, in their
 //!   order, and sends its one signal. With the word unset, or holding no character, no kill form sends
 //!   a signal: the case prints `kill skipped: no minute is given` and fails ahead of every act on the
-//!   host, so a run of a kill form with no minute is a failed case by design. Where the minute's last
-//!   second has passed ahead of every act, when the wait would start or at a later look of the wait,
-//!   or the checks end behind that second, the case sends none, prints `kill skipped: the minute has
-//!   passed` and fails; behind checks that ended so it first removes the marker they wrote. A value in
+//!   host, so a run of a kill form with no minute is a failed case by design. A minute that begins
+//!   more than 2,100 s behind the case's start is refused by the word's name ahead of every act: the
+//!   case's deadline holds no later one. A clock that does not read ends the case there as well, with
+//!   `kill skipped: the clock does not read`. Where the minute's last
+//!   second has passed ahead of every act, behind the read of the volume and ahead of the `start`,
+//!   when the wait would start or at a later look of the wait,
+//!   or the checks end in the minute's last 10 s or behind it, the case sends none, prints `kill
+//!   skipped: the minute has
+//!   passed` and fails; behind checks that ended so it first removes the marker they wrote, as it does
+//!   where the clock behind the checks reads ahead of the minute, with a line of its own. A value in
 //!   any other form, and one that names a date or a time of day that the calendar does not hold, is
 //!   refused by the word's name ahead of every act. The clock is the host's, read in whole seconds;
-//!   the signal's row holds the second read right behind the signal, which stands behind the minute's
-//!   last second where the checks ended in it. No case kills at half its serve time.
+//!   the signal's row holds the second read right behind the signal's command. Where that second
+//!   stands outside the minute, the signal was sent and the cycle is not met: the case prints the row
+//!   and takes that end. No case kills at half its serve time.
 //!
 //! The first case runs the default build's `start`, which ends at status 2 with nothing on standard
 //! output (`observe: default-build status 2 ...`). The build prints its refusal on standard error, which
@@ -465,12 +475,16 @@
 //! does. So between `kill` and `supervised-restart` the case follows the starts behind the kill in the
 //! supervisor's record, and reads the mark of the running boot once, behind the `end` line of the first
 //! child behind the killed one and never ahead of it, since a proof that passes removes the mark ahead
-//! of its own end. A child serves only while it runs: it reached `Serving`, the record holds no `end`
-//! line of it, and its process runs.
+//! of its own end. A child serves only while its last status reads `Serving`, the record holds no
+//! `end` line and no custody line of it, and its process runs. One that reached `Serving`, reads another phase and has no
+//! end has left its service, and the cycle is not met. The case waits 480 s at the most for a child
+//! that serves or an end: behind them the cycle is not met as well.
 //!
 //! - That child serves: the case goes on.
-//! - It ends at status 10 and the state directory holds no mark, on a host whose IOMMU class lists no
-//!   unit, as the look ahead of the signal read it: its proofs passed. The child behind it decides. It
+//! - It ends at status 10 and no mark stood in the state directory at the case's read, on a host whose
+//!   IOMMU class lists no unit, as the case read it at its readiness line: the case takes that for a
+//!   start that proved under the mark, which the read does not show, since other ends at status 10
+//!   leave no mark and a later child can lay its mark ahead of the read. The child behind it decides. It
 //!   serves, and the case goes on; it ends, behind a service or with none, and the cycle is not met.
 //!   On a host whose class lists a unit or did not read, no owner lays a mark and no start proves
 //!   under one: the cycle is not met, and the line states the class.
@@ -480,9 +494,11 @@
 //! - It ends by any other end, behind a service or with none: the cycle is not met.
 //!
 //! Each outcome prints one line, `observe: restart: ...`, with the child's incarnation and its end.
-//! Where the cycle is not met the case asks the unit's stop once, through `stop`, sends no signal,
-//! reads the record once more behind the stop, prints `observe: restart: the cycle is not met: ...;
-//! the unit is stopped` and fails with that line; its marker of exclusive use stays, and the
+//! Where the cycle is not met the case asks the unit's stop once, through `stop`, sends no signal of
+//! its own, reads the record once more behind the stop, prints `observe: restart: the cycle is not
+//! met: ...; the unit's stop was asked and ended at status N` and fails with that line. The service
+//! manager's stop ends by `SIGKILL` a process that outlasts the unit's stop timeout of 150 s. The
+//! case's marker of exclusive use stays, and the
 //! hold-device runbook (`docs/runbooks/failover/RB-hold-device.md`) restores the host. What the case
 //! cannot hold: the supervisor's backoff behind a child that did not serve is 2 s here, so a start can
 //! begin ahead of the case's stop. The line then names it, `a start stands behind the start that was
@@ -496,10 +512,16 @@
 //! `kill` that ends above 0 may have sent a signal: the case prints `RUN signal unread` and takes
 //! that end. So does a `supervised-restart` that ends above 0, a restart's line that does not name the
 //! child of the readiness line, and, ahead of the case's own `stop`, a record whose newest child is
-//! not the one that served behind the kill or holds that child's end. In the owner's case of a
-//! takeover a mask that ends above 0 stands ahead of the signal: the case removes its marker, prints
-//! `kill skipped:` with the mask's status and fails; a kill of the unit that ends above 0 prints `RUN
-//! signal unread` and takes the end of a cycle that is not met.
+//! not the one that served behind the kill, holds that child's end, or shows that it left its service
+//! or runs no more. A stop of the case's own that ends above 0 behind the kill, and a release that is
+//! refused there, print that line with the rows and ask no second stop. In the owner's case of a
+//! takeover a mask that ends above 0 stands ahead of the signal, and so do a mask that is not shown
+//! to hold and a child that the look behind the mask refuses: the case removes its marker, prints
+//! `kill skipped:` with what it read and fails, and a runtime mask that was laid stands for the
+//! running boot. A kill of the unit that ends above 0 prints `RUN signal unread` and takes the end of
+//! a cycle that is not met, as do the three reads behind the signal: a state of the unit that does not
+//! read, a unit that is not ended 60 s behind its kill, and a record or a child that does not show the
+//! kill.
 //!
 //! No run of either case on a host is recorded. The lab build answers each command line a case sends, and
 //! the owner program's `reset --config FILE fresh` seeds a fresh volume's records in the table its
@@ -523,10 +545,10 @@
 //! The first case waits its serve time behind one reading of readiness and reads no service in between:
 //! an owner that ended behind its readiness line still gives a `stop` at status 0 and the case's last
 //! witness. The second reads a service once more, through `supervised-restart`, which ends at 0 only
-//! where a child behind the killed one reached `Serving`; it can end ahead of its `stop` at three
-//! readings from the minute of its signal on: the status of `kill`, the status of `supervised-restart`, and
-//! the child that the kill's note and the restart's line name. At a fourth, a start behind the kill
-//! that is turned down, it asks the unit's stop itself and ends behind it.
+//! where a child behind the killed one reached `Serving`. From the minute of its signal on, each
+//! reading that does not show the cycle asks the unit's stop and ends behind it: the status of `kill`,
+//! a start behind the kill that is turned down, the status of `supervised-restart`, the child that the
+//! kill's note and the restart's line name, and the child ahead of the case's own stop.
 //!
 //! A case that ends short restores nothing, and what restores the host follows from the stage the case
 //! reached. A case that ended ahead of its `start`, on a mappings file that stood there or at a probe of
@@ -549,10 +571,10 @@
 //! kill's line only behind a restart that ended at 0, so a transcript that ends at the readiness line
 //! does not show that no kill was sent. From that line on the host first awaits the deployment owner's
 //! containment and is restored as behind a kill. What a failure behind the kill leaves follows from its
-//! place. One ahead of the `stop`, at the status of `kill` or of `supervised-restart` or at the child
-//! that their lines name, has stopped nothing and released nothing. One at a start behind the kill that
-//! was turned down has asked the unit's stop and released nothing, and its line says what the record
-//! held behind that stop. One at the `stop` has run it: the
+//! place. One ahead of the case's own `stop`, at the status of `kill` or of `supervised-restart`, at
+//! the child that their lines name or at a start behind the kill that was turned down or left its
+//! service, has asked the unit's stop and released nothing: its line says how that stop ended, and
+//! the rows what the record held behind it. One at the `stop` has run it: the
 //! unit stands as that `stop` left it, and nothing is released. One at the release has stopped the unit
 //! and run the release, and the case's message names what the release gave: another status, another
 //! verdict or a second one, or a mappings file that still stands; the record and the devices stand as
@@ -574,8 +596,12 @@
 //!   its signal begins, masks its
 //!   unit for the running boot and has the service manager send `SIGKILL` to the unit's control group,
 //!   part 1 of the step. Ahead of the mask it reads the supervisor's record of its state directory: the
-//!   record's newest child is the readiness line's, by its volume and its incarnation, reached `Serving`
-//!   and has no end. Once the unit reads `failed` or `inactive` it reads the record again: that child is
+//!   record's newest child is the readiness line's, by its volume and its incarnation, and serves now:
+//!   its last status reads `Serving`, it has no end and no custody line, and its process runs. Behind
+//!   the mask's status 0 it
+//!   reads the unit's `LoadState` and requires `masked`, since a mask that holds nothing down lets the
+//!   manager start the unit again behind the kill, and it looks at the child once more. It waits 60 s
+//!   at the most for the unit to read `failed` or `inactive` and reads the record again: that child is
 //!   still the newest, with no end or with an end by signal 9. Only then it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended ahead of the kill,
 //!   with the supervisor in its backoff or with a later child started, gives the same state of the unit
@@ -608,7 +634,8 @@
 //!   with nothing on standard output, and its standard error holds the tool's refusal of a mark of the
 //!   running boot once and, beside it, the owner lock's notes and that refusal's cause and remedy
 //!   alone; the mappings file reads with the SHA-256 it had ahead of the release; and the unit reads
-//!   `failed` or `inactive` with no child of the supervisor's record running. The tool takes the owner
+//!   `failed` or `inactive`, its control group holds no process, and no child of the supervisor's
+//!   record runs. The tool takes the owner
 //!   lock ahead of its read of the mark, so that refusal also shows that no process held the
 //!   directory's lock. Its last line is
 //!   `observe: release refused under the mark of the running boot B: custody of the owner's devices is
@@ -643,8 +670,10 @@
 //! then the signal. In the takeover's case the mask stands with the signal, behind all four. A refusal
 //! at one of the first three writes no marker, and no kill is sent with no boot id for its marker.
 //! All of it stands inside the minute of the signal: the case waits for the minute's first second,
-//! runs these acts, reads the clock once more behind the marker's write, and sends the signal only
-//! where the minute's last second has not passed.
+//! runs these acts, reads the clock once more behind the marker's write, and makes the signal's acts
+//! only where that reading stands inside the minute and ahead of its last 10 s. In the owner's case of
+//! a takeover a reading that fails ahead of these acts, of the supervisor's record or of its newest
+//! child, ends the case with no row and no signal.
 //! Ahead of them stands the configuration's count of owners: a process of several owners is killed in
 //! no case, and where `owners` is above 1 the case prints `kill skipped: the configuration states <n>
 //! owners: ...` and ends as behind every other skipped kill.
@@ -658,28 +687,43 @@
 //! hand, takes the lock itself and keeps it to its process's end, and is refused where another run
 //! holds it. A case that holds a file named `fis.lock` of another directory is refused: a lane then runs
 //! under another custody directory, where this case reads no marker. The custody directory holds no
-//! marker beside the one of the case's own process group. No instance of the owner's unit beside the
+//! marker beside the one of the case's own process group, read as that group's marker of the running
+//! boot; one that stands under that name and does not read refuses the kill as a read that failed.
+//! No instance of the owner's unit beside the
 //! case's own reads another state than `inactive` or `failed`. No other process executes the case's
-//! test executable, and outside the unit's control group no process executes a file of the owner
+//! test executable, and outside the unit's control group, as the service manager states it, no
+//! process executes a file of the owner
 //! program's name, holds a node under `/dev/vfio` or holds a file of the hugepage directory that the
-//! configuration names. That directory holds no held pages of another state directory. The check prints
+//! configuration names. The walk reads each process's own descriptor table and no task's, by the
+//! paths of its descriptors against the directory's resolved path; a process whose executable or
+//! descriptors did not read for another cause than its end, and a directory that does not resolve,
+//! refuse the kill. That directory holds no held pages of another state directory. The check prints
 //! one line, `observe: exclusive use: ...`.
 //!
 //! The reads of retained state show that the kill, and a next start that is refused behind it, alter
 //! no state that is retained: each place they read holds this cycle's state alone. They are of the
 //! owner's state directory, each file read as a bounded regular file with no wait. The supervisor's
 //! record holds one child, the readiness line's: the cycle's reset emptied the record, and this child
-//! is the cycle's first start. That child's process holds the owner lock of the state directory, the
+//! is the cycle's first start. It serves now, as the takeover's read ahead of its mask holds a child:
+//! its last status reads `Serving`, it has no end and no custody line, and its process runs. That
+//! child's process holds the owner lock of the state directory, the
 //! exclusive lock of its `bind.lock`, through one of its descriptors, by that descriptor's `fdinfo`: the
 //! watermark log and the local record are written under that lock alone, so behind the child's lock
 //! this child is their one writer. The open file names that child and reads `opened fresh` at tenure 1.2,
 //! the first tenure of the seed's generation: the child loaded nothing that an earlier tenure or cycle
 //! wrote, so the volume's cache state is this cycle's. The registrant file names that child, and its
-//! `holder=` digest is its `own=` digest: the reservation's holder is the child's own pair. No kill
-//! file stands, and the file store's directory links nothing or is empty. The volume that the open
+//! `holder=` digest is its `own=` and its `local=` digest: the reservation's holder is the child's own
+//! pair. No kill file stands whose note names a child of the record: a reset leaves the kill file, so
+//! the note of an earlier cycle's kill names none of the emptied record's children and is passed, with
+//! a clause of its own; a file that does not read as a note refuses. The file store's name links
+//! nothing or is a real directory that is empty. The volume that the open
 //! file and the registrant file name is the one that the case read as zeros whole ahead of its
-//! `start`. So a kill is sent once in a
-//! cycle, to the cycle's first owner, behind the cycle's own seed: behind a warm or a cold open the
+//! `start`, and the device of that read is the one that the mappings record names, by its serial and
+//! its capacity. A record that is longer than its reader's tail of 16 MiB is one that did not read.
+//! So a kill is sent once in a
+//! cycle, to the first owner over records that read as a seed's: generation 1, no attempt and a first
+//! tenure at 1.2. The reads do not show which cycle made those records, and emptying the table ahead
+//! of a cycle stays the cell's. Behind a warm or a cold open the
 //! kill is skipped. The check prints one line, `observe: retained state: none: ...`, which names what
 //! it does not show and what it did not read: that no other process held the owner lock between the
 //! look ahead of the start and the child's own lock, where the bind tool of the case's own `start`
@@ -690,10 +734,11 @@
 //! state directory's watermark log and at its local records, which the reads at the kill cannot make,
 //! since the serving child writes both. The log, read as a bounded regular file, decodes and holds the
 //! reset's first record alone, the empty watermark, or that record raised by the seed alone: its one
-//! shard mark is shard 1's at generation 1 with no attempt, and its other marks are that shard's
-//! coverage pages. A tenure that opened under the log leaves an attempt in that mark, and a seed over a
-//! table that kept an earlier cycle's record leaves that record's generation and attempt, so the look
-//! ends there too. That is what the look shows of the store's table, by the case's own read: the
+//! mark is shard 1's at generation 1 with no attempt. The seed leaves no mark of a coverage page, as a
+//! case over the store's double holds, so a log with one has been read under since the seed. A tenure
+//! that opened under the log leaves an attempt in that mark, and a seed over a
+//! table that kept a record which an earlier tenure used leaves that record's generation and attempt,
+//! so the look ends there too. That is what the look shows of the store's table, by the case's own read: the
 //! shard's record stood at generation 1 with no attempt when the seed's session ended. The volume's
 //! record and the table's other records stay unread by the case. No entry of the directory opens with
 //! `authority`, the name of the volume's local record and the stem of its refusal, unconfirmed and
@@ -708,9 +753,12 @@
 //! volume behind `--volume` with `--kind` and `--serial` where they stand, by the bind tool's own
 //! resolution, and holds it by the tool's own claim: the namespace's node, opened for reading alone
 //! and exclusively, on the device number that sysfs names. It reads through a second open of that
-//! same device past the page cache, in pieces of 4 MiB, and holds each piece to zeros. Three figures
-//! are held equal: the resolution's capacity, the end of the opened device, and the bytes read. The
-//! read ends at a bound of 1,500 s. Where it shows the volume cleared whole, the case prints the row
+//! same device past the page cache, in pieces of 4 MiB, and holds each piece to zeros. Under the
+//! claim it resolves the volume once more and holds the two resolutions equal. Three figures
+//! are held equal: the resolution's capacity, the end of the opened device, and the bytes read; a
+//! capacity of 0 is no volume. The
+//! read ends at a bound of 1,500 s, tested between pieces and once more behind the last. Behind the
+//! read the minute's word is held to the clock once more. Where it shows the volume cleared whole, the case prints the row
 //! `LOOK place volume this-cycle cleared-whole <id> <bytes> <seconds>`, with the volume's ID as the
 //! bind command gives it, and `observe: volume cleared whole: ...`, which names the namespace and the
 //! serial as well. Where the device is not found or not claimed, a figure differs, a byte is not zero
@@ -720,20 +768,24 @@
 //! that ends at it has bound nothing. Over zeros both root slots decode as no root, so the cycle's
 //! fresh open is a first format; the case tells no first format from a reset of a former format by
 //! any line, and reads nothing of the volume behind its `start`. What only a host shows of this read:
-//! the resolution under the real sysfs, the claim, and the direct read of the device. The first
+//! the resolution under the real sysfs, the claim, the second resolution under it, and the direct read
+//! of the device. The first
 //! owner-side case and the standby's case read no volume.
 //!
 //! The case then writes the marker `kill-<unit>.json` into the custody directory, in the form of the
 //! lane's own custody markers: one JSON object with the running boot's id, a null `pgid`, the profile,
 //! the role and two texts. It makes the file itself, syncs it with its directory, reads it back, and
 //! prints `observe: exclusive use reserved: <marker> boot=<id>`. Each sweep and controller of the lane
+//! that runs under the lane's default custody directory
 //! reads such a marker as a host that is held and starts no role beside it; behind the host's boot it
 //! removes the marker as another boot's. The second owner-side case removes its marker behind a release
 //! that gave its devices back, and prints `observe: exclusive use ended: <marker> removed`: its
 //! successor's start made the proof under the mark where the killed owner had laid one. The owner's case
 //! of a takeover keeps its marker at both of its ends, since no start makes a proof on that host in the
 //! cycle and the host is restored by a boot, and prints
-//! `observe: exclusive use kept to the host's boot: <marker>`. Behind every failure from the kill on the
+//! `observe: exclusive use kept to the host's boot: <marker>` where the marker reads as the line that
+//! the case wrote; over any other marker it prints the marker's row and fails. Behind every failure
+//! from the kill on the
 //! marker stays.
 //!
 //! Where a read does not show exclusive use, the boot's id does not read or the marker's write is not
@@ -745,15 +797,17 @@
 //! and its binding held. A case that the look ahead of its `start` ended has bound nothing and started
 //! no unit.
 //!
-//! The reads are of one instant. The reservation binds the lane's sweeps and controllers: a program that
-//! takes no lock of the lane and reads no marker is not excluded by it, and a process that starts behind
+//! The reads are of one instant. The reservation binds the lane's sweeps and controllers that run
+//! under the lane's default custody directory: one that is given another directory, and a program that
+//! takes no lock of the lane and reads no marker, is not excluded by it, and a process that starts behind
 //! the walk of the process table is not read. Nothing of either check has run on a host.
 //!
 //! # The rows of a kill form
 //!
 //! Beside its lines each of the two cases that kill an owner prints rows for the one who orders a kill,
 //! on its standard error: a tag, `LOOK` or `RUN`, and the row's fields, one tab between two, in the
-//! order of their reads. A value whose read failed or was not made reads `unread`, and no row is left
+//! order of their reads. A value whose read failed or was not made reads `unread`, and no row of a
+//! look that the case makes is left
 //! out for it. No row is a witness of a profile.
 //!
 //! - At the look ahead of the `start`: `LOOK place watermark-log` and `LOOK place local-record`, each
@@ -761,22 +815,27 @@
 //!   for the log that the seed raised. Behind them, `LOOK place volume`, by the read of the whole
 //!   volume.
 //! - At the look ahead of the signal, whichever way the two checks answer: `LOOK owners config <n>`,
-//!   the configuration's count; `LOOK owners status`, 1 where the record's newest child serves and 0
-//!   where it does not, and `unread` above one owner, since the record holds no status an owner;
+//!   the configuration's count; `LOOK owners status`, 1 where the record's newest child serves now
+//!   and 0 where it does not, one that left its service or runs no more among them, and `unread`
+//!   above one owner, since the record holds no status an owner;
 //!   `LOOK host owner sole yes|no|unread`, the check of exclusive use, `no` where a read found another
 //!   run or use and `unread` where a read failed; `LOOK host owner boot <id>`; `LOOK host owner iommu
-//!   none|present|unread`, the host's read of its IOMMU class; `LOOK volume id <id>`, the volume that
-//!   the serving child's open file and registrant file both name; `LOOK place state-directory`,
+//!   none|present|unread`, the host's read of its IOMMU class, made at the readiness line: the class
+//!   is fixed for a boot; `LOOK volume id <id>`, the volume that
+//!   the serving child's open file and registrant file both name, `unread` unless the check of
+//!   retained state holds; `LOOK place state-directory`,
 //!   `this-cycle` only where the check of retained state holds behind a look ahead of the start that
 //!   held; `LOOK place volume`, the row of the read ahead of the `start` once more, `this-cycle
-//!   cleared-whole` with the volume's ID, the bytes and the seconds only where that read's volume is
+//!   cleared-whole` with the volume's ID, the bytes and the seconds only where that check holds and
+//!   that read's volume is
 //!   the one that the serving child's two files name, and `unread` otherwise; `LOOK place
 //!   volume-roots`, `this-cycle` for the fresh open at tenure 1.2; `LOOK place
 //!   custody-directory`, `this-cycle` where it holds the marker of this case's group alone; `LOOK place
 //!   cell-directories unread`, since the case is given no directory of the cell; and `RUN boot owner
 //!   <id>`. No row is of the store's table.
 //! - Behind the signal's command at status 0: `RUN signal 9 <second>`, with the second of UTC that the
-//!   host's clock read right behind the signal, as `2026-12-31T18:40:07Z`. Ahead of it, inside the
+//!   host's clock read right behind the signal's command, as `2026-12-31T18:40:07Z`; a second outside
+//!   the minute ends the cycle as not met, behind the row. Ahead of it, inside the
 //!   minute and behind the rows of the look: `RUN check exclusive-use ok|failed|unread <second>` and
 //!   `RUN check retained-state ok|failed|unread <second>`, each with the second at which the check's
 //!   reads were made: `failed` where a read found what refuses the kill, `unread` where a read failed
@@ -785,12 +844,15 @@
 //!   the row `RUN boot owner`, and the marker's write the line `observe: exclusive use reserved`.
 //! - In the second owner-side case, as it reads the mark behind the end of the first child behind the
 //!   killed one: `RUN mark 2 absent`, `stands` or `unread`. `absent` stands only behind the case's own
-//!   read that found no mark; a mark that did not read counts as one that stands.
+//!   read that found no mark; a mark that did not read counts as one that stands, and so does an
+//!   aside name of the mark beside no mark, which a removal that was cut short leaves.
 //! - At the case's end: `RUN start <n> <end>` for each child of the supervisor's record, `<n>` its
 //!   place in the record from 1 and `<end>` its end as the record holds it, `signal=9` or `exit=10`.
-//!   A child with no end reads `serving` where it reached that phase and `started` where it did not,
+//!   A child with no end reads `serving` where its last status reads that phase, `left-serving` where
+//!   it reached that phase and reads another, and `started` where it did not reach it,
 //!   each only where its process runs; where it runs no more it reads `no-end`, as the takeover's
-//!   killed owner does, whose supervisor was ended with it and wrote no `end` line.
+//!   killed owner does, whose supervisor was ended with it and wrote no `end` line. A record that did
+//!   not read, one longer than its reader's tail among them, gives the one row `RUN start unread`.
 //!   Where the marker stays, `RUN marker kept <boot>` with the boot that the marker holds.
 //! - At an end where the cycle is not met, behind the case's stop, the rows show four things of a start
 //!   that began ahead of that stop. It is recorded: the `RUN start` rows. The unit is stopped: `RUN
@@ -801,11 +863,14 @@
 //!   file whose `fdinfo` did not read; `RUN place watermark-log`, `this-cycle` where the log holds
 //!   shard 1's mark at generation 1 and its coverage pages alone, with whatever attempts the cycle's
 //!   own opens left; `RUN place local-record`, `this-cycle` where one stands, behind a look ahead of
-//!   the start that showed none; and `RUN place state-directory`, `this-cycle` only where both read
-//!   so, the record read and the lock is free.
+//!   the start that showed none, and `new` where none does, its staging entry alone among them; and
+//!   `RUN place state-directory`, `this-cycle` only where both read
+//!   so, the record read and the lock is free, and `new` where one of the two reads `new` and neither
+//!   holds another's.
 //!
 //! The standby's case of a takeover prints two rows at its start, by the reads of the owner's check on
-//! its own host: `LOOK host standby sole yes|no|unread` and `LOOK host standby boot <id>`. It makes no
+//! its own host: `LOOK host standby sole yes|no|unread` and `LOOK host standby boot <id>`. The two rows
+//! refuse nothing: the standby's case goes on whatever they read. It makes no
 //! look ahead of the signal: the owner's case prints nothing of the standby's host, and a read of that
 //! host ahead of the signal is the order's own.
 
@@ -5834,7 +5899,8 @@ struct Retained<'r> {
     /// Whether the process of a child of the record runs.
     running: &'r dyn Fn(&crate::bind::supervise::Run) -> bool,
     /// Whether the process of the record's newest child holds the owner lock of the state directory
-    /// ([`holds_lock`]), `None` where the table lists no such process or the lock's file has no path.
+    /// ([`holds_lock`]), `None` where the table lists no such process, the lock's file has no path, or
+    /// the process is not shown to hold none.
     lock: Option<bool>,
     /// The bytes of the state directory's open file and of its registrant file, `None` for one that did
     /// not read.
@@ -6408,7 +6474,7 @@ struct Unmet<'u> {
     /// The bytes of the kill's marker, `None` where it did not read.
     marker: Option<&'u [u8]>,
     /// Whether a process of the host holds the owner lock of the state directory, `None` where the
-    /// process table did not read.
+    /// process table did not read or a process is not shown to hold none.
     held: Option<bool>,
     /// The state directory's watermark log and its listing, read again.
     state: Ahead<'u>,
@@ -7101,7 +7167,8 @@ fn exclusive_kept(config: &str, profile: &str) {
 /// Which owner host of a takeover's cycle a case runs on.
 #[derive(Clone, Copy)]
 enum Side {
-    /// The cycle's owner: it serves its time, its unit is held and its processes are killed, and behind
+    /// The cycle's owner: it serves until the minute of its signal, its unit is held and its processes
+    /// are killed, and behind
     /// its hold time it releases its volume.
     Owner,
     /// The standby: it waits, is nominated, serves its time, stops and releases its volume.
@@ -8266,8 +8333,9 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
 /// process writes.
 ///
 /// The lock's holder is read on this host's kernel ([`holds_lock`]): this process holds the exclusive
-/// lock of a file through its descriptor, and holds it no longer behind the unlock; a shared lock, a
-/// file of that name in another directory and a descriptor whose `fdinfo` does not read are no hold.
+/// lock of a file through its descriptor, and holds it no longer behind the unlock; a shared lock and
+/// a file of that name in another directory are no hold, and a descriptor whose `fdinfo` does not read
+/// is neither a hold nor none.
 #[test]
 fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_alone() {
     let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
@@ -8880,7 +8948,7 @@ fn logged_behind(records: &[crate::failover::records::ShardRecord], bumped: bool
 /// The starts behind the kill of the second owner-side case ([`restart_followed`], [`followed`]), over
 /// the supervisor's record as it reads at each look, the last record standing for every later look. The
 /// first child behind the killed one serves: the case goes on, and neither the mark is read nor the
-/// stop asked. It ends at status 10 and left no mark: its proofs passed, the follower waits for the
+/// stop asked. It ends at status 10 and no mark stood at the read: the follower waits for the
 /// child behind it, and goes on where that child serves, which is the good cycle of a host with no
 /// IOMMU. It ends at status 10 beside the mark of the running boot, or beside a mark that did not read:
 /// the stop is asked once and the cycle is not met. It ends by another end with no service, or the
@@ -9279,7 +9347,8 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
 /// a check that found another run and `unread` for one whose reason is a read that failed. The status
 /// of the owners is 0 for a newest child that does not serve and `unread` above one owner. The state
 /// directory reads `this-cycle` only behind a check of retained state that holds, `other` where a read
-/// found other state and `unread` where one failed. The volume reads `unread` in every row set, and
+/// found other state and `unread` where one failed. The volume's two rows stand only behind that
+/// check, and
 /// the fresh open is the row of the volume's roots. A row set that left a row out for an unread value,
 /// or that read the volume from the fresh open, fails here.
 ///
