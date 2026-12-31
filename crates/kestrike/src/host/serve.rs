@@ -544,7 +544,9 @@ fn outside<'s, 'a, 'm, P: Platform, D: Disk, T>(
 /// states for the owner's authority state (EARLY-END); the fallback's verdict drops no checkpoint behind such a
 /// root. When the earlier status checks yield `None` and the authority withdrew for a detected suspend,
 /// `suspended_status` supplies the EARLY-END status, whose entry carries the withdrawal label `suspend`. A request to retire hands nothing over: `ended_short` builds its parked status, dated at `at`, from the
-/// tenure, the authority and the metadata outcome the owner in custody reads, and returns it in
+/// tenure, the authority and the metadata outcome the owner in custody reads, and from the read gate's refusal
+/// and the registrant judgment that the authority report of the rise's last turn held ([`turn_up`] leaves that
+/// report with the owner), and returns it in
 /// [`Unbrought::requested`] (REQUEST-PARK in [`recover`](mod@super::recover)). If the verdict unwinds,
 /// `ended_short` returns
 /// `Exit::Rerun(Rerun::Unwound)` in [`Unbrought::exit`] before building the final status.
@@ -570,6 +572,10 @@ where
     T: Datagrams<'a>,
 {
     let paired = held.pairs(owner.tenure());
+    let mut owner = owner;
+    // What the report of the rise's last turn held, where that turn judged the exit (`turn_up`).
+    let judged = (owner.take_rise_report())
+        .map_or((None, None), |report| (report.refusal, report.registrants));
     let mut unbrought = Unbrought {
         exit,
         custody: Custody::Owner(Box::new(owner)),
@@ -626,9 +632,10 @@ where
     };
     let last = paired.then(built).flatten();
     // A request to retire states what the owner in custody reads of its tenure and of its authority, through
-    // readings that take no clock sample, before the caller's settling releases that owner. Its entry names the
-    // hand-over's shard and volume beside that tenure, so it is built only under a hand-over that names the
-    // owner's session; under any other the exit and the custody stand and no request's status is built.
+    // readings that take no clock sample, before the caller's settling releases that owner, and beside them the
+    // read gate's refusal and the registrant judgment as the report of the rise's last turn held them. Its entry
+    // names the hand-over's shard and volume beside that tenure, so it is built only under a hand-over that names
+    // the owner's session; under any other the exit and the custody stand and no request's status is built.
     unbrought.requested = match (&unbrought.exit, &unbrought.custody) {
         (Exit::Retire(_), Custody::Owner(owner)) if paired => {
             let session = owner.tenure();
@@ -638,7 +645,7 @@ where
                 owner.authority_flip(),
                 owner.authority_withdrawal(),
             );
-            let observed = (risen, owner.volume_metadata_outcome());
+            let observed = (risen, owner.volume_metadata_outcome(), judged);
             short_request_status(key, &unbrought.exit, observed, held.recovery, at)
         }
         _ => None,
@@ -716,6 +723,10 @@ impl Progress {
 /// A turn's one reading of `now_us` dates its renewal read and its poll. The record window that gates `Live` is
 /// judged behind that poll on the authority's own clock reading ([`Owner::record_window_open`]), to which the
 /// turn's sample is only the time its observation is dated at.
+///
+/// A turn that ends the rise short of `Live` behind its poll judges the exit on one authority report
+/// (`short_of_live`) and leaves that report with the owner ([`Owner::keep_rise_report`]): `ended_short` builds the
+/// entry of a request to retire from it and takes no further clock sample for the read gate's refusal.
 pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     _gate: &HostGate,
     owner: &mut Owner<'_, 'a, '_, P, D, T>,
@@ -831,6 +842,9 @@ pub(crate) fn turn_up<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
                 owner.volume_metadata_outcome(),
                 owner.tenure().target(),
             );
+            // The report this turn judged its exit on stays with the owner: `ended_short` takes the read gate's
+            // refusal and the registrant judgment of a request's entry from it, and samples no clock for them.
+            owner.keep_rise_report(report);
             let cleared = owner.volume_zeroed() && matches!(exit, Exit::Held { .. });
             Rising::Short(if cleared {
                 Exit::Rerun(Rerun::Cleared)

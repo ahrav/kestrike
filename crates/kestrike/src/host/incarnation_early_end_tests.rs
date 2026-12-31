@@ -1046,19 +1046,45 @@ fn the_parked_status_of_a_request_to_retire_is_built_for_its_own_end_alone() {
         metadata: Some(Metadata::Bootstrapping),
         ..rose
     };
+    // The same withdrawn rise under a report that held the gate's refusal and a judgment: the builder states
+    // each under its own label, and neither where the report held none, as in the two rows above it.
+    let judged = VolumeEntry {
+        refusal: Some(crate::failover::report::Refusal::ForeignHigher),
+        registrants: Some(crate::failover::report::Registrants::ForeignHolder),
+        ..withdrew
+    };
+    let held_higher = (
+        Some(crate::storage::AuthorityRefusal::ForeignHigher),
+        Some(crate::storage::RegistrantJudgment::Refused(
+            crate::failover::evidence::NotSole::ForeignHolder,
+        )),
+    );
     let detached = Some(Withdrawal::ForceDetach);
     let rows = [
-        ((tenure, State::Recovering, None, None), foreign, stands),
+        (
+            (tenure, State::Recovering, None, None),
+            foreign,
+            (None, None),
+            stands,
+        ),
         (
             (tenure, State::Withdrawn, Some(at), detached),
             MetadataOutcome::Bootstrapping,
+            (None, None),
             withdrew,
         ),
+        (
+            (tenure, State::Withdrawn, Some(at), detached),
+            MetadataOutcome::Bootstrapping,
+            held_higher,
+            judged,
+        ),
     ];
-    for (risen, metadata, entry) in rows {
-        let status = short_request_status(key, &retire, (risen, metadata), completed, 7);
+    for (risen, metadata, report, entry) in rows {
+        let read = (risen, metadata, report);
+        let status = short_request_status(key, &retire, read, completed, 7);
         assert_eq!(status, Some(final_of(entry, Some(at))), "{:?}", risen.1);
-        let status = short_request_status(key, &held, (risen, metadata), completed, 7);
+        let status = short_request_status(key, &held, read, completed, 7);
         assert_eq!(status, None, "{:?}: a hold", risen.1);
     }
 }

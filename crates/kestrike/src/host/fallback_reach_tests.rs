@@ -466,7 +466,9 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         // The parked status of the bring-up's request, read here ahead of the custody's release: it names the
         // request's target, and its entry holds the acquired tenure's `(g, 2E)` and what the owner read of its
         // authority behind the Report that withdrew it, the state `withdrawn`, the flip request and that
-        // withdrawal's cause.
+        // withdrawal's cause. Of that Report it holds what the authority's report of the rise's last turn held:
+        // the registrant judgment `foreign-holder`, and the read gate's refusal `foreign-higher`, since the
+        // holder's key, of epoch 2, stands above the own key's.
         let requested = unbrought.requested().expect("the request's parked status");
         let entry = requested.entry.expect("the request's entry");
         let epoch = ActivatedEpoch::new(2 * target.attempts).expect("the tenure's epoch");
@@ -477,6 +479,13 @@ fn a_bring_up_that_ended_elsewhere_than_the_hold_at_its_tenure_drops_nothing() {
         assert_eq!(
             (entry.serving, entry.flip, entry.withdrawal),
             (Some(State::Withdrawn), true, Some(Withdrawal::Report))
+        );
+        assert_eq!(
+            (entry.registrants, entry.refusal),
+            (
+                Some(crate::failover::report::Registrants::ForeignHolder),
+                Some(crate::failover::report::Refusal::ForeignHigher)
+            )
         );
         let at = requests(&store);
         let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut {

@@ -1007,6 +1007,11 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
+    /// The authority report on which the bring-up's last turn judged an end short of `Live`
+    /// (`host::serve::turn_up`). The end's entry of a request to retire takes the read gate's refusal and the
+    /// registrant judgment from it, with no further command or clock sample (`host::serve::ended_short`). `None`
+    /// before such a turn and behind the end's take.
+    rise_report: Option<crate::storage::AuthorityReport>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
@@ -2255,6 +2260,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             transport_closed: false,
             coverage: None,
             warm_read: None,
+            rise_report: None,
             published_locally: false,
             store_calls: None,
             held: HeldPairs::new(peers),
@@ -6958,6 +6964,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         _keeper: &crate::host::serve::Keeper,
     ) -> &mut Option<crate::storage::store::Read<crate::failover::records::ShardRecord>> {
         &mut self.warm_read
+    }
+
+    /// Keeps `report`, the authority report on which a bring-up's turn judged an end short of `Live`, for the
+    /// entry that end builds (`host::serve::turn_up`).
+    pub(crate) fn keep_rise_report(&mut self, report: crate::storage::AuthorityReport) {
+        self.rise_report = Some(report);
+    }
+
+    /// Takes the report [`Self::keep_rise_report`] kept, `None` where no turn of the rise kept one
+    /// (`host::serve::ended_short`).
+    pub(crate) fn take_rise_report(&mut self) -> Option<crate::storage::AuthorityReport> {
+        self.rise_report.take()
     }
 
     pub(crate) fn storage(&self) -> &'s crate::storage::Storage<P> {

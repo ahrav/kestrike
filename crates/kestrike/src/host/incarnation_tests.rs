@@ -5183,7 +5183,10 @@ fn refused_connect_request(store: &Shared) -> Status {
 /// the serving state `recovering` of the authority that stood at the refusal, no flip flag and no withdrawal,
 /// metadata `foreign-format`, the phase `parked`, the label `retire`, and the recovery part of the restart that
 /// acquired the tenure, dated from the turn clock's first reading to the rise's last one at 100 microseconds a
-/// reading.
+/// reading. From the authority report of the rise's last turn it holds the read gate's refusal `admission`,
+/// since a machine in `recovering` admits no read and the authority recorded no cause, and the registrant
+/// judgment `recorded` of the last Report the authority evaluated: the warm world's table holds the own pair as
+/// the holder beside C's recorded pair.
 fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
     // The count of the turn clock's readings up to the point where the driver took the short bring-up.
     let rise = ran.order.iter().take_while(|&&point| point != "short");
@@ -5200,6 +5203,8 @@ fn foreign_format_entry(ran: &Ran, record: &ShardRecord) -> VolumeEntry {
     let entry = VolumeEntry {
         tenure: Some((record.generation, epoch)),
         serving: Some(State::Recovering),
+        refusal: Some(crate::failover::report::Refusal::Admission),
+        registrants: Some(crate::failover::report::Registrants::Recorded),
         metadata: Some(Metadata::ForeignFormat),
         recovery: completed,
         ..early_end::early(Phase::Parked, Label::Retire)

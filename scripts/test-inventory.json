@@ -5600,6 +5600,7 @@
             "host::serve::suspend_tests::a_suspend_at_each_reading_of_a_first_format_names_the_suspend_and_states_no_root_outcome",
             "host::serve::suspend_tests::a_suspend_over_a_load_that_refuses_hands_over_the_load_s_status_or_the_suspend_s_and_one_alone",
             "host::serve::suspend_tests::a_planned_stop_at_each_reading_of_a_warm_load_hands_over_no_final_status",
+            "host::serve::tests::a_bring_up_builds_its_request_to_retire_only_for_the_shard_and_volume_its_owner_names",
             "host::serve::tests::a_bring_up_held_on_a_refused_warm_load_hands_over_its_final_status_with_its_restart_s_recovery",
             "host::serve::tests::a_bring_up_held_on_a_refused_warm_load_reports_its_entry_at_the_renewed_tenure",
             "host::serve::tests::a_bring_up_that_holds_over_a_volume_another_build_formatted_builds_no_entry_that_requests_its_retirement",

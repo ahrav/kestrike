@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 130 |
+| Revision | 131 |
 | Status | DRAFT |
 | Outcome | The request is served by one of two operator exits, or it stands with the volume, its generation and its records retained. Nothing is provisioned by this procedure. |
 | Applies to / excludes | A serving owner's flip request (`entries.flip`), a restart or fresh acquisition that parked with a flip request (`Exit::Retire`), and a bring-up that parked short of `Live` with a request, of either origin: an authority that stands over a volume of another format (`entries.metadata` `foreign-format`, [RB-unsupported-volume](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses)), or an authority that withdrew with a flip request ahead of `Live`, whose entry reads `entries.flip` true beside `entries.serving` `withdrawn`. Read the second origin by `entries.flip` true, and infer no cause from a label the entry does not carry. A fresh acquisition's request and a bring-up's are read from the entry their park publishes, and so is the request of a restart that went on to finish an interrupted first acquisition, which is a fresh acquisition's. The request of a restart's own sequence is read from no report entry: its incarnation hands the request to the caller of the driver ahead of its park, and the read of a kept handover is `TBD - BLOCKS EXECUTION` (step 1). A request whose active volume also reads lost is served here, and step 3 names its exit by the zone's list of impaired and lost volumes, except a `foreign-format` request that [RB-blocker step M1](RB-blocker.md#step-m1-recognise-the-refusal) holds, which step 3 holds at no exit with the volume retained. Only the recorded owner's entry for the active volume with `entries.tenure` matching the shard record's `(g, 2E)` at `E > 0` can put the shard in `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs`). The plan reads `entries.flip` true or, on shared reach, `entries.metadata` `foreign-format` with `entries.serving` present and neither `withdrawn` nor `closed` ahead of the receipt and the volume's health. Without a requesting entry, the plan follows a pending replacement receipt, except an unheld one on shared reach beside an active volume that reads available while the shard record names no spare that awaits its flip (`resumes`, same file): that shard takes the state its own records give it, and its receipt keeps its replace step. If there is also no pending receipt, the usual loss checks can start replacement. Excludes a loss the reconciler judged from EC2 evidence with no retirement request beside it ([RB-correlated-hold](RB-correlated-hold.md)), a planned withdrawal, which keeps the volume for the shard's next tenure ([RB-blocker](RB-blocker.md#a-tenure-withdrawn-with-no-flip-request-and-no-hold) reads how it ends), and a single-reach open that ended `other-device` or `blank-device`, which parks with no request ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the-recorded-one)). |
@@ -227,7 +227,8 @@ later record that closed either. With no such record, or where one of the reads 
   tenure and is stale there (step 2). A fresh acquisition's
   entry names no tenure at any `E` and reads kind `fresh` with `next` `flip` and `entries.flip` false. A bring-up's
   names the bring-up's own tenure and reads its authority's state, its flip flag and its withdrawal beside
-  `entries.metadata`. If the restart sequence itself parks on that exit, it publishes nothing after `Starting` unless
+  `entries.metadata`, with `entries.registrants` and `entries.refusal` where the authority's report of the
+  bring-up's last turn held them. If the restart sequence itself parks on that exit, it publishes nothing after `Starting` unless
   the park's first role read finds another shard's name on the volume the shard record still names active with this
   host as owner. In that case the park offers a parked status labelled `retire` with no entry. The restart's
   incarnation hands its request once to
@@ -359,7 +360,9 @@ later record that closed either. With no such record, or where one of the reads 
     owner's that holds the reservation, and that route does not open for it: step 4's first case starts from
     this owner's pair as the one holder, and the removal it rests on refuses a key under which a registrant
     holds (`EndedPreempt`). Such a request stands at step 3's escalation, under that step's rule for its
-    holder.
+    holder. The parked entry of a bring-up whose authority withdrew with a flip request ahead of `Live` reads
+    the same labels, as the authority's report held them on the bring-up's last turn, and
+    `registrant-foreign` pages on that entry beside `retirement-requested`.
   - `entries.registrants` `reservation-type` (the Report shows no type-2 reservation), `duplicate-own-record`
     (more than one entry carries the own host ID) or `not-holder` (the own entry is absent or does not hold),
     beside `entries.withdrawal` `report`: the Report no longer shows this owner as the one holder (`NotSole` in
@@ -1001,8 +1004,9 @@ later record that closed either. With no such record, or where one of the reads 
   incarnation's parked status labelled `retire` if you have it. Do not wait for the line or the status. If the restart
   sequence parked on a retirement request, it supplies no new entry or labels. If a fresh acquisition or a bring-up
   short of `Live` parks on the request, its parked entry supplies `entries.recovery.check` for a fresh acquisition
-  and, for a bring-up, `entries.metadata` beside the authority's state, its flip flag and its withdrawal label, and
-  no registrant or enumeration label. A bring-up's request has one of two origins, an authority that stands over a
+  and, for a bring-up, `entries.metadata` beside the authority's state, its flip flag and its withdrawal label,
+  with `entries.registrants` and `entries.refusal` as the authority's report held them on the bring-up's last
+  turn, each null where that report held none, and no enumeration label. A bring-up's request has one of two origins, an authority that stands over a
   volume of another format or an authority that withdrew with a flip request: read the second by `entries.flip`
   true, and infer no cause from a label the entry does not carry. Use a
   refused `open` line for the parked run's cause only if it passes step 1's line check for that run. On a matching

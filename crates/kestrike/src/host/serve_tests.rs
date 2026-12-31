@@ -1860,9 +1860,17 @@ fn the_holder_at_the_first_bring_up_report_decides_retire_or_hold() {
 /// hand-over's: a status built over the hand-over's shard would carry the owner's `(g, a)`, which the other shard's
 /// record can hold as well, so the zone loop's join by tenure would read it as that shard's request for a volume
 /// this owner never examined. The exit and the custody are the same in every row.
+///
+/// The entry of the first row holds what the authority's report of the bring-up's last turn held of the Report
+/// that withdrew it: the registrant judgment `foreign-holder`, and the read gate's refusal `foreign-higher`,
+/// since the holder's key, of epoch 2, stands above the own key's epoch 1. An `ended_short` that builds the entry
+/// from the tenure, the state, the flip and the withdrawal alone leaves both absent and fails that row. Sealed as
+/// a host's report carries it, that entry fires two rows of the alarm catalog, each once: `retirement-requested`,
+/// as before, and `registrant-foreign`, which reads the label beside the withdrawal.
 #[test]
 fn a_bring_up_builds_its_request_to_retire_only_for_the_shard_and_volume_its_owner_names() {
     use crate::failover::records::VolumeId;
+    use crate::failover::report::{Refusal, Registrants};
     use crate::failover::takeover::tests::holder_on;
     use crate::net::ownership::Shard;
     type Named = for<'w> fn(Handover<'w>) -> Handover<'w>;
@@ -1933,6 +1941,17 @@ fn a_bring_up_builds_its_request_to_retire_only_for_the_shard_and_volume_its_own
         } = *unbrought;
         assert_eq!(exit, Exit::Retire(target), "{row}");
         assert_eq!(custody_reading(&custody).0, "owner", "{row}");
+        // The catalog rows that fire on the first row's entry, sealed as a host's report carries it: the request
+        // pages, and so does the row that reads the registrant label beside a withdrawal.
+        if let Some(entry) = requested.and_then(|status| status.entry) {
+            let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(entry);
+            let pages = ["retirement-requested", "registrant-foreign"];
+            assert_eq!(
+                firing,
+                pages.map(|row| (row.to_owned(), 1)),
+                "{row}: the rows over the parked entry"
+            );
+        }
         let names = requested.map(|status| {
             let entry = status.entry.expect("a request's status carries its entry");
             (
@@ -1941,12 +1960,103 @@ fn a_bring_up_builds_its_request_to_retire_only_for_the_shard_and_volume_its_own
                 entry.shard,
                 entry.volume,
                 entry.tenure,
+                (entry.registrants, entry.refusal),
             )
         });
-        let expected = built.then_some((shard, volume, shard, volume, Some(tenure)));
+        let judged = (
+            Some(Registrants::ForeignHolder),
+            Some(Refusal::ForeignHigher),
+        );
+        let expected = built.then_some((shard, volume, shard, volume, Some(tenure), judged));
         assert_eq!(names, expected, "{row}");
         drop(release(custody, &control));
     }
+}
+
+/// A bring-up that parks on a request to retire holds no authority in `serving`. The serving machine moves from
+/// `recovering` to `serving` on the volume's read-readiness alone, and the volume steps that only once it reads
+/// `Live` (`authority_ready` in `storage/volume/authority.rs`). This rise gives the authority everything else it
+/// serves on: the own pair holds alone, and a serving clock that moves with the turns sends a Report at each
+/// owner poll. Over a volume another build formatted the rise still ends short, on the request that
+/// STORED-FORMAT-RETIRES raises under an authority that stands, and at no turn does the owner read `serving`.
+/// The entry of the request reads `recovering` beside the read gate's refusal `admission`, the refusal of a
+/// machine that does not serve, and the one catalog row that fires on it is `retirement-by-format`: the rows
+/// `serving-window-closed` and `registrant-ended`, which read `entries.refusal` and `entries.registrants` beside
+/// `entries.serving` `serving`, read no parked entry of a bring-up's request. A volume that stepped its
+/// machine's read-readiness short of `Live` fails the case: the rise then reads `serving`, and its parked entry
+/// fires `serving-window-closed`.
+#[test]
+fn a_bring_up_that_parks_on_a_request_holds_no_authority_in_serving() {
+    use crate::failover::report::Refusal;
+    use crate::failover::serving::State;
+    struct Clock(Rc<Cell<u64>>);
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.get())
+        }
+    }
+    let (store, media) = warm_volume();
+    earlier_format(&media);
+    let registry = own_holds();
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (acquired, control) = restarted((&store, &registry, &media), &arena, &clock);
+    let target = acquired.authority.session().target();
+    let gate = HostGate::qualified();
+    let volume_storage = storage(1);
+    let wire = Wire::new();
+    let receive = wire.pool();
+    let mut budget = EngineBudget::new(1 << 26);
+    let time = Rc::new(Cell::new(0));
+    let mut now = || {
+        control.tick(64);
+        time.set(time.get() + 100);
+        assert!(time.get() < 400_000, "the bring-up never ended");
+        time.get()
+    };
+    let link = crate::host::link::Link::default();
+    let entry = inline(|| {
+        let started = start_up(
+            &gate,
+            acquired,
+            attachment(&volume_storage),
+            endpoint(&wire, &receive),
+            &mut budget,
+            None,
+        );
+        let mut owner = started.unwrap_or_else(|unbrought| panic!("{:?}", unbrought.exit));
+        owner.set_serving_clock(Box::new(Clock(Rc::clone(&time))));
+        let mut states = Vec::new();
+        let exit = loop {
+            let rising = stepped(&gate, &mut owner, &mut now);
+            states.push(owner.authority_state());
+            match rising {
+                Rising::Initializing => {}
+                Rising::Live => panic!("the rise over the earlier format reached Live"),
+                Rising::Short(exit) => break exit,
+            }
+        };
+        assert!(
+            states.len() > 1,
+            "premise: the rise took {} turns",
+            states.len()
+        );
+        assert!(
+            !states.contains(&State::Serving),
+            "the authority served short of Live: {states:?}"
+        );
+        assert_eq!(exit, Exit::Retire(target));
+        let unbrought = super::ended_short(owner, exit, unread(&link), time.get());
+        let requested = unbrought.requested();
+        drop(release(unbrought.custody, &control));
+        let requested = requested.expect("the request's parked status");
+        requested.entry.expect("the request's entry")
+    });
+    assert_eq!(
+        (entry.serving, entry.flip, entry.refusal),
+        (Some(State::Recovering), false, Some(Refusal::Admission))
+    );
+    let (firing, _) = crate::failover::report::alarm_tests::report_rows_firing(entry);
+    assert_eq!(firing, [("retirement-by-format".to_owned(), 1)]);
 }
 
 /// LAPSE-UNVERIFIED before `Live`: the warm load's reads stay withheld while a non-holding unrecorded pair, deferred

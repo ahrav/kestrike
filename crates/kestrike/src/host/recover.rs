@@ -57,7 +57,9 @@
 //!   report carries. Its entry holds the role `Owner` beside the fields its end observed (NO-INVENTED-VALUES),
 //!   under the phase `Parked`, which states a process that still runs, and the label `retire`. A fresh
 //!   acquisition acquired no tenure and built no serving authority, so its entry names neither and holds no flip
-//!   flag; a bring-up's entry names the tenure its own sequence acquired. The entry's recovery part is dated at
+//!   flag; a bring-up's entry names the tenure its own sequence acquired, and holds beside its authority's state
+//!   the read gate's refusal and the registrant judgment that the authority report of its last turn held, each
+//!   absent where that report held none. The entry's recovery part is dated at
 //!   one reading of the turn clock, as the status is built, and the park publishes that status as it stands
 //!   (ONE-EXIT in `incarnation`), so the part's age stays at that reading for as long as the park lasts. What
 //!   the agent seals of the status and counts for it is the agent's rule for a parked status, which this end
@@ -1735,20 +1737,32 @@ pub(super) type Risen = (
     Option<crate::failover::serving::Cause>,
 );
 
+/// What the authority report on which a bring-up's last turn judged its exit held for the entry of its request
+/// to retire: the read gate's refusal at that report's reading, and the registrant judgment of the last Report
+/// the authority had evaluated. Each is absent where that report held none: a gate that admitted a read holds
+/// no refusal, and an authority that had evaluated no Report holds no judgment.
+pub(super) type Judged = (
+    Option<crate::storage::AuthorityRefusal>,
+    Option<crate::storage::RegistrantJudgment>,
+);
+
 /// The parked status of an incarnation whose bring-up ended short of `Live` with a request to retire
 /// (REQUEST-PARK): `exit` is [`Exit::Retire`], `risen` is what the owner in the bring-up's custody reads of its
-/// tenure and of its authority, and `metadata` is the metadata outcome of its volume. The status is the one
+/// tenure and of its authority, `metadata` is the metadata outcome of its volume, and `judged` is what the
+/// authority report of the bring-up's last turn held. The status is the one
 /// `early_end` builds in the phase `Parked`, with the request's `(g, owner, E)` as its target. The entry holds the
-/// tenure's `(g, a)`, the authority's state, its flip flag and its withdrawal, the metadata outcome and the recovery
-/// part `recovery` reads at `now_us`, for the sequence that acquired the tenure. The zone loop reads the request from
-/// those fields, as it reads a serving owner's: a flip flag, or metadata `foreign-format` beside a state that
+/// tenure's `(g, a)`, the authority's state, its flip flag and its withdrawal, the metadata outcome, the recovery
+/// part `recovery` reads at `now_us`, for the sequence that acquired the tenure, and the read gate's refusal and
+/// the registrant judgment of `judged`, each absent where that report held none. The zone loop reads the request
+/// from those fields, as it reads a serving owner's: a flip flag, or metadata `foreign-format` beside a state that
 /// stands on a shard of shared reach. The entry's other flags that a serving state makes readable, readiness
 /// withheld among them, are read at a clock sample or by serving duties, which this end has none of, and stay
-/// unobserved. `None` for every exit other than [`Exit::Retire`].
+/// unobserved: the builder takes `judged` as its caller kept it and samples nothing.
+/// `None` for every exit other than [`Exit::Retire`].
 pub(super) fn short_request_status(
     key: (&Holder, Shard, Run),
     exit: &Exit,
-    (risen, metadata): (Risen, MetadataOutcome),
+    (risen, metadata, judged): (Risen, MetadataOutcome, Judged),
     recovery: RecoveryStatus,
     now_us: u64,
 ) -> Option<Status> {
@@ -1756,6 +1770,7 @@ pub(super) fn short_request_status(
         return None;
     };
     let (tenure, state, flip, withdrawal) = risen;
+    let (refusal, registrants) = judged;
     let read = (Some(Metadata::from(&metadata)), recovery.recovery(now_us));
     let status = early_end(key, (Phase::Parked, exit), Some(target), read);
     let entry = VolumeEntry {
@@ -1763,6 +1778,8 @@ pub(super) fn short_request_status(
         serving: Some(state),
         flip: flip.is_some(),
         withdrawal: withdrawal.map(Withdrawal::from),
+        refusal: refusal.map(crate::failover::report::Refusal::from),
+        registrants: registrants.map(crate::failover::report::Registrants::from),
         ..status.entry?
     };
     Some(Status {
@@ -1773,8 +1790,8 @@ pub(super) fn short_request_status(
 
 /// The status of an end ahead of serving that carries an owner's entry with no tenure: the final status of an early
 /// end (EARLY-END), the parked status of [`uncompletable_status`], the parked status of a request to retire
-/// ([`fresh_request_status`], and [`short_request_status`], which sets the entry's tenure, serving state, flip flag
-/// and withdrawal behind this call) and the status that [`device_status`] builds,
+/// ([`fresh_request_status`], and [`short_request_status`], which sets the entry's tenure, serving state, flip flag,
+/// withdrawal, refusal and registrant judgment behind this call) and the status that [`device_status`] builds,
 /// which sets the entry's tenure behind this call. For the volume of `holder` and the run `run`:
 /// phase `phase` with no
 /// tenure, the label of `exit`, `target`, and an entry with no tenure whose role is `Owner`, whose phase and exit
