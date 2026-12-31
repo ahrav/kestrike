@@ -5962,6 +5962,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         one.len(),
         shares.writes
     ));
+    let (mut free, mut cut) = (48 - 4, Vec::new());
+    while let Some(parts) = shares.of_write((0, free)) {
+        cut.push(parts);
+        free -= parts;
+    }
+    let (whole, one) = cut.split_at(5);
+    assert_eq!((whole, one), (&[4; 5][..], &[1; 4][..]));
+    page.states(&format!(
+        "While a write of the journal in 4 parts is out, {} of them leave in 4 parts and the next {} as one command, and \
+         a further one waits for that write's end.",
+        whole.len(),
+        one.len()
+    ));
     let cut = |entries: u32| AttachShape::shares(DeviceKind::Hdd, entries - entries / 4).is_some();
     assert_eq!((46..=48).map(cut).collect::<Vec<_>>(), [false, true, true]);
     page.states("A queue pair of 46 entries or fewer cuts none.");

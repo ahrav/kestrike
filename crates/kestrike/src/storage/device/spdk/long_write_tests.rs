@@ -682,6 +682,22 @@ fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_both_commands_of_
 }
 
 #[test]
+fn beside_a_write_of_the_journal_a_queue_of_64_entries_takes_nine_fills_and_the_next_behind_its_end()
+ {
+    let (_bytes, mut disk, places) = placed("fills-beside-the-journal", 64, 12);
+    let taken = lay(&mut disk, "jwwwwwwwwww", &places);
+    let count = |parts: &Result<Vec<u32>, RefusalReason>| parts.as_ref().map_or(0, Vec::len);
+    let counts: Vec<usize> = taken.iter().map(count).collect();
+    assert_eq!(counts, [4, 4, 4, 4, 4, 4, 1, 1, 1, 1, 0]);
+    assert_eq!(tokens(&mut disk, 4), [0], "the journal's write ends");
+    assert_eq!(
+        one(&mut disk, 11, 'w', &places).as_ref().map(Vec::len),
+        Ok(1),
+        "the four places that the journal's write held come back to the fills"
+    );
+}
+
+#[test]
 fn eight_reads_leave_in_the_parts_that_a_queue_of_each_length_holds_beside_the_plan_s_writes() {
     let rows: [(u32, [usize; 8], Option<u32>); 5] = [
         (64, [4; 8], Some(16)),
@@ -1059,7 +1075,11 @@ fn a_fault_of_a_read_that_left_as_one_command_ends_that_read_alone_with_its_stat
 }
 
 fn put(disk: &mut SpdkDisk<'_, Scripted>, raw: u64, len: u32, bytes: &mut [u8]) -> Vec<u32> {
-    let (device, memory) = range(0, len, bytes);
+    put_from(disk, raw, memory(bytes, len))
+}
+
+fn put_from(disk: &mut SpdkDisk<'_, Scripted>, raw: u64, memory: DmaRange) -> Vec<u32> {
+    let device = DeviceRange::new(0, memory.byte_len()).unwrap();
     let before = sent(0).len();
     // SAFETY: The caller's allocation outlives the driver, and the scripted native layer records only an address.
     let taken = unsafe { disk.submit_write(CommandToken::from_raw(raw), device, memory) };
@@ -1129,8 +1149,11 @@ fn a_lone_write_leaves_in_parts_of_32_768_bytes_whatever_transfer_the_controller
         let limits = granting(transfer, 48, ENTRIES);
         assert_eq!(limits.transfer, transfer, "premise: the grant");
         let mut disk = hdd_over(&format!("grant-{nth}"), limits, &mut bytes);
-        assert_eq!(put(&mut disk, 1, len, &mut bytes), lone, "{len}/{transfer}");
-        assert_eq!(put(&mut disk, 2, len, &mut bytes), beside, "{transfer}");
+        let (first, second) = bytes.split_at_mut(TRANSFER as usize);
+        let first = memory(first, len);
+        let second = DmaRange::new(NonNull::from(second).cast(), TRANSFER as usize, len);
+        assert_eq!(put_from(&mut disk, 1, first), lone, "{len}/{transfer}");
+        assert_eq!(put_from(&mut disk, 2, second), beside, "{transfer}");
         assert_eq!(tokens(&mut disk, lone.len()), [1], "{transfer}");
         assert_eq!(tokens(&mut disk, beside.len()), [2], "{transfer}");
     }

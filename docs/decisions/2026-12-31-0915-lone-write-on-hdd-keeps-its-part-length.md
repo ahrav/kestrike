@@ -5,7 +5,9 @@ eighth of the transfer that the controller grants, and of no fewer than 32,768
 bytes (`few_part` in `crates/kestrike/src/storage/device/spdk/disk.rs`,
 `JOINS_FROM` in `crates/kestrike/src/storage/device/parts.rs`). So such a write
 leaves in up to eight parts at a grant of 262,144 bytes and in up to four at one
-of 131,072.
+of 131,072. This holds where the queue pair is long enough for the plan's parts.
+Behind a short one, such as one of 64 entries, a write leaves in the parts that
+stand free, up to four, as the sizing page states.
 
 Reason: an `st1` volume counts a write under 32,768 bytes as an operation of its
 own. An eighth of a shorter grant lies under that length, and each part of the
