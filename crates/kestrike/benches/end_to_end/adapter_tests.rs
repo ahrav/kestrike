@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use kestrike::native::hosted::{Outcome, Refusal};
 
 use super::adapter::{Adapter, Snapshot, Tuning};
-use super::client::{Admission, Bound, Client, Decided, Decision, Poll, Port};
+use super::client::{Admission, Bound, Client, Decided, Decision, Poll, Port, Readings};
 use super::double_tests::{Call, Double, Ending, Step};
 use super::samples::Phase;
 
@@ -621,12 +621,18 @@ fn a_bound_states_the_handle_s_counters_and_the_runtime_s_thread() {
     let answered = adapter.bound(Phase::Load, Bound::Begin);
     assert_eq!(
         (answered.handle, answered.poll),
-        (counters, Poll::Runtime(Some(77)))
+        (
+            counters,
+            Poll::Runtime(Readings {
+                turns: Some(77),
+                ..Readings::default()
+            })
+        )
     );
     double.0.borrow_mut().snapshots = [Snapshot::default()].into();
     let answered = adapter.bound(Phase::Load, Bound::End);
     assert_eq!(
         (answered.handle, answered.poll),
-        (BTreeMap::new(), Poll::Runtime(None))
+        (BTreeMap::new(), Poll::Runtime(Readings::default()))
     );
 }

@@ -73,6 +73,9 @@ pub enum Bound {
 /// `poll` names the thread that turns the client's poll, which decides whose count of the
 /// poll's turns the phase line states as [`POLL_TURNS`], or states neither thread. The line
 /// holds no such member where `poll` states neither thread or a runtime that gives no count.
+/// Where `poll` names a thread of the client's runtime it holds that thread's two further
+/// readings as well, which the line states as [`POLL_CPU_US`] and, where the line closes a
+/// phase, as [`POLL_LONGEST_US`], each where the runtime gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Counters {
     pub port: Port,
@@ -108,6 +111,21 @@ pub struct Port {
 /// header.
 pub const POLL_TURNS: &str = "poll_turns";
 
+/// The member of a phase's opening and closing line that states the CPU time of the thread
+/// that turns the client's poll, in microseconds, cumulative, as that thread's own CPU-time
+/// clock read at the line's bound: a whole number, absent where the client gave no such
+/// reading, and never 0 in a missing reading's place. It stands behind [`POLL_TURNS`], inside
+/// neither map, and it is no member of the header.
+pub const POLL_CPU_US: &str = "poll_cpu_us";
+
+/// The member of a phase's closing line that states the longest turn of the thread that turns
+/// the client's poll, in microseconds, among the turns of that thread that were counted
+/// between the phase's two bounds, as [`Readings::longest_us`] says what a turn spans: a whole
+/// number, absent where the client gave no such reading or no
+/// turn ended there, and never 0 in a missing reading's place. It stands behind
+/// [`POLL_CPU_US`], and no opening line and no header holds it.
+pub const POLL_LONGEST_US: &str = "poll_longest_us";
+
 /// The thread that turns a client's poll, as the client states it. The header's `caller` reads
 /// `polling` under each variant: that word states the driver's loop of calls of
 /// [`Client::poll`], which neither sleeps nor waits blocked between two calls, and says
@@ -120,10 +138,33 @@ pub enum Poll {
     /// The driver's own thread: each call of [`Client::poll`] is one turn of the poll and
     /// nothing else turns it. The driver states its own count of those calls.
     Driver,
-    /// A thread of the client's runtime: the runtime's cumulative count of that thread's turns
-    /// as the client reads it at the call, or `None` where the runtime gives no count. A call of
-    /// [`Client::poll`] is no turn of such a poll, so the driver's count says nothing of it.
-    Runtime(Option<u64>),
+    /// A thread of the client's runtime, with what the client read of that thread at the
+    /// call. A call of [`Client::poll`] is no turn of such a poll, so the driver's count says
+    /// nothing of it, and the driver reads no clock of that thread: each reading is the
+    /// client's own, or absent.
+    Runtime(Readings),
+}
+
+/// What a client read, at a call of [`Client::bound`], of the thread of its runtime that turns
+/// its poll. Each reading is `None` where the runtime gave none: a reading that is missing is
+/// never 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Readings {
+    /// The runtime's cumulative count of the thread's turns.
+    pub turns: Option<u64>,
+    /// The thread's CPU time, in microseconds, cumulative, read from that thread's own
+    /// CPU-time clock and from no clock of the caller's thread, of the process or of the wall.
+    pub cpu_us: Option<u64>,
+    /// At [`Bound::End`] the longest turn of the thread, in microseconds, among the turns that
+    /// the runtime counted between the client's answer at the same phase's [`Bound::Begin`]
+    /// and this one, so that the count of turns and the longest turn of a phase's two lines
+    /// speak of one range of turns. A turn's length is the wall time of the turn's call on
+    /// the runtime's clock, from the turn's own time to a reading at the call's return, and
+    /// holds no wait between two turns. `None` where no turn was counted in the range, and
+    /// where the last counted turn had not returned from its call while the client waited at
+    /// the bound. At [`Bound::Begin`] the driver reads no such member: the call there is
+    /// where the client opens the phase's range.
+    pub longest_us: Option<u64>,
 }
 
 /// A key is the tape's number. Among the requests a client holds admitted, each token names one.
@@ -149,7 +190,8 @@ pub trait Client {
     /// is `no_install`, `no_digests` or `owner_unstated`: `measure-pair lines` gives those names
     /// to its lines as its own marks and refuses a header whose members name one, at any number.
     /// No name is [`POLL_TURNS`] either: that count belongs to a phase's bound, and the same
-    /// reader refuses a header that names it. The header holds at most
+    /// reader refuses a header that names it. [`POLL_CPU_US`] and [`POLL_LONGEST_US`] belong
+    /// to a phase's bound as well, and no header names either. The header holds at most
     /// [`NAMED_LINE_MAX_BYTES`](super::samples::NAMED_LINE_MAX_BYTES) bytes, as a phase line
     /// does, so members whose names and numbers pass that bound stop the run ahead of the
     /// file's first byte.
@@ -188,7 +230,9 @@ pub trait Client {
     /// of a client that keeps it hold no [`POLL_TURNS`]. A client that takes its turns in
     /// [`Client::poll`] alone, as the stand-in does, answers [`Poll::Driver`] in a body of its
     /// own, and one whose runtime turns its poll on a thread of its own answers
-    /// [`Poll::Runtime`].
+    /// [`Poll::Runtime`] with that thread's [`Readings`]. The lines of a client that answers
+    /// [`Poll::Driver`] or keeps the provided body hold neither [`POLL_CPU_US`] nor
+    /// [`POLL_LONGEST_US`]: the driver takes no reading of a thread's clock.
     fn bound(&mut self, _phase: Phase, _bound: Bound) -> Counters {
         Counters {
             port: Port::default(),

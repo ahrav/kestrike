@@ -114,8 +114,10 @@ fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome, order: u64) -> E
 /// never as 0, and the client's counters under their names in the line's order. The read-back's
 /// two lines are held to their form and kept for nothing, so the file reads three phases and
 /// the saturation's place among the lines is two further on. A phase line's count of the
-/// poll's turns is held to a whole number and kept for nothing: a file reads the same with the
-/// count on a line, without it and with a count that falls.
+/// poll's turns is held to a whole number and kept for the record: the file reads with each
+/// phase's two counts as its lines state them, and a file that lacks the count on a line and
+/// one whose count falls each read as the same file but for that count, which is absent or as
+/// stated. The reader refuses neither.
 #[test]
 fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     let span = |line, begin_us, end_us, entries| Span {
@@ -124,6 +126,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         end_us,
         entries,
         counters: None,
+        poll: Polled::default(),
     };
     let steady = vec![
         row([100, 100, 100, 160], false, 0, Outcome::Hit, 1),
@@ -188,15 +191,19 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     for (span, counters) in expected.spans.iter_mut().zip(stated) {
         span.counters = Some(counters);
     }
+    expected.spans[1].poll.turns = [Some(7), Some(26)];
+    expected.spans[2].poll.turns = [Some(27), Some(29)];
     expected.spans[2].line = 12;
     assert_eq!(read(counted().as_bytes()).as_ref(), Ok(&expected));
-    for (from, to) in [
-        (",\"poll_turns\":7}", "}"),
-        (",\"poll_turns\":29}", ",\"poll_turns\":1}"),
+    for (from, to, (span, at, count)) in [
+        (",\"poll_turns\":7}", "}", (1, 0, None)),
+        (",\"poll_turns\":29}", ",\"poll_turns\":1}", (2, 1, Some(1))),
     ] {
         assert_eq!(counted().matches(from).count(), 1, "{from}");
         let other = counted().replace(from, to);
+        let stated = std::mem::replace(&mut expected.spans[span].poll.turns[at], count);
         assert_eq!(read(other.as_bytes()).as_ref(), Ok(&expected), "{to}");
+        expected.spans[span].poll.turns[at] = stated;
     }
     // A phase line holds the names a client gives, so it is held to the bound of a line that
     // holds an object and not to a row's: a line of 300 counters, past a row's bound, reads

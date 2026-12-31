@@ -15,8 +15,13 @@
 //! `handle_counters`, the client's own counters by the names the client gives them. Behind
 //! those two a line states `poll_turns`, the cumulative count of turns of the thread that turns
 //! the client's poll, where the driver has one for that bound, and no such member where it has
-//! none. The read-back opens no phase of rows: its opening and its closing line stand next to
-//! each other and hold the same members.
+//! none. Behind that a line states `poll_cpu_us`, the cumulative CPU time of that thread in
+//! microseconds as its own clock read at that bound, and a closing line `poll_longest_us`, the
+//! longest turn of that thread, in microseconds, among its turns counted between the two
+//! bounds, each where the client's runtime gave the reading and no such member where it gave
+//! none: a missing reading is never written as 0. The read-back opens no phase of rows: its
+//! opening and its closing line stand next to each other and hold the same members, the
+//! closing line's longest turn apart.
 //!
 //! Around the saturation's two lines a file may hold two readings of the volume's statistics
 //! page, each as the lines the driver's client gave for it: the open's directly ahead of the
@@ -73,7 +78,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Write};
 
-use super::client::{Counters, POLL_TURNS, Port};
+use super::client::{Counters, POLL_CPU_US, POLL_LONGEST_US, POLL_TURNS, Poll, Port, Readings};
 use super::plan::{DIGEST_DIGITS, digest_formed};
 
 pub const FORM: u64 = 2;
@@ -266,14 +271,25 @@ impl fmt::Display for Named<'_> {
 }
 
 /// The members a phase line holds behind its stamp, of a client's counters at that bound and
-/// the count of the poll's turns there: `counters`, `handle_counters` and, where there is
-/// such a count, [`POLL_TURNS`]. The six counts of the port stand in the order of
-/// [`Port`]'s fields, and this is the one statement of that order.
-struct Counted<'a>(&'a Counters, Option<u64>);
+/// of the thread that turns its poll: `counters`, `handle_counters` and, each where there is
+/// such a reading, [`POLL_TURNS`], the driver's count for that bound, [`POLL_CPU_US`], which
+/// a runtime's thread alone has, and on a line that `closes` a phase [`POLL_LONGEST_US`]. An
+/// opening line states no longest turn, whatever the client's answer holds. The six counts of
+/// the port stand in the order of [`Port`]'s fields, and this is the one statement of that
+/// order.
+struct Counted<'a> {
+    counters: &'a Counters,
+    poll_turns: Option<u64>,
+    closes: bool,
+}
 
 impl fmt::Display for Counted<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Counted(counters, poll_turns) = self;
+        let Counted {
+            counters,
+            poll_turns,
+            closes,
+        } = *self;
         let Port {
             bw_in_allowance_exceeded,
             bw_out_allowance_exceeded,
@@ -293,10 +309,23 @@ impl fmt::Display for Counted<'_> {
             OrNull(rx_missed_frames),
             Named(&counters.handle)
         )?;
-        match poll_turns {
-            Some(turns) => write!(f, ",\"{POLL_TURNS}\":{turns}"),
-            None => Ok(()),
+        let (cpu_us, longest_us) = match counters.poll {
+            Poll::Runtime(Readings {
+                cpu_us, longest_us, ..
+            }) => (cpu_us, longest_us.filter(|_| closes)),
+            Poll::Unstated | Poll::Driver => (None, None),
+        };
+        let stated = [
+            (POLL_TURNS, poll_turns),
+            (POLL_CPU_US, cpu_us),
+            (POLL_LONGEST_US, longest_us),
+        ];
+        for (name, reading) in stated {
+            if let Some(reading) = reading {
+                write!(f, ",\"{name}\":{reading}")?;
+            }
         }
+        Ok(())
     }
 }
 
@@ -425,8 +454,9 @@ impl<W: Write> Samples<W> {
         self.named("the header", &line)
     }
 
-    /// The opening line of `phase`, with what the client counted ahead of the phase's begin and
-    /// the count of the poll's turns there, where the driver has one.
+    /// The opening line of `phase`, with what the client counted ahead of the phase's begin,
+    /// the count of the poll's turns there, where the driver has one, and the CPU time of the
+    /// polling thread there, where the client's answer holds one.
     ///
     /// # Errors
     ///
@@ -438,7 +468,12 @@ impl<W: Write> Samples<W> {
         ahead: &Counters,
         poll_turns: Option<u64>,
     ) -> io::Result<()> {
-        let (phase, counted) = (phase.word(), Counted(ahead, poll_turns));
+        let counted = Counted {
+            counters: ahead,
+            poll_turns,
+            closes: false,
+        };
+        let phase = phase.word();
         let line = Line::formed(format_args!(
             "{{\"phase\":\"{phase}\",\"begin_us\":{begin_us},{counted}}}"
         ))?;
@@ -477,8 +512,10 @@ impl<W: Write> Samples<W> {
         )
     }
 
-    /// The closing line of `phase`, with what the client counted behind the phase's end and the
-    /// count of the poll's turns there, where the driver has one.
+    /// The closing line of `phase`, with what the client counted behind the phase's end, the
+    /// count of the poll's turns there, where the driver has one, and the CPU time of the
+    /// polling thread there and its longest turn of the phase, each where the client's answer
+    /// holds one.
     ///
     /// # Errors
     ///
@@ -490,7 +527,12 @@ impl<W: Write> Samples<W> {
         behind: &Counters,
         poll_turns: Option<u64>,
     ) -> io::Result<()> {
-        let (phase, counted) = (phase.word(), Counted(behind, poll_turns));
+        let counted = Counted {
+            counters: behind,
+            poll_turns,
+            closes: true,
+        };
+        let phase = phase.word();
         let line = Line::formed(format_args!(
             "{{\"phase\":\"{phase}\",\"end_us\":{end_us},{counted}}}"
         ))?;

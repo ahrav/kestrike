@@ -38,11 +38,15 @@
 //! Each opening and closing line of a driver's phase states what the client counted at that
 //! bound, outside the phase's span: `counters`, six counts of its port, and `handle_counters`,
 //! its own counters by name, with `poll_turns`, the count of turns of the thread that turns
-//! its poll, where the driver has one; and the read-back's two lines stand between the steady
+//! its poll, where the driver has one, `poll_cpu_us`, that thread's CPU time, and on a closing
+//! line `poll_longest_us`, its longest turn of the phase, where the client's runtime gave
+//! them; and the read-back's two lines stand between the steady
 //! phase and the saturation. `driven` states both forms of a driver's file, the one whose phase lines
 //! state counters and the earlier one that states none, and tells them apart by the load's
 //! opening line. The record holds each phase's two readings of the port's counts with each
-//! count's difference, which is missing where a reading is missing or the later is the lower.
+//! count's difference, which is missing where a reading is missing or the later is the lower,
+//! and for each phase the polling thread's CPU time, the count of its turns and its longest
+//! turn, each missing where the phase's lines state no reading for it.
 //! The owner's port is not read in a driven run: an owner reports no counters to a client.
 //! Beside each latency line of a driver's file the tool notes, on standard error, how far the
 //! client's `fetch.get_retries` rose over the steady phase, or that the rise is unknown.

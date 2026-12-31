@@ -19,7 +19,7 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{
     Admission, Bound, Cause, Client, Counters, Decided, Decision, Pair, Patches, Phase, Plan, Poll,
-    Port, StandIn, Stop, Tape, drive,
+    Port, Readings, StandIn, Stop, Tape, drive,
 };
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
@@ -119,7 +119,10 @@ impl Client for Counting {
                 rx_missed_frames: Some(6 * k),
             },
             handle,
-            poll: Poll::Runtime(Some(100 * k)),
+            poll: Poll::Runtime(Readings {
+                turns: Some(100 * k),
+                ..Readings::default()
+            }),
         }
     }
 }

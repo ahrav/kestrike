@@ -51,7 +51,7 @@ use std::mem;
 
 use kestrike::native::hosted::{Outcome, Refusal, Ticket};
 
-use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port};
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port, Readings};
 use super::page::Children;
 use super::samples::Phase;
 
@@ -513,7 +513,10 @@ impl<H: Hosted> Client for Adapter<H> {
         Counters {
             port: if read { snapshot.port } else { Port::default() },
             handle: snapshot.counters,
-            poll: Poll::Runtime(snapshot.turns),
+            poll: Poll::Runtime(Readings {
+                turns: snapshot.turns,
+                ..Readings::default()
+            }),
         }
     }
 
