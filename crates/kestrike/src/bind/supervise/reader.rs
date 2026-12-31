@@ -595,7 +595,7 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
 ///
 /// As [`newest`]; and `InvalidData` that carries [`Exposed`], with the record's path under `named`, its
 /// owner and its mode, for a record that fails the rule.
-pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
+pub(crate) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Option<Run>> {
     let (mut runs, newest) = ruled(state, named)?;
     Ok(runs.pop().filter(|_| newest))
 }

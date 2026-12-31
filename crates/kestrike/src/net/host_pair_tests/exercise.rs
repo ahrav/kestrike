@@ -7572,6 +7572,26 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
     }
 }
 
+/// The read of the supervisor's record of `state` behind the mask: the record's newest child, by the
+/// kill's own read (`newest_run` of the supervise module), held to `proof` ([`ended_last`]). That read
+/// holds the record to its rule of owner and mode and gives a child only where the record's last
+/// whole `start` line reads as the last listed child. It takes the newest child alone, so it holds a
+/// record to no length: where the reader's tail cuts that child's `start` line it gives no child.
+///
+/// # Errors
+///
+/// The read's error, its own message where the read gives no child, and [`ended_last`]'s.
+fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
+    let read = crate::bind::HeldDirectory::open(state)
+        .and_then(|held| crate::bind::supervise::reader::newest_run(&held, state));
+    let read = read.map_err(|error| format!("the supervisor's record behind the mask: {error}"))?;
+    let newest = read.ok_or(
+        "the supervisor's record behind the mask shows no newest child: it holds none, or its last \
+         whole start line reads as no child",
+    )?;
+    ended_last(std::slice::from_ref(&newest), proof)
+}
+
 /// Part 1 of the step `successor` in its orderly form, on the owner's host: the stop of `unit` with the
 /// proof of an orderly end of the child that `serving`, the readiness line of the start, names
 /// ([`proven`]), the mask behind the proof, and one read more behind the mask, of the unit, of its group
@@ -7606,10 +7626,8 @@ fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str, state
     assert_eq!(status, Some(0), "the state of {unit}: {shown}");
     let events = std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.events"));
     held_down(&shown, events).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
-    let runs = recorded_whole(std::path::Path::new(state));
-    let runs =
-        runs.unwrap_or_else(|error| panic!("the supervisor's record behind the mask: {error}"));
-    ended_last(&runs, proof).unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
+    let behind = ended_behind(std::path::Path::new(state), proof);
+    behind.unwrap_or_else(|slipped| panic!("{unit}: {slipped}"));
     format!(
         "owner stopped in order and its unit held down: unit={unit} invocation={invocation} \
          result=success stopped={child}"
@@ -7874,6 +7892,21 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     }
     let none = Err("the supervisor's record shows no child behind the mask".to_owned());
     assert_eq!(read(String::new()), none);
+    // The read behind the mask is the kill's own, under the record's rule: a record that ends with
+    // the proof's child at exit 0 and then a whole `start` line that reads as no child has no newest
+    // child, where a read of the listed children takes the proof's child for it.
+    let state = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "masked", 0o700);
+    let record = state.join(crate::bind::supervise::RECORD_NAME);
+    let unread = later.replace("started=20", "started=x");
+    std::fs::write(&record, format!("{served}{stopped}{unread}")).unwrap();
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&record, private).unwrap();
+    let none = "the supervisor's record behind the mask shows no newest child: it holds none, or \
+                its last whole start line reads as no child";
+    assert_eq!(ended_behind(&state, proof), Err(none.to_owned()));
+    std::fs::write(&record, format!("{served}{stopped}")).unwrap();
+    assert_eq!(ended_behind(&state, proof), Ok(()));
+    std::fs::remove_dir_all(&state).unwrap();
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
