@@ -15,7 +15,8 @@
 //! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
 //! No `cfg`, feature or environment variable selects a form.
 //!
-//! The cases run over the simulated rig and need no device.
+//! The cases run over the simulated rig, and those of `ceiling_tests` over the stand-in of `io2_ceiling`, and need no
+//! device. The ignored case of `ceiling` alone runs on a volume, and it opens no tenure.
 
 mod host_form;
 mod host_form_tests;
@@ -23,3 +24,6 @@ mod sizing;
 mod sizing_tests;
 mod tenure;
 mod tenure_tests;
+
+mod ceiling;
+mod ceiling_tests;
