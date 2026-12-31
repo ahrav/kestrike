@@ -3727,13 +3727,20 @@ record the entry and escalate to `{escalation_owner}` with it.
   teardown publishes nothing, so the process's last status stays `serving`. Once the process gives no status for
   longer than `RESTART_GRACE_US` (60 s) after that status, the health bit reads false (`healthy` in
   `host/agent.rs`) and the standby takes the shard over as in
-  [a held owner on a live host](#a-held-owner-on-a-live-host). That needs the supervisor held for the grace: a
-  supervisor that runs the next incarnation sooner ends the silence, the bit stays true, and the new incarnation
+  [a held owner on a live host](#a-held-owner-on-a-live-host). From the stop until a
+  successor serves, the shard serves nothing, and no constant bounds that time. The grace, the standby's finding and
+  the loop's detach come first. The loop's mark, ahead of which no takeover writes, stands 620 s behind that detach at
+  the earliest at the default configuration, and later where a listing still holds the attachment or cannot be read.
+  The successor's start follows
+  ([when a host or a volume is lost](../../sizing.md#when-a-host-or-a-volume-is-lost)). The takeover needs the
+  supervisor held for the grace: a supervisor that runs the next incarnation sooner ends the silence, the bit stays
+  true, and the new incarnation
   runs the same-host restart. The command names which of the two it does.
 - **Expected invariant:** one of two outcomes, and the volume stays: with the supervisor held past the grace, at
   most one takeover per nomination; with a rerun inside the grace, the owner's same-host restart, read on its
   entry (`entries.recovery.outcome` `completed`, then `entries.served` rising).
-- **Timeout:** `RESTART_GRACE_US` (60 s) plus `{takeover_wait}`.
+- **Timeout:** `RESTART_GRACE_US` (60 s) plus `{takeover_wait}`. Read the fence first, by the row of the check
+  `unfenced` in [RB-shard-unserved](RB-shard-unserved.md), and behind the takeover the successor's `entries.served`.
 - **Deviation:** no takeover after the grace with the supervisor held: follow step H1's deviation. A nomination
   the arbiter declines `Quorum` names its decline in no report field and raises no alarm while the owner's host reads live. Once that host reads lost, the shard's row reads `QuorumUnreachable`, on which `quorum-unreachable` pages, where the standby's possible probers span fewer partitions than a quorum counts, and `StandbyStalled` past the loop's bound otherwise; one it declines `ClockUntrusted` shows as `detector.clock` `untrusted` in the standby host's reports and, once the owner's host reads lost, as that blocker ([a lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act)); the
   standby host's `detector.nominations`, a count over all its shards since the agent started, gains none for it.
