@@ -7,9 +7,12 @@
 //!   product's own decode of the target fails with the recorded class, and that gave every other unit of the slot
 //!   and every other block of the suffixes as the read ahead of the write gave it. The record is published behind
 //!   the driver's proven stop and the device's hand-back, so a step that was cut leaves none.
-//! - DISABLE-BEFORE-WRITE: the step writes behind a controller disable of its own. Its driver's connect disables the
-//!   controller, and under a custody mark of this boot its environment starts only behind the proof of a quiet
-//!   controller, as an owner's does. It takes no record, no mark and no earlier start's end as showing a disable.
+//! - OWN-CONNECT: the step writes behind its own driver's connect, which disables a controller that it finds enabled.
+//!   Under a custody mark of this boot its environment starts only behind the proof of a quiet controller, as an
+//!   owner's does, and that proof disables one that it finds enabled. A controller that either finds disabled gets no
+//!   disable from the step, and no reading tells what disabled it or when: the row STOPPED-ENDS-LANDING of
+//!   `docs/storage-assumptions.md` takes such a reading as no end of a killed owner's open writes, and the step
+//!   claims none. It takes no record, no mark and no earlier start's end as showing a disable.
 //! - NO-VOLUME: the step attaches no volume, commits no record of the store and writes at most one unit.
 //! - ONE-DAMAGE: an attempt of the step, `cell-struck.<ordinal>`, stands on disk ahead of its one write and stays
 //!   there. No later step runs in a cycle that holds one, so a device that a step wrote and did not show gives the
@@ -851,7 +854,7 @@ fn plain(exercise: &Exercise) -> Result<(), String> {
 /// # Errors
 ///
 /// The reason names what the cycle holds or lacks. How the last start ended is not read: no record shows a quiet
-/// device (DISABLE-BEFORE-WRITE).
+/// device (OWN-CONNECT).
 fn following(exercise: &Exercise) -> Result<u64, String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;

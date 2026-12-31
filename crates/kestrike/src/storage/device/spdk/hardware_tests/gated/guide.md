@@ -3697,10 +3697,14 @@ device as a `start` and a `stop` do: it probes and binds the device, starts the 
 own driver, and hands the device back. It attaches no volume and commits no record of the store. Of the standing
 files of the program that way changes the two module lists and the list of the module's cases alone.
 
-**The disable.** The step writes behind a controller disable of its own: its driver's connect disables the
-controller ahead of its first command. Behind a kill on a host with no IOMMU the custody mark stands. The step
-then reuses the standing binding alone, and its environment starts only behind the proof of a quiet controller that
-"The crash exercise's cases" states. It reads no end record, no earlier start and no mark as showing a disable.
+**The disable.** The step's driver connects ahead of its first command, and its connect disables a controller that
+it finds enabled. Behind a kill on a host with no IOMMU the custody mark stands. The step then reuses the standing
+binding alone, and its environment starts only behind the proof of a quiet controller that "The crash exercise's
+cases" states, which disables a controller that it finds enabled as well. A controller that the proof or the connect
+finds disabled gets no disable from the step, and neither reading tells what disabled it or when. The row
+STOPPED-ENDS-LANDING of `docs/storage-assumptions.md` ends a killed owner's open writes at the first disable behind
+the kill and at no such reading, so a step that disabled nothing names no end of those writes. The step reads no end
+record, no earlier start and no mark as showing a disable.
 
 **The target.** The step reads the root pair, the slot that the shard record names and each suffix that the next
 load replays, with the cache's own decoders. It refuses a volume record whose slots or journal end past the metadata
@@ -3858,8 +3862,8 @@ so that the first checkpoint stays the last one and the journal holds every act 
 The certified end trails the journal's end by the acts of about one write of the shard record, whatever ended the
 tenure. On the fixture rig a pattern of 76 acts left 6 blocks above it and one of 125 acts left 1 or 2. The step
 needs two commands above it for `journal-uncertified`: with one it exits 2, that cycle gives no result, and the
-cell runs another one. `kill` can stand in the place of `stop` where the fill ended whole. The step then writes
-behind the disable that its own way to the device makes.
+cell runs another one. `kill` can stand in the place of `stop` where the fill ended whole. "The disable" above
+states what the step then shows of the killed owner's writes.
 
 ### What a pass shows
 

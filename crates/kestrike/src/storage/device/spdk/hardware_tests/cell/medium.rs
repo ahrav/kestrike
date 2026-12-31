@@ -27,8 +27,9 @@ pub(crate) struct Medium<'r, 'a, R: CellRig<'a>> {
 }
 
 impl<'r, 'a, R: CellRig<'a>> Medium<'r, 'a, R> {
-    /// Starts a driver of `rig`. The driver's connect disables the controller ahead of its first command, so no
-    /// command of an earlier owner lands behind this call.
+    /// Starts a driver of `rig`. The driver's connect disables a controller that it finds enabled, ahead of its first
+    /// command. One that it finds disabled it only enables, so this call alone shows no end of an earlier owner's
+    /// commands.
     ///
     /// # Errors
     ///
