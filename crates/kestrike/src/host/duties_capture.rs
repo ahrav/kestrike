@@ -42,10 +42,11 @@
 //!   the duties or the owner reads the age. The age of an unchanged tenure keeps counting where neither a
 //!   deferral nor such a turn comes: between two ceilings, while the open has not reached `Opened`, while the
 //!   duties hold no read of the record behind a Publish, a suffix step or a planned exit's certify whose store
-//!   call failed, while a settling write waits, while a roll is due at the tenure's bound and the log stands
-//!   within the exit reach of the tenure's cut, where the start ends at its reading of the log ahead
-//!   (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A turn
-//!   on which a lane job holds the set makes no such reading, and the next turn makes it.
+//!   call failed, while a settling write waits, while the tenure owes a publication, which `publish_ahead` can
+//!   make due from the log's pace while the checkpoint is current, while a roll is due at the tenure's bound and
+//!   the log stands within the exit reach of the tenure's cut, where the start ends at its reading of the log
+//!   ahead (`publish_ahead`), and once the tenure refuses every later start, as with its storage off `Live`. A
+//!   turn on which a lane job holds the set makes no such reading, and the next turn makes it.
 //! - `StartBehindView`: while the set holds a free slot, a start that the policy's triggers alone make due over a
 //!   changed membership waits until a record view submitted after the start's first read of the log completes. A
 //!   view that reads a later tenure ends this tenure before the start stages a unit. A start with a publication

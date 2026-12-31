@@ -1121,7 +1121,7 @@ impl<'a, D: Disk> CommandTable<'a, D> {
 
     /// Forwards a gate pass, the volume's or the fresh fencer's, to the driver while the table still reaches it; see
     /// [`Disk::admit_medium`]. A stopped table forwards nothing.
-    pub(crate) fn admit_medium(&mut self, gate: &crate::storage::Fenced) {
+    pub(crate) fn admit_medium(&mut self, gate: &super::Fenced) {
         if custody::reaches_driver(self.admission) {
             self.disk.admit_medium(gate);
         }
