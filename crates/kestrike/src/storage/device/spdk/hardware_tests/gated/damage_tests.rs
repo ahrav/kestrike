@@ -393,6 +393,8 @@ struct Served {
     held: BTreeMap<u64, Vec<u8>>,
     /// A cold start's check fills again what it finds missing.
     refills: bool,
+    /// The key whose fill the owner acknowledges and does not hold.
+    forgets: Option<u64>,
 }
 
 impl Call for Served {
@@ -409,7 +411,9 @@ impl Call for Served {
                 None => Replied::Miss,
             },
             Op::Fill if self.refills => {
-                self.held.insert(key, self.acts.content(key, version));
+                if self.forgets != Some(key) {
+                    self.held.insert(key, self.acts.content(key, version));
+                }
                 Replied::Acked
             }
             other => panic!("the check asks {other:?} of key {key}"),
@@ -514,6 +518,7 @@ impl Behind {
                 .filter_map(|(key, bytes)| Some((key, bytes?)))
                 .collect(),
             refills: open.open == Opened::Cold,
+            forgets: None,
         };
         Self {
             cycle,
@@ -940,7 +945,8 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
 ///
 /// Rejects a check that passes a warm open that applied the records behind the damaged one, a cold start behind a
 /// start that recorded no refusal, any refused open whose status holds no entry, a cold start that lost a checkpoint
-/// which its shard record still named, and one that serves or opens under the session of the start ahead of the step.
+/// which its shard record still named, one that serves or opens under the session of the start ahead of the step, and
+/// one that acknowledges a fill of the check and loses it.
 #[test]
 fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     let refused = |change: fn(&mut Value)| move |text: &str| edited(text, change);
@@ -1048,6 +1054,16 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             .insert(last.key, revived.acts.content(last.key, last.version));
         let served = behind.changed(&[], &revived);
         assert_eq!(served, failed("damage-revived"), "{word:?}");
+        let killed = |served: &Served| behind.changed(&[("end", 1, &|_| None)], served);
+        let forgetting = Served {
+            forgets: Some(last.key),
+            ..behind.served.clone()
+        };
+        assert_eq!(
+            (killed(&behind.served), killed(&forgetting)),
+            ((0, Some("opened cold".to_owned())), failed("damage-refill")),
+            "{word:?}: a key that the check fills again behind a kill, held and forgotten"
+        );
         let former = (1 << 32) | 2;
         let opened = |text: &str| edited(text, |open| open["session"] = former.into());
         let entered = |_: &str| {

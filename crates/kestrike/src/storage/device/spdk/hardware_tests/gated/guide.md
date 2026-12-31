@@ -3806,6 +3806,7 @@ one that a committed drop leaves.
 | `check:damage-kept` | `checkpoint-unit`: a key of `takes` that no record of a suffix fills again answered a hit |
 | `check:damage-lost` | `checkpoint-unit` and `none`: another key whose last ledger line is a fill answered no hit |
 | `check:damage-revived` | a journal word: a key answered a fill that stands in the ledger's rows ahead of the step, whatever session the second start names |
+| `check:damage-refill` | under every word: a key that the check filled again, and whose fill the owner acknowledged, answers no hit behind it. The standing check fills again behind a kill, where the last start opened cold |
 | `check:damage-session` | under every word: the last start opened under a session that is not above that of the accepted open ahead of the step |
 
 The entry of a warm start states open metadata and no refusal. Of its losses it states one failed unit of the class

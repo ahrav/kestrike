@@ -1355,7 +1355,7 @@ fn driven(
     ))
 }
 
-/// The first answer that the check's owner gave to a read of a key.
+/// One answer that the check's owner gave to a read of a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum First {
     Miss,
@@ -1363,11 +1363,19 @@ enum First {
     Hit(Option<u64>),
 }
 
-/// The connection of the standing check, which notes the first answer of each key and passes each reply on
-/// unchanged. Under `alone` it sends no request but a read (READS-ALONE).
+/// What the check's owner answered: the first answer to a read of each key, and for each key that the check filled again
+/// whether its last read behind the acknowledgment is a hit.
+#[derive(Debug, Default)]
+struct Answers {
+    first: BTreeMap<u64, First>,
+    again: BTreeMap<u64, bool>,
+}
+
+/// The connection of the standing check, which notes the [`Answers`] and passes each reply on unchanged. Under `alone`
+/// it sends no request but a read (READS-ALONE).
 struct Noting<'n, C> {
     call: C,
-    first: &'n RefCell<BTreeMap<u64, First>>,
+    answers: &'n RefCell<Answers>,
     pattern: Pattern,
     alone: bool,
 }
@@ -1401,10 +1409,19 @@ impl<C: Call> Call for Noting<'_, C> {
             ));
         }
         let reply = self.call.call(request)?;
+        let mut answers = self.answers.borrow_mut();
         if request.op == Op::Get
-            && let Some(first) = self.noted(request.key, &reply.replied)
+            && let Some(answer) = self.noted(request.key, &reply.replied)
         {
-            self.first.borrow_mut().entry(request.key).or_insert(first);
+            let hit = answer != First::Miss;
+            answers
+                .again
+                .entry(request.key)
+                .and_modify(|own| *own = hit);
+            answers.first.entry(request.key).or_insert(answer);
+        }
+        if request.op == Op::Fill && reply.replied == Replied::Acked {
+            answers.again.insert(request.key, false);
         }
         Ok(reply)
     }
@@ -1662,7 +1679,7 @@ struct Judging<'j> {
     /// The starts behind the step in their order; the standing check judged the last.
     starts: &'j [Account],
     ledger: &'j Ledger,
-    first: &'j BTreeMap<u64, First>,
+    answers: &'j Answers,
 }
 
 impl Judging<'_> {
@@ -1676,7 +1693,8 @@ impl Judging<'_> {
     }
 
     fn hits(&self) -> impl Iterator<Item = (u64, Option<u64>)> {
-        self.first.iter().filter_map(|(&key, first)| match first {
+        let answers = self.answers.first.iter();
+        answers.filter_map(|(&key, first)| match first {
             First::Miss => None,
             First::Hit(held) => Some((key, *held)),
         })
@@ -1713,7 +1731,15 @@ impl Judging<'_> {
             _ => return Err("the starts behind the step are not the word's".to_owned()),
         };
         let again = self.starts.last().and_then(Account::again);
-        Ok((failing.or(again), road))
+        Ok((failing.or_else(|| self.forgotten()).or(again), road))
+    }
+
+    /// A key that the check filled again, whose fill the owner acknowledged and whose read behind it is no hit. The
+    /// standing check asks nothing of such a read in a plain cycle.
+    fn forgotten(&self) -> Failing {
+        let (key, _) = self.answers.again.iter().find(|(_, hit)| !**hit)?;
+        let why = format!("key {key} was filled again and acknowledged, and answers no hit");
+        Some(("check:damage-refill", why))
     }
 
     /// A warm start that lost `damage` and no more: its entry states that one failed unit or none, each key that the
@@ -1916,11 +1942,11 @@ pub(super) fn checking<C: Call>(
         Ok(cycle) => cycle,
         Err(why) => return unjudged(why),
     };
-    let first = RefCell::new(BTreeMap::new());
+    let answers = RefCell::new(Answers::default());
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
         connect(exercise, pattern, opening).map(|call| Noting {
             call,
-            first: &first,
+            answers: &answers,
             pattern: pattern.clone(),
             alone: opening.open == Opened::Warm,
         })
@@ -1946,12 +1972,12 @@ pub(super) fn checking<C: Call>(
     let (0, Some(handed), Some((ledger, book))) = (standing, handed, kept) else {
         return standing.max(1);
     };
-    let first = first.into_inner();
+    let answers = answers.into_inner();
     let judging = Judging {
         record: &record,
         starts: &starts,
         ledger: &ledger,
-        first: &first,
+        answers: &answers,
     };
     let printed = String::from_utf8_lossy(&printed);
     let (report, result, clock) = match judged(&exercise, &judging, &handed, &printed) {
