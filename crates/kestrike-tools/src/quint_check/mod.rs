@@ -52,7 +52,7 @@ mod rewrite;
 #[cfg(target_os = "linux")]
 mod run;
 mod run_table;
-mod saturation;
+pub(crate) mod saturation;
 pub(crate) mod session;
 pub(crate) mod session_argv;
 mod session_cases;
