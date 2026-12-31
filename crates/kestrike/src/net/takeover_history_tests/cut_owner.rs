@@ -213,25 +213,37 @@ impl Cut<'_, '_> {
 
     /// Step 5: behind D's preempt the device ends the held write with `status`, and C is stepped [`BEHIND`]
     /// rounds without its duties, as `deposed_commands` steps a deposed tenure. The harness's standing script
-    /// gives Reservation Conflict; for [`Status::Aborted`] the write takes its status here, ahead of that script,
-    /// and is listed as one the script has ended. Returns the cause the authority recorded.
+    /// gives Reservation Conflict; for [`Status::Aborted`] the write takes its status here and is executed at once,
+    /// so that script never meets it. In those rounds C issues no command: its device accepts none, and the count
+    /// of medium submissions its driver keeps, admitted or refused, does not move. Returns the cause the authority
+    /// recorded.
     fn fenced(&mut self, status: Status) -> Option<Cause> {
         if status == Status::Aborted {
             let aborted = Fault::Status(DeviceStatus::Nvme(PREEMPT_ABORTED << 1));
             for token in self.c.control.ready(Stage::Execute) {
                 let scripted = self.c.control.try_fault(token, aborted);
                 scripted.expect("the held write takes the abort's status");
-                self.c.conflicted.push(token);
+                self.c.control.execute(token);
             }
         }
         self.c.fence(true);
+        let submitted = (
+            accepted_by(&self.c.control),
+            self.c.registry.borrow().medium,
+        );
         for _ in 0..BEHIND {
             self.c.step();
         }
-        assert_eq!(
+        let behind = (
             self.c.control.pending(),
-            0,
-            "the held write reached its terminal"
+            accepted_by(&self.c.control),
+            self.c.registry.borrow().medium,
+        );
+        assert_eq!(
+            behind,
+            (0, submitted.0, submitted.1),
+            "the held write reached its terminal, and behind the preempt C's device accepted no command and its \
+             driver counted no medium submission"
         );
         self.c.owner.authority_withdrawal()
     }
