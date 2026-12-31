@@ -132,7 +132,8 @@ impl Wired {
         }
     }
 
-    /// Reads the requests that stand toward the owner, behind the turn that sent them.
+    /// Reads the requests that stand toward the owner, behind the turn that sent them. No two of one operation and key stand
+    /// at once, so a sample's operation and key name one request: a case that asks a key twice asks it apart.
     fn behind(&mut self, net: &RefCell<Net<'_>>) {
         for frame in frames(net, 1) {
             let op = match frame.kind {
@@ -140,14 +141,19 @@ impl Wired {
                 Kind::PutBegin => Op::Fill,
                 _ => continue,
             };
-            self.asked.insert(frame.request, (op, frame.key));
+            let (id, asked) = (frame.request, (op, frame.key));
+            let other = |(other, stands): (&u64, &_)| {
+                *stands == asked && *other != id && !self.answered.contains(other)
+            };
+            assert!(!self.asked.iter().any(other), "two of {asked:?} at once");
+            self.asked.insert(id, asked);
         }
         self.most = self.most.max(self.asked.len() - self.answered.len());
     }
 
     /// Holds `sample`, which a turn hands over, to the one frame that ended its request: a frame that stood in the link
     /// ahead of this call of the watch and of no earlier one, stands there no more, is of the kind that the outcome asks
-    /// for, and gave no sample yet.
+    /// for, and gave no sample yet. The request is the one of the sample's operation and key ([`behind`](Self::behind)).
     fn sampled(&mut self, net: &RefCell<Net<'_>>, sample: &Sample) {
         let asked = (sample.op, key_bytes(sample.key));
         let kind = match sample.outcome {
@@ -317,14 +323,15 @@ fn played(flights: usize, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> 
 /// A load fills its population through the client and hands out no sample, and each loaded key then hits with the exact
 /// bytes of its object. Each hit's sample holds the row's intended time on the tape and the body of its class. A get that
 /// names another object than the one loaded counts as failed and as no hit: another version of a key, whose bytes differ,
-/// and the loaded bytes under another split into metadata and body.
+/// and the loaded bytes under another split into metadata and body. The two gets can stand together, and they name two keys,
+/// so each one's sample is held to its own frames.
 #[test]
 fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_time() {
     let mut rows: Vec<Row> = (0..26).map(|nth| get(nth * 2_000, nth % 24)).collect();
     rows[24].request.version = 2;
     rows[25].request = Request {
         class: OTHER.0,
-        ..rows[0].request
+        ..rows[4].request
     };
     let left = played(FLIGHTS, (24, 24), std::slice::from_ref(&rows));
     let Stretch {
