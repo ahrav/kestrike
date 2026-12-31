@@ -1554,8 +1554,8 @@ fn six_tenures_in_a_row(put_us: u64) {
     );
 }
 
-/// Each PUT starts on the round behind the end of the one before it, so a roll meets more of them for each millisecond in
-/// which it refuses than at 300 a second.
+/// The client asks for its next PUT with no time stated between them. The 99 in 100 are of the answered PUTs of the six
+/// tenures together.
 #[test]
 fn six_tenures_with_no_pause_between_their_puts_publish_99_puts_in_100() {
     six_tenures_in_a_row(0);
