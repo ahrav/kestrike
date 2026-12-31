@@ -6442,6 +6442,42 @@ fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
     }
 }
 
+/// The final entry of a held load behind a restart through the lineage arm, whose recovery part is a completed one of
+/// kind `lineage`: the agent seals it past the status's freshness bound, the reader decodes it in the held load's
+/// shape and no other, and it credits no owned role in the producer-missing gauge. Of the report rows `load-refused`
+/// fires on it, once, and `hold-recorded-holder`, which reads the kind `lineage` too, stays quiet.
+#[test]
+fn a_held_load_behind_a_lineage_restart_seals_in_its_shape_and_pages_no_recorded_holder() {
+    use crate::failover::report::alarm_tests::report_rows_firing;
+    use crate::failover::report::{HeldShape, Recovery, RecoveryKind, RecoveryOutcome};
+    let records = [record(1, OWN, None)];
+    let held = load_final_behind(RecoveryKind::Lineage, &records[0], run(7), unreadable());
+    let mut agent = synced(&records, &[held]);
+    let out = at(&mut agent, 10 * STALE_US, &[]);
+    let report = Reader::default()
+        .accept(out.report.as_ref().unwrap(), reader_key)
+        .unwrap();
+    let [entry] = report.entries[..] else {
+        panic!("one entry: {:?}", report.entries);
+    };
+    let part = Recovery {
+        kind: Some(RecoveryKind::Lineage),
+        outcome: Some(RecoveryOutcome::Completed),
+        attempts: Some(1),
+        age_us: Some(5),
+        ..Recovery::UNAVAILABLE
+    };
+    assert_eq!(entry.recovery, part);
+    assert_eq!(entry.held_shape(), Some(HeldShape::Load));
+    assert!(entry.held_load() && !entry.held_restart() && !entry.held_unsent());
+    assert_eq!(
+        report.host.producer_missing,
+        Members::Known { used: 1, limit: 1 }
+    );
+    let (fired, _) = report_rows_firing(entry);
+    assert_eq!(fired, [("load-refused".to_owned(), 1)]);
+}
+
 /// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was
 /// not sent and of a held load, so the case above reads the held-unsent entry's owned role produced in the first
 /// report it checks and fails on its comparison of the gauge, whose left side is the gauge that report sealed. The
@@ -7105,13 +7141,27 @@ fn load_final(
     run: Run,
     load: crate::failover::report::RefusedLoad,
 ) -> Status {
-    use crate::failover::report::{RecoveryKind, RecoveryStatus};
+    load_final_behind(
+        crate::failover::report::RecoveryKind::Restart,
+        record,
+        run,
+        load,
+    )
+}
+
+/// [`load_final`] for a restart whose recovery part completed as `kind`.
+fn load_final_behind(
+    kind: crate::failover::report::RecoveryKind,
+    record: &ShardRecord,
+    run: Run,
+    load: crate::failover::report::RefusedLoad,
+) -> Status {
     let holder = crate::failover::poll::Holder {
         volume: record.active,
         ..crate::failover::takeover::tests::holder_of(host(OWN))
     };
-    let mut recovery = RecoveryStatus::NO_ATTEMPT;
-    recovery.start(RecoveryKind::Restart, 0);
+    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    recovery.start(kind, 0);
     recovery.complete();
     let exit = Exit::Held {
         recovery: Target::of(record),
@@ -7127,15 +7177,19 @@ fn load_final(
 
 /// [`load_final`] for a warm load refused `unreadable` before its stage.
 pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
-    let load = crate::failover::report::RefusedLoad {
+    load_final(record, run, unreadable())
+}
+
+/// What a warm load refused `unreadable` before its stage reports of itself.
+fn unreadable() -> crate::failover::report::RefusedLoad {
+    crate::failover::report::RefusedLoad {
         metadata: crate::failover::report::Metadata::Unloadable,
         refusal: Some(crate::storage::LoadRefusal::Unreadable),
         cause: None,
         class: None,
         retention: None,
         served: 0,
-    };
-    load_final(record, run, load)
+    }
 }
 
 /// HELD-RESTART-LATCH for a bring-up held on a refused warm load: its final status seals its entry, at the tenure

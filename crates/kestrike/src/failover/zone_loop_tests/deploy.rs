@@ -5495,6 +5495,31 @@ fn seated(record: &ShardRecord) -> Actuated {
     cell
 }
 
+/// The last tick of a zone loop over a cell [`seated`] on `record`, whose owner's report holds `entry` as its one
+/// entry of the record's shard, or no entry of it for `None`: the fixture seals no serving entry in its place. Every
+/// other host reports what its records ask.
+pub(crate) fn ticked_behind(
+    record: &ShardRecord,
+    entry: Option<VolumeEntry>,
+) -> crate::failover::zone_loop::Tick {
+    let mut cell = seated(record);
+    cell.run_until(40, Actuated::designated);
+    cell.fixture.owners_serve = false;
+    surveyed_keeping(&mut cell, |owned| {
+        if owned.shard != record.shard {
+            return true;
+        }
+        if let Some(entry) = entry {
+            *owned = entry;
+        }
+        entry.is_some()
+    });
+    cell.now_us += 10 * S;
+    assert_eq!(cell.shard(record.shard.get()), *record);
+    let directory = Ok(cell.fixture.directory());
+    (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us)
+}
+
 /// Rebuilds the gate of a loop over a cell [`seated`] on `record` with the transfer `id` of its shard unreleased,
 /// and ticks the loop while it reads the shard protected and its gate reads `report` in the owner's place. Behind
 /// those ticks the shard moves to its standby, the target reports its own restart, the host fixture enrolls another

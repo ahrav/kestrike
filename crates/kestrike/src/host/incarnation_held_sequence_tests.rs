@@ -295,6 +295,37 @@ fn held_by_c() -> World {
     }
 }
 
+/// The warm volume behind a full registrant table: C holds the reservation, each other row stands under the key of
+/// an attach that ended, and no row is the owner's.
+fn full_without_the_own_pair() -> World {
+    use crate::failover::identity::Exhid;
+    use crate::failover::records::{AttachmentEvent, attachment_key};
+    let world = World::warm(false);
+    let mut rows = vec![registrant(c_pair(), 1, true)];
+    rewrite_volume(&world.store, |volume| {
+        for at in 1..8 {
+            let seq = volume.next;
+            volume.next += 1;
+            volume.events.push(AttachmentEvent {
+                seq,
+                kind: EventKind::Ended,
+                host: host(500 + u64::from(at)),
+                era: ERA,
+                instance: Some(instance_of(host(500 + u64::from(at)))),
+            });
+            let pair = Pair {
+                exhid: Exhid::new([0x70 + at; 16]).unwrap(),
+                key: attachment_key(seq).unwrap(),
+            };
+            rows.push(registrant(pair, 1 + u16::from(at), false));
+        }
+    });
+    World {
+        registry: shared_table(rows),
+        ..world
+    }
+}
+
 fn named(world: &World, standby: bool) {
     let standby = standby.then(c_host);
     rewrite(&world.store, |record| ShardRecord { standby, ..record });
@@ -382,6 +413,101 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
             }
         }
     });
+}
+
+/// A restart that the lineage arm refuses at a full registrant table, ahead of its bump, from the restart to each
+/// reader of its report. Two runs of the incarnation refuse, the hand-over gives the agent each run's last status,
+/// and the agent latches it and seals it. Each reading below is of the last report as the production reader decodes
+/// it: one entry of the shard, at the tenure `(3, 8)` of the record at `E = 4`, which no run moved, and the one
+/// owned role of the host missing. The page `hold-recorded-holder` fires once on route `device`, the planner's
+/// blocker is `DeviceFailureHold`, the shard's status class is `blocked`, and a restart that a rollout admitted
+/// over the record grades `RestartRefused`. The same readers of a report with no entry of the shard read no
+/// blocker, the class `silent` and an inconclusive grade, so each reading above is one of the entry.
+#[test]
+fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_report() {
+    use crate::failover::report::Recovery;
+    use crate::failover::report::status::Class;
+    use crate::failover::rollout::{Grade, Reason, grade, tests as zone};
+    use crate::failover::zone_loop::status::{Blocker, ShardState};
+    use crate::failover::zone_loop::tests::deploy::ticked_behind;
+    let full = Fault {
+        name: "a full table",
+        arm: no_fault,
+        refused: None,
+        check: RecoveryCheck::RecordedHolder,
+        shape: HeldShape::Lineage,
+        page: "hold-recorded-holder",
+    };
+    let world = full_without_the_own_pair();
+    let read = shard_now(&world.store);
+    let mut sequence = Sequence::over(&world, SECOND_US);
+    for _ in 0..2 {
+        let exit = sequence.run(&world, Some(&full), SECOND_US);
+        assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+    }
+    assert_eq!(world.registry.borrow().entries.len(), 8, "no Register");
+    assert_eq!(shard_now(&world.store), read, "no bump");
+    let watcher = sequence.done();
+    let last = watcher.reports.last().expect("a sealed report");
+    let [entry] = last.entries[..] else {
+        panic!("one entry: {:?}", last.entries);
+    };
+    let (generation, epoch) = entry.tenure.expect("the entry's tenure");
+    assert_eq!((generation.get(), epoch.get()), (3, 8));
+    let part = Recovery {
+        kind: Some(RecoveryKind::Lineage),
+        outcome: Some(RecoveryOutcome::Refused),
+        check: Some(RecoveryCheck::RecordedHolder),
+        next: Some(RecoveryNext::Hold),
+        store: None,
+        attempts: Some(2),
+        age_us: None,
+    };
+    let unaged = Recovery {
+        age_us: None,
+        ..entry.recovery
+    };
+    assert_eq!(unaged, part);
+    assert_eq!(
+        last.host.producer_missing,
+        Members::Known { used: 1, limit: 1 }
+    );
+
+    let pages = [
+        ("hold-recorded-holder".to_owned(), 1),
+        ("producer-missing".to_owned(), 1),
+    ];
+    assert_eq!(fired(&watcher.reports), pages);
+    let catalog = catalog();
+    let mut rows = catalog["rows"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["id"] == "hold-recorded-holder");
+    assert_eq!(row.unwrap()["route"], "device");
+
+    let planned = |entry| {
+        let tick = ticked_behind(&read, entry);
+        let rows = &tick.survey.status().shards;
+        let at = rows.iter().position(|row| row.shard == read.shard).unwrap();
+        (rows[at].state, rows[at].blocker, tick.classes[at])
+    };
+    let blocker = Some(Blocker::DeviceFailureHold);
+    assert_eq!(
+        planned(Some(entry)),
+        (ShardState::Protected, blocker, Class::Blocked)
+    );
+    assert_eq!(planned(None), (ShardState::Protected, None, Class::Silent));
+
+    let (mut around, _, restart) = super::drop_record::restart_admitted(read);
+    around.later(20);
+    around.entries.insert(read.shard, entry);
+    assert_eq!(
+        grade(&restart, &around.observation(), &zone::bounds()),
+        Grade::Unhealthy(Reason::RestartRefused)
+    );
+    around.unreported.push(read.shard);
+    assert_eq!(
+        grade(&restart, &around.observation(), &zone::bounds()),
+        Grade::Inconclusive
+    );
 }
 
 #[test]
