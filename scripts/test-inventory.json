@@ -1916,7 +1916,7 @@
             "failover::rollout::tests::gate::this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_reads_end_below_7",
             "failover::rollout::tests::wide::a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_an_owned_format_6_record",
             "failover::rollout::tests::wide::the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_checks",
-            "failover::rollout::tests::wide::a_restart_toward_this_build_waits_while_the_stored_record_holds_an_account",
+            "failover::rollout::tests::wide::a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_that_list_reads_of_format_8",
             "failover::rollout::tests::wide::a_standby_is_ready_for_a_shard_only_where_its_build_writes_the_record_s_stored_format",
             "failover::rollout::tests::wide::a_restart_is_verified_only_beside_a_standby_whose_build_writes_the_record_s_stored_format",
             "failover::rollout::tests::wide::a_restart_toward_a_target_that_writes_shard_formats_2_to_4_is_refused_over_a_format_6_record_its_host_stands_by_for",

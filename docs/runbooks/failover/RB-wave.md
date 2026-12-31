@@ -406,11 +406,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   owner that is not serving (`owner-not-serving`), and for an owner parked over a record of format 5, 6 or 7 that refusal does not clear by itself ([RB-rollback](RB-rollback.md) states both ends).
 - Three checks of this revision keep a build away from a shard whose stored record it cannot rewrite, a record
   in a format outside the shard record write range the build declares. A build of this revision writes back each
-  shard record it decodes, one of format 8 with its account, so none meets the reconciler's check or the waiting
-  host's. The gate's check still meets two. It reads the declared writes alone, so it holds a restart toward a build of
-  this revision while a shard record of the host is of format 8, up to that shard's next checkpoint
-  (`failover::rollout::tests::wide::a_restart_toward_this_build_waits_while_the_stored_record_holds_an_account`).
-  And it counts a digest with no listed set for formats 2 to 4, whatever that build writes,
+  shard record it decodes, one of format 8 with its account, so none meets the reconciler's check, the waiting
+  host's or, for a build whose listed reads end at 8, the gate's
+  (`failover::rollout::tests::wide::a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_that_list_reads_of_format_8`).
+  The gate's check still meets one: it counts a digest with no listed set for formats 2 to 4, whatever that build writes,
   except for a standby on the build that the fresh report of its record's owner names
   ([RB-handoff](RB-handoff.md) step 2). The rest of this item states the checks for a build that writes shard formats 2 to 4 beside a record of format 5, 6 or 7. The reconciler plans no step for such a
   shard (`Zone::unwritten` of the zone loop's plan): `status.json` prints the shard's row with the `state` and

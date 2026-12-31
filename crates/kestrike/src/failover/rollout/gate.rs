@@ -172,7 +172,8 @@ use sha2::{Digest, Sha256};
 
 use crate::failover::attachments::InstanceId;
 use crate::failover::records::{
-    ATTEMPTS_MAX, Host, SHARD_VERSION, SINGLE_REACH_VERSION, ShardRecord, VolumeId, VolumeState,
+    ACCOUNT_VERSION, ATTEMPTS_MAX, Host, SHARD_VERSION, SINGLE_REACH_VERSION, ShardRecord,
+    VolumeId, VolumeState,
 };
 use crate::failover::report::status::positions;
 use crate::failover::report::{
@@ -630,8 +631,8 @@ pub enum Reason {
     Unknown,
     /// A reported digest has no format set in the release.
     Digest,
-    /// A reported build or the target fails to read a format version the other writes. An owned shard's stored
-    /// record version falls outside the write range of the restart target or of the shard's named standby build.
+    /// A reported build or the target fails to read a format version the other writes. The restart target or the build
+    /// of the shard's named standby cannot write an owned shard's stored record version back.
     Incompatible,
     /// A shard of a watched action reports a refused or held restart, a hold or a retirement request. The planner's
     /// device hold and the grade read the final entry of a hold on a `collided` or `metadata-failed` load
@@ -6048,14 +6049,21 @@ fn standby_ready(
     Ok(())
 }
 
-/// Whether the write range of `digest`'s build holds `record`'s stored version. A digest `release` leaves unlisted
-/// uses the inclusive write range `SHARD_VERSION..=SINGLE_REACH_VERSION`.
+/// Whether `digest`'s build can write `record` back in its stored version: the build's write range holds that version,
+/// or the version is the account's and the build's read range holds it. The second arm rests on one rule: each build
+/// that reads [`ACCOUNT_VERSION`] writes an account back as it read it (NO-NEW-ACCOUNT in `storage::store::client`),
+/// and the first build that reads the version keeps the rule. A digest `release` leaves unlisted uses the inclusive
+/// write range `SHARD_VERSION..=SINGLE_REACH_VERSION` alone.
 fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRecord) -> bool {
     let listed = release.zip(digest.as_ref());
     let listed = listed.and_then(|(release, digest)| release.formats(digest));
-    let narrow = (SHARD_VERSION.into(), SINGLE_REACH_VERSION.into());
-    let (low, high) = listed.map_or(narrow, |set| set.versions(Family::ShardRecord).writes);
-    (low..=high).contains(&u32::from(record.version()))
+    let listed = listed.map(|set| set.versions(Family::ShardRecord));
+    let stored = record.version();
+    let holds = |(low, high): (u32, u32)| (low..=high).contains(&stored.into());
+    match listed {
+        Some(row) => holds(row.writes) || (stored == ACCOUNT_VERSION && holds(row.reads)),
+        None => holds((SHARD_VERSION.into(), SINGLE_REACH_VERSION.into())),
+    }
 }
 
 fn takes(

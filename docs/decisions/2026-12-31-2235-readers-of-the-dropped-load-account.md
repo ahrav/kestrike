@@ -52,9 +52,17 @@ entry and for the whole attach. No copy in the memory of a host goes ahead of
 it. Where that record holds none, the entry reads the host's recovery status,
 as before. `kestrike-record` prints the account on a line of its own.
 
-Limits: the deploy gate reads a build's declared writes and not what the build
-keeps. So it holds a restart toward a build of this revision `Incompatible`
-while a shard record of the host is of format 8, and the hold ends at that
-shard's next checkpoint. No build writes format 8 into a store yet, so no
-stored record meets that hold today. The cases run on the store double and the
-simulated disk, and they plant the account by a raw write.
+(5) The deploy gate counts a stored format 8 as one that a build writes where
+the build's listed READ range holds it (`writes` in
+`failover/rollout/gate.rs`). For every other format the listed write range
+decides, as before. The gate asks whether the target build leaves the shard
+alone, and a build that reads format 8 does not: it writes the account back as
+it read it. This rests on a rule for every later build: one that reads format
+8 keeps an account. A gate that read the declared writes alone was the other
+form. It would refuse a restart toward this build, a rollback among them,
+until the cold tenure's next checkpoint, and a rollback is wanted most where
+the new build fails to publish one. A digest that no release lists still
+counts for formats 2 to 4 alone.
+
+Limits: no build writes format 8 into a store yet. The cases run on the store
+double and the simulated disk, and they plant the account by a raw write.
