@@ -51,11 +51,14 @@ pub(crate) struct Closing {
     /// The case writes an uncredited one with the launch's profile, role, episode and revision
     /// in its section: the controller takes a verdict from an uncredited receipt only under
     /// those four names. The lane writes the first three into every receipt and `revision` in
-    /// its role's `execute`, behind the read of the host's facts. A role that ends behind the
-    /// making of its run directory and ahead of that write saves a receipt with three of them:
-    /// where a Git probe or the save of the run's open stops it, where its open of the run
-    /// directory fails and the receipt's save then opens that directory, where its second save
-    /// of `artifact.json` fails, and where its read of the host's facts faults.
+    /// its role's `execute`, behind the read of the host's facts. So the receipt that a role
+    /// saves where it ends behind the making of its run directory and ahead of that write holds
+    /// three of them. Four ends stand there: a Git probe or the save of the run's open that
+    /// stops the role, an open of the run directory that fails, the second save of
+    /// `artifact.json` that fails, and a read of the host's facts that faults. Such an end
+    /// saves a receipt only where the receipt's own save passes, which behind a failed open of
+    /// the run directory takes the save's own open of it, and a fault of the host's facts that
+    /// is not handled ends the role with no receipt.
     pub(crate) launched: bool,
     pub(crate) failed_before_abandon: bool,
     pub(crate) ignore_abandon: bool,
