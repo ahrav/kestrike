@@ -3553,6 +3553,19 @@ fn report(entry: crate::failover::report::VolumeEntry) -> controls::Step {
     }
 }
 
+/// A report of host 1 that holds `entry`, sealed at `schema`, one whose entries can state the wide counts.
+fn at_schema(schema: u16, entry: crate::failover::report::VolumeEntry) -> controls::Step {
+    match schema {
+        crate::failover::report::SCHEMA => report(entry),
+        _ => controls::Step::Wide {
+            schema,
+            host: 1,
+            state: Box::new(controls::host_state()),
+            entries: vec![entry],
+        },
+    }
+}
+
 #[test]
 fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
     let errors = |read: u8, write: u8| controls::Step::Former {
@@ -3609,16 +3622,8 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
-    for schema in [13_u16, 14, 15, 16] {
-        let failed = |read: u32, write: u32| match schema {
-            13 | 14 | 16 => controls::Step::Wide {
-                schema,
-                host: 1,
-                state: Box::new(controls::host_state()),
-                entries: vec![entry(read, write)],
-            },
-            _ => report(entry(read, write)),
-        };
+    for schema in [13, 14, 15, 16] {
+        let failed = |read: u32, write: u32| at_schema(schema, entry(read, write));
         let past = [
             failed(253, 7),
             failed(254, 7),
