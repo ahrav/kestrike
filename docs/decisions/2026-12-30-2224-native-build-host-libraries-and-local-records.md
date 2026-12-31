@@ -30,9 +30,21 @@ stay as they are, libnuma with `numaif.h`, `execinfo.h`,
 the records' headers hold the lines they write. For those `build`
 probes the host ahead of its clone, as the configuration does and
 under the fixed list of variables, and exits 1 with one line that
-names what is missing: the build needs those development files to
-link, as `README.md` states, so the refusal closes no route a builder
-has.
+names what is missing. The pinned build needs libnuma with
+`numaif.h`: DPDK's configuration stops with an error where it is set
+for more than one NUMA node and finds no libnuma. By the pinned
+sources it ends at status 0 on a host without `execinfo.h`, without
+`linux/userfaultfd.h` or without OpenSSL's pkg-config metadata, so for
+those three the refusal is a rule of the script and no need of the
+build. A host that lacks a development file the records' hosts hold
+makes an install that no shipped record names; before this change it
+learned that at `record`, behind the whole build, and could then
+regenerate a local record from that install in a private checkout. The
+refusal tells it ahead of the clone, by the name of what is missing,
+and closes that one route: such a host installs the development files
+first. No choice skips the refusal: an install built on a host without
+one of these files is a kind that no record of this repository names,
+and a second path would need cases of its own.
 
 Where a header digest still differs, `record` and the build script
 name the record, the header and the build host's lookups, and both
