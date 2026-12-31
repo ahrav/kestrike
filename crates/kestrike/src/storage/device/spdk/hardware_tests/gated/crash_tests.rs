@@ -4229,6 +4229,43 @@ fn a_second_reuse_behind_one_start_exits_2_sends_nothing_and_changes_no_entry() 
     );
 }
 
+/// A reuse record of an earlier form of its kind states no member `pass`. The reuse of start 2 runs, and the
+/// check behind it passes. The same record with that one member taken out does not read, with words that
+/// name the member, and the cycle is no result.
+#[test]
+fn a_reuse_record_that_states_no_pass_is_no_result_under_words_that_name_the_member() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("reuse", 2);
+    let (whole, older) = behind_a_kill(&cycle, || {
+        let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        let whole = (reused, check_with(exercise, None, 2));
+        let text = state::read(dir, &name).unwrap().expect("the reuse record");
+        let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
+        let stated = record.as_object_mut().unwrap().remove("pass");
+        assert!(stated.is_some(), "premise: the reuse wrote the member");
+        state::publish(dir, &name, format!("{record}\n").as_bytes()).unwrap();
+        (whole, check_with(exercise, None, 2))
+    });
+    let (reused, (exit, result, report)) = whole;
+    assert_eq!(
+        (reused, exit, result["ok"].as_bool()),
+        (0, 0, Some(true)),
+        "the record as the reuse wrote it: the cycle passes: {report}"
+    );
+    let (exit, result, report) = older;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report)),
+        (1, &Value::Null, &Value::Null),
+        "a record without the member gives no result: {report}"
+    );
+    assert!(
+        told.contains("cell-reuse.2 states no member `pass`"),
+        "the words name the missing member: {report}"
+    );
+}
+
 /// `cut_pass` lodges the reservation of a `reuse` behind start `start` as that command lodges it, beside no
 /// reuse record: what a pass leaves that a signal cut.
 fn cut_pass(dir: &Path, start: u64) {

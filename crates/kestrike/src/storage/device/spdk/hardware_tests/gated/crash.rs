@@ -1513,7 +1513,8 @@ impl Reused {
     ///
     /// `read` returns an error that names the record and none of its text: for an entry it cannot read, one
     /// longer than the bound among them, for text that is no JSON object, for a record of another form, run,
-    /// cycle or ordinal, for one that lacks a member or holds one outside the type, and for text that is
+    /// cycle or ordinal, for one that states no member `pass`, which the error names, since a record of an
+    /// earlier form of this kind lacks it, for one that lacks another member or holds one outside the type, and for text that is
     /// another than [`instants::line`]'s rendering of the record read.
     pub(super) fn read(exercise: &Exercise, ordinal: u64) -> Result<Option<Self>, String> {
         let (base, name) = (&exercise.base, record_name("reuse", ordinal));
@@ -1536,6 +1537,14 @@ impl Reused {
             && value["cycle"].as_u64() == Some(base.cycle);
         if !own {
             return Err(format!("{name} is of another form, run, cycle or ordinal"));
+        }
+        // A record of an earlier form of this kind states no `pass`, so it does not say which rows of the
+        // ledger its pass wrote. The refusal names the member.
+        if value.get("pass").is_none() {
+            return Err(format!(
+                "{name} states no member `pass`, the ledger's rows around its pass: a reuse of an earlier \
+                 form of this record wrote it, and a record without the member gives no result"
+            ));
         }
         let record: Self = serde_json::from_value(value)
             .map_err(|_| format!("{name} holds other members than its kind's"))?;
