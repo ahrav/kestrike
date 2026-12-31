@@ -330,8 +330,7 @@ pub(crate) fn page_asks() -> u64 {
 /// An entry with the page of its key among the `pages` pages of a shard. [`Placed::new`] is its one constructor
 /// and asks [`page_of`], so the page a placed entry names is its key's page under the page count it names, and no
 /// caller can hand in another. An INVALIDATE's entry is placed once, at its hold, and carries its page to its page
-/// write. The hold hands it on by reference: a callee that took it by value would read the copy its caller has
-/// just stored in wider words than the caller wrote, a load that waits for those stores.
+/// write. The hold makes it once and hands it on by reference, so each callee reads the one copy the hold stored.
 #[derive(Debug, Clone, Copy)]
 pub struct Placed {
     entry: Entry,
