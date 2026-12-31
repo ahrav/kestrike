@@ -35,7 +35,7 @@ fn script(gate: &Gate, now_us: u64) {
     gate.clock.store(now_us, Ordering::SeqCst);
 }
 
-/// A GET THAT REACHED NO OWNER LEAVES NO ENTRY IN USE: with the session open the transport stops taking frames, and three gets are submitted. The engine admits each and offers its GET frame, which the transport refuses in every turn, so no frame of them leaves. The turn behind their deadline ends each by the engine's wait, and once each completion is taken and dropped the table counts no entry in use, with the transport still taking none: the link took no request and no CANCEL from the first submit on.
+/// A GET THAT REACHED NO OWNER LEAVES NO ENTRY IN USE: with the session open the transport stops taking frames, and three gets are submitted. The engine admits each and offers its GET frame, which the transport refuses in every turn, so no frame of them leaves. The turn behind their deadline ends each by the engine's wait, and once each completion is taken and dropped the table counts no entry in use, with the transport still taking none: the link took no request and no CANCEL from the first submit on. The transport then takes frames again, and neither the turns behind that nor the stop's close send a GET or a CANCEL of the three.
 ///
 /// The case rejects an engine that queues a CANCEL for a get of which no GET frame was handed to a send: that CANCEL cannot leave while the transport takes no frame, so each such get keeps its request and the table counts three entries in use.
 #[cfg_attr(
@@ -87,16 +87,33 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
         0,
         "a get that reached no owner keeps no entry while the transport takes no frame"
     );
+    // The transport takes frames again, with the gate still shut and no further request: a CANCEL the engine kept for one of the three would leave in these turns.
+    gate.blocked.store(false, Ordering::SeqCst);
+    for _ in 0..4 {
+        gate.step();
+    }
+    assert_eq!(
+        seen(&gate, &handle),
+        (timed_out + GETS, first_sends, requests, cancels),
+        "no GET and no CANCEL of them leaves once the transport takes frames again"
+    );
     // The script ends once the timer itself has passed the script's last reading, so neither thread's clock steps back. This wait decides no outcome.
     SIMULATED_US.set(None);
     while handle.now_us() <= deadline_us + 1 {
         thread::sleep(Duration::from_millis(1));
     }
     gate.clock.store(u64::MAX, Ordering::SeqCst);
-    gate.blocked.store(false, Ordering::SeqCst);
     drop(shut);
     let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
     assert_eq!(report.outcome, Outcome::Stopped);
+    assert_eq!(
+        (
+            gate.requests.load(Ordering::SeqCst),
+            gate.cancels.load(Ordering::SeqCst)
+        ),
+        (requests, cancels),
+        "and the stop's close sends none for them"
+    );
 }
 
 /// A GET THAT REACHED ITS OWNER KEEPS ITS ENTRY UNTIL ITS CANCEL HAS LEFT: the link takes a get's GET frame, the transport then stops taking frames, and the get's caller cancels it. Through eight turns the table counts the get's entry in use and the link takes no CANCEL. The transport takes frames again, and within the turns of a cancel's own way the entry is free and the link took one CANCEL.
