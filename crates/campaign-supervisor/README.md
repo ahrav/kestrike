@@ -75,6 +75,11 @@ names no option.
   refused directory names its failed condition, as in
   `the state directory is refused: its permission bits are 0755, and the
   store takes 0700`.
+  A `sweep` makes its root with the root's missing parents, and a `sim`
+  command its `--artifacts` directory with that directory's.
+  `sim archive` makes the archive's directory and none above it: where the
+  directory that is to hold the archive is absent, the command exits 2
+  ahead of its build with a line that names that parent directory.
 - **Delegated cgroup.** A user-owned cgroup-v2 directory whose
   `cgroup.controllers` lists `cpu`, `memory` and `pids`. Pass it as
   `--cgroup-root` or set `CAMPAIGN_CGROUP_ROOT`. Each command moves itself
@@ -96,7 +101,17 @@ names no option.
   below its own limit. `sweep`, `confirm` and `fuzz` make their own scope
   when they are given neither `--cgroup-root` nor `CAMPAIGN_CGROUP_ROOT`:
   each runs itself again in a new systemd user scope with `Delegate=yes`.
+  Where `systemd-run` starts no scope, as from a shell that reaches no
+  systemd user manager, the command exits 4 and its line names both ways
+  to give it a root.
   Every other command that runs attempts needs the root named.
+  A host that can give no delegated cgroup runs none of `sweep`,
+  `confirm`, `fuzz`, `admit`, `calibrate`, `dispatch`, `triage` and
+  `corpus add`. The `sim` commands take no cgroup, so such a host builds
+  an archive, lists its worker, and runs and replays a run from a
+  manifest. It derives no manifest, since each command that derives one
+  is among those eight: its `sim run` takes a manifest that a sweep of
+  the same archive wrote under `manifests/` of its root.
 
 One way to get a delegated cgroup from systemd:
 
@@ -148,7 +163,7 @@ updates it.
 cargo build --locked --release -p campaign-supervisor
 export PATH="$PWD/target/release:$PATH"
 ROOT=/data/dst/sweep        # meets the state directory requirements above
-ARCHIVE=/data/dst/archive-1 # must not exist yet
+ARCHIVE=/data/dst/archive-1 # must not exist yet, in a directory that does
 
 # Optimized worker with debug assertions on. The archive records the setting.
 # A sweep whose --profiles include `upload` raises the alarm on a worker
@@ -162,6 +177,10 @@ campaign sweep-status --root "$ROOT"
 campaign sweep-status --root "$ROOT" --summary
 campaign confirm --root "$ROOT" --archive "$ARCHIVE"
 ```
+
+`sim archive` builds the worker with a quiet Cargo: while it builds it
+prints the compiler's diagnostics and no progress, and then one JSON line
+with the archive's path and its pins.
 
 `sweep` verifies the archive before the first run and after the last, and
 starts `--workers` worker processes, 1 to 1024. It holds five descriptors
@@ -2062,7 +2081,7 @@ updates it.
 cargo build --locked --release -p campaign-supervisor -p campaign-monitor
 export PATH="$PWD/target/release:$PATH"
 STATE=/data/dst/state       # on xfs or ext4
-ARCHIVE=/data/dst/archive-1 # must not exist yet
+ARCHIVE=/data/dst/archive-1 # must not exist yet, in a directory that does
 SIM=/data/dst/sim           # run artifacts of sim commands
 ```
 
