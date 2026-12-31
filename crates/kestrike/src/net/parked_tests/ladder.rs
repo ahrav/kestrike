@@ -404,16 +404,25 @@ fn an_answered_get_ends_at_its_deadline() {
 /// read from the core's timer. The steps up to 40,000 send nothing more.
 /// Each frame the core hands over, the GET's first frame at 0 among them, is
 /// held to the GET's wire request and its key, as the runs of this file
-/// hold theirs, and the poll at 0 hands over that one frame alone.
+/// hold theirs, and the poll at 0 hands over that one frame alone. The
+/// board starts its wire generations at 5, so the GET's wire request, 5,
+/// differs from its table slot and from a header's default, both zero: a
+/// core that wrote either into its frames fails here.
 #[test]
 fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     let releases =
         Releases::new(4, &mut EngineBudget::new(1 << 20)).expect("the releases fit their budget");
+    releases.start_wire_at(5);
     let mut client = limited(&releases, R, ATTEMPTS);
     let id = client
         .fetch(SESSION, KEY, 0, 1 << 20, 0, u64::MAX)
         .expect("premise: an idle client admits the fetch");
     let wire = client.wire(id).expect("a live request");
+    assert_eq!(
+        (wire, id.slot()),
+        (5, 0),
+        "premise: the GET's wire request is the board's first generation in wire slot 0, and its table slot is 0"
+    );
     let mut first = Vec::new();
     client.poll(0, 8, |ask| {
         first.push((ask.header.kind, ask.header.request, ask.header.key));

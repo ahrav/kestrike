@@ -1391,7 +1391,9 @@ fn a_parked_gets_answers_take_one_pacing_token_a_round_and_none_behind_its_wake(
 /// turns behind the wake, in which no frame of the request arrives: no
 /// PARKED frame leaves for it there, and no DATA of it, since the standing
 /// read's bytes are out. No DATA of it leaves in a turn ahead of the wake
-/// either: the case reads the frames of each of those turns. Where the hold
+/// either: the case reads the frames of each of those turns, and the
+/// frames of the two owner polls that start the standing read, which no
+/// client poll takes first. Where the hold
 /// ends, with no turn between that read and the release, the request still
 /// stands in the list and the standing read's bytes are still counted. The
 /// case then releases the standing read and reads
@@ -1453,6 +1455,11 @@ fn a_wake_that_waits_for_its_bytes_empties_the_answer_queued_in_its_turn() {
         let standing = scene.get(0, request(3, 64), 7);
         scene.inject(0, &standing);
         scene.polls(2);
+        let started = scene.sent(1);
+        assert!(
+            (started.iter()).all(|sent| (sent.kind, sent.request) != (Kind::Data, at)),
+            "no DATA of the request leaves in the two polls that start the standing read: {started:?}"
+        );
         let token =
             last_read(&scene.control).expect("premise: the older object's GET starts its read");
         scene.control.hold(token);

@@ -595,7 +595,7 @@ fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_
     a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
 
-/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of their bytes. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over two bodies, each with a last fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund.
+/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of their bytes. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over two bodies, each with a last fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund.
 #[test]
 fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at_the_refused_one() {
     assert_eq!(
@@ -661,14 +661,15 @@ fn charged_rows(count: u32) -> usize {
                 let case =
                     format!("{count} fragments, shaped {shaped}, {tokens} tokens, {sent} sent");
                 assert_eq!((staged, taken), (admitted, admitted.min(sent)), "{case}");
-                // The fragments whose bytes one full bucket holds, summed from their sizes.
+                // The fragments whose bytes one full bucket holds, summed from their sizes; the byte limit binds a shaped core alone.
                 let held = (1..=count)
                     .take_while(|frames| (0..*frames).map(wire).sum::<u64>() <= Shaper::BURST)
                     .count();
+                let fits = if shaped { held } else { count as usize };
                 assert_eq!(
-                    admitted < count as usize,
-                    (shaped && held < count as usize) || tokens < u64::from(count),
-                    "{case}"
+                    admitted,
+                    fits.min(tokens as usize),
+                    "{case}: the count the buckets admit is the lesser of the byte limit's and the token limit's"
                 );
                 short += usize::from(shaped && staged == count as usize && taken < staged);
                 let egress: u64 = (0..taken as u32).map(wire).sum();
