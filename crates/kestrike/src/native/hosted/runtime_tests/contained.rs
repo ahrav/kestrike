@@ -406,11 +406,19 @@ fn a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_en
     let ticket = get(&handle, KEY);
     *scene.gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
     drop(shut);
-    let ended_as = done(handle.wait(ticket)).outcome();
+    // The wait's word is kept as it came and asserted behind the stop: an assertion that failed here would drop the contained runtime on this thread.
+    let ended_as = match handle.wait(ticket) {
+        Taken::Done(completion) => Some(completion.outcome()),
+        Taken::Pending | Taken::Gone => None,
+    };
     let later = handle.get(KEY, 0, handle.now_us() + FAR_US);
     // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread. The get that the turn started ended `Contained` and keeps its entry of the table in use, so the stop runs on a thread and its return is bounded.
     let report = stop_returned(&scene.gate, handed(runtime, Runtime::stop));
-    assert_eq!(ended_as, Outcome::Contained, "the request the turn started");
+    assert_eq!(
+        ended_as,
+        Some(Outcome::Contained),
+        "the request the turn started"
+    );
     let refused = later.unwrap_err();
     assert_eq!(refused.cause, Refusal::Contained);
     assert_eq!(report, on_the_notice());
@@ -482,7 +490,11 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
     let ticket = get_in_flight(&handle, &gate);
     *gate.planted.lock().unwrap() = Some(Plant::TurnPanics);
     drop(shut);
-    let ended_as = done(handle.wait(ticket)).outcome();
+    // The wait's word is kept as it came and asserted behind the stop: an assertion that failed here would drop the contained runtime on this thread.
+    let ended_as = match handle.wait(ticket) {
+        Taken::Done(completion) => Some(completion.outcome()),
+        Taken::Pending | Taken::Gone => None,
+    };
     // The stop is read ahead of the assertions: a contained runtime that drops in a failed assertion's unwind parks this thread. The get in flight ended `Contained` and keeps its entry of the table in use, so the stop runs on a thread and its return is bounded.
     let report = stop_returned(&gate, handed(runtime, Runtime::stop));
     let began = Instant::now();
@@ -493,7 +505,7 @@ fn a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver() {
         );
         thread::yield_now();
     }
-    assert_eq!(ended_as, Outcome::Contained, "the get in flight");
+    assert_eq!(ended_as, Some(Outcome::Contained), "the get in flight");
     assert_eq!(report.outcome, Outcome::Contained);
     assert_eq!(
         cancels(&gate),
