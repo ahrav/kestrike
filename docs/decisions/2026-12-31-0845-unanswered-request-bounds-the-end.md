@@ -51,9 +51,10 @@ of `crates/kestrike/src/native/hosted/runtime_tests/upload_share.rs`. Two
 stop a runtime that a turn's unwind contained, whose get ended
 `Contained` and stays counted in use behind a stop that discharges
 nothing:
-`a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_end`,
-which reads its stop's report through `stopping` and `recv_timeout`, as
-the cases of that file do whose stop returns on a containment's notice,
-and `a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver`, which
-stops through `stop_returned`; both stand in
-`crates/kestrike/src/native/hosted/runtime_tests/contained.rs`.
+`a_turn_that_unwinds_contains_the_runtime_and_its_release_still_runs_to_its_end`
+and `a_turn_that_unwinds_with_a_get_in_flight_closes_no_driver` of
+`crates/kestrike/src/native/hosted/runtime_tests/contained.rs`, both
+through `stop_returned`. Their runtime reaches the stop's thread inside a
+`ManuallyDrop` and leaves it on that thread alone: the closure of a
+thread the system refuses is dropped where the thread was asked for, and
+a contained runtime dropped on the case's own thread parks it.
