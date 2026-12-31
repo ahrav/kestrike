@@ -20,8 +20,9 @@ use super::super::super::cell::ledger::{Book, LEDGER, Ledger, Line};
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::ops::Op;
 use super::super::super::cell::owner::Opened;
+use super::super::super::cell::rules::Event;
 use super::super::super::cell::state;
-use super::super::super::cell::units::{Live, Stopped as Ceased, Units, unit_name};
+use super::super::super::cell::units::{Live, Stopped as Ceased, Units, stop_exit, unit_name};
 use super::super::commands::ended_clean;
 use super::super::crash::filled;
 use super::super::crash_tests::{Cycle, Hosting, fill, tagged, tenure_as, untouched};
@@ -32,7 +33,7 @@ use super::super::successor;
 use super::super::successor_tests::{copied, laid};
 use super::acts_tests::{STANDBY, stored, waits};
 use super::check::{check, worded};
-use super::commands::transfer;
+use super::commands::{alone, transfer};
 use super::records::{ASK, HANDOFF, Handoff, Row};
 use super::standby;
 use super::tenure::{arming, next_start, requests, turned, withdrew};
@@ -196,52 +197,22 @@ fn succeeded<T: Send>(
     (second, tenured, asked)
 }
 
-/// `check`'s exit and its report on the host of `exercise`. The words name the peer's records in `peer`, where the check
-/// takes any, and no event. The printed `RESULT` is the report's own.
+/// `check`'s exit and its report on the host of `exercise`, beside the peer's records in `peer` where it takes any. The
+/// printed `RESULT` is the report's own.
 fn checked(exercise: &Exercise, peer: Option<&Path>) -> (i32, Option<Value>) {
-    let base = &exercise.base;
-    let text = |path: &Path| path.to_str().unwrap().to_owned();
-    let mut words = vec![
-        ("RUN", base.run.clone()),
-        ("CYCLE", base.cycle.to_string()),
-        ("DEVICE", text(&base.device)),
-        ("BYTES", base.bytes.to_string()),
-        ("STATE", text(&base.state)),
-        ("LIMIT_S", base.limit_s.to_string()),
-        ("WC_MANIFEST", text(&base.wc_manifest)),
-        ("WORKLOAD", text(&exercise.workload)),
-        ("SEED", exercise.seed.to_string()),
-        ("KEYS", exercise.keys.to_string()),
-        ("ARM", exercise.arm.word().to_owned()),
-    ];
-    let peers = peer.map(|dir| {
-        [
-            ("PEER_OPEN", text(&dir.join("cell-open.1"))),
-            ("PEER_LEDGER", text(&dir.join(LEDGER))),
-        ]
-    });
-    words.extend(peers.into_iter().flatten());
-    let exercise = read(&words).unwrap();
+    let exercise = Exercise {
+        event: peer.map_or(Event::Plain, |_| Event::Successor),
+        peer: peer.map(|dir| (dir.join("cell-open.1"), dir.join(LEDGER))),
+        ..exercise.clone()
+    };
     let mut out = Vec::new();
     let exit = check(&exercise, own_euid(), &mut out);
     let result = tagged(&String::from_utf8(out).unwrap(), "RESULT");
-    let report = std::fs::read(base.state.join(record_name("check", 1))).ok();
+    let report = std::fs::read(exercise.base.state.join(record_name("check", 1))).ok();
     let report = report.map(|bytes| serde_json::from_slice::<Value>(&bytes).unwrap());
     let report = report.filter(|report| Some(&report["result"]) == result.as_ref());
     assert_eq!(report.is_some(), result.is_some(), "the printed result");
     (exit, report)
-}
-
-/// The exercise that the check reads from `words`, each named without its prefix.
-fn read(words: &[(&str, String)]) -> Result<Exercise, String> {
-    let var = |name: &str| {
-        let named = |(short, _): &&(&str, String)| Reader::name(short) == name;
-        words
-            .iter()
-            .find(named)
-            .map(|(_, value)| value.clone().into())
-    };
-    worded(&var, Exercise::read)
 }
 
 /// The former's three records in a directory of their own, with `rows` in the place of the ledger's, the boundary at the
@@ -284,6 +255,8 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         assert_eq!(former.tenured.ended, None);
         let end = ending(former.cycle.dir(), 1, former.cycle.base());
         assert_eq!(end, Ok(Some((0, true))));
+        let stopped = stop_exit(former.cycle.dir(), former.cycle.base(), false);
+        assert_eq!(stopped, Ok(0), "the cell's stop behind the landed end");
         let (exit, report) = &former.sibling;
         let result = &report.as_ref().unwrap()["result"];
         assert_eq!((*exit, &result["ok"]), (0, &true.into()));
@@ -399,9 +372,9 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
 }
 
 /// The check takes the peer's two records with no word for an event, takes neither of them alone, and refuses a word for an
-/// event or for a takeover's boundary.
+/// event or for a takeover's boundary. The starts of both hosts refuse a word of another exercise's hold or disk.
 #[test]
-fn the_check_takes_the_peers_records_with_no_event() {
+fn the_commands_refuse_another_exercise_s_words_and_the_check_takes_the_peer_with_no_event() {
     let words = [
         ("RUN", "r"),
         ("CYCLE", "1"),
@@ -417,20 +390,30 @@ fn the_check_takes_the_peers_records_with_no_event() {
     ];
     let open = ("PEER_OPEN", "/var/lib/cell/peer/r.1/cell-open.1");
     let ledger = ("PEER_LEDGER", "/var/lib/cell/peer/r.1/ledger");
-    let with = |more: &[(&'static str, &str)]| {
-        let all = words.iter().chain(more);
-        read(
-            &all.map(|(name, value)| (*name, value.to_string()))
-                .collect::<Vec<_>>(),
-        )
+    let with = |more: &[(&str, &str)]| {
+        let var = |name: &str| {
+            let named = |(short, _): &&(&str, &str)| Reader::name(short) == name;
+            words
+                .iter()
+                .chain(more)
+                .find(named)
+                .map(|(_, word)| (*word).into())
+        };
+        let refused = ["TAKEOVER", "INSTANT", "POINT"];
+        let armed = more.iter().any(|(short, _)| refused.contains(short));
+        assert_eq!(alone(&var).is_err(), armed, "{more:?}");
+        worded(&var, Exercise::read).map(|exercise| (exercise.event, exercise.peer))
     };
-    assert_eq!(with(&[]).unwrap().peer, None);
+    assert_eq!(with(&[]), Ok((Event::Plain, None)));
     let peer = Some((open.1.into(), ledger.1.into()));
-    assert_eq!(with(&[open, ledger]).unwrap().peer, peer);
+    assert_eq!(with(&[open, ledger]), Ok((Event::Successor, peer)));
     assert!(with(&[open]).is_err() && with(&[ledger]).is_err());
     for (name, word) in [("EVENT", "successor"), ("BOUNDARY", "/var/lib/b")] {
         let refused = with(&[open, ledger, (name, word)]).unwrap_err();
         assert!(refused.contains(name), "{refused}");
+    }
+    for name in ["TAKEOVER", "INSTANT", "POINT"] {
+        with(&[(name, "any")]).unwrap();
     }
 }
 

@@ -216,64 +216,35 @@ pub(super) fn alone(var: Var<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// `start_over` is the gated start of either host. The first host's unit runs the case `handoff_owner`, and the second
-/// one's `handoff_successor_owner`, whose record it reads behind the launch ([`standby::succeeded`]).
-pub(super) fn start_over<U: Units>(
-    var: Var<'_>,
-    second: bool,
-    caller: (u32, (u32, &Host)),
-    units: impl FnOnce(&Base) -> U,
-    launch: gated::Launch<'_, U>,
-) -> i32 {
+/// Starts the gated owner of either host, whose unit runs the ignored case `case`.
+fn start_of(var: Var<'_>, case: &'static str) -> i32 {
     if let Err(why) = alone(var) {
         return usage(&why);
     }
-    let case = match second {
-        true => SUCCESSOR_CASE,
-        false => OWNER_CASE,
-    };
-    gated::start_under(
-        var,
-        caller,
-        units,
-        |exercise, held, manifest, units, binder, workload_sha256| {
-            let dir = pinned(held);
-            let before = match last_start(&dir) {
-                Ok(before) => before,
-                Err(error) => return usage(&format!("the start history: {:?}", error.kind())),
-            };
-            let binder = Succeeding {
-                inner: binder,
-                case,
-                passed: Vec::new(),
-            };
-            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
-                0 if second => {
-                    let base = Base {
-                        state: dir,
-                        ..exercise.base.clone()
-                    };
-                    standby::succeeded(&base, before)
-                }
-                exit => exit,
-            }
-        },
-    )
-}
-
-fn start_of(var: Var<'_>, second: bool) -> i32 {
     gated::hosted(var, |var, caller, launch| {
         let units = |base: &Base| Systemd::new(base.limit_s);
-        start_over(var, second, caller, units, launch)
+        gated::start_under(
+            var,
+            caller,
+            units,
+            |exercise, held, manifest, units, binder, workload_sha256| {
+                let binder = Succeeding {
+                    inner: binder,
+                    case,
+                    passed: Vec::new(),
+                };
+                launch(exercise, held, manifest, units, &binder, workload_sha256)
+            },
+        )
     })
 }
 
 pub(in super::super) fn start_command(var: Var<'_>) -> i32 {
-    start_of(var, false)
+    start_of(var, OWNER_CASE)
 }
 
 pub(in super::super) fn successor_command(var: Var<'_>) -> i32 {
-    start_of(var, true)
+    start_of(var, SUCCESSOR_CASE)
 }
 
 /// The two commands that only the exercise of a refused handoff takes. No build of this module runs that exercise.

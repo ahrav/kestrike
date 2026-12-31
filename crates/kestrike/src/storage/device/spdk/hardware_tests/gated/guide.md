@@ -3940,3 +3940,80 @@ the device's first answer for minutes while another host holds the reservation: 
 that much later than its stop and its kill, and the run is judged as every other. The owner's gates and
 platform are the test build's. The caller clears the volume's reservation and zeroes its head between cycles;
 no case here does.
+
+## The planned handoff's cases
+
+The exercise `planned-handoff` runs on two hosts, A and B, over one volume that is attached to both from the cycle's
+begin. A serves and fills. `handoff` asks A's owner for the cache's own transfer to B, and the owner then ends by
+itself. B starts over a copy of A's store, and its `check` holds it to exactly what A held. Six cases of
+`storage::device::spdk::hardware_tests::gated::commands` serve the exercise, each started as the gated cases are:
+`handoff_start`, which runs `handoff_owner` as its unit, `handoff`, `handoff_successor`, which runs
+`handoff_successor_owner` as its unit, and `handoff_check`. Two more, `handoff_resolve` and `handoff_stop`, exit 2.
+
+### A cycle of the exercise
+
+The mark `!` is the definition's: the sibling skips such a step, and its `check` then runs on A, which still serves.
+
+| Step | Host | Act |
+| --- | --- | --- |
+| `wipe` | A, B | the caller gives each host a new empty state directory and wipes the volume's cell; then `prepare` on A and `successor_prepare` on B |
+| `start` | A | `handoff_start` |
+| `fill` | A | the gated `fill`, with no instant |
+| `!handoff` | A | `handoff` |
+| `!successor` | A, then B | the caller copies A's `soak-store` as [The successor's cases](#the-successors-cases) states, behind A's end, and B runs `handoff_successor` |
+| `check` | A, then B | the caller copies A's `cell-open.<n>`, `ledger` and `cell-handoff.<n>` into one directory on B, and B runs `handoff_check` |
+| `stop` | B, then A | the cell's `stop` |
+
+`handoff_start`, `handoff_successor` and their two owners take the gated `start`'s variables, and exit 2 where
+`KESTRIKE_CELL_TAKEOVER`, `KESTRIKE_CELL_INSTANT` or `KESTRIKE_CELL_POINT` has a value. A's owner starts no checkpoint
+pass behind its first Publish until the transfer's own, so the drain finds a free slot. In the sibling that hold lasts to
+`stop`, so a sibling shows no later Publish.
+
+- **`handoff`** takes B's instance ID in `KESTRIKE_CELL_STANDBY_INSTANCE`. It reads the ledger's last row, the boundary,
+  under the ledger's lock and keeps that lock to its return, so no `fill` adds a row meanwhile. It leaves the ask in
+  `cell-handoff-ask.<ordinal>`. A's own process then plays the zone's four acts on the store that it holds open: B's
+  attach record, B's enrollment, its slot and its designation. It publishes `cell-handoff.<ordinal>`, which holds the run,
+  the cycle, the start, its session, B's instance, the boundary and the tries of each act, and delivers the sealed request
+  to its own inbox. That record stands ahead of the request, so it states no outcome. `handoff` exits 0 behind one line
+  `HANDOFF`, once A's end record is final and clean, A's unit is gone and the shard record names B at the next attempt
+  with no standby. The line states `outcome` as `landed`, the start, its session, B's instance, the boundary and the tries,
+  and the owner, the generation and the attempt of the shard record. It exits 2 for a word or a state directory that it
+  cannot take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or
+  refused the ask, for a second ask of one start, and where a `fill` holds the ledger.
+- **`handoff_successor`** is the gated `start` of B over the copy, the product's restart of the host that the shard record
+  names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
+  checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. It leaves
+  `cell-successor.<ordinal>` with `start` as `handoff`, the copy's files with their digests, and the former's instance
+  and session.
+- **`handoff_check`** on B takes the copied `cell-open.<n>` in `KESTRIKE_CELL_PEER_OPEN` and the copied ledger in
+  `KESTRIKE_CELL_PEER_LEDGER`, and finds the record of the handoff beside the first. It takes no event: a value in
+  `KESTRIKE_CELL_EVENT` or `KESTRIKE_CELL_BOUNDARY` exits 2, as do records of another tenure than B's start names. It asks
+  B for each key of the pattern once. A key whose last row up to the boundary is a fill has to hit with that version's
+  exact bytes, and every other key has to miss. An answer that is neither ends the check with exit 1, and so does a
+  pattern record or a ledger of B's own, since a `fill` on B can have put B's value in the place of A's. On A it takes
+  neither variable and judges A's owner by its whole ledger.
+
+  It exits 0 behind `RESULT`, which has the six members of [the gated check](#the-case-check), with both spans null, and
+  on B `inherited` with `owed`, `hit`, `missed` and an empty `excused`. `reason_code` names the first rule that fails:
+  `check:open`, `check:altered` for other bytes, `check:kept` for a hit of a key that owes a miss, `check:missed-fill`,
+  and `check:late-row` for a row of A behind the boundary. The report `cell-check.<ordinal>` holds that result, `inside`,
+  the count of rows up to the boundary, and `membership`, which lists the keys that broke each rule.
+
+### What decides the result
+
+The check's rule stands in `handoff/check.rs` and `handoff/membership.rs`. It reads records that `handoff/records.rs` and
+`handoff/standby.rs` define. The boundary comes from `handoff/commands.rs`. The former's side is `handoff/tenure.rs` and
+`handoff/acts.rs`, with the lines of `owner.rs`, `successor.rs` and `commands.rs` that call them. The pattern, the ledger,
+the open record and the owner's answers are read by `ledger.rs`, `pattern.rs`, `rules.rs`, `exercise.rs`, `ops.rs`,
+`channel.rs` and `commands.rs` of `cell`.
+
+### What a cycle does not show
+
+The definition's limit opens: "The handoff is requested by a command of the test build, since no production command
+reaches it. The store both hosts read is the file store of the first host carried to the second between the withdrawal
+and the successor start, which keeps one writer at a time, so the run shows a successor that recovers from the record
+the former left and no race of two owners." An accepted cycle is a sample that can refute and cannot prove. It is cited
+for what the definition's `shows` states, and for no production command, no production store and no deployed composition.
+Three more bounds hold. The four acts are played inside the owner's process, one behind the other, and by no zone loop.
+B is attached ahead of its attach record, where the product orders the attach behind that record. And A reads no listing
+of the provider while it serves.

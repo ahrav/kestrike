@@ -164,20 +164,3 @@ pub(super) fn stated(base: &Base, ordinal: u64, open: &Opening) -> Result<Succee
         )),
     }
 }
-
-/// `succeeded` reads the record that the start behind the ordinal `before` left, beside its open record. Its exit is the
-/// start's own behind a launch that returned 0.
-pub(super) fn succeeded(base: &Base, before: u64) -> i32 {
-    let read = launched_start(&base.state, before).and_then(|ordinal| {
-        let open = opening(&base.state, ordinal, base)?;
-        let (open, _) = open.ok_or_else(|| record_name("open", ordinal) + " is absent")?;
-        stated(base, ordinal, &open)
-    });
-    match read {
-        Ok(_) => 0,
-        Err(why) => {
-            told(format_args!("the successor's record: {why}"));
-            1
-        }
-    }
-}
