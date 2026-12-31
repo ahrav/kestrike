@@ -92,7 +92,10 @@ of OpenSSL, and on a host that lacks one the command ends ahead of its clone
 with a line that names what is missing. The configuration also looks for
 libfdt, libarchive, libbsd, jansson and libpcap, which no part of the install
 uses; a patch of `crates/spdk-sys/native/patches/` gives it "not found" for
-each on every host, so their development files change no install.
+each on every host, so their development files change no line of that header
+and no link word of DPDK. SPDK's own `configure` still looks up libbsd and
+libarchive: where it finds one, the install's `spdk/config.h` holds one line
+more and `spdk_syslibs.pc` one link word more, which no record's check reads.
 
 The records turn an install down in two ways, and `cargo build` refuses the
 same install with the same routes on. No record names the install's target
@@ -108,17 +111,26 @@ the first as well. Where the digests differ, both routes go on:
 - Build again into a new, empty prefix, with what the record's host had: on
   x86-64 `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`,
   the portable install, with `--enable-asan` beside it for a sanitized
-  install, and on any host the development files named above.
+  install, and on any host the development files named above. Give the build
+  the options of the refused install's own build, `--enable-asan` and
+  `--target-arch` among them: named bare it makes a native install of no
+  sanitizer, whose flags select another record.
   The command takes no prefix that holds an entry, so the refused install
   stays where it is; set `SPDK_PKG_CONFIG_PATH` to the new prefix's
   `lib/pkgconfig`.
 - Record the install as it stands, in a private checkout: a clone of your own
   on that host, from which you build. There
   `SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig crates/spdk-sys/regenerate.sh`
-  and then `crates/spdk-sys/native/install.sh record PREFIX` write the
-  install's record and its generated output, beside the shipped records or in
-  the place of the one its flags name, and the crate's build and tests accept
-  that record as they accept a shipped one. `regenerate.sh` runs on Amazon
+  writes the install's record and its generated output, beside the shipped
+  records or in the place of the one its flags name, and the crate's build
+  accepts that record as it accepts a shipped one.
+  `crates/spdk-sys/native/install.sh record PREFIX` then writes the lineage of
+  an install that the command above made; it refuses an install made by hand,
+  whose record the build takes with a warning that it holds no lineage. The
+  crate's tests pass with a record under a name of its own beside the seven; a
+  record that takes the place of a shipped one at another prefix fails, in
+  that checkout, the test that holds each shipped record to its prefix.
+  `regenerate.sh` runs on Amazon
   Linux 2023 with the programs its head comment names. The change stays in
   that checkout: every other checkout holds the shipped records and builds
   against the installs they serve.
