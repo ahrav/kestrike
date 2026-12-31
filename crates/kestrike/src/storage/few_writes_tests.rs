@@ -10,10 +10,10 @@ use super::record::Crc32c;
 use super::test_platform::TestPlatform;
 use super::volume_fixture::{
     Device, ample_io, attach_shaped, attach_sized, device_byte, extent, maintenance_len, pools_on,
-    record_bytes, settle, step,
+    read_back, record_bytes, settle, step,
 };
 use super::writable_tests::{bytes, locator_of, reserve};
-use super::{EXTENT_PAYLOAD, Storage, StorageConfig, WritableFill};
+use super::{EXTENT_PAYLOAD, ReadStatus, Storage, StorageConfig, WritableFill};
 use crate::index::IndexConfig;
 
 const LEN: usize = 241_011;
@@ -47,11 +47,19 @@ fn storage_of(read_ahead: u8) -> Storage<TestPlatform> {
     storage_over(read_ahead, 720)
 }
 
+fn storage_joining(read_ahead: u8, write_join: u32) -> Storage<TestPlatform> {
+    storage_shaped(read_ahead, 720, write_join)
+}
+
 fn storage_over(read_ahead: u8, units: usize) -> Storage<TestPlatform> {
+    storage_shaped(read_ahead, units, 262_144)
+}
+
+fn storage_shaped(read_ahead: u8, units: usize, write_join: u32) -> Storage<TestPlatform> {
     let mut volume = super::test_volume(units * IO_UNIT, SLOTS);
     (volume.read_ops, volume.read_commands) = (8, 8);
     volume.read_ahead = read_ahead;
-    (volume.write_join, volume.hold_full) = (262_144, true);
+    (volume.write_join, volume.hold_full) = (write_join, true);
     volume.alloc_search_words = super::extent::work_bound(units as u64, SLOTS, 64);
     let config = StorageConfig {
         engine_budget: 1 << 27,
@@ -76,9 +84,13 @@ fn arena() -> BufferArena<TestPlatform> {
 }
 
 fn arena_of(packets: u32) -> BufferArena<TestPlatform> {
+    arena_reading(packets, 65_536)
+}
+
+fn arena_reading(packets: u32, buffer: u32) -> BufferArena<TestPlatform> {
     pools_on(
         TestPlatform::heap(4096),
-        (packets, 65_536),
+        (packets, buffer),
         (SLOTS as u32 + 33, 262_144),
         maintenance_len(),
     )
@@ -467,6 +479,51 @@ fn a_body_whose_eight_parts_find_too_few_free_places_goes_in_four_at_once() {
         assert_eq!(body.spans(&storage, &dev.control), form, "{places} places");
         settle(&mut dev.volume, &dev.control);
         assert!(body.stands_whole(&storage, &dev), "{places} places");
+        drop(open);
+    }
+}
+
+/// A command of a body that does not join is no longer than a read buffer, and a part in eight holds 32,768 bytes. A volume
+/// with shorter read buffers takes no body in eight: each command begins where the one before it ends, from the first on.
+#[test]
+fn a_volume_of_read_buffers_under_a_part_in_eight_reads_each_body_back_as_it_was_sent() {
+    // A read buffer, the join, a body, its units, and the other writes that stand open: beside 17 no body goes in eight.
+    let rows = [
+        (8_192, 0, 20_000, 5, 0),
+        (16_384, 0, 20_000, 5, 0),
+        (16_384, 0, 40_000, 10, 0),
+        (16_384, 0, 40_000, 10, 17),
+        (16_384, 262_144, LEN, 59, 17),
+    ];
+    for (buffer, join, len, units, others) in rows {
+        let row =
+            format!("read buffers of {buffer} bytes, a join of {join}, {len} beside {others}");
+        let (storage, arena) = (storage_joining(FAST, join), arena_reading(384, buffer));
+        let mut dev = device(&storage, &arena);
+        let open = small_writes_open(&storage, &mut dev, 2..others + 2);
+        let mut body = match len == LEN {
+            true => Body::lent(&storage, &arena, 1),
+            false => Body::new(&storage, 1, len),
+        };
+        let extent = locator_of(&storage, &body.fill).len_units();
+        assert_eq!(extent, units, "{row}: premise");
+        body.offer(&mut dev, len);
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.fill.is_ready(&dev.volume), "{row}");
+        let mut spans = body.spans(&storage, &dev.control);
+        spans.sort_unstable();
+        let end = units * IO_UNIT as u32;
+        let cut: Vec<_> = (0..end)
+            .step_by(buffer as usize)
+            .map(|at| (u64::from(at), buffer.min(end - at)))
+            .collect();
+        assert_eq!(spans, cut, "{row}");
+        let lease = (body.fill)
+            .publish(&mut dev.volume, u64::MAX, 4, &mut budget())
+            .expect("a ready body is published");
+        let read = read_back(&mut dev.volume, &dev.control, &lease);
+        assert_eq!(read.status, ReadStatus::Complete, "{row}");
+        assert!(read.bytes == body.payload, "{row}: the bytes read back");
         drop(open);
     }
 }
