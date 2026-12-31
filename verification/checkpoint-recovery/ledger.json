@@ -1209,6 +1209,41 @@
       "status": "open"
     },
     {
+      "id": "d-grace-sc-points-protect-pinned-reader",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "model",
+      "statement": {
+        "path": "crates/kestrike/src/storage/grace_model.rs",
+        "text": "fn pinned_readers_never_observe_a_released_anchor_or_a_reused_slot() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-grace-sc-points-protect-pinned-reader --job loom --module grace_model --record grace-sc-points-protect-pinned-reader",
+      "bounds": "class bounded check; the 4 kernels of the record grace-sc-points-protect-pinned-reader, with the 9 controls the record names in the live run and not under the mutant, in the module grace_model of the loom lane, loom 0.7.2, each explored within the preemption bound that the module sets, 3 for the grace kernel and 2 for the reused-registration, collector and terminal-band kernels, and in no schedule with more; of the invariant the row states that a reader which found the entry under its pin takes its right on the incarnation it found, at a count above zero, so ahead of that right the slot was not reused and its count not gone; that the reader's flag of the anchor's release is unset is asserted ahead of it, and the mutant leaves it unshown; the read of the payload, the release of the right and the reuse behind it are no part of the row, and stand in the record mc-cas-result-reclamation; what the collector kernel checks of its charges and of a pass that changes hands, and what the terminal-band kernel checks of a recycled admission, is no part of the quoted words; limits: of the 9 controls six are of the grace kernel, two of the terminal-band kernel and one of the collector kernel, and none runs the reused-registration kernel, which does not count executions in which the removal, the bump and the pass all fall between the delayed era load and its announcement; the kernels are the module's own code over loom's words, and call the production pin, unpin, bump, pass and test of a releasable stamp; under the mutant, which takes a retirement stamped at the certified value as releasable, three of the 4 kernels fail, each at a reader's retain: the grace kernel and the collector kernel at the one whose text the row expects, and the reused-registration kernel at its delayed claimant's; the terminal-band kernel, which tests no releasable stamp, passes",
+      "assumptions": [
+        "loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record and the claimed bound, the kernels' service is the module's own code and the strength Model, Release and Acquire accesses with a SeqCst fence at each of the three points, stands in for the production Sequential; in the reused-registration kernel the second claimant's delayed announcement, its era load and its pin store with a yield between them, is written out in the module, in the collector kernel a loom mutex over the pass cursor stands for the maintenance gate, and the terminal-band kernel runs the module's own era, cutoff, stamps, marks, gate, service and allocation; for the kernel of pin, retirement, certification and reuse, with one reader and with two, its readers releasing their rights inside their intervals, the weak-memory orderings rest on the records genmc-grace-one-reader and genmc-grace-two-readers; the record rc11-grace-fence-shapes-match-the-declared-matrix checks only the pin-observe, remove-bump, start-visit and claim-bound shapes and their composite, with no right release, anchor exchange, payload access or reuse; no weak-memory record runs the kernels of a reused registration, of two collectors or of the terminal band, which rest on loom's model alone"
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record grace-sc-points-protect-pinned-reader, job loom, module grace_model: the record's 4 tests and the 9 controls the record names ran and passed in the lane's run, and the lane's environment holds no LOOM_ variable that shortens the search, which the row's live detail states",
+        "expect": "storage::grace_model::pinned_readers_never_observe_a_released_anchor_or_a_reused_slot ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/grace.rs",
+        "old": "    retire_era < certified",
+        "new": "    retire_era <= certified",
+        "expect": "protection violated: a pinned reader's retain refused: slot reused or anchor gone"
+      },
+      "oracle": "Record grace-sc-points-protect-pinned-reader of verification/obligations.json, whose invariant reads: \"a pinned reader never observes a released anchor or a reused slot\". The kernel asserts that a pinned reader's retain, which expects incarnation one, the one the slot was filled at, finds that incarnation with a count above zero.",
+      "status": "open"
+    },
+    {
       "id": "d-held-write-extent-refuses-reservation",
       "property": {
         "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
@@ -1915,11 +1950,6 @@
       "property": "d: A pinned reader holds no copy of a released anchor or a reused slot, in the order of whole calls.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record grace-reader-protection-model of verification/obligations.json; lane quint; class bounded check; bound: quint/grace.qnt at BOUND = 10: two readers, two records, for one slot, one maintainer and a terminal band that starts at era 3, each action one call of the grace module or one act of its callers taken whole, in one total order, with each directed run at its recipe's length; the check holds for the model alone, and the memory orderings inside a call are outside it; the model is written by hand; record grace-trace-correspondence links it to the code on its traces; control: the 4 controls the record names; assumptions: none. Coverage of invariant 5 in the model alone, in the order of whole calls."
-    },
-    {
-      "property": "d: A pinned reader never observes a released anchor or a reused slot.",
-      "reason": "owner-declined",
-      "detail": "A standing check, cited and not checked again. Record grace-sc-points-protect-pinned-reader of verification/obligations.json; lane loom, module grace_model; class bounded check; bound: the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the reused-registration, collector and terminal-band kernels; control: the 9 controls the record names, six of the grace kernel, two of the terminal-band kernel, one of the collector kernel and none of the reused-registration kernel; of the six grace-kernel controls, five change unlink, pass completeness, the claimed-bound load or the fences; the double-release control checks the count at its own second anchor decrement; the two terminal-band controls check for recycled admission from the terminal band; the collector control checks charging of busy gate attempts, not pinned-reader protection; none runs the reused-registration kernel; the reused-registration kernel delays the second announcement and checks a reader that observes the entry, but does not count executions in which the removal, bump and pass all fall between the era load and the announcement; assumptions: loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record and the claimed bound, the kernels' service is the module's own code and the strength Model, Release and Acquire accesses with a SeqCst fence at each of the three points, stands in for the production Sequential; in the reused-registration kernel the second claimant's delayed announcement, its era load and its pin store with a yield between them, is written out in the module, in the collector kernel a loom mutex over the pass cursor stands for the maintenance gate, and the terminal-band kernel runs the module's own era, cutoff, stamps, marks, gate, service and allocation; for the kernel of pin, retirement, certification and reuse, with one reader and with two, its readers releasing their rights inside their intervals, the weak-memory orderings rest on the records genmc-grace-one-reader and genmc-grace-two-readers; the record rc11-grace-fence-shapes-match-the-declared-matrix checks only the pin-observe, remove-bump, start-visit and claim-bound shapes and their composite, with no right release, anchor exchange, payload access or reuse; no weak-memory record runs the kernels of a reused registration, of two collectors or of the terminal band, which rest on loom's model alone."
     },
     {
       "property": "d: A read or a write that times out on the real device keeps its buffer in the command table's custody until its late terminal, on the aarch64 hardware.",
