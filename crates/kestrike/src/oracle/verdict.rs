@@ -204,7 +204,9 @@ pub(crate) enum Inconclusive {
     /// recorded and another where it is set aside; or a label was attempted
     /// again behind what took its earlier publication out, or a restore
     /// behind an end may have brought another publication, or a restore of
-    /// the end's own tenure overlaps the end, and the readings
+    /// the end's own tenure overlaps the end, or an end of the label
+    /// answers behind an activation that it was invoked ahead of, and the
+    /// readings
     /// of the rows part. The
     /// key model lands a
     /// label once and the joint

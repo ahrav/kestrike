@@ -406,16 +406,15 @@
 //! - A publication of another label of the key, acknowledged, cancelled or
 //!   timed out, and the start
 //!   of a tenure from a cut take an earlier publication out as well. They
-//!   are points where the first reading fails and the earlier publication
-//!   is cancelled or timed out, and nowhere else: behind them the later
-//!   attempt stays refused, and an omission passes where a loss is due.
-//!   So is a cancelled or timed-out cover a point for a cancelled or
-//!   timed-out earlier publication alone. Beside an acknowledged earlier
-//!   publication the failure stays: the capture's tenure acknowledges
+//!   are points where the earlier publication is cancelled or timed out,
+//!   as a cancelled or timed-out cover is, and nowhere else: beside an
+//!   acknowledged earlier publication the later attempt stays refused.
+//!   An omission passes there where a loss is due, and a failure stays:
+//!   the capture's tenure acknowledges
 //!   the label with the witness and the key's other label, and times out
 //!   an attempt at the label without the witness; the cut captures the
-//!   label, and the next tenure's restore of it fails where a pass may be
-//!   due.
+//!   label, and the next tenure's restore or hit of it fails where a pass
+//!   may be due.
 //! - Behind a capture of the label into a cut that some activation names,
 //!   a point is asked for a failure alone, and only where every
 //!   publication that its reading refuses is cancelled or timed out, the
@@ -440,10 +439,13 @@
 //!   label, also where it names a cut that captured nothing of the label:
 //!   that restore's failure turns undecided where a later attempt may
 //!   have landed behind the point.
-//! - A publication that opened inside the window of an invalidation is
+//! - A publication that opened inside the window of an invalidation with
+//!   no version is
 //!   refused in that point's reading for a failure alone: where the rows
 //!   as they stand pass the omission behind the invalidation, a loss may
-//!   be due. A later attempt counts only where it can land below an
+//!   be due. Inside a cover that names versions it is refused where the
+//!   rows as they stand pass as well. A later attempt counts only where
+//!   it can land below an
 //!   activation from a cut.
 //! - A cancelled or timed-out invalidation of the key that a live row
 //!   shows to have taken no hold, forced out of every segment where it
@@ -4343,7 +4345,8 @@ pub(super) fn retained_without(
 /// The first reading is the rows as they stand. The key search lands a
 /// label once, so behind what took an earlier publication of a label out,
 /// a later attempt at the label cannot stand, though it may have landed.
-/// Some such points give one reading more ([`readings`]), some of them
+/// Some such points give one reading more ([`readings`]), behind a
+/// capture of the label
 /// where the first reading fails alone, and a restore
 /// that may have brought another publication, or one of the end's own
 /// tenure that overlaps the end, gives one, in which the
@@ -4471,9 +4474,6 @@ enum Asked {
     /// Where every publication that the point's reading refuses is
     /// cancelled or timed out.
     Unacknowledged,
-    /// Where the first reading fails and every publication that the
-    /// point's reading refuses is cancelled or timed out.
-    OnFailure,
 }
 
 /// The other readings of `rows` ([`judge_retention`]), each as the rows
@@ -4490,12 +4490,10 @@ enum Asked {
 ///   and a cold start, the start of a tenure whose activation names no
 ///   cut, are asked always;
 /// - a cancelled or timed-out invalidation of the key, which may have
-///   landed, is asked where every publication that its reading refuses is
-///   cancelled or timed out;
-/// - a publication of another label of the key, acknowledged, cancelled
-///   or timed out, and the
-///   start of a tenure from a cut are asked where the first reading fails
-///   and every publication that the reading refuses is cancelled or timed
+///   landed, a publication of another label of the key, acknowledged,
+///   cancelled or timed out, and the
+///   start of a tenure from a cut are asked where
+///   every publication that the reading refuses is cancelled or timed
 ///   out.
 ///
 /// Behind a capture of the label into a cut that some activation names,
@@ -4525,7 +4523,8 @@ enum Asked {
 /// opened ahead of the point's response, and that one alone. One that
 /// opened inside the window of an invalidation need not have landed
 /// ahead of it, so there the invalidation is asked as a point behind a
-/// capture is, and not where the first reading passes. The reading has
+/// capture is, and where the first reading passes only if it names
+/// versions. The reading has
 /// each row of the label that opened at or ahead of the point's
 /// response, a restore and a hit among them, as recording nothing. Every
 /// other publication of the label that did not end ahead of the point is
@@ -4647,7 +4646,7 @@ fn readings<'r>(
             } else if covers && row.pending_effect() {
                 Some(Asked::Unacknowledged)
             } else {
-                supersedes.then_some(Asked::OnFailure)
+                supersedes.then_some(Asked::Unacknowledged)
             };
             asked.map(|asked| (at(row), cover, asked, covers))
         };
@@ -4656,7 +4655,7 @@ fn readings<'r>(
             .map(|activation| {
                 let asked = match activation.cut {
                     None => Asked::Always,
-                    Some(_) => Asked::OnFailure,
+                    Some(_) => Asked::Unacknowledged,
                 };
                 ((activation.tenure, (0, 0)), Cover::All, asked, false)
             });
@@ -4673,10 +4672,7 @@ fn readings<'r>(
             // whether it stands behind a capture of the label.
             let mut behind = captured_ahead(place);
             let (asked, mut unacknowledged) = match (behind, failure) {
-                (false, failure) => (
-                    asked != Asked::OnFailure || failure.is_some(),
-                    asked != Asked::Always,
-                ),
+                (false, _) => (true, asked != Asked::Always),
                 (true, None) => (false, false),
                 (true, Some(failure)) => (failure.rule.text() != EXCLUSION_REVIVED, true),
             };
@@ -4702,8 +4698,9 @@ fn readings<'r>(
                     first.is_some_and(|row| covers && !opened(at(row), (place.0, (0, place.1.0))));
                 unacknowledged |= inside;
                 behind |= inside;
-                let revived =
-                    failure.is_none_or(|failure| failure.rule.text() == EXCLUSION_REVIVED);
+                let revived = failure.map_or(matches!(cover, Cover::All), |failure| {
+                    failure.rule.text() == EXCLUSION_REVIVED
+                });
                 taken.extend(first.copied().filter(|_| !(inside && revived)));
             }
             if taken.is_empty() || (unacknowledged && !taken.iter().all(|row| row.pending_effect()))

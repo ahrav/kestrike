@@ -2038,27 +2038,22 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
     judges("a cover of both, B ended and never read", &s.finish(), read);
 
     const RETRIES_A: Rows = |s| attempt(s, 6, None);
-    let restored = Some((ActionKind::Restore, Some(A)));
     let read = Some((ActionKind::Lookup, Some(B)));
+    // Where A is retried behind the capture, B's timed-out attempt stands
+    // between A's two attempts, and the reading at it refuses the first:
+    // the key is undecided (`parts`), also where a pass is due.
     for (case, ahead, behind, covers, due, parts) in [
         (
             "a retry behind the capture",
             OMITS,
             RETRIES_A,
             EITHER,
-            restored,
+            None,
             true,
         ),
         ("no retry", OMITS, OMITS, EITHER, read, false),
         ("a retry ahead of it", RETRIES_A, OMITS, EITHER, None, false),
-        (
-            "a cover of B alone",
-            OMITS,
-            RETRIES_A,
-            COVERS_B,
-            None,
-            false,
-        ),
+        ("a cover of B alone", OMITS, RETRIES_A, COVERS_B, None, true),
     ] {
         for restores_first in [false, true] {
             let mut s = Script::new();
@@ -2093,12 +2088,12 @@ fn two_labels_of_one_key_are_explained_in_one_legal_order() {
                     let capture = (history.rows().iter())
                         .find(|row| row.kind == ActionKind::Captured && row.label == Some(A));
                     assert_eq!(Some(op), capture.map(|row| row.op), "{case}");
-                    assert!(parts && !restores_first, "{case}");
+                    assert!(parts, "{case}");
                     continue;
                 }
                 verdict @ Verdict::Inconclusive(_) => panic!("{case}: {verdict:?}"),
             };
-            assert!(!parts || restores_first, "{case}");
+            assert!(!parts, "{case}");
             assert_eq!(failed, due.filter(|_| !restores_first), "{case}");
         }
     }
@@ -5979,8 +5974,10 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// one, the cut captures both, and T0 attempts B at version nine behind the
 /// capture of B. T1 names neither label. The capture of B shows that its
 /// label had landed, so the later attempt superseded nothing and A is
-/// lost. The history passes: the attempt is read as one that may have
-/// superseded A. With one attempt at B the omission of A is a loss.
+/// lost. As the rows stand the history passes: the attempt is read as one
+/// that may have superseded A. A's attempt stands between the two at B,
+/// and the reading at it refuses B's first one and loses B, so the key is
+/// undecided. With one attempt at B the omission of A is a loss.
 ///
 /// In the fifth history T0 makes both attempts at B ahead of the captures,
 /// and T1 restores and hits B and names A nowhere. `check` passes rightly.
@@ -6002,12 +5999,15 @@ fn a_row_that_stands_on_nothing_and_a_key_that_two_activations_use_are_undecided
 /// pass. The reading of B refuses version three beside the acknowledged
 /// version five, nothing has then removed B, and the omission is a loss.
 ///
-/// Four histories of two activations pass where a loss is due, each with
-/// an unknown exclusion for its account. With no witness, T1 times out an
+/// Two histories of two activations are undecided where a loss is due.
+/// With no witness, T1 times out an
 /// attempt of A and a cover of versions two and three and restores A, and
 /// T2 from the same cut ends B: the restore needs the cover refused and
 /// the end needs it landed. So do T1's end of B and T2's restore of A, in
-/// that order. In the other two the earlier tenure restores,
+/// that order. T1's attempt of A is a second one behind B's attempt and
+/// behind T1's start from the cut, and the reading at such a point parts
+/// from the rows as they stand. Two more pass where a loss is due, each
+/// with an unknown exclusion for its account: the earlier tenure restores,
 /// uses and ends nothing of the key. T1 from the first cut times out an
 /// attempt of A, a cover of versions three and four and an attempt of B
 /// with the witness, a second cut captures both labels, and T2 from it
@@ -6201,10 +6201,6 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
             covered_by_the_tenure(true, true),
         ),
         (
-            "an attempt at B behind its capture, A omitted",
-            other_label(Some(true), false),
-        ),
-        (
             "two attempts at B ahead of the captures, A omitted, the account",
             other_label(Some(false), true),
         ),
@@ -6213,6 +6209,16 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     for (case, history) in &passes {
         assert_eq!(shown(history), None, "{case}");
     }
+    // An attempt at B behind its capture, A omitted: A's attempt stands
+    // between the two at B, and the reading at it refuses B's first one.
+    let behind = check(&other_label(Some(true), false));
+    assert!(
+        matches!(
+            behind,
+            Verdict::Inconclusive(Inconclusive::Republished { .. })
+        ),
+        "an attempt at B behind its capture, A omitted: {behind:?}"
+    );
     // The third history: T1's restore stands behind its own acknowledged
     // cover of the one version that the cut can hold.
     let third = check(&covered_by_the_tenure(true, false));
@@ -6292,9 +6298,11 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(shown(&s.finish()), Some((lost, superseded)));
 
-    // Two activations, and a label that the cut did not capture. `check`
-    // passes each of the first four, where a loss is due, and their
-    // account is an unknown exclusion.
+    // Two activations, and a label that the cut did not capture. In the
+    // first two T1 attempts A again, behind B's attempt and its own start
+    // from the cut, each a point between A's two attempts: `check` is
+    // undecided, where a loss is due. `check` passes the next two, where
+    // a loss is due, and their account is an unknown exclusion.
     let second = CutId(CUT.0 + 1);
     let unknown = |history: &History| {
         let passed = check(history);
@@ -6320,7 +6328,14 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     s.restore(K, A, CUT);
     s.activate(RECOVERED, Some(T2), Some(CUT));
     s.ended(K, B, super::outcome::VisibilityCause::Expiry);
-    assert!(unknown(&s.finish()), "one cut, T1 restores A and T2 ends B");
+    let parted = check(&s.finish());
+    assert!(
+        matches!(
+            parted,
+            Verdict::Inconclusive(Inconclusive::Republished { .. })
+        ),
+        "one cut, T1 restores A and T2 ends B: {parted:?}"
+    );
     // The same with the end ahead of the restore: T1 ends B, and T2 from
     // the same cut restores A.
     let mut s = Script::new();
@@ -6336,7 +6351,14 @@ fn what_the_check_of_two_labels_leaves_passes_where_a_failure_is_due() {
     s.ended(K, B, super::outcome::VisibilityCause::Expiry);
     s.activate(RECOVERED, Some(T2), Some(CUT));
     s.restore(K, A, CUT);
-    assert!(unknown(&s.finish()), "one cut, T1 ends B and T2 restores A");
+    let parted = check(&s.finish());
+    assert!(
+        matches!(
+            parted,
+            Verdict::Inconclusive(Inconclusive::Republished { .. })
+        ),
+        "one cut, T1 ends B and T2 restores A: {parted:?}"
+    );
     // T1 from the first cut times out an attempt of A, a cover of versions
     // three and four and an attempt of B with the witness, a second cut
     // captures both labels, and T2 from it ends B.
@@ -7417,9 +7439,13 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
     }
     // What took version three out is a cover of it, an acknowledged
     // publication of B, or the cold start of T1, which attempts version
-    // five and whose cut T2 activates. B's publication is a point for a
-    // failure alone.
-    for (between, due) in [(0, Due::Undecided), (1, Due::Passes), (2, Due::Undecided)] {
+    // five and whose cut T2 activates. Each is undecided: version three
+    // timed out, so the reading at each point may refuse it.
+    for (between, due) in [
+        (0, Due::Undecided),
+        (1, Due::Undecided),
+        (2, Due::Undecided),
+    ] {
         let mut s = Script::new();
         publish(&mut s, A, 3, false, false);
         hit(&mut s, K, A);
@@ -7692,9 +7718,9 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
     );
     // Version three opens inside the point: an eviction, or a timed-out
     // cover of it with a hit. The eviction shows that version three had
-    // landed, and it is refused. Inside the cover it is refused where the
-    // rows as they stand fail: with the witness on it T1's restore is
-    // undecided, and without it T1's omission passes, where the loss is
+    // landed, and it is refused. Inside a cover that names versions it
+    // is refused as well: with the witness on it T1's restore is
+    // undecided, and without it T1's omission is, where the loss is
     // due whether or not the cover landed.
     for evicts in [false, true] {
         for witnessed in [false, true] {
@@ -7722,9 +7748,8 @@ fn a_label_attempted_again_is_judged_in_every_reading_of_its_rows() {
                 s.restore(K, A, CUT);
             }
             let due = match (evicts, witnessed) {
-                (_, true) => Due::Undecided,
                 (true, false) => Due::Lost,
-                (false, false) => Due::Passes,
+                _ => Due::Undecided,
             };
             let case = format!("version three inside the point, {evicts}, {witnessed}");
             judges(&case, &s.finish(), due);
