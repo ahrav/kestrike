@@ -1468,12 +1468,14 @@ struct Former {
 impl Former {
     /// The former owner's files as the environment names them, beside `serving`, the bytes of the
     /// serving owner's open file as `check` read them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
-    /// unset, which is a check of no takeover.
+    /// unset, which is a check of no takeover. Panics with the refusal of [`Former::read`], by the
+    /// input's name: `check` calls this ahead of its bring-up.
     fn stated(serving: Option<&[u8]>) -> Option<Self> {
-        Self::read(serving, &|name| {
+        let read = Self::read(serving, &|name| {
             let path = std::env::var_os(name)?;
             Some(Self::carried(name, std::path::Path::new(&path)))
-        })
+        });
+        read.unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
     }
 
     /// The bytes of the carried file at `path` that the input `name` names, read as a regular file that
@@ -1493,14 +1495,37 @@ impl Former {
     /// `KESTRIKE_FORMER_OPEN_LINE`. A former open file that is named and did not read is a takeover's
     /// with no line, which fails its rule. `serving` is the serving owner's open file as `check`'s one
     /// read of it gave its bytes: `file` is asked for no file of that owner's open.
+    ///
+    /// # Errors
+    ///
+    /// By the input's name, an input of the form with no stop that is set while the input it needs is
+    /// not: `KESTRIKE_NOMINATED_LINE` needs `KESTRIKE_FORMER_OPEN_LINE`, and
+    /// `KESTRIKE_FORMER_SHARD_LINE` and `KESTRIKE_FORMER_PEER` each need `KESTRIKE_NOMINATED_LINE`.
+    /// `file` is asked of `KESTRIKE_FORMER_PEER`, a word and no file, only whether it is set.
     fn read(
         serving: Option<&[u8]>,
         file: &dyn Fn(&str) -> Option<Option<Vec<u8>>>,
-    ) -> Option<Self> {
-        let line = file("KESTRIKE_FORMER_OPEN_LINE")?;
+    ) -> Result<Option<Self>, String> {
+        let inputs = [
+            "KESTRIKE_FORMER_OPEN_LINE",
+            "KESTRIKE_NOMINATED_LINE",
+            "KESTRIKE_FORMER_SHARD_LINE",
+            "KESTRIKE_FORMER_PEER",
+        ];
+        let [line, nominated, shard, peer] = inputs.map(file);
+        let set = [&line, &nominated, &shard, &peer].map(Option::is_some);
+        for (input, needed) in [(1, 0), (2, 1), (3, 1)] {
+            if set[input] && !set[needed] {
+                let (input, needed) = (inputs[input], inputs[needed]);
+                return Err(format!("{input} is set and {needed} is not"));
+            }
+        }
+        let Some(line) = line else {
+            return Ok(None);
+        };
         let registrant =
             |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
-        Some(Self {
+        Ok(Some(Self {
             opens: [line.as_deref(), serving].map(|file| file.and_then(opened_as)),
             line: line.as_deref().and_then(OpenLine::of),
             registrants: [
@@ -1508,10 +1533,9 @@ impl Former {
                 registrant("KESTRIKE_REGISTRANT"),
             ],
             record: file("KESTRIKE_FORMER_RECORD").map(Option::unwrap_or_default),
-            ran: file("KESTRIKE_NOMINATED_LINE")
-                .map(|nominated| [nominated, file("KESTRIKE_FORMER_SHARD_LINE").flatten()]),
+            ran: nominated.map(|nominated| [nominated, shard.flatten()]),
             peer: None,
-        })
+        }))
     }
 
     /// The fact of the first rule of a takeover's check that fails for the serving owner's open `opened`
@@ -4185,14 +4209,15 @@ fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_o
 fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_read() {
     let registrant = registrant_of('a');
     let unset = |_: &str| None;
-    assert_eq!(Former::read(None, &unset), None);
+    assert_eq!(Former::read(None, &unset), Ok(None));
     let serving = b"open volume=vol-0a incarnation=2 opened warm tenure=3.6\n".to_vec();
     let unread = |name: &str| match name {
         "KESTRIKE_FORMER_OPEN_LINE" => Some(None),
         "KESTRIKE_FORMER_REGISTRANT" | "KESTRIKE_REGISTRANT" => Some(registrant.clone()),
         _ => None,
     };
-    let former = Former::read(Some(&serving), &unread).expect("a takeover's files");
+    let took = |read: Result<Option<Former>, String>| read.unwrap().expect("a takeover's files");
+    let former = took(Former::read(Some(&serving), &unread));
     assert_eq!((&former.line, &former.record), (&None, &None));
     assert_eq!(former.opens, [None, opened_in("vol-0a", 2)]);
     for other in [
@@ -4235,7 +4260,7 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
             _ => None,
         }
     };
-    let carried = Former::read(Some(&serving), &named(None)).expect("a takeover's files");
+    let carried = took(Former::read(Some(&serving), &named(None)));
     let placed = Former {
         line: Some(OpenLine::Accepted(Opened::Warm, (3, 4))),
         opens: [opened_in("vol-0a", 7), opened_in("vol-0a", 2)],
@@ -4263,13 +4288,30 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     assert_eq!(judge(&carried), (true, "opened warm".to_owned()));
     // The same lookup with the former owner's record named and unread: the record is a takeover's with no
     // bytes, which fails its rule.
-    let unrecorded = Former::read(Some(&serving), &named(Some(None))).expect("a takeover's files");
+    let unrecorded = took(Former::read(Some(&serving), &named(Some(None))));
     let empty = Former {
         record: Some(Vec::new()),
         ..placed
     };
     assert_eq!(unrecorded, empty);
     assert_eq!(judge(&unrecorded), (false, "check:former-owner".to_owned()));
+    // Each input of the form with no stop that stands without the input it needs is refused by its
+    // name: a reader that passed one over would run a check with none of the form's rules.
+    let base = |name: &str| name == "KESTRIKE_FORMER_OPEN_LINE" || name.ends_with("REGISTRANT");
+    let rows = [
+        ("KESTRIKE_NOMINATED_LINE", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_FORMER_SHARD_LINE", "KESTRIKE_NOMINATED_LINE"),
+        ("KESTRIKE_FORMER_PEER", "KESTRIKE_NOMINATED_LINE"),
+    ];
+    let read = |(input, needs): (&str, &str)| {
+        let alone = |name: &str| {
+            let given = name == input || (needs != rows[0].1 && base(name));
+            given.then_some(None)
+        };
+        Former::read(None, &alone).err()
+    };
+    let refused = rows.map(|(input, needs)| Some(format!("{input} is set and {needs} is not")));
+    assert_eq!(rows.map(read), refused);
 }
 
 /// The walk of `check` over the owners it is given: the second owner is tried behind a first that opens
