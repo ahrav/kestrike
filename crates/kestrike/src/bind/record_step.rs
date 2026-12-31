@@ -80,6 +80,8 @@ use std::io::{self, Write};
 /// the entry there is not the removal's file, or fails. An admission's removal
 /// reads its file a second time behind that read, which is no record step,
 /// and renames the entry back as well where the mark is stale no longer.
+/// The second rename is also made where the first read of the process's name
+/// finds a name that links nothing: it fails where nothing came there since.
 /// Behind a return that succeeds the directory is opened and synced. Where
 /// the first read of the process's name finds the removal's file with no link
 /// left, the removal unlinks nothing and renames nothing back: it reads that

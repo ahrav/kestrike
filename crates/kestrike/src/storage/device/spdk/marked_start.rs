@@ -5,6 +5,7 @@
 //! - PROOF-ALONE: `OwnerLock::lift_proven_boot_mark` alone removes a mark of the running boot that an earlier process left, and it consumes the certificate from `quiet::admitted`.
 //! - UNDER-THE-BOUND-CLAIM: [`under_mark`] validates the host instance and boot in the mappings, then acquires the recorded entry's [`BoundClaim`] before the first controller call. The claim locks the controller's address until [`under_mark`] returns.
 //! - MARK-KEPT: a refusal before the removal leaves the mark's entry unchanged. Its line ends with [`REBOOT`].
+//! - HELD-BEHIND-A-FAILED-REMOVAL: a removal that fails behind the proofs can leave the mark's name linking nothing or another file, so its line says that the name held this boot's id and that the proofs passed, carries the removal's refusal and ends with [`REBOOT`].
 //! - ENDS-BEHIND-THE-LIFT: after the proof removes the mark, [`under_mark`] returns `Err` with the lift's line. The caller ends the start with that line, and the next start finds no mark.
 //! - ENTRY-AT-THE-CALL: the mark identifies the boot. [`under_mark`] checks the `nvme` entry mapped at call time. If a release and a bind map another volume during the same boot, that volume's proof can clear the mark.
 //! - STANDING-READS: mapping reads and controller calls require a mark matching the running boot's id.
@@ -280,7 +281,7 @@ pub fn marked_ahead(state: &Path, shown: Option<(&str, &str)>) -> Ahead {
 ///
 /// # Errors
 ///
-/// A refusal before mark removal preserves the entry and produces a line ending in [`REBOOT`]. When the proof removes the mark, `quiet_boot` returns `Err` with the line that reports the lift and ends the start. When `ahead` holds `Ok(true)` or `Err` and `lock.current_boot_mark(boot)` returns `None`, `quiet_boot` returns `Err` with a line that states which of the two `ahead` holds.
+/// A refusal before mark removal preserves the entry and produces a line ending in [`REBOOT`]. When the proofs pass and the removal fails, `quiet_boot` returns `Err` with a line that says what the mark's name held, carries the removal's refusal and ends in [`REBOOT`]. When the proof removes the mark, `quiet_boot` returns `Err` with the line that reports the lift and ends the start. When `ahead` holds `Ok(true)` or `Err` and `lock.current_boot_mark(boot)` returns `None`, `quiet_boot` returns `Err` with a line that states which of the two `ahead` holds.
 pub fn quiet_boot(
     host: &Host,
     lock: &OwnerLock,
@@ -434,7 +435,13 @@ pub(crate) fn under_mark(
     #[cfg(test)]
     crate::bind::removal_step();
     lock.lift_proven_boot_mark(standing, boot, proven)
-        .map_err(|error| refused(&format_args!("the mark's removal: {error}")))?;
+        .map_err(|error| {
+            format!(
+                "{BOOT_MARK_NAME} held this boot's id, and {lifted} passed, but the mark's removal failed: \
+                 {error}{}; {REBOOT}",
+                stands()
+            )
+        })?;
     Err(format!(
         "{BOOT_MARK_NAME} held this boot's id, and {lifted} lifted it: {took} and ends here{said}; the next \
          start goes on{room}"

@@ -2,6 +2,7 @@
 //! - MARK-KEPT: a refusal before the first controller call or at an intermediate proof step preserves the mark's inode and bytes. Admission then refuses the start.
 //! - STANDING-READS: the admission judges a mark of another boot, a malformed mark and a missing mark, and the controller's log stays empty.
 //! - REMOVES-ITS-FILE: a proven lift removes the file the start read. A replacing file and changed bytes stay.
+//! - HELD-BEHIND-A-FAILED-REMOVAL: a removal that fails behind the proofs ends the start with a line that says what the mark's name held, with the proofs that passed, the removal's refusal, the files that stay in the pool and the reboot.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
@@ -653,6 +654,65 @@ fn a_proven_lift_removes_the_file_the_start_read_and_no_other() {
         changed,
         "bytes that changed in place stay"
     );
+}
+
+const UNLIFTED: &str = "cell-unstopped held this boot's id, and the proof of a quiet controller passed, but the \
+                        mark's removal failed: cell-unstopped: its name links another file than the one this \
+                        process laid or read, which stays as it stands; reboot the host before the next start";
+
+/// A removal that fails behind the proofs ends the start with a line that says what the mark's name held: by
+/// then another file can stand at that name. The line names the proofs that passed, carries the removal's
+/// refusal and the files that stay in the pool, and asks for the reboot.
+#[test]
+fn a_removal_that_fails_behind_the_proofs_ends_the_start_with_what_the_mark_s_name_held() {
+    for each in [false, true] {
+        let place = Place::new("0000:c9:0e.0");
+        let (lock, host) = (&place.rig.setup.lock, place.rig.setup.host());
+        place.killed();
+        let mut line = UNLIFTED.to_owned();
+        if each {
+            // A record of two functions, and a start of a build that takes no lock, whose file no lift gives back.
+            wired(&place);
+            let older = place.held(1, 4096);
+            fs::set_permissions(&older, fs::Permissions::from_mode(0o700)).unwrap();
+            let stands = format!(
+                "; 1 file of 4096 bytes in length stands in {} and stay while the pool stays mounted and the \
+                 files are left; reboot",
+                older.parent().unwrap().display()
+            );
+            let each = "the proofs of a quiet controller and of each recorded network function";
+            line = line.replace("the proof of a quiet controller", each);
+            line = line.replace("; reboot", &stands);
+        }
+        stated(&place, Place::bound());
+        let double = Double::over(Scene::killed());
+        let spare = port::Double::over(port::Scene::killed());
+        let other = Cell::new(None);
+        let controller = |bound: Bound<'_>, lift: super::Lift<'_>| {
+            let function = bound.on(|_| Exchanging {
+                function: &double,
+                exchange: None,
+            });
+            // Another file of the same bytes takes the mark's name behind the proof's last read.
+            function.admitted(
+                |interval| double.paused(interval),
+                |proof| {
+                    fs::remove_file(place.mark()).unwrap();
+                    place.killed();
+                    other.set(place.standing());
+                    lift(proof)
+                },
+            )
+        };
+        let port = |_: &EniBinding, mark: InstanceMark, lift: super::PortLift<'_>| {
+            quiet_port::admitted(&spare, mark, |interval| spare.paused(interval), lift)
+        };
+        let ahead = Ahead::Read(Ok(false));
+        let pool = place.pool();
+        let ended = under_mark(host, lock, place.shown(), &ahead, &pool, controller, port);
+        assert_eq!(ended, Err(line));
+        assert_eq!(place.standing(), other.take(), "the other file stays");
+    }
 }
 
 #[test]
