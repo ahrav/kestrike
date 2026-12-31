@@ -34,9 +34,9 @@
 //!   holds the reservation. The replay compares that; the word `submitted`, and that `again` is false there, are the
 //!   driver's.
 //! - A Publish that commits a new cut moves the stored record ahead of the model's log part, which follows at
-//!   `publish(c)`. So the floor and the record's own suffix, its chain and its reserved end are those of the record
-//!   that the last step of the log part or the last own write of the chain left, and at each `publish(c)` they are read
-//!   afresh.
+//!   `publish(c)`. So the floor is the one that the last step of the log part read, and the record's own suffix, its
+//!   chain and its reserved end are those of the record that this step or the last own write of the chain left. At each
+//!   `publish(c)` they are read afresh.
 //! - In these traces no log stands open while the record holds no suffix of the tenure, so the log's reserved end, its
 //!   capacity and its ring are compared from the open on.
 
@@ -353,7 +353,7 @@ impl Driver {
     /// Whether a unit of `stage` may be written: the set's answer, or beside a step that of the step's copy.
     fn admits(&self, stage: &StagedCheckpoint) -> bool {
         match &self.terms {
-            _ if self.fault == Fault::FlagsUnasked => true,
+            _ if self.fault == Fault::FlagsUnasked => self.possible.holds_stage(stage),
             Some(copy) => copy.admits(stage),
             None => self.possible.admits(stage),
         }

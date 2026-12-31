@@ -1633,7 +1633,7 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         // A replay that the runner added behind the recording takes no row of it.
         let recorded = |case: &&Case| {
             let f = case.fields();
-            f.family == name && document.contains(&format!("\"name\": \"{}\"", f.name))
+            f.family == name && !names_tests::added(&f.name)
         };
         let own = LISTED.iter().filter(recorded);
         let mut bound = own.filter_map(|case| DISPATCH.replay_traces(case).unwrap());

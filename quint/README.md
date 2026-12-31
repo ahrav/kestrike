@@ -6865,9 +6865,9 @@ picks it, and the three steps of `slots` end refused, unknown and acknowledged.
 
 `crates/kestrike/src/storage/saturation_replay_tests.rs` drives the suffix log
 of a heap storage, a `PossiblyNamed` that reuses its quarantine, and the store
-steps of the checkpoint, over three slots, two delta blocks and one store
-double. The table in the head of that file names the call of each step. Three
-points differ from a call for each step:
+steps of the checkpoint, over three slots, two delta blocks and, for each
+trace, one store double. The table in the head of that file names the call of
+each step. Three points differ from a call for each step:
 
 - One `publish` call ends the stage's reservation, records the write in the set
   and hands it to the client, which sends it at `send` and refuses it ahead of
@@ -6878,8 +6878,8 @@ points differ from a call for each step:
   the success of its exact retry.
 - A Publish that commits a new cut moves the stored record ahead of the model's
   log part, which follows at `publish(c)`. Between the two the replay reads the
-  floor and the record's suffixes from the record as the last step of the log
-  part or the last own write of the chain left it.
+  floor as the last step of the log part left it, and the record's suffixes as
+  that step or the last own write of the chain did.
 
 At every state the replay compares `ev`, with the five refusals of the log, the
 reservation and the set told apart; the floor, and the record's own suffix,
@@ -6887,12 +6887,13 @@ start, chain and reserved end; the log's first LSN, head and durable end, and
 from its open on its reserved end, its capacity and whether its ring turns;
 each slot's status, the named slot, the held Publishes that the store may still
 apply and whether the set reuses its quarantine; the copy that a suffix step
-leaves of the set; and, while a stage is reserved, whether the set or that copy
-admits a write of its units. `stop` and `late` have no counterpart in the code,
-and the code's certified end has none in the model. `exposed`, `wrote`, `prior`
-and `turn` are compared nowhere. The floor and the four values of the record's
-suffixes are carried from a commit of a new cut to its `publish(c)`, and a
-`submitted` slot is the code's reservation that still stands.
+leaves of the set; and, while a stage is reserved and not submitted, whether
+the set or that copy admits a write of its units. `stop` and `late` have no
+counterpart in the code, and the code's certified end has none in the model.
+`exposed`, `wrote`, `prior` and `turn` are compared nowhere. The floor and the
+four values of the record's suffixes are carried from a commit of a new cut to
+its `publish(c)`, and a `submitted` slot is the code's reservation that still
+stands.
 
 The traces reach the sixteen witnesses and take each of the eighteen
 alternatives of `step`. `recordSuffix`, `extend` and `publish` enter behind the
@@ -6914,14 +6915,16 @@ replay claims no conformance at them:
 | `publish(c)` below the record's start | takes `c` as the floor | refuses a fresh Publish as `Chain` |
 | `written` below a published cut | raises the capacity at once | raises it at the next store step; both free the queue's place at once |
 | `submit` of a verified stage in a slot's second use behind a `stray` | takes it | refuses `Superseded` |
+| a `stray` between the send of a Publish whose cut lies above the start of the tenure's suffix and its `publish(c)` | keeps the old start | the record that the Publish wrote holds the start at `c` |
 | `appendBlock` with the head at the capacity | `refusedReserved` | refuses `Capacity`, or behind a `stray` `Exhausted` where the head is at the tenure's own bound |
 | a slot that leaves the set with no unit written | frees it | quarantines it, except the slot named at the tenure's start |
 
 The model also leaves open what the code fixes. `reserve` may take any slot
 that is free, and the code places the lowest. `extend` may record any higher
-end within the capacity, and the code computes it from its step. From `init`
-the model can record a suffix, where the code, with no named checkpoint in the
-record, leaves the log unopened.
+end within the capacity, and the code computes it from its step. `publish` may
+name any cut from the floor to the head, and the code's floor rises to the cut
+of a settled Publish alone. From `init` the model can record a suffix, where
+the code, with no named checkpoint in the record, leaves the log unopened.
 
 A driver that drops `written` fails `log` at state 12 on `durable`, one that
 drops `extend` at state 10 on `reserved`, and one that takes it to the store
@@ -6934,14 +6937,16 @@ set that abandons a write of unknown outcome at state 4, and a reservation that
 ignores the floor at state 36. One edit of a recorded state for each compared
 variable fails at that state on that variable; behind the stray of `stopped`, a
 capacity that takes room and a start that moves are two of them. A trace of
-another model text, step count or recipe is refused ahead of the replay, and so
-is a model whose `step` holds one more choice.
+another model text, step count or recipe is refused ahead of the driver. A
+check of its own refuses a model whose `step` holds one more choice.
 
 The `saturation-replay` case makes the traces again, requires each to equal its
 committed fixture byte for byte and replays them, so a changed model fails it.
 The replay is a simulation result for these four schedules. It takes no typed
 start state, no `graceRelease`, no `stray` of a unit command, no two Publishes
-in flight at once and no step of the `prefixSaturation` projection. It drives
+in flight at once, no store step that certifies and extends in one write, no
+extension that ends below the capacity, no `appendBlock`, `written` or `extend`
+behind a `stray`, and no step of the `prefixSaturation` projection. It drives
 no owner, no load and no device.
 
 ## Cross-model joins
