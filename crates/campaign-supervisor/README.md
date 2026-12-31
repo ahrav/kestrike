@@ -105,6 +105,13 @@ names no option.
   systemd user manager, the command exits 4 and its line names both ways
   to give it a root.
   Every other command that runs attempts needs the root named.
+  A host that can give no delegated cgroup runs none of `sweep`,
+  `confirm`, `fuzz`, `admit`, `calibrate`, `dispatch`, `triage` and
+  `corpus add`. The `sim` commands take no cgroup, so such a host builds
+  an archive, lists its worker, and runs and replays a run from a
+  manifest. It writes no manifest, since only `sweep` and `admit` freeze
+  one: its `sim run` takes a manifest that a sweep of the same archive
+  wrote under `manifests/` of its root.
 
 One way to get a delegated cgroup from systemd:
 
