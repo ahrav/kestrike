@@ -601,8 +601,11 @@ What a caller can count on from an INVALIDATE that the owner acknowledged:
   coverage page holds 4 intervals of one key: a fifth that neither meets nor
   touches the four makes the page hold one interval from their lowest
   version to their highest, which keeps out the versions between them too.
-  A coverage page that is full keeps out every version of every key on it,
-  the keys that no INVALIDATE named among them
+  A coverage page that is full holds for every key on it, the keys that no
+  INVALIDATE named among them: from then on the owner takes no PUT of any of
+  them, and from its next restart or a standby's takeover on each of them
+  reads missing. Until then an object of a key that no INVALIDATE named can
+  still be served
   ([Invalidated keys](sizing.md#invalidated-keys)).
 - **So a PUT of a version that no INVALIDATE named can be refused,** for the
   shard's life: it ends `Failed` with status 30, and with status 27 where the
