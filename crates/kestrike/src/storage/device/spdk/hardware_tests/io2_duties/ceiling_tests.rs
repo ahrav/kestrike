@@ -20,7 +20,7 @@ fn the_hit_row_takes_the_raw_read_and_the_fill_row_the_raw_write() {
     }
 }
 
-/// A whole run prints two lines, the first under the hit row's id and the second under the fill row's, so no line stands under a sealed id of the kind.
+/// A whole run prints two measure lines, the first under the hit row's id and the second under the fill row's, so no measure line stands under a sealed id of the kind. The driver prints its `RECORD` behind them.
 #[test]
 fn no_line_stands_under_another_id_than_the_two_rows() {
     let ran = StandIn::WHOLE.ran(CEILINGS);
