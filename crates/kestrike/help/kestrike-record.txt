@@ -179,12 +179,16 @@ Compound values can share a line. Collections print a count and item lines:
 - a shard record: `shard`, `generation` (g), `active`, `owner`, `attempts`
   (E), `spare` (a volume and its host, or none), `checkpoint`, `cut`,
   `pages`, `page_cap`, `namespace` in hexadecimal, `ancestry` with one
-  `suffix` line for each suffix, `standby`, `reach`, `label` (its state and
-  its format ID in hexadecimal, or none) and `binding` (its instance and its
-  execution in hexadecimal, or none). Formats 2 and 3 carry no reach, label
-  or binding and read as reach shared with none of either. Formats 5, 6
-  and 7 are the layouts of formats 2, 3 and 4, in that order, for a record
-  whose cut or a suffix end lies past 4294967295.
+  `suffix` line for each suffix, `account` (the refusal and the cause of the
+  load whose refusal dropped the shard's last checkpoint, in the words of the
+  host report's load_refusal and load_cause, or none), `standby`, `reach`,
+  `label` (its state and its format ID in hexadecimal, or none) and `binding`
+  (its instance and its execution in hexadecimal, or none). Formats 2 and 3
+  carry no reach, label or binding and read as reach shared with none of
+  either. Formats 5, 6 and 7 are the layouts of formats 2, 3 and 4, in that
+  order, for a record whose cut or a suffix end lies past 4294967295. Format
+  8 is the layout of format 4 with the account behind it, for a record of any
+  reach that names no checkpoint; every other format reads as account none.
 - a volume record: `volume`, `state`, `source`, `lineage`, `modification`,
   `layout`, `next`, `forced`, `fence`, `shard`, `pairs` with one `pair`
   line for each recorded pair (its host, EXHID, key and the number of the
