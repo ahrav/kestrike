@@ -495,7 +495,8 @@ device whose name left it, as an alternative name that was taken off
 the ENI: the kernel keeps matching it by the device's index, the
 listing no longer says whose it is, and a bind refuses with `rules`
 until the rule is removed or a device carries the name again. Such a
-rule prints in `ip rule show` with its name and no `[detached]`, and
+rule prints in `ip -4 rule show` or, for an IPv6 rule, in
+`ip -6 rule show`, with its name and no `[detached]`, and
 `ip link show <name>` finds no device. To bind an ENI on such a host,
 the owner of its network configuration removes the rule and, where
 the host needs it, adds it again by a name its device holds, or gives
@@ -505,15 +506,20 @@ RB-bind-volume the line goes to step 3's item on
 `Eni(Unverifiable("rules"))`, which removes no rule and escalates. A rule
 whose name another device carries by now is admitted, also where the
 kernel still matches it by the ENI's index: no listing shows the
-device a rule is attached to, so keep a name that a rule selects by
-on its device, or remove the rule, ahead of a bind. An output outside the form, or a device of a link array
+device a rule is attached to, so the owner of the host's network
+configuration keeps a name that a rule selects by on its device, or
+removes the rule, ahead of a bind. An output outside the form, or a device of a link array
 outside its row, refuses the bind with `ip`; a route outside its row
 refuses it with `routes`, and with `tables` where it lacks `table`; a
 rule outside its row refuses it with `rules`. A device whose name or
 alias holds a control byte that `ip` prints raw puts the link array
 outside the form: it refuses each bind with `ip`
 while it stands, whichever device it is and on every host, since a
-bind lists every device of the host beside the IPv4 rules. The `ip` of iproute2
+bind lists every device of the host beside the IPv4 rules. For the
+same reason a device, or a name of a device, that leaves the host
+between two runs of that listing refuses the bind with `ip` on every
+host, as the read of several runs states above; a bind made again
+reads the host without it. The `ip` of iproute2
 6.2.0 prints a tunnel encapsulation as the string `encap` with the
 encapsulation's members among the route's own, and 6.3.0 and newer
 print the object: on a host whose `ip` is 6.2.0, an IPv6 route with a
@@ -1178,11 +1184,15 @@ listing: where a line of it caused the `routes`, the classes print
 what the `ip` listings hold of the ENI, which can be nothing. Which
 IPv6 routes of those listings are the kernel's own entries, and so in
 no class, is decided with the link-local address that the kernel's
-address table gave. An IPv4 entry prints as the words of
-its line; an IPv6 entry prints as compact words of the members of its
+address table gave. An IPv4 route, and an IPv4 rule that the class
+lists as its printed line, prints as the words of that line; an IPv6
+entry, and an IPv4 rule that its JSON listing alone shows, prints as
+compact words of the members of its
 object in the JSON listing, in their order, each name followed by its
 value where the words hold one, as
-`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. A
+`priority 32765 src all iif ens6 table 7 protocol 3` for a rule. The
+words of a rule printed so do not say its family: `ip -4 rule show`
+and `ip -6 rule show` tell which of the two holds it. A
 member that holds `null`, as `not` of a rule, or a number of which
 the form reads no value, one with a sign, a fraction or an exponent or
 past 64 bits, prints as its name alone, and a member that holds an

@@ -62,7 +62,7 @@ removes no rule and escalates. Of two IPv4 rules at one priority
 that print the same source, destination, `iif` and `oif`, the class
 can show one alone, and the next bind then shows the other. A capture
 starts one `ip` process more a run, two a capture at the least, beside
-the three processes a run of the printed IPv4 listings. Three further
+the three processes a run of the printed IPv4 listings. Four further
 costs come with listing every link on every host:
 
 - A bind whose check refuses ahead of its feed awaits three killed
@@ -70,6 +70,11 @@ costs come with listing every link on every host:
 - On a host without IPv6, a device whose name or alias holds a control
   byte that `ip` prints raw refuses each bind with `ip`, as it did on a
   host with IPv6.
+- On a host without IPv6, a link or a name of a link that leaves the
+  host between two runs of the program refuses that bind with `ip`, as
+  it did on a host with IPv6: a settled listing run takes two runs
+  only where they hold each link and each name that a run before them
+  printed. A bind made again reads the host without it.
 - A host whose links and IPv4 rules print more than the megabyte of one
   tool's run refuses each bind with `ip`.
 
