@@ -1506,11 +1506,15 @@ fn each_child_executes_beside_threads_of_atomic_operations() {
             let refused =
                 (0..2000).find_map(|_| {
                     match crate::exact_child::ExactChild::spawn_under("true", &[], "", &[]) {
-                        Ok(child) => {
-                            let _ = child.finish(Instant::now() + CHILD_WAIT);
-                            None
-                        }
-                        Err(error) => Some(error),
+                        Ok(child) => match child.finish(Instant::now() + CHILD_WAIT) {
+                            crate::exact_child::Outcome::Failed { status, .. }
+                                if status.success() =>
+                            {
+                                None
+                            }
+                            ended => Some(format!("{ended:?}")),
+                        },
+                        Err(error) => Some(error.to_string()),
                     }
                 });
             stopped.store(true, Ordering::Release);
