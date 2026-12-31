@@ -49,7 +49,7 @@ pub(crate) fn count(len: u32, transfer: u32) -> u32 {
 
 /// A write shorter than this counts on an `st1` volume as an operation of its own, of the 500 it gives a second; an adjoining
 /// write of this length or more joins the one before it.
-const JOINS_FROM: u32 = 32 << 10;
+pub(crate) const JOINS_FROM: u32 = 32 << 10;
 
 /// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each: the equal
 /// share rounded up to whole [`IO_UNIT`]s, and at least the lesser of `most` and [`JOINS_FROM`]. `most` is a positive number

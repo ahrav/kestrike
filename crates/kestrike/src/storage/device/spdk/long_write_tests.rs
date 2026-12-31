@@ -30,8 +30,12 @@ fn memory(bytes: &mut [u8], len: u32) -> DmaRange {
 }
 
 fn limits(depth: u32, entries: u32) -> Limits {
+    granting(TRANSFER, depth, entries)
+}
+
+fn granting(transfer: u32, depth: u32, entries: u32) -> Limits {
     let facts = NamespaceFacts {
-        max_transfer: TRANSFER,
+        max_transfer: transfer,
         max_queue_size: entries,
         ..facts()
     };
@@ -1067,6 +1071,29 @@ fn a_lone_write_leaves_in_parts_of_32_768_bytes_with_the_short_one_last() {
     for (len, parts) in rows {
         assert_eq!(put(&mut disk, 1, len, &mut bytes), parts, "{len}");
         assert_eq!(tokens(&mut disk, parts.len()), [1], "{len}");
+    }
+}
+
+#[test]
+fn a_lone_write_leaves_in_parts_of_32_768_bytes_whatever_transfer_the_controller_grants() {
+    let rows: [(u32, u32, &[u32], &[u32]); 7] = [
+        (69_632, 69_632, &[64, 64, 8], &[72, 64]),
+        (98_304, 98_304, &[64; 3], &[96, 96]),
+        (131_072, 69_632, &[64, 64, 8], &[72, 64]),
+        (131_072, 126_976, &[64, 64, 64, 56], &[128, 120]),
+        (131_072, 131_072, &[64; 4], &[128; 2]),
+        (196_608, 196_608, &[64; 6], &[128; 3]),
+        (262_144, 262_144, &[64; 8], &[128; 4]),
+    ];
+    for (nth, (transfer, len, lone, beside)) in rows.into_iter().enumerate() {
+        let mut bytes = backing();
+        let limits = granting(transfer, 48, ENTRIES);
+        assert_eq!(limits.transfer, transfer, "premise: the grant");
+        let mut disk = hdd_over(&format!("grant-{nth}"), limits, &mut bytes);
+        assert_eq!(put(&mut disk, 1, len, &mut bytes), lone, "{len}/{transfer}");
+        assert_eq!(put(&mut disk, 2, len, &mut bytes), beside, "{transfer}");
+        assert_eq!(tokens(&mut disk, lone.len()), [1], "{transfer}");
+        assert_eq!(tokens(&mut disk, beside.len()), [2], "{transfer}");
     }
 }
 

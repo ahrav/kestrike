@@ -39,7 +39,7 @@ use super::super::identify::{
     AttachFacts, AttachedIdentity, BlockWrite, IdentifyRaw, IdentifySnapshot, QueueGrant,
     ReadShare, TransferLimits,
 };
-use super::super::parts::{Cut, Shares};
+use super::super::parts::{Cut, JOINS_FROM, Shares};
 #[cfg(any(test, feature = "measure"))]
 use super::super::pool::Buffer;
 use super::super::profile::PersistenceProfile;
@@ -3192,11 +3192,11 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         most.is_some_and(|most| self.staging().standing(true, most) == most)
     }
 
-    /// The longest part of a long write that finds at most `FewWrites::others` of the kind's row at the device, and `None` beside more: FEW-OPEN of the volume's `write` module, for the kind whose driver cuts its writes.
+    /// For device kinds with `few_writes`, `few_part` returns the part-size limit of FEW-OPEN of the volume's `write` module when at most `FewWrites::others` writes stand at the device. The limit is at least [`JOINS_FROM`]. All other cases return `None`.
     fn few_part(&mut self) -> Option<u32> {
         let few = AttachShape::facts(self.facts.kind).few_writes?;
         let standing = self.staging().standing(false, few.others + 1);
-        (standing <= few.others).then(|| self.limits.transfer / few.parts)
+        (standing <= few.others).then(|| (self.limits.transfer / few.parts).max(JOINS_FROM))
     }
 
     fn long_bytes(&self) -> u32 {
@@ -3270,7 +3270,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             (Data::Read, None) => Some(fine(self.read_part)),
             (Data::Write, Some(_)) => Some(Cut::at_most(whole, limits.transfer)),
             (Data::Write, None) => Some(match self.few_part() {
-                // When `few` is 32 KiB, only the final write part can be shorter than 32 KiB. An `st1` volume counts each shorter write as a separate operation.
+                // `few` is at least 32 KiB, so only the final write part can be shorter than 32 KiB. An `st1` volume counts each shorter write as a separate operation.
                 Some(few) => Cut::at_most(whole, few),
                 None => fine(self.write_part),
             }),
