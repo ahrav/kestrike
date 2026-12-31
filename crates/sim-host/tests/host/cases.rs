@@ -3878,6 +3878,14 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     case.wait_for("current.json of the next head", |case| {
         published(case, &next)
     });
+    // The publisher stores the record of a pass behind the pass, and so
+    // behind the removal of its work directory, which follows the put of
+    // `current.json`.
+    case.wait_for("the record of the next head's publication", |case| {
+        publisher_records(case)
+            .iter()
+            .any(|(_, record)| record["outcome"] == "published" && record["head"] == next)
+    });
     let output = stop(publisher);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(calls(&case, "cargo").len(), 2);
