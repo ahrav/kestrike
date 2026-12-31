@@ -58,12 +58,12 @@
 //! removal to the next call, which is the sweep's one error. Removal still
 //! follows the whole-second rule.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::budget::{WorkBudget, WorkKind};
 use super::evict::{
-    Commit, EvictError, Kept, Retained, SELECT_MIN, Victim, funded_visits, pay_visits,
-    prefetch_retirement_lines, retention,
+    Commit, EvictError, Kept, Retained, SELECT_MIN, SELECT_PER_VISIT, Victim, funded_visits,
+    pay_visits, prefetch_retirement_lines, retention,
 };
 use super::maintain::PREDICATE_READ;
 use super::os::Platform;
@@ -157,6 +157,7 @@ impl<P: Platform> Storage<P> {
         let step = (refuse_replacing, report.sampled);
         let framed = self.framed_step(live, step, budget, |tables, budget| {
             let mut most = usize::MAX;
+            let mut lacks = u64::MAX;
             if let Some(marks) = marks {
                 budget
                     .debit(WorkKind::Comparison)
@@ -168,6 +169,8 @@ impl<P: Platform> Storage<P> {
                         return None;
                     }
                     most = owed;
+                } else if !read.runs_short() {
+                    lacks = read.lacks(0, 0);
                 }
             }
             if !tables.apart_fits(live.image.largest_units, live.image.apart_limit) {
@@ -184,15 +187,19 @@ impl<P: Platform> Storage<P> {
             let (chosen, hand) = match by_place {
                 Some((victim, hand)) => (Some(victim), hand),
                 None => {
+                    let hands = &self.maintain.expiry_hands;
                     let left = visits - looked;
                     let left = match ordered && owed == 0 && left < live.records().len() {
-                        true => left.min(WALK),
+                        true => {
+                            let steps = budget.remaining() - looked * SELECT_PER_VISIT;
+                            let eviction = PREDICATE_READ + SELECT_MIN + reserve;
+                            left.min(hands.walk(steps, (lacks, eviction)))
+                        }
                         false => left,
                     };
-                    (
-                        sweep(tables, live, sample, left, &mut report, &mut next),
-                        None,
-                    )
+                    let victim = sweep(tables, live, sample, left, &mut report, &mut next);
+                    hands.walked(report.visited - looked, victim.is_some());
+                    (victim, None)
                 }
             };
             if ordered && let Some(victim) = &chosen {
@@ -358,6 +365,8 @@ const HANDS: usize = 8;
 
 const WALK: usize = 16;
 
+const BARREN: usize = 16_384;
+
 const NEAR: u64 = 1_000_000_000;
 
 /// The hand that names no member.
@@ -366,6 +375,8 @@ const NO_HAND: u64 = u64::MAX;
 pub(super) struct Hands {
     members: [AtomicU64; HANDS],
     due_s: [AtomicU32; HANDS],
+    /// The slots the walk read since it last chose a victim.
+    barren: AtomicUsize,
 }
 
 impl Hands {
@@ -373,6 +384,7 @@ impl Hands {
         Self {
             members: [const { AtomicU64::new(NO_HAND) }; HANDS],
             due_s: [const { AtomicU32::new(u32::MAX) }; HANDS],
+            barren: AtomicUsize::new(0),
         }
     }
 
@@ -388,6 +400,26 @@ impl Hands {
         };
         self.members[at].store(member, Ordering::Relaxed);
         self.due_s[at].store(due_s, Ordering::Relaxed);
+    }
+
+    /// The expiry walk uses the budget left after reserving `eviction` steps per needed eviction, subject to the
+    /// `WALK` minimum.
+    fn walk(&self, steps: usize, (lacks, eviction): (u64, usize)) -> usize {
+        if self.barren.load(Ordering::Relaxed) >= BARREN {
+            return WALK;
+        }
+        let evictions = usize::try_from(lacks)
+            .unwrap_or(usize::MAX)
+            .saturating_mul(eviction);
+        (steps.saturating_sub(evictions) / SELECT_PER_VISIT).max(WALK)
+    }
+
+    fn walked(&self, slots: usize, chose: bool) {
+        let barren = match chose {
+            true => 0,
+            false => self.barren.load(Ordering::Relaxed).saturating_add(slots),
+        };
+        self.barren.store(barren, Ordering::Relaxed);
     }
 
     #[cfg(test)]
