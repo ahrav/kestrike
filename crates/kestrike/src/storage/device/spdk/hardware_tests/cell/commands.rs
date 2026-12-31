@@ -2791,14 +2791,26 @@ pub(crate) fn submitted(
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 
+/// `stop_command` reads its base once and hands that base to [`stop_by`] and, through the kind, to
+/// [`ebs_stop`]: the stop resolves the configured state path at that read alone.
 pub(crate) fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &|binder, _| ebs_stop(var, binder))
+    let caller = (0, (own_euid(), &Host::system()));
+    let base = match Reader(var).stop_base() {
+        Ok(base) => base,
+        Err(reason) => return usage(&reason),
+    };
+    let mut units = Systemd::new(base.limit_s);
+    let kind: Kind<'_> = &|binder, _| ebs_stop(&base, binder);
+    stop_by(&base, caller, kind, &mut units, &mut clock_us)
 }
 
-pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
+/// `ebs_stop` holds the mappings file of the binder's state directory to the identity record that stands
+/// there for `base`, the base that its caller admitted. It reads through the binder's directory alone and
+/// resolves no path of its own, so a state path that another entry takes behind the caller's hold changes
+/// nothing that it reads.
+pub(crate) fn ebs_stop(base: &Base, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let recorded = super::binding::stop_serial(binder.state_dir())?;
-    let base = Reader(var).stop_base()?;
-    let held = identity_serial(binder.state_dir(), &base);
+    let held = identity_serial(binder.state_dir(), base);
     match (recorded, held) {
         (Some(recorded), Ok(held)) if recorded != held => {
             Err("the mappings file records another device than the state directory's".to_owned())

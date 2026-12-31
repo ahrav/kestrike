@@ -5038,8 +5038,9 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// directory once and reads each record through that handle. It runs the standing stop of its kind ahead of the
 /// lifecycle lock, where a refusal is a usage error. Under that lock `kill_run` reads the identity record once
 /// and makes that stop's comparison on that read, through [`identified`] and [`compared`], so this command
-/// hands it the kind's release and no second read of the identity: its `own` runs the stop's admission of the
-/// state path again under the lock, as the standing stop of the kind does there, and reads no identity. Its
+/// hands it the kind's release and no second read of the identity. It reads its base once, at its start, and
+/// uses that base throughout: the stop of its kind takes it, and its `own` resolves no path and reads no
+/// identity, so a state path that another entry takes behind the hold ends no kill ahead of its signal. Its
 /// release is the standing release's two parts, the settlement and the `RELEASE` line, with the line written
 /// into the buffer that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal
 /// where the device was not released, beside the directory that the settlement's step admitted under the owner
@@ -5051,7 +5052,7 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
     let stop =
-        |base: &Base| commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()));
+        |base: &Base| commands::ebs_stop(base, Binder::new(Host::system(), base.state.clone()));
     let read = Reader(var).stop_base().and_then(|base| {
         commands::ruled(&base, 0, caller)?;
         let held = commands::state_opened(&base.state, 0)?;
@@ -5067,9 +5068,6 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
     let own = || {
-        // The standing stop's placement admission of the state path, under the lifecycle lock as the stop of
-        // the kind runs it there. It reads no identity record: `kill_run` has read and compared it.
-        Reader(var).stop_base()?;
         let binder = Binder::new(Host::system(), base.state.clone());
         Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
             released_into(&binder, serial, limit, line)

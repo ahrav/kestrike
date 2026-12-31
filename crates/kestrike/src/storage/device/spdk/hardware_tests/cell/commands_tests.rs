@@ -20100,7 +20100,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         let read = super::binding::stop_serial(&state);
         assert_eq!(read, Ok(None), "a format 3 record with {what}");
         let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-        let admitted = ebs_stop(&var, binder).is_ok();
+        let admitted = ebs_stop(&base, binder).is_ok();
         assert!(admitted, "another volume's format 3 record with {what}");
     }
     let last = |key: &'static str, ending: &'static str| -> Edit {
@@ -20362,7 +20362,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         formatted(four, record, edit)(&state);
         let read = super::binding::stop_serial(&state);
         let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-        let admitted = ebs_stop(&var, binder).is_ok();
+        let admitted = ebs_stop(&base, binder).is_ok();
         let held = read == expected || (read.is_err() && expected.is_err());
         if !held || admitted != (expected == Ok(None)) {
             let format = if four { 4 } else { 3 };
@@ -20390,7 +20390,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
             let own = super::measure::Reads::host(&given).sys() == host.sys();
             assert!(own, "{what}: stop hands its factory the host's binder");
             let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-            let owner = ebs_stop(&var, binder)?;
+            let owner = ebs_stop(&base, binder)?;
             let polled = owner.host().sys().starts_with(scratch.path());
             assert!(polled, "{what}: the stop polls the scratch host");
             Ok(owner)
@@ -20411,20 +20411,19 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     identified("vol0123456789abcdef9")(&state);
     let replacement = Record::sample().with_eni();
     let asked = std::cell::Cell::new(0);
-    let swapping = |name: &str| {
-        if asked.replace(asked.get() + 1) == 0 {
-            replacement.write(&state);
-        }
-        var(name)
-    };
     let mut units = Fake {
         live: vec![super::units::unit_name(&base, 1)],
         stopped: Vec::new(),
         lingering: 0,
     };
+    // The record arrives behind the stop's first read, ahead of its lock, and the read under the lock finds it.
     let kind = |_: super::binding::Binder, _: Option<&str>| {
         let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-        ebs_stop(&swapping, binder)
+        let owner = ebs_stop(&base, binder);
+        if asked.replace(asked.get() + 1) == 0 {
+            replacement.write(&state);
+        }
+        owner
     };
     let caller = (euid(), (0, &host));
     let exit = stop_by(&base, caller, &kind, &mut units, &mut stepping(100_000));
@@ -20463,7 +20462,7 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
         assert_eq!(super::binding::stop_serial(&state), own, "{what}");
         let binder = super::binding::Binder::new(rooted.clone(), state.clone());
         assert!(
-            ebs_stop(&var, binder).is_ok(),
+            ebs_stop(&base, binder).is_ok(),
             "{what}: the identity's own record"
         );
     }
@@ -20475,31 +20474,45 @@ fn an_ebs_stop_over_a_record_of_another_kind_or_volume_ends_no_unit() {
     assert_eq!(super::binding::stop_serial(&state), own, "the other format");
     let binder = super::binding::Binder::new(rooted.clone(), state.clone());
     assert!(
-        ebs_stop(&var, binder).is_ok(),
+        ebs_stop(&base, binder).is_ok(),
         "the identity's own record of the other format"
     );
 }
 
+/// The stop of the EBS kind takes the base that its command admitted and resolves no path of its own: the
+/// command reads its base once, ahead of its hold of the state directory, and hands that base to the stop
+/// through the kind. The stop reads the mappings file's serial and the identity record through its binder's
+/// directory, each once and in that order, and takes its refusal and its serial from the one call of the
+/// mappings file's reader.
 #[test]
 fn the_ebs_stop_takes_its_refusal_and_its_serial_from_one_call_of_the_reader() {
     let source = include_str!("commands.rs");
     let stop = &source[source.find("\npub(crate) fn stop_command(").unwrap()..];
     let stop = crate::oracle::guard_tests::tokens(&stop[..stop.find("\n}\n").unwrap()]).concat();
+    assert_eq!(stop.matches("Reader(var)").count(), 1, "{stop}");
+    assert_eq!(stop.matches("Reader(var).stop_base()").count(), 1, "{stop}");
     assert!(
-        stop.ends_with("{stop_of(var,&|binder,_|ebs_stop(var,binder))"),
+        stop.ends_with(
+            "letkind:Kind<'_>=&|binder,_|ebs_stop(&base,binder);\
+             stop_by(&base,caller,kind,&mutunits,&mutclock_us)"
+        ),
         "{stop}"
     );
     let reread = &source[source.find("\npub(crate) fn ebs_stop(").unwrap()..];
     let reread =
         crate::oracle::guard_tests::tokens(&reread[..reread.find("\n}\n").unwrap()]).concat();
     assert!(
-        reread.contains("letbase=Reader(var).stop_base()?;"),
-        "the ebs stop reads its base as stop_as does, over an unread device directory: {reread}"
+        reread.starts_with("pub(crate)fnebs_stop(base:&Base,binder:Binder)->"),
+        "the ebs stop takes its base from its caller: {reread}"
     );
-    let once = "{letrecorded=super::binding::stop_serial(binder.state_dir())?;letbase=Reader(var)";
+    for resolved in ["Reader(", "stop_base", "var", "placed"] {
+        assert_eq!(reread.matches(resolved).count(), 0, "{resolved}: {reread}");
+    }
+    let once =
+        "{letrecorded=super::binding::stop_serial(binder.state_dir())?;letheld=identity_serial(";
     assert_eq!(reread.matches(once).count(), 1, "{reread}");
     assert_eq!(reread.matches("super::binding::").count(), 1, "{reread}");
-    let held = "letheld=identity_serial(binder.state_dir(),&base);";
+    let held = "letheld=identity_serial(binder.state_dir(),base);";
     assert_eq!(reread.matches(held).count(), 1, "{reread}");
     assert_eq!(reread.matches("binder.").count(), 2, "{reread}");
     let stop = concat!(
@@ -21149,7 +21162,7 @@ fn a_stop_beside_a_start_of_another_kind_of_its_cycle_ends_no_unit_and_leaves_th
         let factory = |_: super::binding::Binder, word: Option<&str>| {
             assert_eq!(word, None, "stop is given no kind word");
             let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-            let owner = ebs_stop(&var, binder)?;
+            let owner = ebs_stop(&base, binder)?;
             start.borrow_mut().admit();
             Ok(owner)
         };
@@ -21159,6 +21172,84 @@ fn a_stop_beside_a_start_of_another_kind_of_its_cycle_ends_no_unit_and_leaves_th
         stop_by(&base, caller, &factory, &mut units, &mut clock)
     };
     stopped_beside(&state, &unit, beside_rows(true), &stop);
+}
+
+/// A stop keeps to the directory that its command admitted. The case holds the state directory as the stop
+/// does and, behind that hold and under the lifecycle lock, takes the state path away: the directory is
+/// renamed, and a link to no entry stands at the path, so a fresh placement check of the path refuses it.
+/// The stop of the EBS kind there takes the base that was admitted at the start and reads through the held
+/// directory: it passes, the unit takes its stop, and the release is asked for the identity's own serial, as
+/// over a path that nothing took. A stop that resolved the configured path again there would exit 2 ahead
+/// of the unit's stop, with the unit left running and no release asked. The case runs the stop's parts with
+/// no rule on its caller, so it runs on every host.
+#[test]
+fn a_stop_ends_its_unit_and_asks_its_release_where_its_state_path_resolves_no_more_behind_its_hold()
+{
+    use super::commands::{ebs_stop, pinned};
+    use super::inputs::Reader;
+    use super::measure_steps_tests::made_host;
+    use std::os::unix::fs::MetadataExt;
+    let _quiet = super::binding::spawn_quiet();
+    let stopped = |taken: bool| {
+        let scratch = Scratch::new();
+        let state = scratch.path().join("state");
+        super::owner_tests::private(&state);
+        let pair = Record::sample();
+        let (instance, boot) = pair.pair();
+        let rooted = made_host(scratch.path(), instance, boot);
+        let vars = vars(&state);
+        let var = |name: &str| vars.get(name).map(std::ffi::OsString::from);
+        let base = Reader(&var)
+            .stop_base()
+            .expect("the base that the command admits");
+        identified_as(&base, "")(&scratch.held_at(&state));
+        let unit = super::units::unit_name(&base, 1);
+        let mut units = Fake {
+            live: vec![unit.clone()],
+            stopped: Vec::new(),
+            lingering: 0,
+        };
+        let held = directory_held(&base.state);
+        let meta = held.metadata().unwrap();
+        let asked = std::cell::RefCell::new(None);
+        let own = || {
+            if taken {
+                std::fs::rename(&state, scratch.path().join("aside")).unwrap();
+                std::os::unix::fs::symlink(scratch.path().join("none"), &state).unwrap();
+                let fresh = Reader(&var).stop_base();
+                let refused = fresh.expect_err("premise: a fresh placement check refuses the path");
+                assert!(refused.contains("a path that resolves"), "{refused}");
+            }
+            ebs_stop(
+                &base,
+                super::binding::Binder::new(rooted.clone(), pinned(&held)),
+            )?;
+            Ok(|serial: &str, _: u64| {
+                asked.replace(Some(serial.to_owned()));
+                (true, Some((meta.dev(), meta.ino())))
+            })
+        };
+        let custody = (Some(BOOT), false);
+        let exit = stop_run(
+            &base,
+            &held,
+            &mut units,
+            &mut stepping(100_000),
+            own,
+            custody,
+        );
+        (exit, units.stopped == [unit], asked.into_inner())
+    };
+    let (untaken, taken) = (stopped(false), stopped(true));
+    assert_eq!(
+        (untaken.1, untaken.2.as_ref()),
+        (true, Some(&sample_serial())),
+        "the control, over a path that nothing took: the unit's stop and the release's serial"
+    );
+    assert_eq!(
+        taken, untaken,
+        "the stop over a path that resolves no more: its exit, its unit's stop and its release, as the control's"
+    );
 }
 
 #[test]
@@ -21179,7 +21270,7 @@ fn a_stop_s_read_under_the_lifecycle_lock_refuses_a_start_of_another_kind_on_eve
     let unit = super::units::unit_name(&base, 1);
     let read = |start: Option<&std::cell::RefCell<Beside>>| {
         let binder = super::binding::Binder::new(rooted.clone(), state.clone());
-        ebs_stop(&var, binder)?;
+        ebs_stop(&base, binder)?;
         if let Some(start) = start {
             start.borrow_mut().admit();
         }
@@ -24205,7 +24296,7 @@ fn a_stop_reads_its_kind_in_the_directory_it_locked_where_another_takes_the_path
         let factory = |given: super::binding::Binder, _: Option<&str>| {
             reads.set(reads.get() + 1);
             let dir = super::measure::Steps::state_dir(&given).to_owned();
-            ebs_stop(&var, super::binding::Binder::new(rooted.clone(), dir))
+            ebs_stop(&base, super::binding::Binder::new(rooted.clone(), dir))
         };
         let caller = (euid(), (0, &host));
         let mut clock = || start.borrow_mut().read();

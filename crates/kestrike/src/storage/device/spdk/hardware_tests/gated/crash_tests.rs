@@ -14548,12 +14548,12 @@ fn kill_exits_2_ahead_of_any_signal_where_its_one_read_of_the_identity_does_not_
 /// A serial that the sample mappings file does not record.
 const OTHER_SERIAL: &str = "vol0123456789abcdef9";
 
-/// `kill_command` runs the standing stop's admission of the state path again under the lifecycle lock, at the
-/// head of `own`, which `kill_run` calls there and which reads no identity record; ahead of the lock its own
-/// parse and the stop of its kind have run that admission. The command reads the host, and the one case that
-/// runs it is ignored outside a cell, so its source holds the order.
+/// `kill_command` reads its base once, at its start, and uses that base throughout: the stop of its kind, which
+/// runs ahead of the lifecycle lock and reads the identity itself, takes it, and `own`, which `kill_run` calls
+/// under that lock, resolves no path and reads no identity record. The command reads the host, and the one
+/// case that runs it is ignored outside a cell, so its source holds the order.
 #[test]
-fn the_kill_command_admits_the_state_path_again_under_the_lifecycle_lock_and_reads_no_identity_there()
+fn the_kill_command_uses_the_base_it_admitted_at_its_start_and_resolves_no_path_under_the_lifecycle_lock()
  {
     let source = include_str!("crash.rs");
     let body = &source[source.find("\npub(crate) fn kill_command(").unwrap()..];
@@ -14562,13 +14562,25 @@ fn the_kill_command_admits_the_state_path_again_under_the_lifecycle_lock_and_rea
         .find("let own = || {")
         .expect("the factory of the release");
     let (ahead, own) = body.split_at(factory);
-    let at = |text: &str| {
-        assert_eq!(own.matches(text).count(), 1, "{text}");
-        own.find(text).unwrap()
-    };
-    assert!(
-        at("Reader(var).stop_base()?;") < at("Binder::new("),
-        "the admission stands ahead of the binder of the release: {own}"
+    assert_eq!(
+        (
+            ahead.matches("Reader(var)").count(),
+            ahead.matches("Reader(var).stop_base()").count()
+        ),
+        (1, 1),
+        "the one read of the base, ahead of the hold: {ahead}"
+    );
+    let stop =
+        "|base: &Base| commands::ebs_stop(base, Binder::new(Host::system(), base.state.clone()));";
+    assert_eq!(ahead.matches(stop).count(), 1, "{ahead}");
+    for resolved in ["Reader(", "stop_base", "var", "placed"] {
+        assert_eq!(own.matches(resolved).count(), 0, "{resolved}: {own}");
+    }
+    assert_eq!(
+        own.matches("Binder::new(Host::system(), base.state.clone())")
+            .count(),
+        1,
+        "the binder of the release stands on the held directory: {own}"
     );
     assert_eq!(
         (
