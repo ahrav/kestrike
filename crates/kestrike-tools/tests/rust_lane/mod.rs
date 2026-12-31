@@ -131,6 +131,20 @@ read() {
     ),
 ];
 
+/// The words that ask `unshare` for a user and mount namespace of the caller's own. `unshare` then
+/// makes the propagation of the mount tree private, which is a `mount` of its own.
+pub(crate) const PRIVATE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
+
+/// [`PRIVATE`] with the propagation of the mount tree kept. `unshare` then calls no `mount` of its
+/// own, so the first mount that a host refuses is the case's.
+const UNCHANGED: [&str; 5] = [
+    "--user",
+    "--map-root-user",
+    "--mount",
+    "--propagation",
+    "unchanged",
+];
+
 /// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
 /// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
@@ -452,8 +466,8 @@ impl Lane {
         fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
         let mut mounted = self.command("unshare");
         mounted
-            .args(["--user", "--map-root-user", "--mount"])
-            .args(["--propagation", "unchanged", "bash", "-c"])
+            .args(UNCHANGED)
+            .args(["bash", "-c"])
             .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
             .arg("bash")
             .arg(command.get_program())
@@ -483,14 +497,45 @@ impl Lane {
         fs::create_dir_all(held).expect("the held mount point");
         let mut command = self.command("unshare");
         command
-            .args(["--user", "--map-root-user", "--mount", "bash"])
+            .args(PRIVATE)
+            .arg("bash")
             .args(words)
             .env("HELD", held)
             .env("OLDER", older);
         command
     }
 
+    /// `unshared` runs `true` under `unshare` with `spaces`, the words a case gives `unshare` for
+    /// the namespaces of its run, and returns the run, which exits 0 where the host makes those
+    /// namespaces for this user. It is the probe of the lane cases, and it stands ahead of a run
+    /// with the same words: [`PRIVATE`] for [`Lane::under_mounts`], [`UNCHANGED`] for
+    /// [`Lane::over_mount`]. The probe runs in the lane's environment, so a stand-in `unshare` on
+    /// the lane's `PATH` answers it as it answers the run. The case words its own line for a host
+    /// that makes no such namespace.
+    pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
+        let mut probe = self.command("unshare");
+        probe.args(spaces).arg("true");
+        self.run(probe)
+    }
+
+    /// `mount_kept` reads `step`, the run of a lane that [`Lane::over_mount`] started: the lane
+    /// exits 1 with the mount at `held` named in the failure file of `evidence`, and the entry
+    /// beyond the mount stands. It returns `false`, and reads no file of the lane, where the
+    /// case's body did not run. One such host makes no namespace: `unshare` then ends `step` at 1
+    /// ahead of the lane, which is also the lane's own exit, so `mount_kept` asks
+    /// [`Lane::unshared`] for the namespace of [`Lane::over_mount`] and reads the answer through
+    /// [`namespaced`]. The other makes the namespace and refuses the mount in it, which ends
+    /// `step` at 77.
+    ///
+    /// # Panics
+    ///
+    /// `mount_kept` panics where [`namespaced`] does, where the mount failed and
+    /// `KESTRIKE_REQUIRE_BODY` is set, and where the lane's exit, its failure file or the entry
+    /// beyond the mount differs.
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
+        if !namespaced(&self.unshared(&UNCHANGED)) {
+            return false;
+        }
         if step.code == Some(77) {
             assert!(
                 std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
@@ -686,6 +731,37 @@ impl Drop for Lane {
             panic!("{}: {error}", self.dir.display());
         }
     }
+}
+
+/// `namespaced` is whether `probe`, a run of `true` under `unshare`, exited 0. Where it did not,
+/// the host makes no user and mount namespace for the case, whose body does not run:
+/// `namespaced` says so through [`unrun`] with the run.
+///
+/// # Panics
+///
+/// `namespaced` panics where [`unrun`] does.
+pub(crate) fn namespaced(probe: &Run) -> bool {
+    if probe.code == Some(0) {
+        return true;
+    }
+    unrun(&format!(
+        "`unshare` makes no user and mount namespace here: {probe:?}"
+    ));
+    false
+}
+
+/// `unrun` says on standard error that a case did not run its body, for `reason`.
+///
+/// # Panics
+///
+/// `unrun` panics where `KESTRIKE_REQUIRE_BODY` is set, under which a case that does not run its
+/// body fails.
+pub(crate) fn unrun(reason: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+    );
+    eprintln!("not run: {reason}");
 }
 
 /// `pid_record` reads the PIDs that the lane's stand-ins append to the file `name` of the scratch
