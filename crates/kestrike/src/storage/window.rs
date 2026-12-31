@@ -53,6 +53,19 @@ enum Passed {
     Refused,
 }
 
+/// The youngest victim's step, the count of the victims, those of them that were read, and the position.
+type Cost = (u64, u32, u32, usize);
+
+/// What one hold of the pool gate reads of a window: its free units, and by their class the holders that can go, those
+/// that are going, those that were read, and the step of each that a yielding window gives up.
+struct Found {
+    free: u128,
+    evictable: u128,
+    in_flight: u128,
+    read: u128,
+    young: [u64; SPAN],
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Holder {
     slot: u32,
@@ -487,41 +500,15 @@ impl Window {
             }
         }
         self.spared |= spared;
-        let ahead = self.goes;
-        let wide = self.units as usize;
-        let mut best: Option<((u64, u32, u32, usize), u128)> = None;
-        for position in 0..=self.len as usize - wide {
-            let mut holders = 0u128;
-            let fixed = (position..position + wide).any(|unit| {
-                if free >> unit & 1 == 1 {
-                    return false;
-                }
-                let class = usize::from(self.class[unit]);
-                if class >= SPAN || (evictable | in_flight) >> class & 1 == 0 {
-                    return true;
-                }
-                holders |= 1 << class;
-                false
-            });
-            if fixed || (ahead && holders == 0) {
-                continue;
-            }
-            let victims = holders & evictable;
-            let youngest = (0..self.count)
-                .filter(|index| victims >> index & 1 == 1)
-                .map(|index| young[index])
-                .max()
-                .unwrap_or(0);
-            let cost = (
-                youngest,
-                victims.count_ones(),
-                (victims & read).count_ones(),
-                position,
-            );
-            if best.is_none_or(|(least, _)| cost < least) {
-                best = Some((cost, holders));
-            }
-        }
+        let (ahead, wide) = (self.goes, self.units as usize);
+        let found = Found {
+            free,
+            evictable,
+            in_flight,
+            read,
+            young,
+        };
+        let best = self.cheapest(&found);
         let Some((cost, holders)) = best else {
             self.pass_over(tables, records.len());
             return;
@@ -536,6 +523,59 @@ impl Window {
         } else {
             Phase::Commit
         };
+    }
+
+    /// The position of `units` adjoining units whose holders cost least to let go, with that cost and those holders:
+    /// first the youngest holder, then the count of victims, then those of them that were read, then the place. `None`
+    /// where each position covers a unit whose holder stays.
+    ///
+    /// One look at each unit: a position differs from the one below it by the unit it gains and the unit it leaves.
+    fn cheapest(&self, found: &Found) -> Option<(Cost, u128)> {
+        let wide = self.units as usize;
+        let goes = found.evictable | found.in_flight;
+        let covers =
+            |unit: usize| (found.free >> unit & 1 == 0).then_some(usize::from(self.class[unit]));
+        let mut best: Option<(Cost, u128)> = None;
+        // The adjoining units up to `unit` that are free or go with their holder, counted to `wide`, and the holders that
+        // cover one of the last `wide`. A holder's units adjoin, so it leaves with the last of them.
+        let (mut open, mut holders) = (0, 0u128);
+        for unit in 0..self.len as usize {
+            let gained = covers(unit);
+            if gained.is_some_and(|class| class >= SPAN || goes >> class & 1 == 0) {
+                (open, holders) = (0, 0);
+                continue;
+            }
+            holders |= gained.map_or(0, |class| 1 << class);
+            if open < wide {
+                open += 1;
+            } else if let left @ Some(class) = covers(unit - wide)
+                && covers(unit - wide + 1) != left
+            {
+                holders &= !(1 << class);
+            }
+            if open < wide || (self.goes && holders == 0) {
+                continue;
+            }
+            let victims = holders & found.evictable;
+            let youngest = match self.yielding {
+                true => (0..self.count)
+                    .filter(|index| victims >> index & 1 == 1)
+                    .map(|index| found.young[index])
+                    .max()
+                    .unwrap_or(0),
+                false => 0,
+            };
+            let cost = (
+                youngest,
+                victims.count_ones(),
+                (victims & found.read).count_ones(),
+                unit + 1 - wide,
+            );
+            if best.is_none_or(|(least, _)| cost < least) {
+                best = Some((cost, holders));
+            }
+        }
+        best
     }
 
     fn nearest(&self) -> u32 {
@@ -657,5 +697,122 @@ impl Window {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ops::Range;
+
+    use super::super::seeded::SplitMix64;
+    use super::{Cost, FIXED, Found, SPAN, UNNAMED, Window};
+
+    /// What the case laid over a run of units.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Laid {
+        Free,
+        /// A unit whose holder stays, or that no slot holds.
+        Stays,
+        /// The holder of this class goes: with `true` it is a victim, read or not, of this step.
+        Goes(usize, bool, bool, u64),
+    }
+
+    /// The least cost over every position, each judged by the extents that it meets, and the holders it frees.
+    fn judged(window: &Window, laid: &[(Range<usize>, Laid)]) -> Option<(Cost, u128)> {
+        let wide = window.units as usize;
+        let position = |at: usize| {
+            let met = (laid.iter())
+                .filter(|(units, _)| units.start < at + wide && at < units.end)
+                .map(|(_, what)| *what);
+            let (mut cost, mut holders) = ((0, 0, 0, at), 0u128);
+            for what in met {
+                match what {
+                    Laid::Free => {}
+                    Laid::Stays => return None,
+                    Laid::Goes(class, victim, read, step) => {
+                        holders |= 1 << class;
+                        if victim {
+                            cost.0 = step.max(cost.0);
+                            (cost.1, cost.2) = (cost.1 + 1, cost.2 + u32::from(read));
+                        }
+                    }
+                }
+            }
+            (!window.goes || holders != 0).then_some((cost, holders))
+        };
+        (0..=window.len as usize - wide)
+            .filter_map(position)
+            .min_by_key(|(cost, _)| *cost)
+    }
+
+    /// 40,000 drawn windows of up to 126 units, of free runs and of extents of 1 to 63 units that stay, are going or can
+    /// go. The window's one pass over its units answers as a look at each position by the extents that the case laid. The
+    /// form that keeps a holder past its last unit, that drops it ahead of that, that carries a count over a unit that
+    /// stays, that ends one position short, or that takes the later of two equal places answers otherwise.
+    #[test]
+    fn one_pass_over_a_window_finds_the_position_that_a_look_at_each_position_finds() {
+        let mut draw = SplitMix64::new(0x5EED);
+        let mut below = |most: usize| (draw.next_u64() % most as u64) as usize;
+        let mut places = [0; 2];
+        for n in 0..40_000 {
+            let mut window = Window::idle();
+            let len = 1 + below(SPAN);
+            (window.len, window.units) = (len as u32, 1 + below(len.min(63)) as u32);
+            (window.goes, window.yielding) = (below(4) == 0, below(2) == 0);
+            let mut found = Found {
+                free: 0,
+                evictable: 0,
+                in_flight: 0,
+                read: 0,
+                young: [0; SPAN],
+            };
+            let (mut laid, mut at) = (Vec::new(), 0);
+            while at < len {
+                let most = [2, 8, 63][below(3)];
+                let units = at..(at + 1 + below(most)).min(len);
+                at = units.end;
+                let class = window.count;
+                let what = match below(16) {
+                    0..4 => Laid::Free,
+                    4 | 5 => Laid::Stays,
+                    kind => {
+                        let step = if window.yielding { below(4) as u64 } else { 0 };
+                        Laid::Goes(class, kind < 13, below(2) == 0, step)
+                    }
+                };
+                let bits = units.clone().fold(0, |bits, unit| bits | 1u128 << unit);
+                let mut named = class as u8;
+                match what {
+                    Laid::Free => found.free |= bits,
+                    Laid::Stays if below(2) == 0 => named = [FIXED, UNNAMED][below(2)],
+                    Laid::Stays => window.count += 1,
+                    Laid::Goes(_, victim, read, step) => {
+                        window.count += 1;
+                        match victim {
+                            true => {
+                                (found.evictable, found.young[class]) =
+                                    (found.evictable | 1 << class, step)
+                            }
+                            false => found.in_flight |= 1 << class,
+                        }
+                        found.read |= u128::from(read) << class;
+                    }
+                }
+                window.class[units.clone()].fill(named);
+                laid.push((units, what));
+            }
+            let expected = judged(&window, &laid);
+            places[usize::from(expected.is_some())] += 1;
+            assert_eq!(
+                window.cheapest(&found),
+                expected,
+                "window {n}: {len} units for {} of them",
+                window.units
+            );
+        }
+        assert!(
+            places.iter().all(|seen| *seen > 3_000),
+            "premise: {places:?} without a position and with one"
+        );
     }
 }

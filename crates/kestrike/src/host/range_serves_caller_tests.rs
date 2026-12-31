@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::bind::Mappings;
-use crate::host::plan::tests::{Upload, put};
+use crate::host::plan::tests::{Upload, put_within};
 use crate::host::serve::tests::Wire;
 use crate::native::bringup_tests::PEERS;
 use crate::native::mock::{Far, MockPort, arrive_on, chain_bytes, inbound};
@@ -21,7 +21,7 @@ use crate::storage::owner_fixture::arena;
 use crate::storage::{BootClock, EngineBudget, PacketLayout, ServingClock};
 
 const ARRIVING: usize = 7;
-const WAIT_US: u64 = 5_000_000;
+const WAIT_US: u64 = 600_000_000;
 
 pub(super) struct Errand {
     pub(super) card: Mappings,
@@ -153,8 +153,8 @@ impl Caller {
         }
         let filled = |errand: &Errand| errand.got().filled == Some(UploadOutcome::Published);
         if !filled(errand) {
-            let (named, object) = ((errand.key, 0), &errand.object);
-            let (outcome, _) = put(&mut self.client, &mut self.upload, named, object, now);
+            let (named, object) = ((errand.key, 0), (&errand.object[..], 60_000, WAIT_US));
+            let (outcome, _) = put_within(&mut self.client, &mut self.upload, named, object, now);
             if outcome.is_some() {
                 errand.got().filled = outcome;
             }

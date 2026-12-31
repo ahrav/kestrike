@@ -801,6 +801,9 @@ where
             say(&format_args!(
                 "{serves} through the network function {function}"
             ));
+            if let Some(line) = dataplane.startup.short_ring() {
+                say(&line);
+            }
             self.lived(&lease, begun, dataplane, beside, &lending)
         });
         match lived {

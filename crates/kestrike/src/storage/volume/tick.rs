@@ -1031,13 +1031,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     len: span.len_units().saturating_mul(IO_UNIT as u32),
                     ..Command::default()
                 };
-                counted(
-                    &mut self.touches,
-                    self.descriptor,
-                    self.session,
-                    record,
-                    &command,
-                );
+                if let Some(touches) = self.touches.as_mut() {
+                    counted(touches, self.descriptor, self.session, record, &command);
+                }
             }
             debug_assert!(
                 self.read_free < self.read_commands,
@@ -1076,13 +1072,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         if let Some(command) = record.ahead.command_of(token) {
-            counted(
-                &mut self.touches,
-                self.descriptor,
-                self.session,
-                record,
-                &command,
-            );
+            if let Some(touches) = self.touches.as_mut() {
+                counted(touches, self.descriptor, self.session, record, &command);
+            }
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -1138,14 +1130,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
-        let at_bar = counted(
-            &mut self.touches,
-            self.descriptor,
-            self.session,
-            record,
-            &record.command,
-        );
         if let Some(touches) = self.touches.as_mut() {
+            let command = &record.command;
+            let at_bar = counted(touches, self.descriptor, self.session, record, command);
             let whole = record.whole() && record.command.tail != Tail::Kept;
             touches.source(at_bar, whole, record.command.len);
         }
@@ -1785,15 +1772,12 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
 }
 
 fn counted(
-    touches: &mut Option<Touches>,
+    touches: &mut Touches,
     descriptor: &PoolDescriptor,
     session: u64,
     record: &ReadRecord<'_>,
     command: &Command,
 ) -> bool {
-    let Some(touches) = touches.as_mut() else {
-        return false;
-    };
     let len = match command.tail {
         Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
         Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,

@@ -289,17 +289,25 @@ fn uploads_at_once(config: &Config, each: usize) -> (Vec<(u32, usize)>, usize) {
     (writes, published.count())
 }
 
-/// A record of 63 units is three commands of 65,536 bytes and one of 61,440 where the stated rates afford four or more, and one of 258,048 where they afford one. The 61 write slots and the one metadata slot hold every part, so 62 of the 64 parts of 16 uploads stand at the device and the 128 read slots stay with the hits.
+/// A record of 63 units is seven commands of 32,768 bytes and one of 28,672 where at most 16 other writes stand open or are owed on a volume of 256,000 operations. It is three of 65,536 and one of 61,440 beside more and on a volume of 64,000, and one of 258,048 where the rates afford one. Of eight uploads that arrive together three find 0, 8 and 16 others and leave in eight. The 61 write slots and the one metadata slot hold every part, so 62 of the parts of 16 uploads stand at the device and the 128 read slots stay with the hits.
 #[test]
 fn uploads_of_the_largest_object_stand_at_the_device_in_the_commands_the_stated_rates_afford() {
-    let four = stated(256_000, 4_000_000_000);
+    let fast = stated(256_000, 4_000_000_000);
+    assert_eq!(
+        uploads_at_once(&fast, 4),
+        (
+            vec![(28_672, 3), (32_768, 21), (61_440, 5), (65_536, 15)],
+            8
+        )
+    );
+    let (writes, published) = uploads_at_once(&fast, 8);
+    let commands: usize = writes.iter().map(|(_, count)| count).sum();
+    assert_eq!((commands, published), (62, 16), "{writes:?}");
+    let four = stated(64_000, 4_000_000_000);
     assert_eq!(
         uploads_at_once(&four, 4),
         (vec![(61_440, 8), (65_536, 24)], 8)
     );
-    let (writes, published) = uploads_at_once(&four, 8);
-    let commands: usize = writes.iter().map(|(_, count)| count).sum();
-    assert_eq!((commands, published), (62, 16), "{writes:?}");
     let one = stated(16_000, 4_000_000_000);
     assert_eq!(uploads_at_once(&one, 4), (vec![(258_048, 8)], 8));
 }
