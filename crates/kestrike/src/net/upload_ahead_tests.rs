@@ -167,8 +167,8 @@ fn begin_prepare_and_fragment_leave_in_one_round() {
         assert_eq!(bench.round(RETRY_US - 1, 8), (vec![], vec![]));
         assert_eq!(
             bench.round(RETRY_US, 8),
-            (vec![BEGIN, PREPARE_AHEAD], vec![]),
-            "a retry sends the two headers"
+            (vec![BEGIN, PREPARE_AHEAD], vec![DATA_AHEAD]),
+            "a retry sends the three frames"
         );
     });
 }
@@ -342,7 +342,7 @@ fn a_ready_of_another_cut_is_dropped() {
         assert!(!taken);
         assert_eq!(
             bench.round(RETRY_US, 8),
-            (vec![BEGIN, PREPARE_AHEAD], vec![])
+            (vec![BEGIN, PREPARE_AHEAD], vec![DATA_AHEAD])
         );
     });
 }

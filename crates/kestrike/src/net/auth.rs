@@ -1,4 +1,4 @@
-//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before processing the header and the frame tag before acknowledging, serving, or publishing the body.
+//! Principal keys, frame tags and boot entropy. Session and request processing require whole-frame authentication for frame kinds other than PUT DATA. For PUT DATA, the owner verifies the header tag before the header changes session or request state, and the frame tag before acknowledging, serving, or publishing the body.
 //!
 //! Invariants owned by this module:
 //!

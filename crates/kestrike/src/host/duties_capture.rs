@@ -1675,9 +1675,22 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 })
             }
             Unit::Read(at, end) => {
-                let (run, count) = ((staged.slot(), at), end.saturating_sub(at));
+                let count = end.saturating_sub(at);
                 self.price_units(owner);
-                if owner.unit_share_holds(count) {
+                let next = run.min(units.saturating_sub(end));
+                let joins = owner.joins_runs() && next > 0 && !dropped;
+                if joins && matches!(behind, Behind::None) && owner.unit_share_holds(count + next) {
+                    let write = (counter, &mut staged);
+                    behind = self.stage_behind(owner, write, (end, next), now);
+                }
+                let waits = joins
+                    && match behind {
+                        Behind::None => true,
+                        Behind::Written(_) => owner.unit_write_fills(),
+                        Behind::Landed(..) | Behind::Failed(_) => false,
+                    };
+                if !waits && owner.unit_share_holds(count) {
+                    let run = (staged.slot(), at);
                     match owner.stage_unit_read_run(self.held(owner), run, count) {
                         Ok(()) => Some(Unit::Reading(at, end)),
                         Err(refused) => self.later(refused).then_some(unit),
@@ -1745,11 +1758,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && self.counts().policy.pairs()
         {
             let write = (counter, &mut staged);
-            behind = match self.stage_write(owner, write, (end, run.min(units - end)), now) {
-                Some(true) => Behind::Written(end),
-                Some(false) => Behind::None,
-                None => Behind::Failed(end),
-            };
+            behind = self.stage_behind(owner, write, (end, run.min(units - end)), now);
         }
         Pass::Writing {
             counter,
@@ -1757,6 +1766,20 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             unit,
             retries,
             behind,
+        }
+    }
+
+    fn stage_behind<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        write: (u32, &mut StagedCheckpoint),
+        (at, count): (u32, u32),
+        now: u64,
+    ) -> Behind {
+        match self.stage_write(owner, write, (at, count), now) {
+            Some(true) => Behind::Written(at),
+            Some(false) => Behind::None,
+            None => Behind::Failed(at),
         }
     }
 

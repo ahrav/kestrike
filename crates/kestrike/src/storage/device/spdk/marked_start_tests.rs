@@ -707,11 +707,6 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     fs::remove_file(place.mark()).unwrap();
 
     place.killed();
-    assert_eq!(
-        marked_ahead(state, None),
-        Ahead::Read(Ok(false)),
-        "no boot shown"
-    );
     let second = looked();
     assert_eq!(second, Ahead::Read(Ok(true)), "the running boot's id");
     let double = Double::over(Scene::killed());
@@ -735,13 +730,19 @@ fn a_start_that_read_the_mark_before_its_memory_ends_where_the_mark_is_gone_unde
     fs::create_dir(place.mark()).unwrap();
     let unread = looked();
     fs::remove_dir(place.mark()).unwrap();
-    let line = ended(&unread)
-        .marked
-        .expect("a look that failed ends the start");
-    let opens = "cell-unstopped did not read before this start took its memory (";
-    let closes = "), and no mark of this boot was read under the owner lock: this start ends here; the next \
-                  start reads the mark again";
-    assert!(line.starts_with(opens) && line.ends_with(closes), "{line}");
+    for (look, unread) in [
+        ("an entry that does not read", unread),
+        ("a boot that does not read", marked_ahead(state, None)),
+    ] {
+        let line = ended(&unread).marked.expect(look);
+        let opens = "cell-unstopped did not read before this start took its memory (";
+        let closes = "), and no mark of this boot was read under the owner lock: this start ends here; the \
+                      next start reads the mark again";
+        assert!(
+            line.starts_with(opens) && line.ends_with(closes),
+            "{look}: {line}"
+        );
+    }
 
     assert_eq!(ended(&looked()), ADMITTED, "the next start goes on");
 }
@@ -907,13 +908,6 @@ fn a_range_with_no_free_lock_keeps_every_file_of_its_start() {
             "{range}: a lock is held"
         );
     }
-    living.killed_but(u32::MAX);
-    let lock = &place.rig.setup.lock;
-    let later = lock.admit_over(Some(&place.boot), &place.pool()).unwrap();
-    let back =
-        "2 files of 8192 bytes in length of this owner's earlier starts went back to the pool";
-    assert_eq!(later.as_deref(), Some(back), "the lift's proof outlasts it");
-    assert!(!start.exists());
 
     let place = Place::new("0000:c8:16.0");
     place.killed();
@@ -1091,23 +1085,6 @@ fn a_refused_proof_gives_back_no_file_of_an_earlier_start() {
     assert_eq!(count(&dead), 2, "behind one certificate of two");
 }
 
-#[test]
-fn a_lift_whose_proof_takes_no_record_on_the_directory_gives_the_files_back_all_the_same() {
-    let place = Place::new("0000:c8:13.0");
-    place.killed();
-    let dead = [place.held(2, 4096), place.held_by_range(2)];
-    crate::bind::UNRECORDED.set(true);
-    let line = several_line(&place);
-    crate::bind::UNRECORDED.set(false);
-    assert!(
-        line.ends_with(
-            "went back to the pool; the next start goes on where the pool has room for it"
-        ),
-        "{line}"
-    );
-    assert!(dead.iter().all(|start| !start.exists()), "{line}");
-}
-
 /// A start of several owners lifts ahead of the host's table and of every owner's memory. Its scan finds nothing in an
 /// empty pool, as behind a changed mount, and the files of the other mount can still hold the host's pages: so the line
 /// makes the next start's way a condition and names the boot.
@@ -1123,8 +1100,6 @@ fn a_lift_by_a_start_that_took_no_memory_ahead_of_it_says_so() {
     );
 }
 
-/// A start of several owners notes the proof on the directory of what stays, and its line sends the next one there. A
-/// start of one owner notes nothing: what stays waits for the host's boot.
 #[test]
 fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_all_the_same() {
     for (bdf, several) in [("0000:c8:1e.0", false), ("0000:c8:12.0", true)] {
@@ -1138,28 +1113,20 @@ fn a_start_s_files_that_do_not_go_are_named_in_the_line_and_the_mark_is_lifted_a
         let mode = || fs::metadata(&stuck).unwrap().mode() & 0o7777;
         let ahead = mode();
 
-        let (line, under, act, noted) = match several {
-            false => (
-                lifted_line(&place),
-                place.pool(),
-                "(os error 21); the next start goes on",
-                ahead,
-            ),
+        let (line, act) = match several {
+            false => (lifted_line(&place), "(os error 21); the next start goes on"),
             true => (
                 several_line(&place),
-                starts.to_owned(),
-                "; each later start tries again what holds the record of a proof, and a reboot of the host gives \
-                 every page back; the next start goes on where the pool has room for it",
-                ahead | 0o4000,
+                "(os error 21); the next start goes on where the pool has room for it",
             ),
         };
         let gone = format!(
             "; 3 files of 12288 bytes in length of this owner's earlier starts went back to the pool; files of \
              this owner's earlier starts under {} stay: ",
-            under.display()
+            place.pool().display()
         );
         assert!(line.contains(&gone) && line.ends_with(act), "{line}");
-        assert_eq!(mode(), noted, "{line}");
+        assert_eq!(mode(), ahead, "{line}");
         let stand: Vec<&PathBuf> = dead.iter().filter(|start| start.exists()).collect();
         assert_eq!(stand, [&stuck], "the others go");
     }

@@ -1829,9 +1829,8 @@ fn a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate() {
 }
 
 fn over_slots(slots: Vec<u64>) -> Patch {
-    let excluded = Bucketed::new(0, std::iter::empty(), |fields: &Fields| &fields.0);
     let keys = Bucketed::new(0, std::iter::empty(), |key| key);
-    Patch::new(excluded, keys, slots, Vec::new())
+    Patch::new((Exclusions::default(), keys), slots, Vec::new())
 }
 
 fn on_slot(patch: &Patch, seek: &mut Seek, slot: u64) -> bool {
@@ -5651,7 +5650,7 @@ fn beside_a_later_kind(gone: &CaptureEntry, kind: u8, version: u32) -> Medium {
 #[test]
 fn a_block_that_holds_a_later_kind_is_damage_at_any_lsn_and_installs_nothing() {
     let gone = wide(1, 8, 1);
-    for (kind, reads) in [(1, true), (7, false), (8, false), (0, false), (255, false)] {
+    for (kind, reads) in [(1, true), (9, false), (10, false), (0, false), (255, false)] {
         for certified in 0..=2 {
             let medium = beside_a_later_kind(&gone, kind, 3);
             let load = medium.replay(std::slice::from_ref(&gone), 0, &[suffix(0, certified, 2)]);
@@ -5744,9 +5743,9 @@ fn a_removal_in_a_block_beside_an_insert_with_a_place_excludes_its_entry() {
 fn negative_control_a_reader_of_kinds_1_to_3_misses_the_removal_and_names_the_block_as_damage() {
     let (x, member) = (wide(0, 0, 1), placed(3, 24));
     let medium = placed_beside_a_removal(&x, &member, TAIL_UNIT);
-    KINDS_TO_REPLACE.with(|planted| planted.set(true));
+    KINDS_READ.with(|kinds| kinds.set(3));
     let load = medium.replay(std::slice::from_ref(&x), 10, &[suffix(10, 10, 11)]);
-    KINDS_TO_REPLACE.with(|planted| planted.set(false));
+    KINDS_READ.with(|kinds| kinds.set(8));
     assert_eq!(load.entries, vec![x]);
     assert!(load.report.excluded.is_empty());
     assert_eq!(
@@ -5812,9 +5811,9 @@ fn a_move_that_matches_no_live_member_is_skipped_alone_and_the_removal_behind_it
     assert!(report.installable() && report.tails.is_empty());
     assert_eq!(unit, Some(TAIL_UNIT + 5));
 
-    KINDS_TO_REPLACE.with(|planted| planted.set(true));
+    KINDS_READ.with(|kinds| kinds.set(3));
     let (unit, report) = read();
-    KINDS_TO_REPLACE.with(|planted| planted.set(false));
+    KINDS_READ.with(|kinds| kinds.set(8));
     assert_eq!(lsns(&report.damage), [10], "a reader without the kind");
     assert!(report.excluded.is_empty(), "it misses the removal");
     assert_eq!(unit, Some(TAIL_UNIT));

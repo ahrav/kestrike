@@ -28,3 +28,5 @@ bd4c7ebf6d23241aa9f05ec389c2e1b9f4dd2bf46c52e19c19e7ea2e7142a578  src/failover/f
 62708242ec171e1b3879f6de41e6b793839f36db1d7541afb8d897976fdab59c  src/failover/fixtures/link-version-10-status.hex
 998482e518b1ee10e72b4e3c36dd29af3a4a70bac31e4388341179b1d3e8dff0  src/failover/fixtures/report-schema-10-cases.json
 1c8916c99cb3df847a9a43a26e88a2dc75e0b3862d8f0ab256bdae578ff6088f  src/failover/fixtures/link-version-11-status.hex
+c100eb68a48312c3f931c26618687f73bc7398e2c9ec57d7fd1282a9530c145c  src/storage/recovery/fixtures/checkpoint-placed-1.slot
+4b7543276012f7f29c29ec05c011eaed15d5f7b76922dbaa213d356e58829468  src/storage/recovery/fixtures/delta-placed-1.blocks

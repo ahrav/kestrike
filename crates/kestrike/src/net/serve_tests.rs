@@ -5622,7 +5622,7 @@ fn an_older_get_behind_a_waiting_later_generation_is_refused_and_the_later_one_k
 
 /// At a full share, a fresh GET can wait when its peer has more draining records than waiting GETs.
 #[test]
-fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
+fn a_peer_waits_behind_its_own_records_that_drain_or_read_with_one_get_for_each() {
     let mut core = core();
     let draining = share_with_a_draining_record(&mut core);
     let other = Admitted {
@@ -5635,10 +5635,13 @@ fn a_peer_waits_behind_its_own_draining_records_with_one_get_for_each() {
     }
     assert_eq!(core.requests().census().live(), 4, "premise: a full table");
     let refused = GetOutcome::Refused(Status::RequestPressure);
-    assert_eq!(core.get(session(1), &get(2, 0, 1), 7), GetOutcome::Waiting);
-    assert_eq!(core.get(session(1), &get(3, 0, 1), 7), refused);
+    for slot in [2, 3] {
+        let outcome = core.get(session(1), &get(slot, 0, 1), 7);
+        assert_eq!(outcome, GetOutcome::Waiting, "one GET drains and one reads");
+    }
+    assert_eq!(core.get(session(1), &get(4, 0, 1), 7), refused);
     assert_eq!(core.get(other, &get(2, 0, 1), 7), refused);
-    assert_eq!(core.serve.waiting(), 1);
+    assert_eq!(core.serve.waiting(), 2);
     assert_eq!(core.release_at(9, |id| id == draining), 1);
     let woken = core.take_woken().map(|(_, peer, _, _)| peer);
     assert_eq!(woken, Some(PeerId(0)));
