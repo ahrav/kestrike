@@ -5299,6 +5299,7 @@
             "host::incarnation::tests::serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation",
             "host::incarnation::tests::a_store_whose_request_can_outlast_the_periods_store_deadline_starts_no_incarnation",
             "host::incarnation::tests::settle_ends_unwound_where_the_last_driver_call_of_its_release_unwinds",
+            "host::incarnation::tests::settle_hands_back_a_request_s_parked_status_only_for_the_exit_that_status_names",
             "host::incarnation::tests::settle_hands_the_fallback_the_checkpoint_its_caller_gave_it",
             "host::incarnation::tests::standby::a_driver_that_unwinds_inside_the_table_s_build_still_reaches_the_caller_s_stop",
             "host::incarnation::tests::standby::a_driver_whose_geometry_unwinds_in_the_ready_step_still_reaches_the_caller_s_stop",
