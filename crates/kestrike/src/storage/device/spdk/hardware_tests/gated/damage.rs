@@ -5,8 +5,9 @@
 //!
 //! - DAMAGE-IS-SHOWN: a record of the step that names damage stands only behind a read of the device that the
 //!   product's own decode of the target fails with the recorded class, and that gave every other unit of the slot
-//!   and every other block of the suffixes as the read ahead of the write gave it. The record is published behind
-//!   the driver's proven stop and the device's hand-back, so a step that was cut leaves none.
+//!   and every other block of the suffixes as the read ahead of the write gave it. The record is linked whole behind
+//!   the driver's proven stop and the device's hand-back: a step that was cut ahead of that leaves none, and one that
+//!   was cut behind it leaves a whole one with no exit 0.
 //! - OWN-CONNECT: the step writes behind its own driver's connect, which disables a controller that it finds enabled.
 //!   Under a custody mark of this boot its environment starts only behind the proof of a quiet controller, as an
 //!   owner's does, and that proof disables one that it finds enabled. A controller that either finds disabled gets no
@@ -1093,12 +1094,12 @@ fn stored(dir: &Path, lock: &OwnerLock) -> Result<Stored, String> {
 /// `stepped` runs the step of `word` in the cycle of `exercise`: its refusals, the store's read, `device` over the
 /// held owner lock, the record and the line. `device` returns behind the device's hand-back.
 ///
-/// It exits 0 behind the line `DAMAGE`. It exits 2 with nothing written for a state directory the cell's rule
-/// refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that another holds, an active
-/// unit of the cycle, a cycle with no accepted open ahead of the step or with a step's attempt or record in place, a
-/// ledger that lacks an act of the pattern, a store it cannot read and a device with no target. It exits 1 where the
-/// units do not list, where the attempt or a device step failed, with no record, and where the record or the line
-/// cannot be written.
+/// It exits 0 behind the line `DAMAGE`. It exits 2 with no write to the device and no record for a state directory
+/// that the cell's rule refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that
+/// another holds, an active unit of the cycle, a cycle with no accepted open ahead of the step or with a step's attempt
+/// or record in place, a ledger that lacks an act of the pattern, a store it cannot read and a device with no target.
+/// It exits 1 where the units do not list, where the attempt or a device step failed, with no record, and where the
+/// record or the line cannot be written.
 pub(super) fn stepped<U: Units>(
     mut exercise: Exercise,
     (owner, word): (u32, Word),
@@ -1232,9 +1233,9 @@ pub(super) fn binder(host: Host, dir: &Path) -> Cased {
 /// bind, which under a custody mark of this boot reuse the standing binding alone, the environment, which starts
 /// behind the proof that such a mark asks for, and the stop's release.
 ///
-/// It releases the device on every way out behind the bind but three, which leave it bound for `stop`: a bind that
-/// left no record of what it bound, a driver whose stop is unproven, behind which it writes the custody mark, and a
-/// mark that the proof did not lift.
+/// It tries to release the device on every way out behind the bind but three, which leave it bound for `stop`: a bind
+/// that left no record of what it bound, a driver whose stop is unproven, behind which it writes the custody mark, and
+/// a mark that the proof did not lift. A release that is refused leaves it bound as well, and the step then fails.
 fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> {
     let base = &stepping.exercise.base;
     let dir = base.state.as_path();
@@ -1316,10 +1317,15 @@ fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> 
         }
         Err(refused) => (Err(Unstruck::Failed(refused.why().to_owned())), Ok(())),
     };
-    match (found, ended.and(release(&binding))) {
-        (found, Ok(())) => found,
-        (Ok(_), Err(why)) => Err(Unstruck::Failed(why)),
-        (Err(Unstruck::Refused(first) | Unstruck::Failed(first)), Err(why)) => {
+    // The release is tried whatever the end was, and each failure is told beside the ones ahead of it.
+    let ends = [ended, release(&binding)]
+        .into_iter()
+        .filter_map(Result::err);
+    let why = ends.collect::<Vec<_>>().join("; ");
+    match (found, why.is_empty()) {
+        (found, true) => found,
+        (Ok(_), false) => Err(Unstruck::Failed(why)),
+        (Err(Unstruck::Refused(first) | Unstruck::Failed(first)), false) => {
             Err(Unstruck::Failed(format!("{first}; {why}")))
         }
     }
