@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-rewrite-of-a-much-read-object-in-place-model-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of rewrite-of-a-much-read-object-in-place-model changes in one clause, and every other word of it stands. The clause as the base holds it: \"STOPPED-ENDS-LANDING, the next open's connect ends every open write of the ended tenure, which the control writes-outlive-the-next-connect drops;\"; and as this change leaves it: \"STOPPED-ENDS-LANDING, the model's open step assumes the controller disable ends every open write of the ended tenure (after a kill this step stands for the first controller disable behind the kill, by a start's proof under a mark of the running boot or else by the first connect behind the kill); the control writes-outlive-the-next-connect drops this premise;\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "rewrite-of-a-much-read-object-in-place-model",
+    "reason": "The clause put the end of outstanding writes in the next open's connect; it now identifies the model's open after a kill with the first disable, by proof or connect, and retains the control's name. No check, case or model changes."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-warm-load-omits-a-covered-live-entry-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of a-warm-load-omits-a-covered-live-entry changes in one clause, and every other word of it stands. The clause as the base holds it: \"its proven stop, which ends every command the tenure submitted, stands for the disable of the controller in the connect of a same-host restart, the external assumption STOPPED-ENDS-LANDING of docs/storage-assumptions.md, and the record names no NEW-EXCLUSION;\"; and as this change leaves it: \"its proven stop ends the tenure and every command it submitted, leaving the waiting removal block unwritten. For a same-host restart after a kill, that stop stands for the first disable of the volume's controller after the kill, by a start's proof under a mark of the running boot or else by the first connect after the kill. The history shows the simulated stop's effect; that the disable ends the killed tenure's open writes is the external assumption STOPPED-ENDS-LANDING of docs/storage-assumptions.md, and the record names no NEW-EXCLUSION;\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-warm-load-omits-a-covered-live-entry",
+    "reason": "The stop still represents the disable. The history checks what happened to its pending write; it does not establish the effect of the first disable after a kill, whether by proof or connect. No check, case or model changes."
+  }
+}

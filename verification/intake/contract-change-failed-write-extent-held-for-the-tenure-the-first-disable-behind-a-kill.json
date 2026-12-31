@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-failed-write-extent-held-for-the-tenure-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of failed-write-extent-held-for-the-tenure changes in one clause, and every other word of it stands. The clause as the base holds it: \"that nothing of a write with a posted error lands behind the reset of the next start's connect is an assumption that no case runs\"; and as this change leaves it: \"these cases do not test the cutoff for a write with a posted error across a same-host restart: after a kill, STOPPED-ENDS-LANDING of docs/storage-assumptions.md is the external assumption that no part of the write lands past the first controller disable after the kill, by a start's proof under a mark of the running boot or else by the first connect after the kill; after an orderly end, including a planned rerun, the next tenure relies on the outgoing owner's drain, which releases the device only after a proven stop\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "failed-write-extent-held-for-the-tenure",
+    "reason": "The posted-error cutoff is not a case result. The limit now distinguishes the first disable after a kill from the outgoing owner's drain at an orderly restart, whether requested or rolled. No check, case or model changes."
+  }
+}

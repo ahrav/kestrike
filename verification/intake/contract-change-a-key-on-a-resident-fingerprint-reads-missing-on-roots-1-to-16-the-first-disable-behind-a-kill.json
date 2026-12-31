@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16 changes in one clause, and every other word of it stands. The clause as the base holds it: \"the relaunch runs no preempt, and STOPPED-ENDS-LANDING of docs/storage-assumptions.md, that the disable of the controller in a start's connect ends the writes the earlier incarnation left open, is the external assumption that the same-host restart it stands for rests on;\"; and as this change leaves it: \"the relaunch runs no preempt and follows an orderly close, not a kill; where a kill ends the earlier incarnation, the same-host restart that the relaunch stands for rests on STOPPED-ENDS-LANDING of docs/storage-assumptions.md, the external assumption that the killed process's open writes end at the first controller disable behind the kill, by a start's proof under a mark of the running boot or else by the first connect behind the kill;\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16",
+    "reason": "The clause put the end of the earlier incarnation's writes in the connect; it now puts that end at the first disable, by the marked proof or by the connect, without attributing it to the orderly relaunch. No check, case or model changes."
+  }
+}

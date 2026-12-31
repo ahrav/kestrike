@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts changes in one clause, and every other word of it stands. The clause as the base holds it: \"and on STOPPED-ENDS-LANDING for a same-host restart, whose connect disables the controller ahead of its preempt, external assumptions that a pass does not establish;\"; and as this change leaves it: \"and on STOPPED-ENDS-LANDING for a same-host restart behind a kill, which no cycle here makes (the killed owner's open writes end ahead of the preempt, at the first controller disable behind the kill, by a start's proof under a mark of the running boot or else by the first connect behind the kill), external assumptions that a pass does not establish;\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts",
+    "reason": "The restart clause attributed the disable before preempt to the connect; it now keeps that order and names the marked proof when it disables first. No check, case or model changes."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-followers-of-one-volume-serve-under-its-leader-model-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of followers-of-one-volume-serve-under-its-leader-model changes in one clause, and every other word of it stands. The clause as the base holds it: \"the disable in a restart's connect ends the host's own open writes;\"; and as this change leaves it: \"the model's restart step ends the host's own open writes and, after a kill, stands for the first controller disable after the kill, by a start's proof under a mark of the running boot or else by the first connect after the kill (STOPPED-ENDS-LANDING);\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "followers-of-one-volume-serve-under-its-leader-model",
+    "reason": "The premise put the end of the host's writes in a restart's connect; it now names the model's restart step, which after a kill stands for the first controller disable, by proof or connect. No check, case or model changes."
+  }
+}

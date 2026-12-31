@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-two-owners-share-one-controller-model-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "The invariant of two-owners-share-one-controller-model changes in one clause, and every other word of it stands. The clause as the base holds it: \"and STOPPED-ENDS-LANDING of docs/storage-assumptions.md, a proven disable and the reset in a connect end each write that can still land, which the model holds as the emptying of both tables.\"; and as this change leaves it: \"and STOPPED-ENDS-LANDING of docs/storage-assumptions.md: the holder's own proven disable ends each write that can still land, as does the first controller disable behind the kill, by a start's proof under a mark of the running boot or else by the first connect behind the kill. The model's connect after a kill stands for that first disable; both it and the holder's disable empty both ranges' write tables.\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "two-owners-share-one-controller-model",
+    "reason": "The clause paired a proven disable with the connect's reset; it now distinguishes the holder's own proven disable from the first disable after a kill, which the model represents by connect. No check, case or model changes."
+  }
+}
