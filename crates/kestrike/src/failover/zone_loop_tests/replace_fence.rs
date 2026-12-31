@@ -2871,12 +2871,23 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     named(&mut cell);
     assert!(cell.now_us < returned + SETTLE_US, "{}", cell.now_us);
     let made = cell.now_us;
-    let origin = returned.max(made + 2 * TICK_US);
     let from = cell.fixture.world.events().len();
+    while cell.now_us < made + SETTLE_US / 2 {
+        turn(&mut cell);
+    }
+    let floor = cell.zone.fence_origin(shard(1)).expect("the fence stands");
+    assert_eq!(floor, made + 2 * TICK_US, "the fence's floor");
+    // The record no longer binds the detached instance, and the loop still holds its detach. The request moves to
+    // one tick ahead of the next survey, which stamps its return past the fence's floor, so that return alone
+    // decides the origin and the first listing waits a settle time behind it.
+    let stored = cell.zone.detached.get_mut(&(lost.active, relisted));
+    let stored = stored.expect("the loop holds the detach of the shed entry");
+    (stored.at_us, stored.returned_us) = (cell.now_us - TICK_US, None);
+    let returned = cell.now_us;
+    assert!(returned > floor, "{returned} {floor}");
     let at = keeping(&mut cell);
     assert!(at >= returned + SETTLE_US, "{at} {returned}");
-    assert!(at >= origin + SETTLE_US, "{at} {origin}");
-    assert!(at < origin + SETTLE_US + TICK_US, "{at} {origin}");
+    assert!(at < returned + SETTLE_US + TICK_US, "{at} {returned}");
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
