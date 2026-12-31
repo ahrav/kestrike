@@ -80,14 +80,38 @@ pub(crate) fn limits() -> ReservationLimits {
     ReservationLimits::new(8, 2, 100, 100).unwrap()
 }
 
+thread_local! {
+    /// The Report period, in microseconds, of the bounds [`bounds_with`] builds on this thread.
+    static REPORT_PERIOD_US: std::cell::Cell<u64> = const { std::cell::Cell::new(100) };
+}
+
+/// Fixture authorities built on this thread while it lives take its Report period; its drop sets the period back.
+#[cfg(test)]
+pub(crate) struct ReportPeriod(());
+
+#[cfg(test)]
+impl ReportPeriod {
+    pub(crate) fn of(period_us: u64) -> Self {
+        REPORT_PERIOD_US.set(period_us);
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for ReportPeriod {
+    fn drop(&mut self) {
+        REPORT_PERIOD_US.set(100);
+    }
+}
+
 /// Fixture authorities use these bounds: one retry, a window limit of `u64::MAX`, and the Report timeout from
 /// `limits`.
 pub(crate) fn bounds_of(limits: ReservationLimits) -> crate::failover::bounds::Bounds {
     bounds_with(limits, u64::MAX, 0)
 }
 
-/// Fixture authorities use a Report period of 100 microseconds and one retry. Panics when `Bounds::new` refuses
-/// `window` and `clock_error`, as a fixture input error.
+/// Fixture authorities use a Report period of 100 microseconds, or a [`ReportPeriod`]'s, and one retry. Panics when
+/// `Bounds::new` refuses `window` and `clock_error`, as a fixture input error.
 #[track_caller]
 pub(crate) fn bounds_with(
     limits: ReservationLimits,
@@ -99,7 +123,7 @@ pub(crate) fn bounds_with(
         1,
         window,
         limits.report_timeout(),
-        100,
+        REPORT_PERIOD_US.get(),
         clock_error,
     )
     .expect("a window above the larger of the Report period and the deadline, plus the deadline and the clock error")
@@ -408,6 +432,9 @@ pub(crate) struct Registry {
     pub(crate) issuers: Vec<Pair>,
     /// Reservation completions the host doubles together may still deliver; `None` delivers every one.
     pub(crate) budget: Option<usize>,
+    /// While set, the host double that issues as this pair delivers no reservation completion, as at a `budget` of
+    /// 0, and the other doubles of the table deliver theirs: a device that answers one host and not another.
+    pub(crate) silent: Option<Pair>,
     /// An entry the Acquire adds after it succeeds, as a racing host would.
     pub(crate) after_acquire: Option<Registrant>,
     /// The reservation type a successful Acquire leaves, 2 unless a test sets another.
@@ -622,6 +649,7 @@ impl Default for Registry {
             log: Vec::new(),
             issuers: Vec::new(),
             budget: None,
+            silent: None,
             after_acquire: None,
             acquired_rtype: 2,
             preempted_rtype: 2,
@@ -723,6 +751,14 @@ impl Reserving {
 
 #[cfg(test)]
 impl Registry {
+    /// The reservation completions the host double issuing as `issuer` may still deliver; `None` is every one.
+    fn budget_of(&self, issuer: Pair) -> Option<usize> {
+        match self.silent == Some(issuer) {
+            true => Some(0),
+            false => self.budget,
+        }
+    }
+
     /// The Report commands submitted to the driver, answered or still pending.
     pub(crate) fn reports(&self) -> usize {
         let logged = self.log.iter().filter(|command| command.is_report());
@@ -920,7 +956,7 @@ impl Reserving {
             None => self.inner.pick_completions(sink),
         }
         self.hand_over(sink, self.pending.len());
-        let budget = self.registry.borrow().budget;
+        let budget = self.registry.borrow().budget_of(self.own);
         // What the budget lets out and the hand-over above did not take found no room in the sink.
         let announced = self.pending.len() - self.unannounced;
         let ready = budget.map_or(announced, |budget| budget.min(announced));
@@ -937,7 +973,7 @@ impl Reserving {
         let mut most = most.min(self.pending.len() - self.unannounced);
         let mut registry = self.registry.borrow_mut();
         crate::instrument::unmeasured(|| {
-            while most > 0 && registry.budget != Some(0) && sink.remaining() > 0 {
+            while most > 0 && registry.budget_of(self.own) != Some(0) && sink.remaining() > 0 {
                 let ended = registry.behind.as_ref().map(data_commands_ended);
                 if (self.marks.front().zip(ended)).is_some_and(|(mark, ended)| *mark > ended) {
                     break;

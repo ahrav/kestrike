@@ -20,7 +20,7 @@ use super::duties::tests::{periods, records};
 use super::duties::{Duties, Linked, Records, STATUS_US};
 use super::fencer_tests::fencer_of;
 use super::incarnation::tests::{Slow, Watched};
-use super::inputs_tests::inputs_of;
+use super::inputs_tests::{Windowed, inputs_of};
 use super::lane::Lane;
 use super::lane::tests::bounds as suffix_bounds;
 use super::link::tests::run;
@@ -43,10 +43,12 @@ use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Namespace, ShardRecord};
 use crate::failover::report::{
     Members, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind, RecoveryNext,
-    RecoveryOutcome, RecoveryStatus, StoreClass,
+    RecoveryOutcome, RecoveryStatus, Refusal as ReportedRefusal, StoreClass,
+    Withdrawal as ReportedWithdrawal,
 };
 use crate::failover::restart::tests::{host as a_host, shard_now, volume_id};
 use crate::failover::retire::Target;
+use crate::failover::serving::{Cause, Denial, State};
 use crate::failover::sim::{Plane, host};
 use crate::failover::takeover::tests::{
     c_host, c_pair, fence_owner, holder_of, instance_of, stored_c,
@@ -55,10 +57,13 @@ use crate::failover::withhold::W_US;
 use crate::host::time_namespace::Source;
 use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
+use crate::storage::AuthorityRefusal;
 use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
-use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
+use crate::storage::gate_fixture::{
+    Control, ReportPeriod, Ticking, ZeroClock, arena_with, registry,
+};
 use crate::storage::page_coverage::FENCE_WAIT_US;
 use crate::storage::store::dynamo::classify;
 use crate::storage::store::sim::{MemLog, Shared};
@@ -415,7 +420,9 @@ fn agents(store: &Shared) -> (Owner, Standby) {
     (owner, Standby::new(store))
 }
 
-fn exchange(owner: &mut Owner, standby: &mut Standby, now: u64, isolated: bool) {
+/// One turn of A's agent over the status A's link holds, then one of C's, with A's heartbeats delivered to C unless
+/// `isolated`. Returns the report A's agent sealed in the turn.
+fn exchange(owner: &mut Owner, standby: &mut Standby, now: u64, isolated: bool) -> Option<Vec<u8>> {
     let statuses: Vec<Status> = owner.link.status.take().into_iter().collect();
     let out = owner.agent.turn(
         now,
@@ -436,6 +443,7 @@ fn exchange(owner: &mut Owner, standby: &mut Standby, now: u64, isolated: bool) 
             .extend(beats_to(&out, c_host()));
     }
     standby.turn(now);
+    out.report
 }
 
 /// A serves the warm volume for 30 turns while its agent's heartbeats reach C's, then A's process stops. Returns the
@@ -2138,6 +2146,462 @@ fn the_control_whose_statuses_count_payload_commands_alone_reads_stalled_windows
         watched.iter().any(|&stalled| stalled > 0),
         "the control reads a stalled window at a watched close: {captured:?}"
     );
+}
+
+/// The serving clock of an owner under [`watch`]: the stage's round clock plus the microseconds the scene has
+/// moved this clock alone.
+struct Moved {
+    rounds: Rc<Cell<u64>>,
+    ahead: Rc<Cell<u64>>,
+}
+
+impl ServingClock for Moved {
+    fn now_us(&self) -> Option<u64> {
+        Some(self.rounds.get() + self.ahead.get())
+    }
+}
+
+/// One owner on the stage, with every span in rounds. The anchor is the first round behind C's preempt where C
+/// takes over, and the round behind the owner's twentieth turn where it does not.
+#[derive(Clone, Copy)]
+struct Scene {
+    /// The Report period of the owner's authority; `None` leaves the double's, one round.
+    period: Option<u64>,
+    /// The serving window of the owner's authority; `None` leaves the stage's, whose end no scene reaches.
+    window: Option<u64>,
+    /// How far the owner's serving clock alone moves at the anchor.
+    serving_moves: u64,
+    /// How far the stage's clock moves at the anchor: the turn clock, the client's clock and the serving clock.
+    stage_moves: u64,
+    /// Whether A's heartbeats stop reaching C behind A's twentieth turn, as in [`isolated`], so C takes over.
+    takeover: bool,
+    /// How many rounds from the anchor on the owner's double delivers no completion of a reservation command.
+    silent: u64,
+}
+
+/// An owner that C takes over, with a Report each round, no clock moved and every Report answered.
+const TAKEN: Scene = Scene {
+    period: None,
+    window: None,
+    serving_moves: 0,
+    stage_moves: 0,
+    takeover: true,
+    silent: 0,
+};
+
+/// The rounds behind the anchor at which the stage stops a tenure that has not ended.
+const WATCHED_ROUNDS: u64 = 400;
+
+type Authority = (State, Option<AuthorityRefusal>, Option<Cause>);
+type Entry = (
+    Option<Phase>,
+    Option<State>,
+    Option<ReportedRefusal>,
+    Option<ReportedWithdrawal>,
+);
+
+/// What a scene read of its owner, from the anchor on where a field names no other span.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    exit: Exit,
+    /// The authority in the turn ahead of the anchor.
+    before: Authority,
+    /// The authority in each turn the owner took, as each reading with the turns in a row that read it.
+    turns: Vec<(Authority, u64)>,
+    /// The shard's entry in each report A's agent sealed, and whether its count of served reads passed the count of
+    /// the report before it.
+    sealed: Vec<(Entry, bool)>,
+    /// Whether A's agent read its host healthy at every turn of the tenure.
+    healthy: bool,
+    nominations: usize,
+    /// Whether the double took a medium command: a read that the owner admitted.
+    reads: bool,
+    /// The owner's Reports that the double took.
+    reports: usize,
+    /// Whether a datagram that the owner sent behind the preempt reached the client.
+    replies: bool,
+    /// The outcome of each GET issued behind the preempt, and the objects both tenures served behind it.
+    behind: Vec<Option<Fetched>>,
+    both: Vec<u8>,
+    /// The GETs of the whole tenure that ended with an outcome other than [`Fetched::Complete`].
+    failed: Vec<Fetched>,
+}
+
+/// Runs the stage's owner through the production serving loop and duties beside its own agent and C's, over a warm
+/// certified volume, and stops a tenure that stands [`WATCHED_ROUNDS`] behind the anchor.
+fn watch(scene: Scene) -> Seen {
+    let volume = warm_volume_certified(0);
+    let store = volume.0.clone();
+    let settings = (
+        (scene.period).map(|rounds| ReportPeriod::of(rounds * ROUND_US)),
+        (scene.window).map(|rounds| Windowed::of(rounds * ROUND_US)),
+    );
+    staged_over(volume, |mut stage| {
+        // The owner's authority stands; C's is built under the double's own period and window.
+        drop(settings);
+        let ahead = Rc::new(Cell::new(0));
+        let clock = Moved {
+            rounds: Rc::clone(&stage.rounds.now),
+            ahead: Rc::clone(&ahead),
+        };
+        (stage.owner.as_mut().expect("the stage's owner")).set_serving_clock(Box::new(clock));
+        let (registry, media) = (stage.registry.clone(), stage.media.clone());
+        let holder = (registry.borrow().entries.iter())
+            .find_map(|entry| entry.holder.then_some(entry.pair))
+            .expect("the owner's pair holds the table");
+        let (mut owner, mut standby) = agents(&store);
+        let mut duties = linked_duties(&stage, records(), owner.link);
+        let (turns, round_now) = (Cell::new(0), Cell::new(0));
+        let anchor = Cell::new(None::<(u64, usize, usize)>);
+        let since = || anchor.get().map(|(at, ..)| round_now.get() - at);
+        let succeeded = RefCell::new(None::<Succeeded>);
+        let ledger = RefCell::new(Ledger::default());
+        let mut before = SERVES;
+        let mut read = Vec::<(Authority, u64)>::new();
+        let (mut sealed, mut counted) = (Vec::new(), None);
+        let mut healthy = true;
+        let (served, _) = stage.serve_until(
+            |rounds, round, stop| {
+                let preempted = succeeded.borrow().is_some();
+                ledger.borrow_mut().step(rounds, preempted);
+                round_now.set(round);
+                let reached = preempted || (!scene.takeover && turns.get() >= 20);
+                if reached && anchor.get().is_none() {
+                    let mut table = registry.borrow_mut();
+                    anchor.set(Some((round, table.medium, table.reports_by(holder))));
+                    table.silent = (scene.silent > 0).then_some(holder);
+                    rounds
+                        .skip
+                        .set(rounds.skip.get() + scene.stage_moves * ROUND_US);
+                    ahead.set(scene.serving_moves * ROUND_US);
+                }
+                if since() == Some(scene.silent) {
+                    registry.borrow_mut().silent = None;
+                }
+                if since().is_some_and(|since| since >= WATCHED_ROUNDS) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |a: &mut TestOwner<'_>, now| {
+                turns.set(turns.get() + 1);
+                let report = a.authority_report();
+                let reading = (report.state, report.refusal, report.withdrawal);
+                let exit = duties.turn(a, now);
+                let isolated = scene.takeover && turns.get() > 20;
+                let bytes = exchange(&mut owner, &mut standby, now, isolated);
+                healthy &= owner.agent.healthy(now);
+                let entry = bytes.map(|bytes| {
+                    let (entry, served) = entry_of(&bytes);
+                    (entry, served > std::mem::replace(&mut counted, served))
+                });
+                match since() {
+                    None => before = reading,
+                    Some(since) => {
+                        match read.last_mut() {
+                            Some((last, turns)) if *last == reading => *turns += 1,
+                            _ => read.push((reading, 1)),
+                        }
+                        sealed.extend(entry);
+                        // The drain behind the last turn waits for the Reports that a silent double keeps.
+                        if exit.is_some() || since >= WATCHED_ROUNDS {
+                            registry.borrow_mut().silent = None;
+                        }
+                    }
+                }
+                if scene.takeover && succeeded.borrow().is_none() && standby.nominations.get() > 0 {
+                    fence_owner(&store);
+                    let taken = succeed(&store, &media, &registry, &mut standby);
+                    *succeeded.borrow_mut() = Some(taken);
+                }
+                exit
+            },
+        );
+        let mut ledger = ledger.into_inner();
+        for _ in 0..DRAIN_ROUNDS {
+            stage.rounds.round();
+            ledger.collect(&stage.rounds);
+        }
+        let (_, medium, reports) = anchor.get().expect("the tenure reached its anchor");
+        let table = registry.borrow();
+        let c_served = succeeded.into_inner().map_or(Vec::new(), |taken| {
+            assert_eq!(taken.exit, Exit::Stopped, "C serves to its stop");
+            taken.served
+        });
+        let behind: Vec<_> = (ledger.asked.iter()).filter(|asked| asked.after).collect();
+        Seen {
+            exit: served.exit,
+            before,
+            turns: read,
+            sealed,
+            healthy,
+            nominations: standby.nominations.get(),
+            reads: table.medium > medium,
+            reports: table.reports_by(holder) - reports,
+            replies: (ledger.fence)
+                .is_some_and(|fence| stage.rounds.delivered_since(CLIENT_END, fence) > 0),
+            behind: behind.iter().map(|asked| asked.outcome).collect(),
+            both: (behind.iter())
+                .filter(|asked| asked.outcome == Some(Fetched::Complete))
+                .filter(|asked| {
+                    c_served
+                        .iter()
+                        .any(|(n, body)| *n == asked.n && body.is_some())
+                })
+                .map(|asked| asked.n)
+                .collect(),
+            failed: (ledger.asked.iter())
+                .filter_map(|asked| asked.outcome)
+                .filter(|outcome| *outcome != Fetched::Complete)
+                .collect(),
+        }
+    })
+}
+
+/// The shard's entry in the report `bytes` seals, with its count of served reads.
+fn entry_of(bytes: &[u8]) -> (Entry, Option<u64>) {
+    let report = Reader::default().accept(bytes, reader_key).unwrap();
+    let entry = (report.entries.iter())
+        .find(|entry| entry.shard == shard())
+        .expect("the report holds the shard's entry");
+    let words = (entry.phase, entry.serving, entry.refusal, entry.withdrawal);
+    (words, entry.served)
+}
+
+const SERVES: Authority = (State::Serving, None, None);
+const TIMED_OUT: Authority = (State::Serving, Some(AuthorityRefusal::ReportTimeout), None);
+const EXPIRED: Authority = (
+    State::Serving,
+    Some(AuthorityRefusal::Admission(Denial::WindowExpired)),
+    None,
+);
+const WITHDRAWN: Authority = (
+    State::Withdrawn,
+    Some(AuthorityRefusal::ForeignHigher),
+    Some(Cause::RecordedHolder),
+);
+
+const fn sealed_serving(refusal: Option<ReportedRefusal>) -> Entry {
+    (Some(Phase::Serving), Some(State::Serving), refusal, None)
+}
+
+/// Which of the Report, the serving window and the shard record ends an owner's serving. A Report certified behind
+/// C's preempt names C's pair and withdraws the owner. The window ends one window behind the submission of the last
+/// Report that was certified, and from then on the owner refuses its reads and keeps its tenure. The record, which
+/// the duties view, deposes it where C took over. So an unanswered Report or an ended window deposes nobody: with
+/// no takeover the owner serves again once a Report is certified, and stands to its stop where none is.
+///
+/// Every scene reads the health bit true at every turn, so none shows that the bit can move. The double answers from
+/// a modeled table and is no evidence of a device.
+#[test]
+fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_nobody() {
+    let serves_on = || Seen {
+        exit: Exit::Deposed,
+        before: SERVES,
+        turns: vec![(SERVES, 21)],
+        sealed: vec![(sealed_serving(None), true)],
+        healthy: true,
+        nominations: 3,
+        reads: true,
+        reports: 0,
+        replies: true,
+        behind: vec![Some(Fetched::Complete)],
+        both: vec![3],
+        failed: Vec::new(),
+    };
+    let withdraws = || Seen {
+        turns: vec![(WITHDRAWN, 21)],
+        sealed: vec![(
+            (
+                Some(Phase::Withdrawn),
+                Some(State::Withdrawn),
+                Some(ReportedRefusal::ForeignHigher),
+                Some(ReportedWithdrawal::RecordedHolder),
+            ),
+            true,
+        )],
+        reads: false,
+        replies: false,
+        behind: vec![None],
+        both: Vec::new(),
+        ..serves_on()
+    };
+    // A Report each thousand rounds leaves none due between the preempt and the deposition.
+    let between = Scene {
+        period: Some(1_000),
+        ..TAKEN
+    };
+    let (short, wide) = (Some(50), Some(1_100));
+
+    // The next Report withdraws the owner; with none due it serves on, and both tenures serve object 3.
+    assert_eq!(watch(between), serves_on());
+    assert_eq!(watch(TAKEN), withdraws());
+    let window = short;
+    assert_eq!(watch(Scene { window, ..TAKEN }), withdraws());
+    let window = wide;
+    let between_wide = Scene { window, ..between };
+    assert_eq!(watch(between_wide), serves_on());
+    let serving_moves = 200;
+    let inside = Scene {
+        serving_moves,
+        ..between_wide
+    };
+    assert_eq!(watch(inside), serves_on());
+
+    // A serving clock past the period makes a Report due, which is certified a turn on. Until then the owner admits
+    // a read, whose reply its withdrawal denies; an ended window refuses the read as well.
+    let serving_moves = 1_200;
+    let past = |scene| Scene {
+        serving_moves,
+        ..scene
+    };
+    let open_a_turn = Seen {
+        turns: vec![(SERVES, 1), (WITHDRAWN, 20)],
+        reads: true,
+        reports: 1,
+        ..withdraws()
+    };
+    assert_eq!(watch(past(between)), open_a_turn);
+    let expired_a_turn = Seen {
+        turns: vec![(EXPIRED, 1), (WITHDRAWN, 20)],
+        reports: 1,
+        ..withdraws()
+    };
+    assert_eq!(watch(past(between_wide)), expired_a_turn);
+
+    // The stage's clock brings the duties' view on with it, so the record deposes the owner in its second turn.
+    let stage_moves = 1_200;
+    let past_whole = |scene| Scene {
+        stage_moves,
+        ..scene
+    };
+    let deposed_at_once = |reading, refusal, reads| Seen {
+        turns: vec![(reading, 1), (WITHDRAWN, 1)],
+        sealed: vec![(sealed_serving(refusal), true)],
+        nominations: 2,
+        reads,
+        reports: 1,
+        ..withdraws()
+    };
+    // Whether the open turn sends the client a datagram is not held: the client's and the owner's timers moved too.
+    let seen = Seen {
+        replies: false,
+        ..watch(past_whole(between))
+    };
+    assert_eq!(seen, deposed_at_once(SERVES, None, true));
+    let refusal = Some(ReportedRefusal::Admission);
+    let seen = watch(past_whole(between_wide));
+    assert_eq!(seen, deposed_at_once(EXPIRED, refusal, false));
+
+    // Past the pending Report's deadline and the window's end the refusal names the Report.
+    let (window, serving_moves) = (short, 200);
+    let late = Scene {
+        window,
+        serving_moves,
+        ..TAKEN
+    };
+    let timed_out_a_turn = Seen {
+        turns: vec![(TIMED_OUT, 1), (WITHDRAWN, 20)],
+        reports: 1,
+        ..withdraws()
+    };
+    assert_eq!(watch(late), timed_out_a_turn);
+
+    // No Report is certified behind the preempt, so none withdraws the owner. `Machine::renew` puts the window's
+    // end one window behind the last certified Report's submission, two rounds ahead of the anchor, and a Report
+    // past its deadline moves it nowhere: the window's length, and not that deadline, decides whether the owner
+    // refuses ahead of its deposition.
+    let silent = u64::MAX;
+    let unanswered = |scene| Scene { silent, ..scene };
+    let timed_out = Some(ReportedRefusal::ReportTimeout);
+    let window = Some(10);
+    let ends_ahead = Seen {
+        turns: vec![(SERVES, 8), (TIMED_OUT, 13)],
+        sealed: vec![(sealed_serving(timed_out), true)],
+        reports: 1,
+        ..serves_on()
+    };
+    let seen = watch(unanswered(Scene { window, ..TAKEN }));
+    assert_eq!(seen, ends_ahead);
+    let window = short;
+    let outlasts = Seen {
+        reports: 1,
+        ..serves_on()
+    };
+    let seen = watch(unanswered(Scene { window, ..TAKEN }));
+    assert_eq!(seen, outlasts);
+    // The scene of `expired_a_turn` with its Report unanswered: refused at every turn and withdrawn at none.
+    let never_withdrawn = Seen {
+        turns: vec![(EXPIRED, 2), (TIMED_OUT, 19)],
+        sealed: vec![(sealed_serving(timed_out), true)],
+        reads: false,
+        reports: 1,
+        replies: false,
+        behind: vec![None],
+        both: Vec::new(),
+        ..serves_on()
+    };
+    let seen = watch(unanswered(past(between_wide)));
+    assert_eq!(seen, never_withdrawn);
+
+    // Nobody takes over, and each owner stands to its stop.
+    let window = short;
+    let kept = Scene {
+        window,
+        takeover: false,
+        ..TAKEN
+    };
+    let stands = || Seen {
+        exit: Exit::Stopped,
+        turns: vec![(SERVES, 401)],
+        sealed: vec![(sealed_serving(None), true); 13],
+        nominations: 0,
+        reports: 401,
+        replies: false,
+        behind: Vec::new(),
+        both: Vec::new(),
+        ..serves_on()
+    };
+    assert_eq!(watch(kept), stands());
+    // The first report in the refusal counts the reads ahead of it, and behind that report the count stands still.
+    let refusing = |reads| (sealed_serving(timed_out), reads);
+    let (open, silent) = ((sealed_serving(None), true), 100);
+    let answered_again = Seen {
+        turns: vec![(SERVES, 48), (TIMED_OUT, 53), (SERVES, 300)],
+        sealed: [&[open, refusing(true), refusing(false)][..], &[open; 10]].concat(),
+        reports: 302,
+        // The client asks for one object at a time, so one GET meets the refusal; its answer waits for the window.
+        failed: vec![Fetched::Failed(crate::net::Status::OwnerUnavailable)],
+        ..stands()
+    };
+    assert_eq!(watch(Scene { silent, ..kept }), answered_again);
+    let refuses_to_its_stop = Seen {
+        turns: vec![(SERVES, 48), (TIMED_OUT, 353)],
+        sealed: [&[open, refusing(true)][..], &[refusing(false); 11]].concat(),
+        reports: 1,
+        ..stands()
+    };
+    assert_eq!(watch(unanswered(kept)), refuses_to_its_stop);
+    let far = Scene {
+        takeover: false,
+        ..between
+    };
+    let one_report = Seen {
+        reports: 1,
+        ..stands()
+    };
+    assert_eq!(watch(past(far)), one_report);
+    let reopened = Seen {
+        turns: vec![(EXPIRED, 1), (SERVES, 400)],
+        reports: 1,
+        ..stands()
+    };
+    // Whether a GET falls into the one refused turn is not held.
+    let window = wide;
+    let seen = Seen {
+        failed: Vec::new(),
+        ..watch(past(Scene { window, ..far }))
+    };
+    assert_eq!(seen, reopened);
 }
 
 #[path = "agent_rollout_grade_tests.rs"]
