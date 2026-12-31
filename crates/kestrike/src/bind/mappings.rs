@@ -914,7 +914,8 @@ impl std::fmt::Display for Unsynced {
 impl std::error::Error for Unsynced {}
 
 /// The cause under the text of a record write's refusal over an entry at the record's displaced name, with
-/// the error of the call that found the entry: the move of [`Mappings::write_kept_over`]'s file to that name,
+/// the error of the call that found the entry, which is its source: the move of
+/// [`Mappings::write_kept_over`]'s file to that name,
 /// or the link of [`Mappings::renewed_in`]'s copy at it. The write changed nothing, and the entry stands until
 /// an operator moves it. The refusal's text tells that move and names no place for the entry, so a caller
 /// whose directory has a rule for that place tells this refusal by the cause and states the place behind the
@@ -944,7 +945,11 @@ impl std::fmt::Display for DisplacedTaken {
     }
 }
 
-impl std::error::Error for DisplacedTaken {}
+impl std::error::Error for DisplacedTaken {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct Unlooked(io::Error, bool);

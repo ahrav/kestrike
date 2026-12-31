@@ -752,3 +752,57 @@ fn the_refusal_at_a_taken_displaced_name_puts_the_record_s_check_ahead_of_the_en
         "the instruction's parts in their order: {places:?} in {text}"
     );
 }
+
+/// The refusal over an entry at a record's displaced name carries its marker, [`DisplacedTaken`], and the
+/// marker hands on the error of the call that found the entry: the last error down the refusal's sources is
+/// that call's raw `EEXIST`, for the move of [`Mappings::write_kept_over`]'s file and for the link of
+/// [`Mappings::renewed_in`]'s copy, over a record that is no watermark. A marker with no source ends the
+/// chain at an error that states the kind alone, so a caller that reports the chain loses the errno. A link
+/// of the write's staging file that fails over an entry is an error of the same kind and errno, and it
+/// carries no marker.
+#[test]
+fn the_refusal_over_a_taken_displaced_name_carries_its_marker_and_the_call_s_eexist_down_its_sources()
+ {
+    use std::error::Error;
+
+    use super::{DISPLACED_SUFFIX, DisplacedTaken};
+
+    let refused_over = |taken: &str, renewed: bool| {
+        let dir = scratch("taken-source");
+        let record = dir.join("record");
+        fs::write(&record, READ).unwrap();
+        fs::write(dir.join(taken), TAKEN).unwrap();
+        let read = fs::File::open(&record).unwrap();
+        let written =
+            HeldDirectory::containing(&record).and_then(|(directory, name)| match renewed {
+                true => Mappings::renewed_in(&directory, (name, DISPLACED_SUFFIX), READ, &read),
+                false => Mappings::write_kept_over(&directory, name, WRITTEN, &read),
+            });
+        fs::remove_dir_all(dir).unwrap();
+        let refused = written.map(drop).unwrap_err();
+        let mut last: &(dyn Error + 'static) = &refused;
+        while let Some(source) = last.source() {
+            last = source;
+        }
+        let errno = last
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::raw_os_error);
+        (refused.kind(), DisplacedTaken::under(&refused), errno)
+    };
+    let taken = (ErrorKind::AlreadyExists, true, Some(libc::EEXIST));
+    assert_eq!(
+        [
+            refused_over("record.displaced", false),
+            refused_over("record.displaced", true),
+            refused_over("record.tmp", false),
+        ],
+        [
+            taken,
+            taken,
+            (ErrorKind::AlreadyExists, false, Some(libc::EEXIST))
+        ],
+        "(the move of a write's file onto a taken displaced name; the link of a renewal's copy at one; \
+         control: the link of a write's staging file over an entry): the refusal's kind, whether it \
+         carries the marker, and the raw errno of the last error down its sources"
+    );
+}
