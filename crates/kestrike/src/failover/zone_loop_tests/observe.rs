@@ -156,6 +156,11 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) fn new(hosts: u64, shards: u32) -> Self {
+        Self::placed_by(hosts, shards, owner_of)
+    }
+
+    /// [`Fixture::new`] with each shard under the owner that `owner_of` gives for it and `hosts`.
+    pub(crate) fn placed_by(hosts: u64, shards: u32, owner_of: fn(u32, u64) -> Host) -> Self {
         let store = Shared::new();
         let mut provisioner =
             Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap());

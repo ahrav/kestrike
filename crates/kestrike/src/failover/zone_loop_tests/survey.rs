@@ -43,7 +43,7 @@ use crate::storage::store_tests::{OWNER, record};
 
 use super::config::config_of;
 use super::directory::{entry, instance, report_keys, shard_entry};
-use super::observe::{Fixture, S, START, ZONE, volume};
+use super::observe::{Fixture, S, START, ZONE, owner_of, volume};
 use super::world::Event;
 
 fn shard(number: u32) -> Shard {
@@ -2727,7 +2727,12 @@ pub(super) fn warm(fixture: &mut Fixture, ticks: u64) {
 }
 
 pub(super) fn roomy_fixture(hosts: u64, shards: u32) -> Fixture {
-    let mut fixture = Fixture::new(hosts, shards);
+    made_roomy(hosts, shards, owner_of)
+}
+
+/// [`roomy_fixture`] with each shard under the owner that `owner_of` gives for it and `hosts`.
+pub(super) fn made_roomy(hosts: u64, shards: u32, owner_of: fn(u32, u64) -> Host) -> Fixture {
+    let mut fixture = Fixture::placed_by(hosts, shards, owner_of);
     fixture.headroom = crate::failover::report::Headroom {
         attachments: Gauge::known(0, 64),
         recovery: Gauge::known(0, 2),
