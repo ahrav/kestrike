@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 136 |
+| Revision | 137 |
 | Status | DRAFT |
 | Outcome | The operator knows what the recovery alarm means and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `recovery` and whose `runbook` is this guide. The rows `hold-no-holder`, `hold-no-holder-serving`, `suffix-only`, `recovery-stuck`, `shard-blocked`, `shard-recovering`, `fresh-refused`, `owner-stalled`, `owner-ended-fault`, `metadata-unsupported`, `first-format-held`, `record-uncompletable`, `replacement-held` and `volume-unnamed` name their procedures directly. An owner entry that reads `entries.metadata` `unsupported`, `foreign-format`, `format-mismatch` or `slot-unreadable` fires no row of this guide; [the section below](#an-owner-entry-that-reads-entriesmetadata-unsupported) routes it. An owner entry that reads `other-device` or `blank-device` fires `device-refused` where it is parked and refused; [its section below](#an-owner-entry-that-reads-entriesmetadata-other-device-or-blank-device) routes it, with the ticket or read by hand. An owner entry with `entries.metadata` `unloadable` that RB-blocker's step 3 sends to the row `load-refused` enters at that row. |
@@ -910,7 +910,7 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     that time moved: where the daemon started again at that reading, where another program writes the segment's
     file, or where the file was removed or its mode or owner changed; and it reads at every reading where that file stands on another file system than a tmpfs (`stat -f -c %T` on the segment's path, run in the owner process's mount view, prints the type), until the segment stands on a tmpfs and the owner process has started again;
   - a reading outside the contract: a status other than synchronized or free-running, a passed void-after
-    instant, disruption support off, no snapshot behind the reader's floor, a segment of another layout version,
+    instant, disruption support off, no snapshot behind the reader's floor, the snapshot the reader remembers as found ahead of the clock (a body whose `as_of` is now in range and at or behind the floor, which the reader refuses because an earlier reading found it ahead of the clock), a segment of another layout version,
     a reading in the future or a malformed body, a bound that overflows when grown included, no consistent
     snapshot read, or a failed or inconsistent clock read or a suspend bracket wider than its limit; a trusted
     reading wider than the contract's bound reads as too wide for that reading;
