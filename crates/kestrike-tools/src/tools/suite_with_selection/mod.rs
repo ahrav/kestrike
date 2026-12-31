@@ -306,7 +306,8 @@
 //! forwards pending, so the caller has to resume it or to kill it. A job
 //! that runs the tool keeps a time limit of its own.
 //! Where the kernel refuses the look for a traced command's threads, as a system call filter does, the tool
-//! says so once in one line and goes on with its looks at its own commands.
+//! tries one line on it, once, and goes on with its looks at the commands whose ids it knows. A thread that it
+//! cannot see so can keep its command's end from it, and the wait for that command has no bound either.
 //! Where the kernel refuses a stop signal, the fault's SIGTERM or that SIGKILL, the tool
 //! writes one line on standard error that names the signal, the command and the error, behind every send
 //! of that pass, does not
@@ -441,7 +442,7 @@ mod linux {
     use crate::selector::Line;
     use crate::stream::catch_file_size_signal;
     use crate::temp_dir::make_temp_dir;
-    use crate::tla_check::{Unwritten, put_all, second_open};
+    use crate::tla_check::{Unwritten, put_all, put_at_once, second_open};
 
     /// The sticky bit of a directory's mode, under which an entry is renamed or removed by its own owner,
     /// by the directory's owner and by root alone.
@@ -701,8 +702,8 @@ mod linux {
     /// command's first thread does not is let stand, and its command is waited for with no bound.
     ///
     /// Where the kernel refuses this look, as a system call filter does, `drained` keeps one line on it for
-    /// the tool's life among those of the first chain, and the looks at the calls go on: they read a call's
-    /// end by its id, but for a call whose thread is not read.
+    /// the tool's life among those of the first chain, which [`say`] tries once, and the looks at the calls go
+    /// on by their ids. A call whose thread is not read is then waited for with no bound.
     ///
     /// The calling thread has started the calls of `running` and no other child that a wait still needs.
     fn drained(running: &mut [Running<'_>]) {
@@ -1656,11 +1657,10 @@ mod linux {
         })
     }
 
-    /// Writes `line` to standard error through [`put_all`] and the [`outlet`] that [`put`] writes through,
-    /// and drops what is left of it where the stream has no room, where a write fails, takes a part alone or
-    /// is interrupted: no write to a pipe waits
-    /// for a reader. Where there is no outlet, `say` asks once whether the stream has room and drops the line
-    /// where it has none or the question fails; behind a report of room that another writer took, a write on
+    /// Writes `line` to standard error and drops what is left of it where the stream has no room or a write
+    /// fails. Through the [`outlet`] that [`put`] writes through, [`put_all`] writes it, and no write waits for a
+    /// reader. Where there is none, [`put_at_once`] asks with no wait ahead of each piece; behind a report of
+    /// room that another writer took, a write on
     /// the caller's own descriptor can wait until the stream's reader takes data.
     /// `say` looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
     /// failed removal, the tool has its end, and no step behind the line reads the stop record; where it
@@ -1669,19 +1669,10 @@ mod linux {
     fn say(line: &str) {
         let err = io::stderr();
         let own = err.as_fd();
-        let second = outlet(own);
-        if second.is_none() {
-            let mut polled = libc::pollfd {
-                fd: own.as_raw_fd(),
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
-            if unsafe { libc::poll(&raw mut polled, 1, 0) } != 1 {
-                return;
-            }
+        match outlet(own) {
+            Some(second) => drop(put_all(own, Some(second), line.as_bytes(), || Err(()))),
+            None => put_at_once(own, line.as_bytes()),
         }
-        let _ = put_all(own, second, line.as_bytes(), || Err(()));
     }
 
     /// The directory the work directory is made in, as an absolute path with its links resolved:

@@ -52,4 +52,4 @@ pub use log::{
 pub use run::{RunFailure, run_case};
 #[cfg(test)]
 pub(crate) use second_open::REFUSED_PAUSE;
-pub(crate) use second_open::{Unwritten, put_all, second_open};
+pub(crate) use second_open::{Unwritten, put_all, put_at_once, second_open};
