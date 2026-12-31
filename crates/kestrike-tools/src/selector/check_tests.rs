@@ -9546,9 +9546,9 @@ fn commanded(words: &str) -> Vec<String> {
         .collect()
 }
 
-/// A name of the keeper `crates/kestrike/src/storage/churn_tests.rs`, which the library's target
-/// keeps. No rule reads whether a test of that name exists.
-const CHURN_CASE: &str = "storage::churn_tests::a_name";
+/// A test of the keeper `crates/kestrike/src/storage/churn_tests.rs`, which the library's target
+/// keeps. [`sole_lines`] holds it to that file.
+const CHURN_CASE: &str = "storage::churn_tests::pins_return_their_reader_records";
 
 /// `sole_line` appends `line` to the lane script of a scratch top of its own, where the registry
 /// holds no row of the keeper of [`CHURN_CASE`], and returns the problems of `storage_unit`'s
@@ -9562,6 +9562,7 @@ fn sole_line(line: &str) -> Vec<String> {
 /// it first writes the scratch top's lane script with a carriage return ahead of every line
 /// feed, as a checkout that converts line endings writes it, and appends `lines` behind that.
 fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
+    defined("kestrike/src/storage/churn_tests.rs", CHURN_CASE);
     let scratch = Top::new();
     scratch.edit("scripts/test-registry.json", |registry| {
         rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
@@ -10425,9 +10426,13 @@ fn a_filter_answers_for_a_keeper_only_where_the_lists_place_a_test_below_it() {
     let judged = format!("{BATCH_MODULE}::judged::");
     let unnamed = format!("the module {judged} of {BATCH_MODULE}{NO_LANE}");
     let filters = [
-        (format!("-- --exact {judged}a_name"), vec![]),
-        (format!("-- {judged}a_name"), vec![unnamed]),
+        (format!("-- --exact {judged}judged"), vec![]),
+        (format!("-- {judged}judged"), vec![unnamed]),
     ];
+    defined(
+        "kestrike/src/storage/device/spdk/hardware_tests/batch/judged.rs",
+        "judged",
+    );
     let found: Vec<_> = filters
         .iter()
         .map(|(words, _)| {
@@ -10450,6 +10455,228 @@ fn a_filter_answers_for_a_keeper_only_where_the_lists_place_a_test_below_it() {
             "the module storage::churn_tests:: of storage{NO_LANE}"
         )]
     );
+}
+
+/// The lists place a filter by its text, and the crate's sources say whether a target that they name
+/// for it builds a test that it opens. Where none does, the command runs no test of the filter, and
+/// the filter is refused:
+/// - `storage_unit` builds none below `storage::gate`, whose tests the library's target keeps. On a
+///   command of both targets the same filter passes;
+/// - below a file of commands the library's target builds that file's own `fn`s alone. The module
+///   `recovery_tests` reads as a command by the lists, and `cell_unit` builds each test of it.
+///
+/// `host/mod.rs` declares `provision` under a `cfg` that the check does not read, so a filter of its
+/// tests keeps the lists' judgment and passes.
+#[test]
+fn a_filter_that_opens_no_test_of_its_command_s_targets_is_a_problem() {
+    let refused = |filter: &str, targets: &str| {
+        vec![format!(
+            "scripts/rust-lane.sh names the filter {filter}, which opens no test of {targets}"
+        )]
+    };
+    let module = format!("{CELL_MODULE}::measure::recovery_tests");
+    let rows = [
+        (
+            "-p kestrike --test storage_unit -- storage::gate::".to_owned(),
+            refused("storage::gate::", "storage_unit"),
+        ),
+        (
+            "-p kestrike --lib --test storage_unit -- storage::gate::".to_owned(),
+            vec![],
+        ),
+        (
+            format!("-p kestrike --lib -- {module}"),
+            refused(&module, "the library's target"),
+        ),
+        (
+            format!("-p kestrike --lib --test cell_unit -- {module}"),
+            vec![],
+        ),
+        (
+            "-p kestrike --test failover_unit -- host::provision::".to_owned(),
+            vec![],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(words, _)| (words.clone(), commanded(words)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// The sources of a crate of one tree for the walk below a filter, beside its `mod.rs`. `kept.rs` keeps
+/// its tests in the library's target.
+const WALKED: [(&str, &str); 19] = [
+    (
+        "tree/mod.rs",
+        r#"mod plain;
+mod bare;
+mod gated;
+mod weighed;
+mod kept;
+#[path = "aside/far.rs"]
+mod near;
+#[cfg(all(test, loom))]
+mod model;
+#[cfg(any(test, kani))]
+mod other;
+#[cfg(test)]
+test_module! { mod wrapped; }
+mod missing;
+mod made;
+mod braced;
+mod called;
+mod quiet;
+mod standard;
+mod cycle;
+mod inner {
+    mod deep {
+        #[test]
+        fn case() {}
+    }
+    mod empty {
+        fn case() {}
+    }
+    mod filed;
+}
+"#,
+    ),
+    ("tree/plain.rs", CASE),
+    (
+        "tree/bare.rs",
+        r##"// #[test]
+fn case() {}
+const QUOTED: &str = "#[test] fn quoted() {}";
+fn outer() {
+    #[test]
+    fn inside() {}
+}
+"##,
+    ),
+    ("tree/gated.rs", "#[cfg(unix)]\n#[test]\nfn case() {}\n"),
+    (
+        "tree/weighed.rs",
+        "#[test]\n#[cfg_attr(unix, should_panic)]\nfn case() {}\n",
+    ),
+    ("tree/kept.rs", CASE),
+    ("tree/aside/far.rs", "mod child;\n#[test]\nfn case() {}\n"),
+    ("tree/aside/child.rs", CASE),
+    ("tree/model.rs", CASE),
+    ("tree/other.rs", CASE),
+    ("tree/wrapped.rs", CASE),
+    (
+        "tree/made.rs",
+        "macro_rules! cases { ($n:ident) => { #[test] fn $n() {} }; }\ncases!(case);\n",
+    ),
+    (
+        "tree/braced.rs",
+        "macro_rules! each { ($($i:item)*) => { $($i)* }; }\neach! { #[test] fn case() {} }\n",
+    ),
+    ("tree/called.rs", "elsewhere!(case);\n"),
+    (
+        "tree/quiet.rs",
+        "macro_rules! table { ($n:ident) => { const $n: u8 = 0; }; }\ntable!(A);\n",
+    ),
+    (
+        "tree/standard.rs",
+        "thread_local! { static A: Vec<u8> = vec![]; }\n",
+    ),
+    (
+        "tree/cycle.rs",
+        "#[cfg(test)]\n#[path = \"cycle.rs\"]\nmod again;\n",
+    ),
+    ("tree/inner/filed.rs", CASE),
+    ("tree/aside/mod.rs", CASE),
+];
+
+const CASE: &str = "#[test]\nfn case() {}\n";
+
+/// Each row is a filter, the target asked and what the walk finds. It says that no test stands below a
+/// filter only where it read each module there whole:
+/// - a `fn` is a test by an attribute of its own. One in a comment, a string or a body makes none, and
+///   one that a `cfg` or a `cfg_attr` weighs is unread;
+/// - a module has the name of its `mod` item, also where a `#[path]` mounts its file, and the modules
+///   of that file load from the file's directory;
+/// - a module of the Loom build holds no test of another build. One under a `cfg` outside the lists is
+///   unread, and so is one whose file does not stand or mounts itself again, where the walk ends;
+/// - a macro call is unread where the file does not define the macro, and where a test attribute stands
+///   in the call's arguments or in the definition. The standard library's `thread_local!` makes none.
+#[test]
+fn the_walk_below_a_filter_tells_no_test_from_a_form_it_does_not_read() {
+    use super::Opened::{Nothing, Test, Unread};
+    const LIBRARY: &str = super::IN_LIBRARY;
+    const OWN: &str = "tree_unit";
+    const TREE: super::Split = super::Split {
+        module: "tree",
+        target: OWN,
+        library: &[("kept.rs", "tree::kept::")],
+        loom: &[],
+        inner: &[],
+        commands: false,
+    };
+    let macros = format!("{WRAPPER}{KEEPER}");
+    let scratch = crate_of(&[&[("mod.rs", &*macros)], &WALKED[..]].concat());
+    let loaded = scratch.loaded();
+    let rows = [
+        ("tree::", OWN, Test),
+        ("tree::plain::", OWN, Test),
+        ("tree::pla", OWN, Test),
+        ("tree::plain::ca", OWN, Test),
+        ("tree::plain::other", OWN, Nothing),
+        ("tree::plain::", LIBRARY, Nothing),
+        ("tree::bare::", OWN, Nothing),
+        ("tree::gated::", OWN, Unread),
+        ("tree::gated::other", OWN, Nothing),
+        ("tree::weighed::", OWN, Unread),
+        ("tree::kept::", OWN, Nothing),
+        ("tree::kept::", LIBRARY, Test),
+        ("tree::near::case", OWN, Test),
+        ("tree::near::child::", OWN, Test),
+        ("tree::aside::", OWN, Nothing),
+        ("tree::model::", OWN, Nothing),
+        ("tree::other::", OWN, Unread),
+        ("tree::wrapped::", OWN, Test),
+        ("tree::missing::", OWN, Unread),
+        ("tree::nowhere::", OWN, Nothing),
+        ("tree::made::", OWN, Unread),
+        ("tree::braced::", OWN, Unread),
+        ("tree::called::", OWN, Unread),
+        ("tree::quiet::", OWN, Nothing),
+        ("tree::standard::", OWN, Nothing),
+        ("tree::cycle::", OWN, Unread),
+        ("tree::inner::deep::", OWN, Test),
+        ("tree::inner::empty::", OWN, Nothing),
+        ("tree::inner::filed::", OWN, Test),
+    ];
+    let found = rows.map(|(filter, target, _)| {
+        let opened = super::opened(&loaded, &TREE, filter, &[target]);
+        let opened = opened.unwrap_or_else(|error| panic!("{}", super::problem_of(&error)));
+        (filter, target, opened)
+    });
+    assert_eq!(found, rows);
+}
+
+/// A filter that is the module of a tree of `cell_unit` whole opens that tree's tests alone. It is
+/// refused by the tree's name, and on a command of the library's target and `cell_unit` it answers
+/// for no keeper of `storage`, though the file that declares the tree is one.
+#[test]
+fn a_filter_that_is_a_tree_of_cell_unit_whole_is_judged_by_that_tree() {
+    for root in [CELL_MODULE, BATCH_MODULE, GATED_MODULE] {
+        assert_eq!(
+            commanded(&format!("-p kestrike --test failover_unit -- {root}")),
+            [format!(
+                "the test {root} of {root} that a lane runs in failover_unit by name builds in the library's target and cell_unit"
+            )]
+        );
+        let scratch = Top::new();
+        let line = format!(
+            "step extra deadline 1m cargo test --locked -p kestrike --lib --test cell_unit -- {root}\n"
+        );
+        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+        let placed = super::library_placed(&scratch.loaded()).expect("the names read");
+        assert_eq!(shown(&placed.shapes), [""; 0], "{root}");
+        assert!(!placed.outside.contains(&Text::from(root)), "{root}");
+    }
 }
 
 /// The ThreadSanitizer step searches the control's report for the frame and hands the frame's
@@ -10564,6 +10791,10 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 ///   `storage_unit`: a test of `storage_unit` and a filter of its module pass. The step requires
 ///   the positive case's own passing line, so that name is a test's whole name, and a module
 ///   filter in its place is refused.
+/// - A filter of `storage::readiness` opens the tests of a module of the Loom build alone, so no
+///   target of the filters' run builds one and the filter is refused with the target that the lists
+///   name for it. One of `storage::gate` opens tests of the library's target and none of
+///   `storage_unit`, and passes on that run by the one target.
 /// - The frame opens names of the control's executable: a prefix above the keeper passes and one
 ///   of `storage_unit`'s module is refused.
 /// - An entry of the litmus list, on a line of its own inside the list, and the driver's replay
@@ -10644,6 +10875,20 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             "TSAN_FILTERS=(storage:: ".to_owned(),
             "TSAN_FILTERS=(storage::hit_tests:: ".to_owned(),
+            vec![],
+        ),
+        (
+            SCRIPT,
+            "TSAN_FILTERS=(storage:: ".to_owned(),
+            "TSAN_FILTERS=(storage::readiness:: ".to_owned(),
+            vec![format!(
+                "{SCRIPT} names the filter storage::readiness::, which opens no test of storage_unit"
+            )],
+        ),
+        (
+            SCRIPT,
+            "TSAN_FILTERS=(storage:: ".to_owned(),
+            "TSAN_FILTERS=(storage::gate:: ".to_owned(),
             vec![],
         ),
         (

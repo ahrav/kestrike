@@ -36,3 +36,41 @@ piece is no name.
 
 **A fault that several rules return is one line.** Four rules read the
 same placement sources, and a failed read printed four equal lines.
+
+**A filter that opens no test of its command's targets is refused.** The
+entry of 2026-12-21 says that "any other filter that ends inside a
+module's name is judged by its text, since the lists name no module that
+a target builds", and its fifth limit says that a filter above a keeper
+counts as built by its tree's own target, "as `storage::gate::` does on a
+command of `storage_unit` alone". This paragraph replaces both. Reason:
+such a line passes and runs nothing.
+
+The source is the kernel crate's own text. `opened` follows the `mod`
+items from a tree's `mod.rs` down along the filter, and the trees' lists
+give each test's target by its name. A committed listing of each target
+was weighed and not taken: a build alone makes one, and a second rule
+would have to hold it fresh. The check asks the question of a filter that
+a command or a declaration explains and that the lists place, for each of
+the command's targets that the lists name. There are three answers:
+
+- One of these targets builds a test that the filter opens: the filter
+  stands.
+- None does, and every module at or below the filter was read whole: the
+  filter is refused with the targets asked, and it answers for no keeper.
+- None was seen, and a form at or below the filter was left unread: the
+  filter keeps the judgment by its text.
+
+The third answer is a limit. Of the 16,171 tests that the four targets
+list for `storage`, its three inner trees and `host` on 64-bit Arm Linux,
+the walk leaves 760 unread: 392 below 19 `mod` items under attributes
+outside the check's three lists, 334 in 41 scopes that hold a macro call
+whose expansion can make a test, and 34 whose `fn` stands under a `cfg`
+or a `cfg_attr`. Of 1,185 module filters with a test in their target, 58
+have no test that the walk reads. No rule asks whether a test's whole
+name exists, and a filter on several targets passes where one of them
+builds a test that it opens.
+
+**A filter that is an inner tree's module whole goes to that tree.** So
+`storage::device::spdk::hardware_tests::cell` is refused by the name of
+its own tree and answers for no keeper of `storage`. On the library's
+target alone it stays refused, as the same filter closed with `::` is.

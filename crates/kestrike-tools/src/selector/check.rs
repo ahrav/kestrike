@@ -4372,9 +4372,14 @@ impl Split {
     /// keeper's, and a name one segment below a file of commands counts as a command of that
     /// file, also where it is a module that the file declares. A filter in that place is placed
     /// in the library's target and kept by no keeper: it stands merely above whatever opens with
-    /// it, and the lists show no command among that.
+    /// it, and the lists show no command among that. [`opened`] asks the sources what these
+    /// readings leave open. A filter that is an inner tree's module whole is that tree's: each
+    /// test it opens stands there.
     fn built(&self, name: &Text, exact: bool) -> Built {
-        let holds = |tree: &&&Split| name.starts_with(&tree.prefixes().module);
+        let holds = |tree: &&&Split| {
+            let prefixes = tree.prefixes();
+            name.starts_with(&prefixes.module) || (!exact && prefixes.names_tree(name))
+        };
         if let Some(tree) = self.inner.iter().find(holds) {
             return tree.built(name, exact);
         }
@@ -5572,50 +5577,304 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
         };
         entries = siblings(&tokens, Some(body));
     }
+    let mut named = functions(&tokens, &text, &entries)
+        .into_iter()
+        .filter(|function| function.name == name);
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return Ok(false);
+    };
+    Ok(function.is_test(&text))
+}
+
+/// `Function` is one `fn` of a scope: its name as libtest lists it, and the tokens of each of its
+/// outer attributes.
+struct Function<'a> {
+    name: String,
+    attributes: Vec<Vec<(usize, &'a Entry)>>,
+}
+
+impl Function<'_> {
+    /// Whether the `fn` stands under a test attribute ([`test_path`]) and under no attribute whose
+    /// name starts with `cfg`.
+    fn is_test(&self, text: &str) -> bool {
+        let gated = |attribute: &Vec<(usize, &Entry)>| {
+            attribute
+                .first()
+                .is_some_and(|(_, first)| unraw(word(text, first)).starts_with("cfg"))
+        };
+        !self.attributes.iter().any(gated)
+            && self
+                .attributes
+                .iter()
+                .any(|attribute| test_path(text, attribute))
+    }
+
+    /// Whether some attribute is or can install a test attribute of any path ([`installs_test`]).
+    fn may_be_test(&self, tokens: &Tokens, text: &str) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| installs_test(tokens, text, attribute))
+    }
+}
+
+/// `functions` returns each `fn` that stands as an item among `entries`, the tokens of one scope.
+fn functions<'a>(
+    tokens: &'a Tokens,
+    text: &str,
+    entries: &[(usize, &'a Entry)],
+) -> Vec<Function<'a>> {
     let is = |place: usize, expected: &str| {
         entries
             .get(place)
-            .is_some_and(|(_, entry)| word(&text, entry) == expected)
+            .is_some_and(|(_, entry)| word(text, entry) == expected)
     };
-    let mut named = (0..entries.len()).filter(|place| {
-        is(*place, "fn")
-            && entries
-                .get(place + 1)
-                .is_some_and(|(_, entry)| listed_name(word(&text, entry)) == name)
-    });
-    let (Some(place), None) = (named.next(), named.next()) else {
-        return Ok(false);
+    let named = |place: usize| {
+        let (_, name) = entries.get(place + 1).filter(|_| is(place, "fn"))?;
+        matches!(name.kind(), Token::Ident { .. }).then(|| (place, listed_name(word(text, name))))
     };
-    let mut start = place;
-    {
-        while start > 0 {
-            let before = entries[start - 1].1;
-            let qualifier = matches!(
-                word(&text, before),
-                "pub" | "const" | "async" | "unsafe" | "extern"
-            ) || matches!(before.kind(), Token::Literal { .. })
-                || (start >= 2
-                    && is(start - 2, "pub")
-                    && bracketed(&entries, start - 1, Bracket::Parenthesis).is_some());
-            if !qualifier {
-                break;
+    (0..entries.len())
+        .filter_map(named)
+        .map(|(place, name)| {
+            let mut start = place;
+            while start > 0 {
+                let before = entries[start - 1].1;
+                let qualifier = matches!(
+                    word(text, before),
+                    "pub" | "const" | "async" | "unsafe" | "extern"
+                ) || matches!(before.kind(), Token::Literal { .. })
+                    || (start >= 2
+                        && is(start - 2, "pub")
+                        && bracketed(entries, start - 1, Bracket::Parenthesis).is_some());
+                if !qualifier {
+                    break;
+                }
+                start -= 1;
             }
-            start -= 1;
+            let attributes = outer_groups(text, entries, start)
+                .into_iter()
+                .map(|group| siblings(tokens, Some(group)))
+                .collect();
+            Function { name, attributes }
+        })
+        .collect()
+}
+
+/// `may_make_test` is true where a macro call that stands as an item among `entries`, the tokens of
+/// one scope, can give the scope a test that this check does not read. Three calls give none where
+/// their arguments hold no test attribute and no attribute that a macro's variable names:
+/// - one that [`wrapper_call`] reads, whose module [`lines`] gives;
+/// - one of the standard library's macros in [`ITEM_MACROS`] while the crate defines none of its name;
+/// - one by its bare name of a macro that the file defines, where the arguments and each definition of
+///   the name hold no macro call ([`calls_outside`]) and no such attribute.
+fn may_make_test(
+    loaded: &Loaded,
+    tokens: &Tokens,
+    text: &str,
+    entries: &[(usize, &Entry)],
+) -> Result<bool, Error> {
+    let all = tokens.entries();
+    let is = |at: usize, expected: &str| word(text, &all[at]) == expected;
+    let attributed = |group: usize| {
+        let end = all[group].range().end;
+        (group + 1..all.len())
+            .take_while(|at| all[*at].range().start < end)
+            .filter(|at| is(at - 1, "#"))
+            .map(|at| siblings(tokens, Some(at)))
+            .any(|attribute| {
+                let variable = |(_, first): &(usize, &Entry)| word(text, first) == "$";
+                attribute.first().is_some_and(variable) || installs_test(tokens, text, &attribute)
+            })
+    };
+    let quiet = |group: usize| !calls_outside(all, text, group) && !attributed(group);
+    for place in (0..entries.len()).filter(|place| calls_macro(text, entries, *place)) {
+        let (called, inside) = (unraw(word(text, entries[place].1)), entries[place + 2].0);
+        if loaded.wraps()? && wrapper_call(tokens, text, entries, place).is_some() {
+            continue;
+        }
+        let standard = |(name, files): &(&str, &[&str])| *name == called && files.is_empty();
+        if ITEM_MACROS.iter().any(standard)
+            && !attributed(inside)
+            && (loaded.exempt.ended(&loaded.top.join(SOURCE), called)?).is_none()
+        {
+            continue;
+        }
+        let mut bodies = (0..all.len())
+            .filter(|at| is(*at, "macro_rules"))
+            .filter_map(|at| definition(all, at, text))
+            .filter(|(name, _)| unraw(word(text, &all[*name])) == called)
+            .peekable();
+        let pathed = place > 0 && word(text, entries[place - 1].1) == "::";
+        let defined = !pathed && bodies.peek().is_some();
+        if !(defined && quiet(inside) && bodies.all(|(_, body)| quiet(body))) {
+            return Ok(true);
         }
     }
-    let attributes: Vec<Vec<(usize, &Entry)>> = outer_groups(&text, &entries, start)
-        .into_iter()
-        .map(|group| siblings(&tokens, Some(group)))
-        .collect();
-    let gated = attributes.iter().any(|attribute| {
-        attribute
-            .first()
-            .is_some_and(|(_, first)| unraw(word(&text, first)).starts_with("cfg"))
-    });
-    Ok(!gated
-        && attributes
-            .iter()
-            .any(|attribute| test_path(&text, attribute)))
+    Ok(false)
+}
+
+/// `leads` returns where the module of `line` goes on, an item of a scope whose `path` values join `joins`
+/// and whose file modules load from `base`: the module's file, and none for an inline module, with the
+/// directory from which its own file modules load. It is `None` for each form of a `mod` item that
+/// [`opened`] leaves unread.
+fn leads(
+    source: &Path,
+    line: &Line,
+    joins: &str,
+    base: &str,
+) -> Result<Option<(Option<String>, String)>, Error> {
+    let mut gates = line
+        .attributes
+        .iter()
+        .filter(|attribute| !attribute.starts_with("path="));
+    let read = match (gates.next(), gates.next()) {
+        (None, _) => true,
+        (Some(gate), None) => (ORDINARY_LINES.iter().chain(&HOLDER_LINES)).any(|line| line == gate),
+        _ => false,
+    };
+    if !read || line.inner_gate {
+        return Ok(None);
+    }
+    let own = format!("{base}/{}", unraw(&line.name));
+    match &line.paths[..] {
+        [] if line.moved => {}
+        [] if !line.file => return Ok(Some((None, own))),
+        [] => {
+            for file in default_files(&own) {
+                if stands(&source.join(&file))? {
+                    return Ok(Some((Some(file), own)));
+                }
+            }
+        }
+        [Some(path)] => {
+            return Ok(resolved(joins, path).map(|target| {
+                if line.file {
+                    let own = beside(&target).to_owned();
+                    (Some(target), own)
+                } else {
+                    (None, target)
+                }
+            }));
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+/// The library's target as a refusal names it.
+const IN_LIBRARY: &str = "the library's target";
+
+/// What [`opened`] finds at or below a filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opened {
+    /// A test that one of the targets asked builds.
+    Test,
+    /// No such test, and every module at or below the filter was read whole.
+    Nothing,
+    /// No such test, and a form that this check does not read, which can hold one.
+    Unread,
+}
+
+/// `opened` asks the sources whether one of the targets `asked` builds, in a lane outside Loom, a test
+/// of `tree` whose name opens with `filter`. It follows the `mod` items from the tree's `mod.rs` down
+/// along the filter, each as [`lines`] reads it and through the `#[path]` that mounts its file, joins
+/// their names to each test's name as libtest lists it, and takes the test's targets by that name
+/// from the trees' lists ([`Split::built`]). It ends at the first such test.
+///
+/// It leaves unread, at each place where the lists give one of the targets asked a test:
+/// - a `mod` item under attributes outside [`ORDINARY_LINES`], [`LOOM_LINES`] and [`HOLDER_LINES`] or
+///   under a `path` that names no one file below the crate's sources, one whose file does not stand,
+///   does not read or mounts itself again, and a file or an inline module that an [`inner_gate`]
+///   decides. A module of [`LOOM_LINES`] holds no test of such a lane and is passed over;
+/// - a `fn` under an attribute that is or can install a test attribute, where [`Function::is_test`]
+///   takes none: one behind a `cfg` or a `cfg_attr`, or under another crate's test attribute;
+/// - a macro call that [`may_make_test`]. Where the filter goes on into a module that the call's
+///   scope declares by a `mod` item, the call stands above the filter and leaves nothing unread.
+///
+/// # Errors
+///
+/// The faults of [`Loaded::wraps`] and of [`Exempt::ended`], and the bounds of [`Walk`].
+fn opened(loaded: &Loaded, tree: &Split, filter: &str, asked: &[&str]) -> Result<Opened, Error> {
+    let source = loaded.top.join(SOURCE);
+    let wraps = loaded.wraps()?;
+    let asks = |name: &str, exact: bool| {
+        let built = tree.built(&Text::from(name), exact);
+        (built.library && asked.contains(&IN_LIBRARY))
+            || built.targets.iter().any(|target| asked.contains(target))
+    };
+    let mut found = Opened::Nothing;
+    let mut walk = Walk::default();
+    let root = format!("{}/mod.rs", tree.directory());
+    let mut files = vec![(root, tree.directory(), tree.module.to_owned(), Vec::new())];
+    while let Some((file, base, module, mut way)) = files.pop() {
+        let path = source.join(&file);
+        let read = rust_source(&path).and_then(|text| Ok((tokens_of(&path, &text)?, text)));
+        let Ok((tokens, text)) = read else {
+            found = Opened::Unread;
+            continue;
+        };
+        if inner_gate(&tokens, &text, &siblings(&tokens, None)) {
+            found = Opened::Unread;
+            continue;
+        }
+        (walk.visits, walk.expansions) = (0, 0);
+        way.push(file.clone());
+        let mut scopes = vec![(None, beside(&file).to_owned(), base, module)];
+        while let Some((scope, joins, base, module)) = scopes.pop() {
+            let entries = siblings(&tokens, scope);
+            let lines = lines(&tokens, &text, scope, wraps);
+            walk.visit(
+                &source,
+                &file,
+                &lines,
+                copied(&lines, &[], &file, &joins, &module),
+            )?;
+            for function in functions(&tokens, &text, &entries) {
+                let name = format!("{module}::{}", function.name);
+                if !name.starts_with(filter)
+                    || !function.may_be_test(&tokens, &text)
+                    || !asks(&name, true)
+                {
+                    continue;
+                }
+                if function.is_test(&text) {
+                    return Ok(Opened::Test);
+                }
+                found = Opened::Unread;
+            }
+            let mut inside = false;
+            for line in &lines {
+                let named = format!("{module}::{}", line.name);
+                let below = format!("{named}::");
+                let along = filter.starts_with(&below);
+                inside |= along;
+                let loom = LOOM_LINES
+                    .iter()
+                    .any(|gate| line.attributes.iter().any(|held| held == gate));
+                if loom || !(along || (below.starts_with(filter) && asks(&below, false))) {
+                    continue;
+                }
+                match leads(&source, line, &joins, &base)? {
+                    None => found = Opened::Unread,
+                    Some((Some(file), _)) if way.contains(&file) => found = Opened::Unread,
+                    Some((Some(file), base)) => files.push((file, base, named, way.clone())),
+                    Some((None, base)) => {
+                        let at = |place: &usize| entries[*place].1.range().start == line.start;
+                        let body = (0..entries.len())
+                            .find(at)
+                            .and_then(|place| bracketed(&entries, place + 2, Bracket::Brace));
+                        scopes.extend(body.map(|body| (Some(body), base.clone(), base, named)));
+                    }
+                }
+            }
+            if !inside
+                && asks(&format!("{module}::"), false)
+                && may_make_test(loaded, &tokens, &text, &entries)?
+            {
+                found = Opened::Unread;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `shell_code` returns the part of `line`, one line of a shell script, ahead of its comment: the
@@ -6340,6 +6599,12 @@ struct Placed {
 /// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
 /// and the trees' lists would read it by its module's prefix.
 ///
+/// The lists name no module and no test, so `place` asks [`opened`] of each filter that a command or
+/// a declaration explains and that the lists place: for the library's target where they place the
+/// filter there, and for each dedicated target of the command that they name. Where none of these
+/// builds a test that the filter opens, the filter is a problem of `shapes` and answers for no
+/// keeper. A filter with a form below it that `opened` leaves unread keeps the lists' judgment.
+///
 /// A name of a Cargo test command of the kernel package whose command runs no test of it by the
 /// tests' `#[ignore]` attributes is a problem of `shapes` behind that one and ahead of every
 /// placement: such a line passes and runs nothing. `ignored` holds the tests that carry the
@@ -6348,16 +6613,21 @@ struct Placed {
 /// alone is not read so, since no list names the other tests of its module. On a command of
 /// `--ignored` the name is refused where no ignored test has that name, under `--exact`, or
 /// holds it.
+///
+/// # Errors
+///
+/// The faults of [`opened`].
 fn place(
+    loaded: &Loaded,
     script: ScriptName,
     ignored: &BTreeSet<Text>,
     outside: &mut BTreeSet<Text>,
     shapes: &mut Vec<Text>,
-) {
+) -> Result<(), Error> {
     let searched = matches!(script.reach, Reach::Searched);
     let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
     let (selected, tests, every, read) = match script.reach {
-        Reach::Elsewhere => return,
+        Reach::Elsewhere => return Ok(()),
         Reach::Kernel {
             library,
             tests,
@@ -6374,7 +6644,7 @@ fn place(
             name,
             " where its command takes a test's whole name"
         ));
-        return;
+        return Ok(());
     }
     let held = |id: &Text| *id == name || (!script.exact && id.contains(&name));
     let unrun = match script.ignored {
@@ -6397,7 +6667,7 @@ fn place(
             stands,
             ": the command runs no test of it"
         ));
-        return;
+        return Ok(());
     }
     let tree = if name.starts_with(&HOST.prefixes().module) {
         &HOST
@@ -6405,10 +6675,10 @@ fn place(
         &STORAGE
     };
     let held = tree.built(&name, script.exact);
-    let dedicated = (every && !held.targets.is_empty())
-        || tests
-            .iter()
-            .any(|test| held.targets.contains(&test.as_str()));
+    let mut asked = Vec::from_iter((selected && held.library).then_some(IN_LIBRARY));
+    let runs = |target: &&&str| every || tests.iter().any(|test| test == **target);
+    asked.extend(held.targets.iter().filter(runs));
+    let dedicated = asked.iter().any(|target| *target != IN_LIBRARY);
     let own = |inner: &&&Split| {
         let prefixes = inner.prefixes();
         prefixes.names_tree(&name) || (name.starts_with(&prefixes.module) && !prefixes.kept(&name))
@@ -6422,7 +6692,23 @@ fn place(
             " that a lane runs in the library's target by name builds in ",
             inner.target
         ));
-        return;
+        return Ok(());
+    }
+    if read
+        && !searched
+        && !script.exact
+        && !asked.is_empty()
+        && let Some(filter) = name.to_str()
+        && opened(loaded, tree, filter, &asked)? == Opened::Nothing
+    {
+        shapes.push(text!(
+            script.file,
+            " names the filter ",
+            name,
+            ", which opens no test of ",
+            asked.join(" and ")
+        ));
+        return Ok(());
     }
     if selected && held.library {
         if !read {
@@ -6438,7 +6724,7 @@ fn place(
     } else if selected && !dedicated {
         outside.insert(name);
     } else if !dedicated {
-        let mut builders = Vec::from_iter(held.library.then_some("the library's target"));
+        let mut builders = Vec::from_iter(held.library.then_some(IN_LIBRARY));
         builders.extend(held.targets);
         let or = |listed: &[&str], none: &str| match listed {
             [] => none.to_owned(),
@@ -6456,6 +6742,7 @@ fn place(
             or(&builders, "the Loom build alone")
         ));
     }
+    Ok(())
 }
 
 /// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
@@ -6532,7 +6819,7 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
         .map(|key| key.id.clone())
         .collect();
     for script in script_names(loaded.top)? {
-        place(script, &ignored, &mut outside, &mut shapes);
+        place(loaded, script, &ignored, &mut outside, &mut shapes)?;
     }
     named.extend(outside.iter().cloned());
     Ok(Placed {
