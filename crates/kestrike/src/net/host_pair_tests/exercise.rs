@@ -2269,14 +2269,14 @@ fn check_the_keys<'e>(
     // Under the form of a former owner that ran: the one request to that owner alone, behind the last
     // read and with the result kept, ahead of the port's stop.
     let (found, port) = match former.and_then(|former| former.peer) {
-        Some(peer) => kept_ahead(result, found.clone(), || {
+        Some(peer) => judged_behind(result, found, || {
             let (local, station) = stations(mappings, CLIENT_PORT, &[peer])
                 .expect("the former owner's station, as the case read it ahead of the bring-up");
             let burst = over(port, (local, &station), pools, registration);
             let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
             let (asked, burst) = asked_alone(who, (view, &releases), burst, &mut pump, load);
             kept.push(format!("FORMER {}", former_line(&asked)));
-            (former_judged(asked.0, found), burst.into_port())
+            (asked.0, burst.into_port())
         }),
         None => (found, port),
     };
@@ -2293,6 +2293,21 @@ fn check_the_keys<'e>(
 fn kept_ahead<T>(result: &mut Option<Checked>, found: Checked, stop: impl FnOnce() -> T) -> T {
     *result = Some(found);
     stop()
+}
+
+/// `found` as the one request to the former owner judges it ([`former_judged`]): `request` makes the
+/// request and gives its end and what it hands back. Ahead of the request `result` holds a failure,
+/// `check:former-unjudged` where `found` passed, so a request that unwinds leaves no passing result
+/// with the former owner unasked; the judged result is its caller's to keep behind it.
+fn judged_behind<T>(
+    result: &mut Option<Checked>,
+    found: Checked,
+    request: impl FnOnce() -> (&'static str, T),
+) -> (Checked, T) {
+    let unjudged = Checked::failed(found.open, "former-unjudged", found.first_hit_us);
+    let ahead = if found.ok { unjudged } else { found.clone() };
+    let (end, back) = kept_ahead(result, ahead, request);
+    (former_judged(end, found), back)
 }
 
 /// The limit of the opening of the session that a check of the form with no stop asks of the former
@@ -4501,6 +4516,23 @@ fn what_check_found_stands_ahead_of_a_stop_that_unwinds() {
     });
     assert!(std::panic::catch_unwind(unwinds).is_err());
     assert_eq!(result, Some(found));
+    // Ahead of the one request to the former owner a check that passed stands as a failure, which a
+    // request that unwinds leaves, and one that failed keeps its rule; behind it the judged result.
+    let passed = Checked {
+        ok: true,
+        ..Checked::failed(Some("warm"), "", None)
+    };
+    let failed = Checked::failed(Some("warm"), "miss", Some(7));
+    for (found, ahead) in [(&passed, "check:former-unjudged"), (&failed, "check:miss")] {
+        let unwinds = std::panic::AssertUnwindSafe(|| {
+            judged_behind::<()>(&mut result, found.clone(), || panic!("the request"));
+        });
+        assert!(std::panic::catch_unwind(unwinds).is_err());
+        let kept = result.as_ref().map(|kept| (kept.ok, &*kept.reason_code));
+        assert_eq!(kept, Some((false, ahead)));
+    }
+    let judged = judged_behind(&mut result, passed.clone(), || ("silent", 7));
+    assert_eq!(judged, (passed, 7));
 }
 
 /// The case whose child runs a load that no run ends.
