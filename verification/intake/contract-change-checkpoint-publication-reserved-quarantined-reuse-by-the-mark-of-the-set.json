@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-checkpoint-publication-reserved-quarantined-reuse-by-the-mark-of-the-set",
+  "kind": "contract-change",
+  "changed": "The invariant of the record checkpoint-publication-reserved-quarantined reads otherwise in one clause: \"which each set of these cases is and every set of a shard that a second host can reach\" reads \"which each set of these cases is (the duties build sets with drained(true) and permit reuse while the stray mark is clear)\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The reuse of a slot is stated by the set's own stray mark, as the duties build the set, and no longer by the hosts that can reach the volume. No test, control, judgment or test outcome changes."
+  }
+}

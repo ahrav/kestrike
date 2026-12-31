@@ -2,7 +2,7 @@
 //! store.
 //!
 //! Each trace under `coverage_replay_fixtures` is one run of the coverage family, its recipe as the unchanged
-//! `quint/coverage.qnt` takes it from a start with every page unfenced: fifteen traces of 215 steps. The replay
+//! `quint/coverage.qnt` takes it from a start with every page unfenced: seventeen traces of 249 steps. The replay
 //! drives every step and compares the client and the store with the trace's state at the initial state and after
 //! each step.
 //!
@@ -17,10 +17,15 @@
 //! | `fence(t, p)`, then its `apply` and its `reply` or `timeout` | one [`Fencing::fence`], whose read is the first of the three steps, whose write is the second and whose return is the third |
 //! | `fence(t, p)` that finds a newer fence | one [`Fencing::fence`], which ends at its read |
 //! | `invalidate(t, k, v)` | [`Fencing::cover_begin`], which returns the page request |
+//! | `hold(t, k, v, full)` | [`Fencing::hold`] |
+//! | `cover(t, p, full)` | [`Fencing::cover_begin`] of the entries held on the page, which returns the page request |
 //! | a cover's `apply` or `reject` | [`PageRequest::run`] |
 //! | a cover's `reply` or `timeout` | [`Fencing::cover_end`] of what the run returned |
 //! | `reread(t, p)`, `saturate(r)` | the run of the re-read that `cover_end` returned, then `cover_end` |
 //! | `fill(t, k, v)` | [`Fencing::admits`] |
+//!
+//! `full` is the model's choice to saturate the page. A trace states it, and no call takes it: the client judges the
+//! page's size by itself.
 //!
 //! A request's run brings the store's reply with it, so the driver arms the store ahead of the write where the trace
 //! ends the request with a `timeout`. A `reject` is the store's size rule under a limit lowered for that one run.
@@ -55,7 +60,7 @@
 //! model leaves it standing behind a withdrawal, where no action reads it; [`LEFT`] names each state where one stands.
 //!
 //! On these traces the model and the client differ at two places, which [`RULED`] names; the replay holds the client
-//! to the model's set less the one pair named there. The model marks a page for a re-read at a coverage write's
+//! to the model's set less the pairs named there for the state. The model marks a page for a re-read at a coverage write's
 //! timeout, where the client answers [`Cover::Unresolved`], keeps its basis and re-reads behind a failed condition or
 //! a size rejection alone. The model keeps a page's entries in a tenure's coverage beside the page's saturation, where
 //! the client removes them; the covered keys and the saturated pages agree there.
@@ -79,7 +84,7 @@
 //! outcome, where the client saturates the page in memory and the model does not. [`Fencing::fence_all`], which reads
 //! the pages still unfenced, unless already withdrawn, in whole admitted groups until a result check withdraws, ahead
 //! of its first write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a
-//! `repeat`.
+//! `repeat` or an `answer`.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };
@@ -139,8 +144,9 @@ static RUNS: [(&str, &str, usize, &str); 17] = runs![
     "heldEntriesShareOneWrite": 20, "f5795133613bf4cdb99c908c9dbb358471c546db753ebb08ece0fba9dcc11ecc";
     "heldBesideAWriteLeavesWithTheNext": 14, "30db15573d8084677a026ba0d91b2c22f323cd4f7ef645db4018d22afa01787a";
 ];
-/// The steps of the committed traces that take each action but `repeat`, counting the step alternatives plus `submit`
-/// and `withdraw`: nine of the ten alternatives of the model's `step`, and those two, which run inside others.
+/// The steps of the committed traces that take each action but `repeat` and `answer`, counting the step alternatives plus
+/// `submit` and `withdraw`: eleven of the thirteen alternatives of the model's `step`, and those two, which run inside
+/// others.
 const TAKEN: [(&str, usize); 13] = [
     ("applyId", 74),
     ("cover", 3),
@@ -156,8 +162,8 @@ const TAKEN: [(&str, usize); 13] = [
     ("timeoutId", 3),
     ("withdraw", 3),
 ];
-/// The model's `step`. It has ten alternatives, and [`TAKEN`] counts nine of them: all but `repeat`, which no committed
-/// trace takes.
+/// The model's `step`. It has thirteen alternatives, and [`TAKEN`] counts eleven of them: all but `repeat` and `answer`,
+/// which no committed trace takes.
 const STEP: &str = "  action step = any {
     nondet t = tenures.oneOf()
     nondet p = PAGES.oneOf()
@@ -1059,9 +1065,9 @@ impl Replay {
         }
     }
 
-    /// What the client's set `component` is held to where the model's reads `model`: the same set, less the pair that
-    /// [`RULED`] names at the state reached, and no set where the model lacks that pair. So a ruled difference that no
-    /// longer shows fails, on either side.
+    /// What the client's set `component` is held to where the model's reads `model`: the same set, less each pair that
+    /// [`RULED`] names at the state reached, and no set where the model lacks one of those pairs. So a ruled difference
+    /// that no longer shows fails, on either side.
     fn less_ruled(
         &self,
         component: &str,
@@ -1213,9 +1219,9 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
     Ok((replay.at, replay.taken))
 }
 
-/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 215
-/// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
-/// the model as [`TAKEN`] counts them, nine of the ten alternatives of its `step` among them, and the model's text
+/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, as
+/// [`RUNS`] counts them, but for the differences of [`RULED`], which show at each of their states. The traces take the
+/// actions of the model as [`TAKEN`] counts them, and the model's text
 /// holds each definition of [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
@@ -1419,8 +1425,8 @@ fn an_altered_state_inside_a_fence_call_fails_at_that_state() {
     assert_eq!(failure(BEFORE, Driver::Faithful, kept), refused);
 }
 
-/// At a ruled difference the client is held to the model's set less the ruled pair: a model state without the pair
-/// fails there, also where the client's set holds it, and so does one with another or a further one. A stale mark
+/// At a ruled difference the client is held to the model's set less each ruled pair of the state: a model state without
+/// one of them fails there, also where the client's set holds it, and so does one with another or a further one. A stale mark
 /// behind a withdrawal stands at the states of [`LEFT`] alone, and no other beside it. The request that
 /// `saturationCoveredInFlight` leaves in flight is held to its value behind the last state.
 #[test]
