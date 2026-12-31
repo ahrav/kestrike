@@ -593,7 +593,7 @@ fn the_command_holds_the_log_ahead_of_the_run() {
     assert_eq!(OWN.matches("bound(var, host, ").count(), 1, "one call");
 }
 
-/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` ahead of the retirement of an earlier run's record, so the module calls `held_inputs` at those two places. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, directly behind `begun` as in the cell's command, and its name stands there five times, in its statement, in the read of its device and inode for the frame and in the call of the cell's `resealed`, which returns the lock the record is published under: a second claim, a drop of the claim or a move of it changes a count. The module calls `resealed` once and acquires no owner lock itself. The counts read the source's tokens and observe no descriptor.
+/// The command binds as the cell's measure command does and ends as it does: the gate under the kind word of the workload file, the manifest's read, the state directory, the admission under the state directory's lifecycle lock, the checks ahead of the bind, the bind, the cell's frame over the standing frame's inputs, the release behind the close, the unwinding of a refused bind, the hold behind an unproven stop and the parting stand in both commands in one order. The batch makes that admission through its own `admitted`, whose probe holds the inputs to the locked directory ahead of the device's read, hands the cell's `admitted_alone` that probe, and returns the inputs' refusal in its own words and not behind the device's variable; the later check of the inputs stands in `bound` ahead of the retirement of an earlier run's record, so the module calls `held_inputs` at those two places. The device's read that `bound` hands that admission is `probed`, the cell's `device_of` with the serial the caller admitted, and the module imports no probe that compares nothing. Both keep the lifecycle lock until the tenure's run holds the owner lock, where the run's first act drops it, and drop it behind the conclusion where no tenure ran; both hand the frame the device and inode of the admitted directory, and both advance the store past the last session an open took, which the frame does for them. The record is published once, behind the release, from the line that `sealed` gives a whole run alone, and the command's status is the publication's. The command starts neither the tape, the tools image nor the judge. The compared text holds no literal, so the claim's refusal is also held as the source writes it: the state directory's variable and the words the command says under it stand there once. The claim is made once in `bound`, directly behind `begun` as in the cell's command, and its name stands there five times, in its statement, in the read of its device and inode for the frame and in the call of the cell's `resealed`, which returns the lock the record is published under: a second claim, a drop of the claim or a move of it changes a count. The module calls `resealed` once and acquires no owner lock itself. The counts read the source's tokens and observe no descriptor.
 #[test]
 fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     let end = "\n}\n";
@@ -620,8 +620,12 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     ordered(&standing, &calls);
     ordered(&own, &calls);
     ordered(&standing, &["settled(", "admitted_alone(", "begun("]);
-    let admission = "letprobe=|lock:&OwnerLock|device(&given.base,&*binder,lock);let(cycle,Admitted{device,lock,left})=matchadmitted(given,0,probe){Ok(admitted)=>admitted,Err(status)=>returnstatus,};";
+    let admission = "let(cycle,Admitted{device,lock,left})=matchadmitted(given,0,probed(given,&*binder)){Ok(admitted)=>admitted,Err(status)=>returnstatus,};";
     ordered(&own, &["settled(", admission, "begun("]);
+    let probed = body(OWN, "\npub(super) fn probed<", end);
+    let compared = "move|lock|device_of(&given.base,Some(&given.admitted_serial),binder,lock)";
+    assert!(probed.ends_with(compared), "{probed}");
+    assert_eq!(OWN.matches("device_of(").count(), 1, "one probe");
     let admitted = body(OWN, "\npub(super) fn admitted(", end);
     ordered(
         &admitted,
@@ -639,6 +643,10 @@ fn the_command_binds_and_releases_in_the_standing_command_s_order() {
     assert!(
         imported.contains(",tenures,"),
         "the cell's frame: {imported}"
+    );
+    assert!(
+        imported.contains(",device_of,") && !imported.contains(",device,"),
+        "the probe that compares the serial alone: {imported}"
     );
     assert!(standing.contains("kind_gate(var,host,&inputs.state,&workload.kind,kind)"));
     assert!(own.contains("kind_gate(var,host,&given.base.state,&given.kind,kind)"));

@@ -61,6 +61,7 @@ impl Inputs {
             ("SEED", "7".into()),
             ("FILLS", "8".into()),
             ("HITS", "20".into()),
+            ("ADMITTED_SERIAL", "vol0123456789abcdef0".into()),
             ("WORKLOAD", workload.into()),
         ];
         Self { scratch, pairs }

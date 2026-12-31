@@ -1,4 +1,4 @@
-//! What `measure` is given: the cell's base variables, the row, the seed, the fills and the hits, the workload file and the shape record of a run that names one, each read and checked ahead of any act on the device.
+//! What `measure` is given: the cell's base variables, the serial the caller admitted for the volume, the row, the seed, the fills and the hits, the workload file and the shape record of a run that names one, each read and checked ahead of any act on the device.
 
 use std::fs::File;
 use std::io::Read;
@@ -67,6 +67,15 @@ Required variables:
                              most the workload's sizes.population_objects
   KESTRIKE_CELL_HITS         the count of hits, 1 to 16777216, or the word each, for one get of each filled key;
                              row fill sends none and records the count
+  KESTRIKE_CELL_ADMITTED_SERIAL
+                             the serial the caller admitted for the volume, not empty. The device probe
+                             refuses, under KESTRIKE_CELL_DEVICE and ahead of the identity record and the bind,
+                             a node whose serial reads otherwise and a bound volume of this boot whose mappings
+                             record holds another serial. The cell's measure command compares nothing where
+                             the variable is unset; this command refuses a caller that leaves it unset, since
+                             it zeroes the head of the volume it binds and nothing else in its call says which
+                             volume was meant. A word of another form than a serial's is refused by that
+                             comparison, as another serial, and by no rule of form
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file of kind ebs, its last name no
                              symbolic link. The command takes its object sizes, metadata bytes, weights,
                              population and concurrency.
@@ -172,10 +181,11 @@ pub(super) const COUNT_MAX: u64 = 1 << 24;
 /// The most bytes of a shape file, 1 MiB: the bound the cell's measure command holds its shape file to.
 const SHAPE_BYTES: u64 = 1 << 20;
 
-/// The inputs of one run: the cell's base, the batch, the workload file's path, the kind word and the SHA-256 of that file, which the batch's sizes were read from, the device and inode of the manifest and of the workload file, and, for a run that names a shape record, the path of its file with that file's device and inode, each from the descriptor that `given` opened the file by. The workload file's bytes and the shape file's were read by those descriptors. The batch's shape holds the record that was read of a named shape file, and no record for a run that names none: it is the shape every attach of the run takes, and the one the run's record states.
+/// The inputs of one run: the cell's base, the serial the caller admitted for the volume, the batch, the workload file's path, the kind word and the SHA-256 of that file, which the batch's sizes were read from, the device and inode of the manifest and of the workload file, and, for a run that names a shape record, the path of its file with that file's device and inode, each from the descriptor that `given` opened the file by. The admitted serial is a word that is not empty, held to no form: the command's probe holds the volume's serial equal to it. The workload file's bytes and the shape file's were read by those descriptors. The batch's shape holds the record that was read of a named shape file, and no record for a run that names none: it is the shape every attach of the run takes, and the one the run's record states.
 #[derive(Debug, Clone)]
 pub(super) struct Given {
     pub(super) base: Base,
+    pub(super) admitted_serial: String,
     pub(super) batch: Batch,
     pub(super) workload: PathBuf,
     pub(super) kind: String,
@@ -315,6 +325,11 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     };
     let rule = format!("{rule}, or the word {}", Hits::EACH);
     let hits = hits.ok_or_else(|| Reader::refused("HITS", &stated.to_string_lossy(), &rule))?;
+    // The command zeroes the head of the volume it binds, and nothing else in its call says which volume the caller meant, so an unset serial is refused by the variable's name. The empty word has a line of its own: the probe reads a serial trimmed, and a serial that reads empty would equal it.
+    let admitted_serial = reader.text("ADMITTED_SERIAL")?;
+    let rule = "the serial of the admitted volume, not empty";
+    let empty = admitted_serial.is_empty();
+    Reader::held("ADMITTED_SERIAL", &admitted_serial, rule, !empty)?;
     let path = reader.path("WORKLOAD")?;
     let asked = reader.set("SHAPE")?;
     let asked = asked.map(|text| Reader::absolute("SHAPE", text));
@@ -367,6 +382,7 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     };
     Ok(Given {
         base,
+        admitted_serial,
         batch,
         workload: path,
         kind: workload.kind,

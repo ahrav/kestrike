@@ -53,6 +53,7 @@ pub(super) fn given(row: Row, state: &Path) -> Given {
     };
     Given {
         base,
+        admitted_serial: "vol0123456789abcdef0".to_owned(),
         batch: batch(row, 7, (24, 64), 8),
         workload: "/etc/kestrike/workload.json".into(),
         kind: "ebs".to_owned(),
