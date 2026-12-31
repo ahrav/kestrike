@@ -1289,8 +1289,16 @@ deletion, rename, binary, change of mode or unknown path too. Check
 both sides of each change. Only regular UTF-8 text files of mode
 `100644` can qualify. Require the reviewer to confirm the scope.
 
-The build lead keeps one table of classes in the shared queue. Start
-with documentation and the tools crate's tests. Record each class's
+The build lead keeps one table of classes in the shared queue.
+Before listing a path, search the deferred suites for tests that read
+it, including directory walks. Check again at the reserved tree. Keep
+each such path on the full gate and name its reader in the table.
+For example, kernel tests read `docs/sizing.md`, `docs/client-host.md`
+and the activation and bind-volume runbooks. They also walk
+`crates/kestrike-tools/tests/`. A comparison on unchanged text cannot
+show what a reader will reject after an edit.
+
+For each class record its
 exact paths, the two profile digests, comparison interval, full results,
 missed failures, supporting records and **live since** in UTC. Leave
 that last field empty until the class qualifies and the build lead
@@ -1389,6 +1397,15 @@ tip, tree, base, ordered heads, gate profile and command results against
 the reservation and published batch. For a generated merge commit, verify
 that the published tree and reservation match the tested ones. Never use
 a message reporting a pass as the record.
+
+For a [known intermittent test](#publishing-and-catching-up), a full
+pass can include one command that passed only on its isolated repeat.
+Require `passed` to be true and `passed_alone_only` to name just that
+command. Check both results in the original record and require every
+other command to have passed on its first run. In the publication log,
+link that record to the case, its issue open before the run and the
+clearance by the build lead and hold owner. Missing evidence or an
+unresolved hold keeps `verified` in place.
 
 Advance only by fast-forward to that batch tip on the first-parent history
 of `main`. Read back the commit. The build lead keeps the worker, record
