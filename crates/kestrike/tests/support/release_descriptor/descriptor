@@ -1,0 +1,137 @@
+release-descriptor=1
+id=41 source=deployment-record:02024b0e10683667fa2d8f9079fb47b9ad25773fb19f2cf622381cedefa6c5df:5
+target-sha256=3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca source=build-record:3c92f6dee585083040e26e2ec4ca111d611a681cfd75288c3d9b53bee51c4bda:6
+configuration-sha256 source=none
+policy=7 source=deployment-record:02024b0e10683667fa2d8f9079fb47b9ad25773fb19f2cf622381cedefa6c5df:6
+color-order=3,1,2 source=deployment-record:02024b0e10683667fa2d8f9079fb47b9ad25773fb19f2cf622381cedefa6c5df:7
+entries=4
+The target runs no owner. The owner's declared format set is unread.
+The default file only refuses and reads and writes no sealed root.
+This descriptor was written from the build's record, for a deployment that serves no customer, by the people who took the step. No release pipeline and no controller wrote it.
+No gate took it and it shows nothing of a send.
+It is not the release a gate-opening change would roll out; step 11 is taken again whole, with its own comparison record, for that release.
+entry=3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca output=kestrike-owner printer=kestrike-inspect set-printed-by=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a source=build-record:3c92f6dee585083040e26e2ec4ca111d611a681cfd75288c3d9b53bee51c4bda:6 grounds=3 rows=26
+ground=target source=build-record:3c92f6dee585083040e26e2ec4ca111d611a681cfd75288c3d9b53bee51c4bda:6
+ground=startable host=host-a source=host-record:a0adfbe0180178fc810c3e879a45ab1e898202b86e9a0c99bac9679cf55a2f57:5
+ground=startable host=host-b source=host-record:89cc8545d70ea205680879bac3359b673bdf05d7a207bedacea388706d9eef04:5
+format-set=1
+executable-sha256=3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca
+family=ShardRecord reads=2-4 writes=2-4
+family=VolumeRecord reads=2-4 writes=2-4
+family=CoveragePage reads=1-1 writes=1-1
+family=Census reads=1-1 writes=1-1
+family=Receipt reads=1-1 writes=1-1
+family=HostRecord reads=2-2 writes=2-2
+family=Activation reads=1-1 writes=1-1
+family=RecordHeader reads=3-3 writes=3-3
+family=RecoveryBlock reads=32772-32773 writes=32772-32772
+family=CheckpointUnit reads=0-1 writes=0-0
+family=Watermark reads=2-3 writes=2-2
+family=Assignment reads=3-3 writes=3-3
+family=Frame reads=3-3 writes=3-3
+family=ClockContract reads=2-2 writes=2-2
+family=Mappings reads=4-4 writes=4-4
+family=Link reads=2-2 writes=2-2
+family=Report reads=3-3 writes=3-3
+family=Request reads=1-1 writes=1-1
+family=Heartbeat reads=3-3 writes=3-3
+family=Probe reads=1-1 writes=1-1
+family=AttachmentEra reads=2-4294967295 writes=2-2
+family=TakeoverFence reads=2-4294967295 writes=2-2
+family=WaveGrade reads=1-4294967295 writes=1-1
+family=GenerationWait reads=1-1 writes=1-1
+family=SuffixRun reads=0-1 writes=0-0
+family=SuffixBound reads=1-2 writes=2-2
+entry=3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b output=kestrike-bind printer=kestrike-bind set-printed-by=3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b source=build-record:3c92f6dee585083040e26e2ec4ca111d611a681cfd75288c3d9b53bee51c4bda:3 grounds=2 rows=26
+ground=reported host=host-a source=host-record:a0adfbe0180178fc810c3e879a45ab1e898202b86e9a0c99bac9679cf55a2f57:4
+ground=startable host=host-a source=host-record:a0adfbe0180178fc810c3e879a45ab1e898202b86e9a0c99bac9679cf55a2f57:6
+format-set=1
+executable-sha256=3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b
+family=ShardRecord reads=2-4 writes=2-4
+family=VolumeRecord reads=2-4 writes=2-4
+family=CoveragePage reads=1-1 writes=1-1
+family=Census reads=1-1 writes=1-1
+family=Receipt reads=1-1 writes=1-1
+family=HostRecord reads=2-2 writes=2-2
+family=Activation reads=1-1 writes=1-1
+family=RecordHeader reads=3-3 writes=3-3
+family=RecoveryBlock reads=32772-32773 writes=32772-32772
+family=CheckpointUnit reads=0-1 writes=0-0
+family=Watermark reads=2-3 writes=2-2
+family=Assignment reads=3-3 writes=3-3
+family=Frame reads=3-3 writes=3-3
+family=ClockContract reads=2-2 writes=2-2
+family=Mappings reads=4-4 writes=4-4
+family=Link reads=2-2 writes=2-2
+family=Report reads=3-3 writes=3-3
+family=Request reads=1-1 writes=1-1
+family=Heartbeat reads=3-3 writes=3-3
+family=Probe reads=1-1 writes=1-1
+family=AttachmentEra reads=2-4294967295 writes=2-2
+family=TakeoverFence reads=2-4294967295 writes=2-2
+family=WaveGrade reads=1-4294967295 writes=1-1
+family=GenerationWait reads=1-1 writes=1-1
+family=SuffixRun reads=0-1 writes=0-0
+family=SuffixBound reads=1-2 writes=2-2
+entry=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a output=kestrike-inspect printer=kestrike-inspect set-printed-by=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a source=build-record:3c92f6dee585083040e26e2ec4ca111d611a681cfd75288c3d9b53bee51c4bda:5 grounds=2 rows=26
+ground=startable host=host-a source=host-record:a0adfbe0180178fc810c3e879a45ab1e898202b86e9a0c99bac9679cf55a2f57:7
+ground=startable host=host-b source=host-record:89cc8545d70ea205680879bac3359b673bdf05d7a207bedacea388706d9eef04:6
+format-set=1
+executable-sha256=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a
+family=ShardRecord reads=2-4 writes=2-4
+family=VolumeRecord reads=2-4 writes=2-4
+family=CoveragePage reads=1-1 writes=1-1
+family=Census reads=1-1 writes=1-1
+family=Receipt reads=1-1 writes=1-1
+family=HostRecord reads=2-2 writes=2-2
+family=Activation reads=1-1 writes=1-1
+family=RecordHeader reads=3-3 writes=3-3
+family=RecoveryBlock reads=32772-32773 writes=32772-32772
+family=CheckpointUnit reads=0-1 writes=0-0
+family=Watermark reads=2-3 writes=2-2
+family=Assignment reads=3-3 writes=3-3
+family=Frame reads=3-3 writes=3-3
+family=ClockContract reads=2-2 writes=2-2
+family=Mappings reads=4-4 writes=4-4
+family=Link reads=2-2 writes=2-2
+family=Report reads=3-3 writes=3-3
+family=Request reads=1-1 writes=1-1
+family=Heartbeat reads=3-3 writes=3-3
+family=Probe reads=1-1 writes=1-1
+family=AttachmentEra reads=2-4294967295 writes=2-2
+family=TakeoverFence reads=2-4294967295 writes=2-2
+family=WaveGrade reads=1-4294967295 writes=1-1
+family=GenerationWait reads=1-1 writes=1-1
+family=SuffixRun reads=0-1 writes=0-0
+family=SuffixBound reads=1-2 writes=2-2
+entry=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c output=kestrike-client printer=kestrike-client set-printed-by=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c source=build-record:3c92f6dee585083040e26e2ec4ca111d611a681cfd75288c3d9b53bee51c4bda:4 grounds=1 rows=26
+ground=reported-stale host=host-b source=host-record:89cc8545d70ea205680879bac3359b673bdf05d7a207bedacea388706d9eef04:4
+format-set=1
+executable-sha256=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c
+family=ShardRecord reads=2-4 writes=2-4
+family=VolumeRecord reads=2-4 writes=2-4
+family=CoveragePage reads=1-1 writes=1-1
+family=Census reads=1-1 writes=1-1
+family=Receipt reads=1-1 writes=1-1
+family=HostRecord reads=2-2 writes=2-2
+family=Activation reads=1-1 writes=1-1
+family=RecordHeader reads=3-3 writes=3-3
+family=RecoveryBlock reads=32772-32773 writes=32772-32772
+family=CheckpointUnit reads=0-1 writes=0-0
+family=Watermark reads=2-3 writes=2-2
+family=Assignment reads=3-3 writes=3-3
+family=Frame reads=3-3 writes=3-3
+family=ClockContract reads=2-2 writes=2-2
+family=Mappings reads=4-4 writes=4-4
+family=Link reads=2-2 writes=2-2
+family=Report reads=3-3 writes=3-3
+family=Request reads=1-1 writes=1-1
+family=Heartbeat reads=3-3 writes=3-3
+family=Probe reads=1-1 writes=1-1
+family=AttachmentEra reads=2-4294967295 writes=2-2
+family=TakeoverFence reads=2-4294967295 writes=2-2
+family=WaveGrade reads=1-4294967295 writes=1-1
+family=GenerationWait reads=1-1 writes=1-1
+family=SuffixRun reads=0-1 writes=0-0
+family=SuffixBound reads=1-2 writes=2-2
+end-release-descriptor=1

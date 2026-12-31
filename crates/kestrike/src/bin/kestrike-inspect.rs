@@ -1025,11 +1025,11 @@ mod formats {
 
         /// The name of the output that prints no set, whose line of a record alone takes another file's
         /// set: `OWNER` of the tool `build-record` (RECORD-FORM).
-        const OWNER: &str = "kestrike-owner";
+        pub(super) const OWNER: &str = "kestrike-owner";
 
         /// The name of the output whose print stands in a record for the owner's file: `INSPECTOR` of
         /// the tool `build-record` (RECORD-FORM).
-        const INSPECTOR: &str = "kestrike-inspect";
+        pub(super) const INSPECTOR: &str = "kestrike-inspect";
 
         /// One output line of a record.
         struct Output<'r> {
@@ -1047,18 +1047,25 @@ mod formats {
             bytes.iter().map(|byte| format!("{byte:02x}")).collect()
         }
 
+        /// The digest `field` spells, as the field: 64 lowercase hexadecimal digits.
+        pub(super) fn spelled(field: &str) -> Option<&str> {
+            let lower = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+            (field.len() == 64 && field.bytes().all(lower)).then_some(field)
+        }
+
+        /// Whether `name` is a name of a record's form: one or more ASCII letters, digits, `-`, `_` and `.`.
+        pub(super) fn named(name: &str) -> bool {
+            let of_the_form = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+            !name.is_empty() && name.bytes().all(of_the_form)
+        }
+
         /// The output that `line` states and whether it states `because=it-prints-none`; none for a line
-        /// that is no output line. A name is one or more ASCII letters, digits, `-`, `_` and `.`.
+        /// that is no output line. A name is one that [`named`] takes.
         fn output(line: &str) -> Option<(Output<'_>, bool)> {
-            fn digest(field: &str) -> Option<&str> {
-                let lower = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
-                (field.len() == 64 && field.bytes().all(lower)).then_some(field)
-            }
             let mut fields = line.strip_prefix("output=")?.split(' ');
             let name = fields.next()?;
-            let named = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
-            let own = digest(fields.next()?.strip_prefix("executable-sha256=")?)?;
-            let set = digest(fields.next()?.strip_prefix("set-printed-by=")?)?;
+            let own = spelled(fields.next()?.strip_prefix("executable-sha256=")?)?;
+            let set = spelled(fields.next()?.strip_prefix("set-printed-by=")?)?;
             let because = match (fields.next(), fields.next()) {
                 (None, _) => false,
                 (Some("because=it-prints-none"), None) => true,
@@ -1070,7 +1077,7 @@ mod formats {
                 own,
                 set,
             };
-            let formed = !name.is_empty() && name.bytes().all(named) && !(because && own == set);
+            let formed = named(name) && !(because && own == set);
             formed.then_some((stated, because))
         }
 
@@ -1331,6 +1338,406 @@ mod formats {
                 // A diagnostic that cannot be written changes no exit status.
                 let _ = writeln!(io::stderr(), "kestrike-inspect: formats: {sentence}");
                 ExitCode::from(2)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod release {
+        //! The reader of a release descriptor: the file that states one release of default builds, its id,
+        //! its target and its whole list, one entry a digest with every ground for which the entry stands.
+        //!
+        //! DESCRIPTOR-FORM: a descriptor is these lines, in this order, each ended by a line feed:
+        //!
+        //! ```text
+        //! release-descriptor=1
+        //! id=<number> source=<source>
+        //! target-sha256=<digest> source=<source>
+        //! configuration-sha256=<digest> source=<source>
+        //! policy=<number> source=<source>
+        //! color-order=<color>,<color> source=<source>
+        //! entries=<count>
+        //! <the five sentences of SENTENCES, one a line>
+        //! entry=<digest> output=<name> printer=<name> set-printed-by=<digest> source=<source> grounds=<count> rows=<count>
+        //! ground=target source=<source>
+        //! ground=reported host=<name> source=<source>
+        //! ground=reported-stale host=<name> source=<source>
+        //! ground=startable host=<name> source=<source>
+        //! format-set=1
+        //! executable-sha256=<digest>
+        //! family=<name> reads=<low>-<high> writes=<low>-<high>
+        //! end-release-descriptor=1
+        //! ```
+        //!
+        //! A source is `<kind>:<digest>:<line>`: the kind of the record a value was taken from,
+        //! `build-record`, `deployment-record` or `host-record`, the SHA-256 of that record's file and the
+        //! line of it, counted from 1. The id and the three members behind the target each name a build
+        //! record or a deployment record; the target and each entry name a build record; a ground of a host
+        //! names a host record. Each of the three members behind the target may have no source: its line is
+        //! then its key and ` source=none`, and it states no value. The id is below 2^64, the policy below
+        //! 2^32 and a color below 2^16, and a color stands once in the order, which is the source's and is
+        //! not sorted.
+        //!
+        //! An entry is its line, as many ground lines as the line counts, and its set: the form line, the
+        //! digest line with the entry's digest and as many rows as the line counts, one or more. The
+        //! descriptor holds as many entries as `entries=` counts. The first is the target's: its digest is
+        //! the target's, its output is [`OWNER`], whose default build prints no set, so its rows are the
+        //! print of the build's [`INSPECTOR`], which the line names with that file's digest, another than
+        //! its own; and its first ground is the one `ground=target` of the file. Every other entry names its
+        //! own output as its printer and its own digest as the print's, and the digests of those entries
+        //! rise, so no digest has two entries. Behind an entry's `ground=target` its grounds stand in the
+        //! order of their hosts' names, a host's report ahead of its `startable`, and no two of one host
+        //! and one kind.
+        //!
+        //! WHOLE-BEFORE-PRINT: [`sets`] reads a descriptor through its counts, its trailer and its end and
+        //! refuses a file that departs from the form in any line, so a file cut behind a whole entry gives
+        //! no list, and neither does a loose file of sets, which opens with another line.
+
+        use kestrike::failover::rollout::print::{self, RowRefusal};
+
+        use super::built::{INSPECTOR, OWNER, named, spelled};
+
+        /// The five sentences every descriptor carries behind its count of entries, each one line.
+        const SENTENCES: [&str; 5] = [
+            "The target runs no owner. The owner's declared format set is unread.",
+            "The default file only refuses and reads and writes no sealed root.",
+            "This descriptor was written from the build's record, for a deployment that serves no customer, by the people who took the step. No release pipeline and no controller wrote it.",
+            "No gate took it and it shows nothing of a send.",
+            "It is not the release a gate-opening change would roll out; step 11 is taken again whole, with its own comparison record, for that release.",
+        ];
+
+        /// The kinds of record that state a release's id and its three further members.
+        const STATING: [&str; 2] = ["build-record", "deployment-record"];
+
+        /// The lines of a text whose last line a line feed ends, taken in their order.
+        struct Lines<'t> {
+            text: &'t str,
+            /// The byte at which the next line opens.
+            at: usize,
+            /// The number of the line taken last, counted from 1; 0 ahead of the first.
+            number: usize,
+        }
+
+        impl<'t> Lines<'t> {
+            /// The next line, without its line feed; none at the text's end.
+            fn next(&mut self) -> Option<&'t str> {
+                let rest = &self.text[self.at..];
+                let line = &rest[..rest.find('\n')?];
+                self.at += line.len() + 1;
+                self.number += 1;
+                Some(line)
+            }
+
+            /// The next line, which the form owes as `owed`.
+            fn owed(&mut self, owed: &str) -> Result<&'t str, String> {
+                let behind = self.number;
+                self.next()
+                    .ok_or_else(|| format!("the file ends behind line {behind}, ahead of {owed}"))
+            }
+
+            /// The refusal of the line taken last, which is no line of the form in its place.
+            fn misplaced<T>(&self) -> Result<T, String> {
+                let number = self.number;
+                Err(format!(
+                    "line {number} is no line of a release descriptor in its place"
+                ))
+            }
+        }
+
+        /// The number `field` spells: `0`, or digits that open with no `0`, within `T`.
+        fn number<T: std::str::FromStr>(field: &str) -> Option<T> {
+            let spelled = field == "0" || !field.starts_with('0');
+            let digits = !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit());
+            (spelled && digits).then(|| field.parse().ok())?
+        }
+
+        /// Whether `field` is a source of one of `kinds`: the kind, a digest and a line from 1 up.
+        fn source(field: &str, kinds: &[&str]) -> bool {
+            let mut parts = field.splitn(3, ':');
+            let kind = parts.next().is_some_and(|kind| kinds.contains(&kind));
+            let digest = parts.next().and_then(spelled).is_some();
+            let line = parts.next().and_then(number::<u64>);
+            kind && digest && line.is_some_and(|line| line > 0)
+        }
+
+        /// The value of the member `key` on `line`, `key=<value> source=<source>` with a source of
+        /// [`STATING`]; none for another line.
+        fn member<'t>(line: &'t str, key: &str) -> Option<&'t str> {
+            let stated = line.strip_prefix(key)?.strip_prefix('=')?;
+            let (value, from) = stated.split_once(" source=")?;
+            source(from, &STATING).then_some(value)
+        }
+
+        /// Whether `line` states the member `key` with a value that `valued` takes, or states that the
+        /// member has no source.
+        fn optional(line: &str, key: &str, valued: impl Fn(&str) -> bool) -> bool {
+            let none = line.strip_prefix(key) == Some(" source=none");
+            none || member(line, key).is_some_and(valued)
+        }
+
+        /// Whether `order` names one color or more, each below 2^16 and once.
+        fn colors(order: &str) -> bool {
+            let mut seen = Vec::new();
+            order.split(',').all(|color| {
+                let color = number::<u16>(color);
+                let fresh = color.is_some_and(|color| !seen.contains(&color));
+                seen.extend(color);
+                fresh
+            })
+        }
+
+        /// One entry's line: its digest, whether it is the form of the owner's line, and its two counts.
+        struct Stated<'t> {
+            digest: &'t str,
+            /// Whether the line names [`OWNER`] as its output and [`INSPECTOR`] as its printer, with
+            /// another digest for the print than its own. Every other line names its own output and its
+            /// own digest.
+            owner: bool,
+            grounds: usize,
+            rows: usize,
+        }
+
+        /// The entry `line` states; none for a line that is no entry line.
+        fn entry(line: &str) -> Option<Stated<'_>> {
+            let mut fields = line.strip_prefix("entry=")?.split(' ');
+            let digest = spelled(fields.next()?)?;
+            let output = fields.next()?.strip_prefix("output=")?;
+            let printer = fields.next()?.strip_prefix("printer=")?;
+            let print = spelled(fields.next()?.strip_prefix("set-printed-by=")?)?;
+            let from = fields.next()?.strip_prefix("source=")?;
+            let grounds = number::<u32>(fields.next()?.strip_prefix("grounds=")?)?;
+            let rows = number::<u32>(fields.next()?.strip_prefix("rows=")?)?;
+            let owner = output == OWNER;
+            let bound = match owner {
+                true => printer == INSPECTOR && print != digest,
+                false => named(output) && printer == output && print == digest,
+            };
+            let counted = grounds > 0 && rows > 0 && fields.next().is_none();
+            (bound && counted && source(from, &["build-record"])).then_some(Stated {
+                digest,
+                owner,
+                grounds: grounds as usize,
+                rows: rows as usize,
+            })
+        }
+
+        /// The place of the ground `line` states among an entry's grounds: none for `ground=target`, and
+        /// for a host's ground the host's name and 0 for its report or 1 for its `startable`. The outer
+        /// none is for a line that is no ground line.
+        fn ground(line: &str) -> Option<Option<(&str, u8)>> {
+            let stated = line.strip_prefix("ground=")?;
+            if let Some(from) = stated.strip_prefix("target source=") {
+                return source(from, &["build-record"]).then_some(None);
+            }
+            let (kind, stated) = stated.split_once(" host=")?;
+            let (host, from) = stated.split_once(" source=")?;
+            let rank = match kind {
+                "reported" | "reported-stale" => 0,
+                "startable" => 1,
+                _ => return None,
+            };
+            (named(host) && source(from, &["host-record"])).then_some(Some((host, rank)))
+        }
+
+        /// The set of each entry of the descriptor `text`, in the file's order: the form line, the digest
+        /// line and the rows as the file holds them, each line with its line feed (DESCRIPTOR-FORM,
+        /// WHOLE-BEFORE-PRINT).
+        ///
+        /// # Errors
+        ///
+        /// The sentence of the first fault of the descriptor's form, with its line counted from 1. A last
+        /// line that no line feed ends is that fault ahead of each line's own.
+        pub(super) fn sets(text: &str) -> Result<Vec<&str>, String> {
+            if !text.ends_with('\n') {
+                let last = text.lines().count();
+                return Err(format!("line {last} is not ended by a line feed"));
+            }
+            let mut lines = Lines {
+                text,
+                at: 0,
+                number: 0,
+            };
+            if lines.owed("the form line")? != "release-descriptor=1" {
+                return lines.misplaced();
+            }
+            let id = member(lines.owed("the id")?, "id");
+            if id.and_then(number::<u64>).is_none() {
+                return lines.misplaced();
+            }
+            let stated = lines.owed("the target")?.strip_prefix("target-sha256=");
+            let stated = stated.and_then(|stated| stated.split_once(" source="));
+            let target = match stated {
+                Some((digest, from)) if source(from, &["build-record"]) => spelled(digest),
+                _ => None,
+            };
+            let Some(target) = target else {
+                return lines.misplaced();
+            };
+            let mut further = |key: &str, valued: &dyn Fn(&str) -> bool| match optional(
+                lines.owed(key)?,
+                key,
+                valued,
+            ) {
+                true => Ok(()),
+                false => lines.misplaced(),
+            };
+            further("configuration-sha256", &|value| spelled(value).is_some())?;
+            further("policy", &|value| number::<u32>(value).is_some())?;
+            further("color-order", &colors)?;
+            let count = lines.owed("the count of entries")?;
+            let count = count.strip_prefix("entries=").and_then(number::<u32>);
+            let Some(count) = count.filter(|count| *count > 0) else {
+                return lines.misplaced();
+            };
+            for sentence in SENTENCES {
+                if lines.owed("a sentence of the form")? != sentence {
+                    return lines.misplaced();
+                }
+            }
+            let mut sets = Vec::new();
+            // The digest of the entry read last behind the target's.
+            let mut last = None;
+            for at in 0..count {
+                let owed = format!("entry {} of {count}", at + 1);
+                let Some(stated) = entry(lines.owed(&owed)?) else {
+                    return lines.misplaced();
+                };
+                let first = at == 0;
+                let placed = match first {
+                    true => stated.owner && stated.digest == target,
+                    false => !stated.owner && stated.digest != target && last < Some(stated.digest),
+                };
+                if !placed {
+                    return Err(format!(
+                        "line {} states an entry out of its place: the target's stands first, as the \
+                         owner's, and each further digest once, in rising order",
+                        lines.number
+                    ));
+                }
+                if !first {
+                    last = Some(stated.digest);
+                }
+                // The place of the ground read last; the target's ground stands ahead of each host's.
+                let mut held = None;
+                for index in 0..stated.grounds {
+                    let Some(place) = ground(lines.owed("a ground of the entry")?) else {
+                        return lines.misplaced();
+                    };
+                    let ordered = match place {
+                        None => first && index == 0,
+                        Some(place) => !(first && index == 0) && held < Some(place),
+                    };
+                    if !ordered {
+                        return Err(format!(
+                            "line {} states a ground out of its place: the target's entry opens with \
+                             the one ground=target, and an entry's further grounds stand once each, \
+                             by host and a report ahead of startable",
+                            lines.number
+                        ));
+                    }
+                    held = place.or(held);
+                }
+                let (opens, above) = (lines.at, lines.number);
+                if lines.owed("the entry's set")? != "format-set=1" {
+                    return lines.misplaced();
+                }
+                let digest = lines.owed("the digest line of the entry's set")?;
+                if digest.strip_prefix("executable-sha256=") != Some(stated.digest) {
+                    return lines.misplaced();
+                }
+                for _ in 0..stated.rows {
+                    lines.owed("a row of the entry's set")?;
+                }
+                let set = &text[opens..lines.at];
+                let read = print::entries(set).map_err(|refusal| match refusal {
+                    RowRefusal::Line(line) => {
+                        format!(
+                            "line {} is no line of a release descriptor in its place",
+                            line + above
+                        )
+                    }
+                    RowRefusal::Range(line) => {
+                        format!("line {} holds a range that runs high to low", line + above)
+                    }
+                    RowRefusal::Repeated(line) => format!(
+                        "line {} names a family a second time in its set",
+                        line + above
+                    ),
+                })?;
+                if !matches!(read.as_slice(), [one] if one.rows.len() == stated.rows) {
+                    return Err(format!(
+                        "line {} opens a set that is not one set of {} rows",
+                        above + 1,
+                        stated.rows
+                    ));
+                }
+                sets.push(set);
+            }
+            if lines.owed("the trailer")? != "end-release-descriptor=1" {
+                return lines.misplaced();
+            }
+            match lines.next() {
+                None => Ok(sets),
+                Some(_) => lines.misplaced(),
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::sets;
+
+            /// The fixture's descriptor, written by hand over the digests of the build record's fixture.
+            const DESCRIPTOR: &str =
+                include_str!("../../tests/support/release_descriptor/descriptor");
+
+            /// The 26 rows of the build record's fixture, which each entry of the descriptor holds.
+            const ROWS: &str = include_str!("../../tests/support/build_record/rows");
+
+            /// The digests of the descriptor's four entries, in the file's order, written out: the
+            /// target's, the owner's, first, and then the binder's, the inspector's and the client's in
+            /// rising order.
+            const DIGESTS: [&str; 4] = [
+                "3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca",
+                "3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b",
+                "a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a",
+                "d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c",
+            ];
+
+            /// The fixture's descriptor reads whole and gives the set of each of its four entries through
+            /// the last row: the form line, the entry's digest and the 26 rows, the owner's entry under
+            /// the owner's digest though the inspector printed its rows. The fixture states an id, a
+            /// policy and a color order of 3, 1 and 2 with their sources and a configuration with none, so
+            /// a reader that took no member without a source, or held the colors to a sorted order, would
+            /// refuse it.
+            #[test]
+            fn the_fixture_s_descriptor_gives_the_set_of_each_entry_through_the_last_row() {
+                let expected: Vec<String> = DIGESTS
+                    .iter()
+                    .map(|digest| format!("format-set=1\nexecutable-sha256={digest}\n{ROWS}"))
+                    .collect();
+                assert_eq!(
+                    sets(DESCRIPTOR),
+                    Ok(expected.iter().map(String::as_str).collect())
+                );
+                assert!(DESCRIPTOR.contains("\nconfiguration-sha256 source=none\n"));
+                assert!(DESCRIPTOR.contains("\ncolor-order=3,1,2 source=deployment-record:"));
+            }
+
+            /// A descriptor cut behind its whole target entry, the entry's last row with its line feed,
+            /// is refused by the count of its entries: the file ends ahead of the second of four. A
+            /// reader that took the text's end behind a whole entry for the descriptor's end would give
+            /// the one set of the target as the release's whole list.
+            #[test]
+            fn a_descriptor_cut_behind_its_whole_target_entry_is_refused_by_its_count() {
+                let cut: String = DESCRIPTOR.split_inclusive('\n').take(44).collect();
+                assert!(cut.ends_with("\nfamily=SuffixBound reads=1-2 writes=2-2\n"));
+                assert_eq!(
+                    cut.matches("\nentry=").count(),
+                    1,
+                    "premise: one whole entry"
+                );
+                let refusal = "the file ends behind line 44, ahead of entry 2 of 4";
+                assert_eq!(sets(&cut), Err(refusal.to_owned()));
             }
         }
     }
