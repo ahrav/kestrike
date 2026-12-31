@@ -668,6 +668,7 @@ fn overflow_user_at(path: &Path) -> Result<u32, String> {
         .ok_or_else(|| format!("premise: {path:?} holds a user ID and one line feed"))
 }
 
+#[derive(Clone, Copy)]
 struct Standing {
     owner: u32,
     mode: u32,
@@ -1201,6 +1202,21 @@ fn admitted(mounts: &[Mount], id: u64, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `held_to` refuses `dir`, read as `read`, where its group or others can
+/// write the level `above` it and the two stand on different mounts.
+/// [`kept`] admits such a level only where it is sticky. Other accounts can
+/// make entries there, and a mount shows the walk its own root in place of
+/// the entry it covers.
+fn held_to(above: &Standing, dir: &Path, read: &Standing) -> Result<(), String> {
+    if above.mode & 0o022 == 0 || above.mount == read.mount {
+        return Ok(());
+    }
+    Err(format!(
+        "premise: {dir:?} stands on the way to the scratch root on another mount than the sticky \
+         directory above it, which its group or others can write"
+    ))
+}
+
 fn local_chain(root: &Path, mounts: &[Mount]) -> Result<(), String> {
     walked(root, |dir, read| admitted(mounts, read.mount, dir))
 }
@@ -1222,9 +1238,13 @@ impl Scratch {
         names: &'static [&'static str],
     ) -> Result<Self, String> {
         let mounts = mounts(info)?;
+        let mut above: Option<Standing> = None;
         walked(root, |dir, read| {
             kept(dir, read, users)?;
-            admitted(&mounts, read.mount, dir)
+            admitted(&mounts, read.mount, dir)?;
+            above
+                .replace(*read)
+                .map_or(Ok(()), |above| held_to(&above, dir, read))
         })?;
         let fresh = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1375,6 +1395,28 @@ fn the_one_record_of_a_mount_gives_its_kind() {
             String::from_utf8_lossy(malformed)
         );
     }
+}
+
+#[test]
+fn a_scratch_level_on_another_mount_is_refused_directly_below_a_sticky_one_others_can_write() {
+    let read = |mode, mount| Standing {
+        owner: 0,
+        mode: libc::S_IFDIR | mode,
+        mount,
+    };
+    let dir = Path::new("/tmp/private");
+    for mode in [0o1777, 0o1775] {
+        assert_eq!(
+            held_to(&read(mode, 7), dir, &read(0o700, 8)),
+            Err(
+                "premise: \"/tmp/private\" stands on the way to the scratch root on another mount \
+                 than the sticky directory above it, which its group or others can write"
+                    .to_owned()
+            ),
+            "{mode:o}"
+        );
+    }
+    assert_eq!(held_to(&read(0o1755, 7), dir, &read(0o700, 8)), Ok(()));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::fixture::{
     Case, Snapshot, name, observed, recovered, replace, scripted, snapshot, traced,
 };
-use super::{Error, Refusal, Store, Unreadable};
+use super::{Error, Refusal, Store, Unreadable, view};
 use crate::exit::{Exit, Supervisor};
 use crate::step::{Outcome, Step};
 use crate::sys;
@@ -366,6 +366,67 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
         &case.state,
         &Refusal::Ancestor(case.root.display().to_string()),
     );
+}
+
+/// A mount directly below a sticky directory that others can write covers
+/// an entry that another account can own. Both walks refuse the entry
+/// below such a directory where the two mount IDs, planted here, differ:
+/// a directory on the way, and for [`ancestors`](super::ancestors) the
+/// path itself. Both refuse it where either ID is unread, by an error
+/// scripted at each step that reads one.
+#[test]
+fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() {
+    let case = Case::new();
+    let sticky = case.root.join("sticky");
+    let level = sticky.join("level");
+    fs::create_dir_all(level.join("state")).expect("the directories are created");
+    fs::set_permissions(&level, fs::Permissions::from_mode(0o700)).expect("the mode changes");
+    fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode changes");
+    let sentence = format!(
+        "the mount ID of {} is unread or is not that of {}, the sticky directory above it that \
+         its group or others can write",
+        level.display(),
+        sticky.display()
+    );
+    let refused = |walked: Result<(), Error>, at: &str| match walked {
+        Err(Error::Refused(refusal)) => assert_eq!(refusal.to_string(), sentence, "{at}"),
+        walked => panic!("{at}: {walked:?}"),
+    };
+    let planted = |path: &Path| Ok(if path == level { 8 } else { 7 });
+    let inner = level.join("state");
+    let below = level.join("absent/state");
+    for path in [&level, &inner] {
+        refused(view::ancestors_by(path, planted), "ancestors");
+    }
+    for path in [&level, &inner, &below] {
+        refused(view::given_ancestors_by(path, planted), "given_ancestors");
+    }
+    let absent = sticky.join("absent");
+    let found = |path: &Path| match path == absent {
+        true => Err(std::io::ErrorKind::NotFound.into()),
+        false => Ok(7),
+    };
+    view::ancestors_by(&absent, found).expect("an absent path is no entry");
+    view::given_ancestors_by(&absent, found).expect("an absent component passes");
+
+    type Walk = fn(&Path) -> Result<(), Error>;
+    let walks: [Walk; 2] = [super::ancestors, super::given_ancestors];
+    for walk in walks {
+        let (passed, reached) = scripted(None, || walk(&inner));
+        passed.expect("the walk ran").expect("one mount passes");
+        let pairs = reached.windows(2).enumerate().skip(1);
+        let reads: Vec<usize> = pairs
+            .filter(|(_, pair)| *pair == [Step::Open, Step::Stat])
+            .flat_map(|(at, _)| [at, at + 1])
+            .take(4)
+            .collect();
+        assert_eq!(reads.len(), 4, "an open and a read an entry: {reached:?}");
+        for at in reads {
+            let unread = [(at, Outcome::Errno(libc::EACCES))];
+            let (walked, _) = scripted(unread, || walk(&inner));
+            refused(walked.expect("the walk ran"), &format!("step {at}"));
+        }
+    }
 }
 
 /// Under the lock, both open paths reject a state directory whose mode

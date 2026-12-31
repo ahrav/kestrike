@@ -61,7 +61,9 @@ impl Store {
     /// [`Error::Refused`] for a directory that fails the
     /// [filesystem contract](super#durability), for an ancestor that is a
     /// symlink, is owned by another non-root user, or is group- or
-    /// world-writable without the sticky bit, for an unmarked directory
+    /// world-writable without the sticky bit, for an entry on the path that
+    /// does not read the mount ID of the sticky, group- or world-writable
+    /// directory above it, for an unmarked directory
     /// that holds entries other than what an interrupted startup leaves,
     /// and for a marker of other bytes;
     /// [`Error::Busy`] if the directory passes the ancestor rule and the

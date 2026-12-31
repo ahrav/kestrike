@@ -34,8 +34,9 @@
 //! name the directory the archive was loaded from, whose own identity is
 //! among them, since a use runs the files at that path. The view checks
 //! that every ancestor is a directory the running user or root owns, is
-//! group- and world-unwritable or sticky, and is no symlink, at load and
-//! at every identity reading.
+//! group- and world-unwritable or sticky, and is no symlink, and that no
+//! entry directly below a sticky one that others can write stands on
+//! another mount, at load and at every identity reading.
 //! [`Approved::finish`] repeats the full check after the use and requires
 //! the identities the use began with.
 

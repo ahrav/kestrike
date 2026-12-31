@@ -227,7 +227,10 @@ fn make_dir_at(parent: &File, name: &OsStr) -> io::Result<()> {
 /// it opens or creates a child, it checks that the parent's handle belongs
 /// to root or this process's user and is writable by its group or others
 /// only when sticky, so a component another user plants during the call is
-/// refused by its handle's owner or type.
+/// refused by its handle's owner or type. A child of a parent that its
+/// group or others can write, one the call made included, is refused
+/// unless the two handles read one mount ID: a mount there covers an entry
+/// that another user can own.
 pub fn private_dir(path: &Path) -> io::Result<()> {
     private(path, true)
 }
@@ -236,7 +239,41 @@ pub fn existing_private_dir(path: &Path) -> io::Result<()> {
     private(path, false)
 }
 
+/// The ID of the mount that the held entry `file` stands on.
+fn mount_of(file: &File) -> io::Result<u64> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the empty name with `AT_EMPTY_PATH` queries `file` itself, and
+    // `found` is a writable `statx` that outlives the call.
+    let done = unsafe {
+        libc::statx(
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_MNT_ID,
+            found.as_mut_ptr(),
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a zeroed `statx` is a valid value, whatever the call wrote.
+    let found = unsafe { found.assume_init() };
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(found.stx_mnt_id)
+}
+
 fn private(path: &Path, create: bool) -> io::Result<()> {
+    private_by(path, create, mount_of)
+}
+
+/// [`private`] with `mount` as the reader of a held directory's mount ID.
+fn private_by(
+    path: &Path,
+    create: bool,
+    mount: impl Fn(&File) -> io::Result<u64>,
+) -> io::Result<()> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -283,8 +320,8 @@ fn private(path: &Path, create: bool) -> io::Result<()> {
             }
             opened => opened,
         };
-        dir = match opened {
-            Ok(dir) => dir,
+        let level = match opened {
+            Ok(level) => level,
             Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
                 return Err(refused(if index + 1 == names.len() {
                     format!("{} is not a directory", path.display())
@@ -298,6 +335,18 @@ fn private(path: &Path, create: bool) -> io::Result<()> {
             }
             Err(error) => return Err(error),
         };
+        if meta.mode() & 0o022 != 0 && *name != ".." {
+            let one = matches!((mount(&dir), mount(&level)), (Ok(above), Ok(id)) if above == id);
+            if !one {
+                return Err(refused(format!(
+                    "the mount ID of {} is unread or is not that of {}, the sticky directory \
+                     above it that its group or other users can write",
+                    walked.display(),
+                    parent_dir(&walked).display()
+                )));
+            }
+        }
+        dir = level;
     }
     let meta = dir.metadata()?;
     match shared(&meta) {
@@ -985,6 +1034,55 @@ mod tests {
         )
         .expect("its mode");
         private_dir(&sticky.join("state")).expect("a directory under a sticky parent");
+        fs::remove_dir_all(&dir).expect("the directory is removed");
+    }
+
+    /// The reader plants the mount IDs of the sticky directory and of the
+    /// directory in it, and the ID 7 for each one above. The call refuses
+    /// that directory, one that stands and one it makes, where the two
+    /// differ or either is unread.
+    #[test]
+    fn a_directory_under_a_sticky_parent_is_refused_unless_both_read_one_mount_id() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("mount");
+        let sticky = dir.join("sticky");
+        private_dir(&sticky).expect("a directory");
+        private_dir(&sticky.join("standing")).expect("a directory");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("its mode");
+        let unread = || io::Error::from_raw_os_error(libc::ENOSYS);
+        for (above, below) in [
+            (Some(7), Some(8)),
+            (None, Some(8)),
+            (Some(7), None),
+            (None, None),
+        ] {
+            let planted = |file: &File| {
+                let held = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+                let id = match held.strip_prefix(&sticky) {
+                    Ok(name) if name.as_os_str().is_empty() => above,
+                    Ok(_) => below,
+                    Err(_) => Some(7),
+                };
+                id.ok_or_else(unread)
+            };
+            for (name, create) in [("standing", false), ("made", true)] {
+                let level = sticky.join(name);
+                let refused = private_by(&level.join("state"), create, planted);
+                let refused = refused.expect_err("the level under the sticky parent");
+                assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+                assert_eq!(
+                    refused.to_string(),
+                    format!(
+                        "the mount ID of {} is unread or is not that of {}, the sticky directory \
+                         above it that its group or other users can write",
+                        level.display(),
+                        sticky.display()
+                    ),
+                    "{above:?} {below:?}"
+                );
+            }
+        }
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }
 

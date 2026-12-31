@@ -51,7 +51,10 @@ pub enum Refusal {
     /// kernel table that fails to read is [`Error::Io`] instead.
     Mount(String),
     /// A path ancestor is a symlink, is owned by another non-root user, or
-    /// is group- or world-writable without the sticky bit.
+    /// is group- or world-writable without the sticky bit: the text is its
+    /// path, which opens with `/`. Any other text is a sentence that prints
+    /// as it stands, as for an entry that does not read the mount ID of the
+    /// sticky, group- or world-writable directory above it.
     Ancestor(String),
     /// The parent of this path carries a default ACL, which an entry
     /// created there would inherit.

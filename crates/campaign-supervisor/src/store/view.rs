@@ -5,8 +5,8 @@
 //! resolution: no symlink, magic link or mount crossing, so an entry
 //! replaced by a symlink is refused rather than followed. The viewed
 //! directory meets the read side of the store's filesystem contract: it
-//! lies on an ext4 or xfs mount, every ancestor passes the ownership and
-//! mode policy of [`ancestors`], and the running user owns it with mode
+//! lies on an ext4 or xfs mount, every ancestor passes the ownership, mode
+//! and mount policy of [`ancestors`], and the running user owns it with mode
 //! 0700, checked at the open and by each [`View::status`]. [`View::open`]
 //! takes no lock; [`View::snapshot`] holds the state directory's lock
 //! shared while it lives, so snapshots run beside each other and a
@@ -20,8 +20,9 @@
 //! on a view from [`View::unfenced`], `barrier` and `sync_file` return
 //! `Ok` at once.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::{OpenOptions, TryLockError};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -52,7 +53,9 @@ impl View {
     /// type than ext4 or xfs, or one another user owns or whose mode is
     /// not 0700, or holding [`Refusal::Ancestor`] when an ancestor is a
     /// symlink, is owned by another non-root user, or is group- or
-    /// world-writable without the sticky bit; [`Error::Io`] when the mount
+    /// world-writable without the sticky bit, or when an entry on the path
+    /// directly below a sticky one that is group- or world-writable does not
+    /// read that directory's mount ID; [`Error::Io`] when the mount
     /// table or an ancestor's status cannot be read.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
@@ -479,16 +482,31 @@ fn copy_io(error: &std::io::Error) -> std::io::Error {
 /// the running user or root owns, and is either free of group and other
 /// write permission or carries the sticky bit. An ancestor that reads as a
 /// symlink is refused, so a `..` component in `path` is checked at the
-/// directory it is spelled beneath.
+/// directory it is spelled beneath. Directly below a sticky ancestor that
+/// its group or others can write, the next ancestor and `path` itself are
+/// each held to that ancestor's mount by [`held_to`]; an absent `path`
+/// passes.
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] holding [`Refusal::Ancestor`] naming the nearest
-/// ancestor that fails; [`Error::Io`] for a failed status query.
+/// [`Error::Refused`] holding [`Refusal::Ancestor`] for the nearest
+/// ancestor that fails or the nearest entry on another mount;
+/// [`Error::Io`] for a failed status query.
 pub(crate) fn ancestors(path: &Path) -> Result<(), Error> {
+    ancestors_by(path, mount_of)
+}
+
+/// [`ancestors`] with `mount` as the reader of a level's mount ID.
+pub(super) fn ancestors_by(
+    path: &Path,
+    mount: impl Fn(&Path) -> std::io::Result<u64>,
+) -> Result<(), Error> {
+    let mut below = path;
     for ancestor in path.ancestors().skip(1) {
         let status = step::call(Step::Stat, || ancestor.symlink_metadata())?;
         admit(ancestor, &status)?;
+        held_to(ancestor, &status, below, below == path, &mount)?;
+        below = ancestor;
     }
     Ok(())
 }
@@ -503,18 +521,73 @@ pub(crate) fn ancestors(path: &Path) -> Result<(), Error> {
 ///
 /// # Errors
 ///
-/// [`Error::Refused`] holding [`Refusal::Ancestor`] naming the nearest
+/// [`Error::Refused`] holding [`Refusal::Ancestor`] for the nearest
 /// component that fails; [`Error::Io`] for a failed status query.
 pub(crate) fn given_ancestors(path: &Path) -> Result<(), Error> {
+    given_ancestors_by(path, mount_of)
+}
+
+/// [`given_ancestors`] with `mount` as the reader of a level's mount ID.
+pub(super) fn given_ancestors_by(
+    path: &Path,
+    mount: impl Fn(&Path) -> std::io::Result<u64>,
+) -> Result<(), Error> {
     let absolute = step::call(Step::Open, || std::path::absolute(path))?;
+    let mut below = None;
     for ancestor in absolute.ancestors() {
-        match step::call(Step::Stat, || ancestor.symlink_metadata()) {
-            Ok(status) => admit(ancestor, &status)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        below = match step::call(Step::Stat, || ancestor.symlink_metadata()) {
+            Ok(status) => {
+                admit(ancestor, &status)?;
+                if let Some(below) = below {
+                    held_to(ancestor, &status, below, false, &mount)?;
+                }
+                Some(ancestor)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
-        }
+        };
     }
     Ok(())
+}
+
+/// The ID of the mount that `level` stands on, read through a handle that
+/// reads nothing of the entry. A symlink in `level`'s last place is read
+/// as itself; one ahead of it fails the open.
+fn mount_of(level: &Path) -> std::io::Result<u64> {
+    let name = CString::new(level.as_os_str().as_bytes())?;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let entry = step::call(Step::Open, || sys::open_nofollow(&name, flags))?;
+    step::call(Step::Stat, || sys::mount_id(&entry))
+}
+
+/// Refuses `level`, a name in the directory `above` of `status`, where the
+/// group or others can write `above` and `mount` reads two IDs that differ
+/// or fails for one of the two. Other accounts can make entries in such a
+/// directory, and a mount shows the store its own root in place of the
+/// entry it covers. With `absent`, a `level` that `mount` does not find
+/// passes. A `..` step is no name in `above`, and in every other directory
+/// `held_to` reads no ID.
+fn held_to(
+    above: &Path,
+    status: &std::fs::Metadata,
+    level: &Path,
+    absent: bool,
+    mount: impl Fn(&Path) -> std::io::Result<u64>,
+) -> Result<(), Error> {
+    if status.mode() & 0o022 == 0 || level.file_name().is_none() {
+        return Ok(());
+    }
+    match (mount(level), mount(above)) {
+        (Err(error), _) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        (Ok(level), Ok(above)) if level == above => Ok(()),
+        _ => Err(Refusal::Ancestor(format!(
+            "the mount ID of {} is unread or is not that of {}, the sticky directory above it \
+             that its group or others can write",
+            level.display(),
+            above.display()
+        ))
+        .into()),
+    }
 }
 
 /// Admits `ancestor` with `status` as a directory the running user or root
