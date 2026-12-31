@@ -11,7 +11,7 @@ fn pages(count: u16) -> NonZeroU16 {
 }
 
 /// The stored vectors' page counts: `VECTORS` gives a key's page under each, in this order.
-const COUNTS: [u16; 7] = [2, 3, 4, 5, 64, 1024, 65535];
+pub(super) const COUNTS: [u16; 7] = [2, 3, 4, 5, 64, 1024, 65535];
 
 /// Keys with their 64-bit words and their pages under [`COUNTS`]. The words and the pages were computed once,
 /// outside this tree, with the reference implementation of SipHash by its authors, built for one compression round
@@ -21,7 +21,7 @@ const COUNTS: [u16; 7] = [2, 3, 4, 5, 64, 1024, 65535];
 ///
 /// The rows: the all-zero key, the key `0, 1, ..., 31`, the all-ones key, four keys that share their first 31
 /// bytes, and four that share their first 8 bytes, the bytes the placement of format 1 read.
-const VECTORS: [(&[u8; 32], u64, [u16; 7]); 11] = [
+pub(super) const VECTORS: [(&[u8; 32], u64, [u16; 7]); 11] = [
     (&[0; 32], 0xea95_d2a2_102f_e582, [0, 1, 2, 2, 2, 386, 45802]),
     (
         b"\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\

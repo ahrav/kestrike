@@ -41,6 +41,11 @@
 //! - ONE-MERGE: a coverage write commits the bytes of one [`merged`] per entry, in order. [`Fencing::cover_begin`]
 //!   decides each entry's merge, on the thread that begins the write, and [`PageRequest::run`] builds the value
 //!   from the known value and those decisions, on the thread that issues the write.
+//! - ONE-PAGE: a coverage write carries entries of one page, and commits each under the page [`page_of`] gives
+//!   its key for the shard's page count. A [`Placed`] entry holds that page from the entry's hold on, with the
+//!   count it was asked under. [`Carried`] takes placed entries of one page and one count alone, and
+//!   [`Fencing::cover_begin_carried`] writes them under that page once the count is the shard's, so the write asks
+//!   no page again. [`Fencing::cover_begin`] places each of its entries and runs that body.
 //! - KEY-INDEX: the thread that issues a page's write or read builds a [`KeyIndex`] from every chunk of the value the
 //!   store returned, from each key to the positions of its chunks, before it records that value's version and chunk
 //!   count, and the reply carries the index to the fencing of that page. A write of keys the page holds takes their
@@ -110,6 +115,8 @@ mod format_tests;
 mod index_tests;
 #[cfg(test)]
 test_module! { mod saturated_tests; }
+#[cfg(test)]
+mod placed_tests;
 #[cfg(test)]
 mod placement_tests;
 #[cfg(test)]
@@ -303,7 +310,96 @@ const PAGE_PASS: FixedPass = FixedPass::new(0x656b_6972_7473_656b, 0x6567_6172_6
 /// Format 1 ([`PageFormat::Prefix`]) places `key` on the page its first 8 bytes, read as a little-endian `u64`,
 /// name mod `pages`. With one page both formats place every key on page 0.
 pub fn page_of(key: &[u8; 32], pages: NonZeroU16) -> u16 {
+    #[cfg(test)]
+    PAGE_ASKS.with(|asks| asks.set(asks.get() + 1));
     (PAGE_PASS.word(key) % u64::from(pages.get())) as u16
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAGE_ASKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The asks of [`page_of`] on the calling thread so far: a case that counts the asks of a call reads it ahead of
+/// the call and behind it.
+#[cfg(test)]
+pub(crate) fn page_asks() -> u64 {
+    PAGE_ASKS.with(std::cell::Cell::get)
+}
+
+/// An entry with the page of its key among the `pages` pages of a shard. [`Placed::new`] is its one constructor
+/// and asks [`page_of`], so the page a placed entry names is its key's page under the page count it names, and no
+/// caller can hand in another. An INVALIDATE's entry is placed once, at its hold, and carries its page to its page
+/// write. The hold hands it on by reference: a callee that took it by value would read the copy its caller has
+/// just stored in wider words than the caller wrote, a load that waits for those stores.
+#[derive(Debug, Clone, Copy)]
+pub struct Placed {
+    entry: Entry,
+    page: u16,
+    pages: NonZeroU16,
+}
+
+impl Placed {
+    /// `entry` with the page of its key among `pages`.
+    pub fn new(entry: Entry, pages: NonZeroU16) -> Self {
+        Self {
+            entry,
+            page: page_of(&entry.0, pages),
+            pages,
+        }
+    }
+
+    pub fn entry(&self) -> Entry {
+        self.entry
+    }
+
+    /// The page of the entry's key under the page count the entry was placed under.
+    pub fn page(&self) -> u16 {
+        self.page
+    }
+}
+
+/// The entries one page write carries: entries of one page, each placed under one page count.
+/// [`Carried::push`] is the one way in and compares each entry's page and page count with the first entry's, so
+/// a write that reads its page here writes every entry under the page of its key and asks no page again.
+#[derive(Debug)]
+pub struct Carried {
+    /// The page of the entries and the page count they were placed under; `None` while no entry is held.
+    on: Option<(u16, NonZeroU16)>,
+    entries: Vec<Entry>,
+}
+
+impl Carried {
+    pub fn with_capacity(entries: usize) -> Self {
+        Self {
+            on: None,
+            entries: Vec::with_capacity(entries),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.on = None;
+        self.entries.clear();
+    }
+
+    /// Adds `placed` behind the entries held.
+    ///
+    /// # Panics
+    ///
+    /// When `placed` lies on another page than the entries held, or was placed under another page count. One write
+    /// covers one page: an entry written under another page than its key's fences a page that no reader of the
+    /// key asks, so the check stands in every build.
+    pub fn push(&mut self, placed: &Placed) {
+        let of = (placed.page, placed.pages);
+        let on = *self.on.get_or_insert(of);
+        assert_eq!(of, on, "one write covers one page");
+        self.entries.push(placed.entry);
+    }
+
+    /// The entries, in the order they were pushed.
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
 }
 
 /// The table of the page formats: whether `page`, of a shard of `pages` pages, means under [`page_of`], by which a
@@ -1661,13 +1757,14 @@ impl Coverage {
         self.full -= 1;
     }
 
-    /// Covers every version of `key` in `interval`.
+    /// Covers every version of `key` in `interval`, on the page it asks for `key`.
+    #[cfg(test)]
     fn add(&mut self, key: [u8; 32], interval: Interval) {
         let hash = self.hash(&key);
         self.add_on(page_of(&key, self.pages), key, interval, hash);
     }
 
-    /// [`Coverage::add`] of `key`, which lies on page `page` and has hash `hash`.
+    /// Covers every version of `key`, which lies on page `page` and has hash `hash`, in `interval`.
     fn add_on(&mut self, page: u16, key: [u8; 32], interval: Interval, hash: KeyHash) {
         let at = usize::from(page);
         if self.saturated[at] {
@@ -1733,7 +1830,7 @@ impl Coverage {
         }
     }
 
-    /// `admits_with` predicts admission for `version` of `key` after [`Coverage::add`] adds `(key, interval)`.
+    /// `admits_with` predicts admission for `version` of `key` after [`Coverage::add_on`] adds `(key, interval)`.
     /// Version 0, a saturated page of `key` and a version inside one of the key's resulting intervals each
     /// return `false`.
     pub(crate) fn admits_with(&self, (key, interval): Entry, version: CacheVersion) -> bool {
@@ -2938,14 +3035,45 @@ impl Fencing {
         if let Some(withdraw) = self.withdrawn {
             return Err(withdraw);
         }
-        let page = page_of(&entries[0].0, self.coverage.pages);
+        // Each entry is placed here, which asks its page, and `Carried::push` refuses keys of two pages.
+        let mut carried = Carried::with_capacity(entries.len());
+        for &entry in entries {
+            carried.push(&Placed::new(entry, self.coverage.pages));
+        }
+        self.cover_begin_carried(&carried)
+    }
+
+    /// [`Fencing::cover_begin`] for entries that carry their pages, and the body of both: it asks no page.
+    /// `carried` holds entries of one page, each on the page of its key under the page count it was placed under
+    /// ([`Carried::push`]), and the call writes them under that page once it has compared that count with the
+    /// shard's.
+    ///
+    /// # Errors
+    ///
+    /// The latched withdrawal, before any change to the coverage.
+    ///
+    /// # Panics
+    ///
+    /// When `carried` holds no entry, or its entries were placed under another page count than the shard's `B`.
+    /// A shard's page count is fixed when its record is created, so an entry meets another count only where it was
+    /// placed for another shard; its page would then be a page of that count, and the check stands in every build.
+    pub fn cover_begin_carried(
+        &mut self,
+        carried: &Carried,
+    ) -> Result<Option<PageRequest>, Withdraw> {
+        if let Some(withdraw) = self.withdrawn {
+            return Err(withdraw);
+        }
+        let (page, pages) = carried.on.expect("a page write carries an entry");
+        assert_eq!(
+            pages, self.coverage.pages,
+            "an entry is placed under the shard's page count"
+        );
+        let entries = carried.entries();
         let coverage = Arc::make_mut(&mut self.coverage);
         for &(key, interval) in entries {
-            let on = page_of(&key, coverage.pages);
-            assert_eq!(on, page, "one write covers one page");
-            // The page just checked is the entry's, so the coverage takes it and asks for no page again.
             let hash = coverage.hash(&key);
-            coverage.add_on(on, key, interval, hash);
+            coverage.add_on(page, key, interval, hash);
         }
         if !self.complete() {
             return Ok(None);
@@ -2966,7 +3094,11 @@ impl Fencing {
         let limits = coverage.limits;
         let merged = |entry: Entry, change| match change {
             Change::Entry => {}
-            Change::Hull(hull) => coverage.add(entry.0, hull),
+            Change::Hull(hull) => {
+                // The hull is of a key of the write's page, so the coverage asks no page for it.
+                let hash = coverage.hash(&entry.0);
+                coverage.add_on(page, entry.0, hull, hash);
+            }
             Change::Saturated => coverage.saturate(page),
         };
         let lookup = index.map(|index| (index, basis.version()));
@@ -3144,7 +3276,24 @@ impl Fencing {
 
     /// Adds `entry` to the coverage with no request, so FILL admission refuses its versions while its write waits.
     pub fn hold(&mut self, (key, interval): Entry) {
-        Arc::make_mut(&mut self.coverage).add(key, interval);
+        self.hold_placed(&Placed::new((key, interval), self.coverage.pages));
+    }
+
+    /// [`Fencing::hold`] of an entry that carries its page, and the body of both: it asks no page.
+    ///
+    /// # Panics
+    ///
+    /// When `placed` was placed under another page count than the shard's `B`, as
+    /// [`Fencing::cover_begin_carried`] refuses it: the coverage counts an entry on the page it is held under.
+    pub fn hold_placed(&mut self, placed: &Placed) {
+        assert_eq!(
+            placed.pages, self.coverage.pages,
+            "an entry is placed under the shard's page count"
+        );
+        let coverage = Arc::make_mut(&mut self.coverage);
+        let (key, interval) = &placed.entry;
+        let hash = coverage.hash(key);
+        coverage.add_on(placed.page, *key, *interval, hash);
     }
 
     /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]

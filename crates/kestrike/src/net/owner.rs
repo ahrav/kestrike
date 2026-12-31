@@ -44,8 +44,11 @@ use crate::storage::CacheVersion;
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::checkpoint::{StagedCheckpoint, UnitTerms, Units};
 use crate::storage::page_coverage::{
-    Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Withdraw, page_of,
+    Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Placed, Withdraw,
 };
+// The cases of this module ask a key's page; the owner itself asks it through `Placed::new` alone.
+#[cfg(test)]
+use crate::storage::page_coverage::page_of;
 use crate::storage::store::StoreError;
 #[cfg(test)]
 use crate::storage::store::{Client, Store, WatermarkLog};
@@ -7022,15 +7025,17 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let session = |asker: Option<Asker>| asker.map(|asker| (asker.peer, asker.epoch));
         let joins = |held: &Pair| {
-            held.entry == entry
+            held.placed.entry() == entry
                 && (asker.is_none()
                     || held.asker.is_none()
                     || session(held.asker) == session(asker))
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Pair| asker.is_some() && joins(held) && held.asker.is_some();
-        let page = page_of(&entry.0, pages);
-        // HELD-COVERED: The coverage must cover `entry.1.low()` for `entry.0` whenever `held.entry == entry`.
+        // The hold's one ask of the key's page: the placed entry carries it to the coverage, to the held list and to the page write.
+        let placed = Placed::new(entry, pages);
+        let page = placed.page();
+        // HELD-COVERED: The coverage must cover `entry.1.low()` for `entry.0` whenever `held.placed.entry() == entry`.
         let covered = coverage.covers(&entry.0, entry.1.low());
         let at = if covered {
             #[cfg(test)]
@@ -7047,7 +7052,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return Ok(None);
         }
         // COMMITTED-REPEAT: An acknowledged page write in this tenure satisfies an unmatched wire INVALIDATE when `acknowledged_blocks(entry)` returns true.
-        let twin = (covered.then(|| self.held.find(page, |held| held.entry == entry))).flatten();
+        let twin =
+            (covered.then(|| self.held.find(page, |held| held.placed.entry() == entry))).flatten();
         let repeat = asker.filter(|_| covered && twin.is_none()).filter(|_| {
             let blocked =
                 (self.coverage.as_ref()).is_some_and(|fencing| fencing.acknowledged_blocks(entry));
@@ -7091,14 +7097,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         if let Some(asker) = repeat.filter(|_| !waits) {
             if !self.serve.queue_invalidated(asker, entry) {
-                self.held.keep_repeat(asker, entry);
+                self.held.keep_repeat(asker, &placed);
             }
             return Ok(removal);
         }
         let fencing = (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed");
-        fencing.hold(entry);
-        self.held.hold(page, entry, asker, twin, !waits);
+        fencing.hold_placed(&placed);
+        self.held.hold(&placed, asker, twin, !waits);
         Ok(removal)
     }
 
@@ -7251,8 +7257,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let Some(page) = self.held.next_page(after, waiting) else {
             return Ok(None);
         };
-        let (entries, count) = self.held.carry(page);
-        match fencing.cover_begin(entries) {
+        let (carried, count) = self.held.carry(page);
+        match fencing.cover_begin_carried(carried) {
             Ok(Some(request)) => {
                 self.held.fly(page, count);
                 Ok(Some(request))
@@ -7365,7 +7371,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             #[cfg(test)]
             super::owner_drain_tests::ROWS_ENDED.with(|rows| rows.set(rows.get() + 1));
-            let entry = pair.entry;
+            let entry = pair.placed.entry();
             // The send round discards INVALIDATED replies for stale epochs, so the epoch check preserves ring capacity for the peer's active session.
             let asker = pair.asker.filter(|asker| {
                 (self.sessions.active(asker.peer)).is_some_and(|live| live.epoch == asker.epoch)
