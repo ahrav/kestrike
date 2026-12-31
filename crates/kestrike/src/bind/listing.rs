@@ -5,7 +5,9 @@
 //! [`admitted`] for the tool's version and [`arrays`] for a listing's
 //! output. A text the check refuses is read for nothing. A bind reads the
 //! version's line, its capture's address listing, the three listings of
-//! its capture's IPv6 program (the host's links, routes and rules) and
+//! its capture's IPv6 program (the host's links, routes and rules), the
+//! two listings of its capture's program of the links and the IPv4 rules
+//! and
 //! each listing of the
 //! ENI's neighbor entries and the output of each run of a neighbor
 //! read's keyed proxy lookups, and fails closed on each; a release that
@@ -81,9 +83,10 @@
 //! as its name or its alias, other than the five the tool escapes, which
 //! the tool prints raw. While it stands, a release on that host fails its
 //! `network` step at the first link listing, and a bind refuses: at its
-//! capture, with `ip`, where the device is the ENI, and on a host with
-//! IPv6 whichever device it is, since the capture's IPv6 program lists
-//! every link; and at its neighbor read, with `neighbors`, where a proxy
+//! capture, with `ip`, whichever device it is, since the capture's
+//! program of the links and the IPv4 rules lists every link on every
+//! host, as its IPv6 program does on a host with IPv6; and at its
+//! neighbor read, with `neighbors`, where a proxy
 //! entry stands on the device, whose name the proxy listing prints as
 //! the entry's `dev`.
 //!
@@ -663,7 +666,8 @@ impl<'v> Link<'v> {
 
 /// The devices of `listing`, the array of a link listing: what
 /// `ip -json link show` printed at a restore, and what the `link show` of
-/// a capture's IPv6 program printed.
+/// a capture's IPv6 program and of its program of the links and the IPv4
+/// rules printed.
 ///
 /// # Errors
 ///
