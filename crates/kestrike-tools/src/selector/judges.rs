@@ -1176,7 +1176,7 @@ pub(super) fn share_of(id: &str, count: usize) -> usize {
 /// `join_shares` joins the calls that ran `target` in `count` shares, 2 or more, into the summary that one
 /// call of the whole target prints, so [`judge_run`] judges the run as one whole run. `summaries` are
 /// [`parse_summaries`]' for the one text of all calls. The target's summary line at
-/// place `share`, counted from 0 in the text's order, is of the call that ran the listed tests, runnable
+/// place `share`, counted from 0 in the text's order, is of the call that named the listed tests, runnable
 /// and ignored, that [`share_of`] places in `share`. A failed test and an outcome behind the last
 /// summary line pass the join and are `judge_run`'s to refuse. The other targets' summaries stay as they
 /// are. A reason writes a test's name, a path and an unlisted target as [`python::repr`] writes a string.
