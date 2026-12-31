@@ -3744,7 +3744,7 @@ fn two_submits_and_two_picks_reach_the_native_layer_as_two_submits_and_then_two_
     SCRIPT.with_borrow_mut(|script| script.finished.push_back(1));
     let picked = [(); 2].map(|()| drained_pick(&mut disk, 8).0);
     let queue: Vec<Call> = (calls()[before..].iter().copied())
-        .filter(|call| matches!(call, Call::Submit | Call::Poll))
+        .filter(|call| matches!(call, Call::Submit | Call::Poll | Call::Reap))
         .collect();
     assert_eq!(
         (picked, queue.as_slice()),
