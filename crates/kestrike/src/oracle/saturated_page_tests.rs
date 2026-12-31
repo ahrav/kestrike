@@ -1,14 +1,15 @@
 //! Retention and preservation read a `PageSaturated` row by its key and its
 //! place: ahead of an activation it accounts for each captured entry of the
-//! key that the activation's load did not restore, which the account counts
-//! as omitted, and it accounts for no other member.
+//! key that no row of the activated tenure shows resident. The account counts
+//! such an entry as omitted where it is unserved and recorded damage does not
+//! excuse it. The row accounts for no other member.
 
 use super::checker::check;
 use super::golden::*;
 use super::history::History;
-use super::ids::{KeyId, Label, OpId, Tenure};
+use super::ids::{ClockSample, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
-use super::outcome::Outcome;
+use super::outcome::{Outcome, VisibilityCause};
 use super::preservation::{NEVER_SERVED, Preserved, preserved};
 use super::rules::{Rule, without};
 use super::script::Script;
@@ -17,6 +18,8 @@ use super::verdict::{RuleText, Verdict, Violation};
 
 /// The payload unit of `(K, A)`.
 const PAYLOAD: u32 = 10;
+/// A second at which each published entry has expired.
+const LATE: u64 = u32::MAX as u64;
 
 /// `CUT` captures the published entries `(K, A)` and `(J, C)`, each on units of its own. Returns the two captures.
 fn captured(s: &mut Script) -> [OpId; 2] {
@@ -147,8 +150,8 @@ fn a_restored_member_on_a_saturated_page_that_only_misses_answer_fails_as_unserv
     );
 }
 
-/// A row of another key, a row behind the activation, whose page the load did not read, and a row that carries no
-/// information account for no member.
+/// A row of another key, a row behind the activation, which tells of a value stored behind the load, and a row that
+/// carries no information account for no member.
 #[test]
 fn a_saturated_page_row_accounts_for_its_own_key_at_a_later_activation_alone() {
     let rule = rule!("a retained entry outside every damage set was lost on host loss");
@@ -211,4 +214,50 @@ fn a_damaged_member_on_a_saturated_page_stays_excused() {
     assert_eq!((account.members, account.served), (2, 1));
     assert_eq!(account.excused, [(K, A)]);
     assert_eq!(account.omitted, []);
+}
+
+/// A load that omits an entry leaves it at no time resident, so a row that shows it resident in the activated tenure
+/// takes the page's account away. Each history fails as it does with no row of the page: an eviction ahead of the
+/// tenure's first restore stands in for a recorded one, and behind it, or beside another end or an expired lookup, the
+/// entry is lost.
+#[test]
+fn a_member_that_its_tenure_shows_resident_is_no_omission() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let stale = rule!("a recovery-time stale refusal stood in for a recorded eviction");
+    type Rows = fn(&mut Script);
+    let cases: [(&str, RuleText, Rows); 5] = [
+        ("an eviction ahead of the first restore", stale, |s| {
+            s.evict(K, A);
+            s.restore(J, C, CUT);
+        }),
+        ("an eviction behind the first restore", lost, |s| {
+            s.restore(J, C, CUT);
+            s.evict(K, A);
+        }),
+        ("an expiry", lost, |s| {
+            s.restore(J, C, CUT);
+            s.expire(K, A, LATE);
+        }),
+        ("an expired lookup", lost, |s| {
+            s.restore(J, C, CUT);
+            let lookup = s.begin_lookup(K, ClockSample::Seconds(LATE));
+            s.end_lookup(lookup, Outcome::Expired, Some(A));
+        }),
+        ("an end of its visibility", stale, |s| {
+            s.ended(K, A, VisibilityCause::Eviction);
+            s.restore(J, C, CUT);
+        }),
+    ];
+    for (what, rule, rows) in cases {
+        for on_page in [false, true] {
+            let mut s = Script::new();
+            let [first, _] = captured(&mut s);
+            if on_page {
+                saturated(&mut s, K);
+            }
+            s.activate(RECOVERED, Some(T1), Some(CUT));
+            rows(&mut s);
+            assert_lost(&s.finish(), rule, first, &format!("{what}, {on_page}"));
+        }
+    }
 }

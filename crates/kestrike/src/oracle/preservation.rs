@@ -86,13 +86,13 @@
 //!
 //! A member is omitted when it is neither served nor excused, a tenure below
 //! the activated one stored its key's coverage page saturated ahead of the
-//! activation, and the activated tenure did not restore it: the warm load
-//! omits every version of a key on such a page (the retention module states
-//! the rule, [`omitted`]). It was retained and eligible at the cut, so it
-//! counts as a member, and the account lists it apart from the excused ones.
-//! A member that the load restored is no omission: answered only by misses,
-//! it fails as it does with no such page. A planned handoff whose account
-//! lists an omitted member is not exact.
+//! activation, and no row of the activated tenure shows it resident: the warm
+//! load omits every version of a key on such a page (the retention module
+//! states the rule, [`omitted`]). It was retained and eligible at the cut, so
+//! it counts as a member, and the account lists it apart from the excused
+//! ones. A member that the load restored is no omission: answered only by
+//! misses, it fails as it does with no such page. A planned handoff whose
+//! account lists an omitted member is not exact.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
@@ -145,7 +145,8 @@ pub(crate) struct Preserved {
     /// The members never served whose loss recorded damage accounts for.
     pub(crate) excused: Vec<(KeyId, Label)>,
     /// The members that the activation's load omitted for their saturated
-    /// coverage page and that recorded damage does not account for.
+    /// coverage page and that recorded damage does not account for: one for
+    /// each capture row, as `members` counts them.
     pub(crate) omitted: Vec<(KeyId, Label)>,
     /// The entries the activation's cut captured before it, where the
     /// activation's own tenure dropped that cut, and 0 otherwise. A dropped

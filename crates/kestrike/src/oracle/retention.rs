@@ -202,10 +202,10 @@
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 //!
 //! A `PageSaturated` row records that a tenure stored the coverage page of the row's key saturated. A later tenure's
-//! warm load omits every version of a key on such a page, so a captured entry of the key that the load did not restore
-//! is an omission: retained and eligible at the cut, omitted at the warm load for the saturated page, and counted
-//! ([`omitted`]). The entry stays in the retained set. The row accounts for no entry that the load restored: such an
-//! entry owes its hit as it does with no row.
+//! warm load omits every version of a key on such a page, so a captured entry of the key that no row of the tenure
+//! shows resident is an omission: retained and eligible at the cut, omitted at the warm load for the saturated page,
+//! and counted ([`omitted`]). The entry stays in the retained set. The row accounts for no entry that the tenure
+//! restored, read or ended: such an entry is judged as it is with no row.
 
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
@@ -766,24 +766,35 @@ pub(super) fn damages(
 
 /// Whether `activation`'s load omitted captured `entry` for its saturated
 /// coverage page: a `PageSaturated` row of the entry's key stands ahead of
-/// the activation, and so names an earlier tenure, and the activated tenure
-/// restored the entry from no capture of its cut.
+/// the activation, and so names an earlier tenure, and no row of the
+/// activated tenure shows the entry resident: a restore of it from the cut,
+/// a hit or an expired lookup of it, or an end of it, as an eviction is.
 pub(super) fn omitted(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
 ) -> bool {
-    let of_key = |kind| {
-        rows.iter()
-            .filter(move |row| row.kind == kind && row.records_event() && row.key() == entry.key())
-    };
-    let saturated =
-        of_key(ActionKind::PageSaturated).any(|row| row.responded < Some(activation.at));
-    let restored = of_key(ActionKind::Restore).any(|row| {
-        row.label == entry.label && row.cut == activation.cut && log.tag(row) == activation.tenure
+    let saturated = rows.iter().any(|row| {
+        row.kind == ActionKind::PageSaturated
+            && row.records_event()
+            && row.key() == entry.key()
+            && row.responded < Some(activation.at)
     });
-    holds(Rule::SaturatedPage) && saturated && !restored
+    let resident = rows.iter().any(|row| {
+        let shown = match row.kind {
+            ActionKind::Restore => row.cut == activation.cut,
+            ActionKind::Lookup => matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired)),
+            ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => true,
+            _ => false,
+        };
+        shown
+            && row.records_event()
+            && row.acquired_key() == entry.key()
+            && row.label == entry.label
+            && log.tag(row) == activation.tenure
+    });
+    holds(Rule::SaturatedPage) && saturated && !resident
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
