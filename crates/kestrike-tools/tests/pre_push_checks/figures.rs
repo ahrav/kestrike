@@ -1,0 +1,126 @@
+//! Use invented figures in these test cases.
+
+use super::push::{Fixture, Run, ZERO};
+use super::sent::tracks_an_unrelated_root;
+
+const PAGE: &str = "docs/page.md";
+
+const READING: &str = "The pass took 11 ms.\n";
+
+fn announced(head: &str, base: &str) -> String {
+    format!(
+        "pre-push: {}: tool.sh scan-document-figures --base {}\n",
+        &head[..12],
+        &base[..12]
+    )
+}
+
+fn starts(run: &Run) -> usize {
+    run.stderr
+        .matches(": tool.sh scan-document-figures --base ")
+        .count()
+}
+
+#[test]
+fn an_added_reading_fails_the_push_and_names_the_command_that_repeats_the_scan() {
+    let fx = Fixture::new();
+    let head = fx.commit(&[(PAGE, READING)]);
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    let lines = format!(
+        "{}refused figure docs/page.md:1: The pass took 11 ms.\n",
+        announced(&head, &fx.base)
+    );
+    assert!(run.stderr.contains(&lines), "{}", run.stderr);
+    let failure = format!(
+        "pre-push: failed: scripts/tool.sh scan-document-figures --base {} --head {head}\n",
+        fx.base
+    );
+    assert!(run.stderr.ends_with(&failure), "{}", run.stderr);
+    assert_eq!(run.stderr.matches("failed: ").count(), 1, "{}", run.stderr);
+}
+
+#[test]
+fn a_marked_figure_passes_the_push_and_its_line_is_printed() {
+    let fx = Fixture::new();
+    let head = fx.commit(&[(
+        PAGE,
+        "<!-- figures: tool-time -->\nThe suite took 11 min.\n",
+    )]);
+    let run = fx.push(&[(&head, &fx.base)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("marked tool-time docs/page.md:2: The suite took 11 min.\n"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn a_push_that_changes_no_page_starts_no_scan() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[(PAGE, READING)]);
+    let head = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!((run.code, starts(&run)), (Some(0), 0), "{}", run.stderr);
+}
+
+#[test]
+fn a_page_that_a_merge_of_main_brings_is_not_judged_and_an_earlier_push_s_page_is() {
+    let fx = Fixture::new();
+    let main = fx.commit(&[("docs/main.md", READING)]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["merge", "-q", "--no-edit", &main]);
+    let merged = fx.git(&["rev-parse", "HEAD"]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    let run = fx.push(&[(&merged, &held)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&announced(&merged, &main)),
+        "{}",
+        run.stderr
+    );
+    let earlier = fx.commit(&[(PAGE, "The drive took 22 ms.\n")]);
+    let head = fx.commit(&[("docs/next.md", "One.\n")]);
+    let run = fx.push(&[(&head, &earlier)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("refused figure docs/page.md:1: "),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn two_lines_of_one_tip_with_one_fork_scan_its_pages_once() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let head = fx.commit(&[(PAGE, "One.\n")]);
+    let run = fx.push(&[(&head, &held), (&head, &fx.base)]);
+    assert_eq!((run.code, starts(&run)), (Some(0), 1), "{}", run.stderr);
+}
+
+#[test]
+fn a_clone_without_the_main_ref_compares_with_the_remote_commit_or_says_that_it_skips() {
+    let fx = Fixture::new();
+    let held = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    let head = fx.commit(&[(PAGE, READING)]);
+    fx.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    let run = fx.push(&[(&head, &held)]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&announced(&head, &held)),
+        "{}",
+        run.stderr
+    );
+    tracks_an_unrelated_root(|args| fx.git(args));
+    let run = fx.push(&[(&head, ZERO)]);
+    assert_eq!(starts(&run), 0, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("document-figure scan skipped\n"),
+        "{}",
+        run.stderr
+    );
+}

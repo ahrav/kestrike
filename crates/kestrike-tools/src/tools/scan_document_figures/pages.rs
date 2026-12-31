@@ -1,0 +1,211 @@
+//! [`page`] splits a document into sentences and table rows and records the active mark, if any, for each.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use super::wording::{bare, compiled, figure, tells};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Bound,
+    Input,
+    ToolTime,
+    FaultOutcome,
+    Simulated,
+}
+
+impl Kind {
+    pub const ALL: [Self; 5] = [
+        Self::Bound,
+        Self::Input,
+        Self::ToolTime,
+        Self::FaultOutcome,
+        Self::Simulated,
+    ];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Bound => "bound",
+            Self::Input => "input",
+            Self::ToolTime => "tool-time",
+            Self::FaultOutcome => "fault-outcome",
+            Self::Simulated => "simulated",
+        }
+    }
+
+    pub fn mark(self) -> String {
+        format!("<!-- figures: {} -->", self.word())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub line: usize,
+    pub text: String,
+    pub reading: bool,
+    pub mark: Option<Kind>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Page {
+    pub parts: Vec<Part>,
+    pub untaken: Vec<(usize, String)>,
+}
+
+static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"^(?:[-*+]|\d{1,9}[.)])\s+"));
+
+static DELIMITER: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$"));
+
+static ENDED: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r#"[.!?][*_)"'\]”’]*\s+(?P<next>[^\s\p{Ll}])"#));
+
+#[derive(Default)]
+struct Reader {
+    page: Page,
+    mark: Option<Kind>,
+    prose: Vec<(usize, String)>,
+    lead: String,
+}
+
+impl Reader {
+    fn push(&mut self, line: usize, text: String, reading: bool) {
+        self.page.parts.push(Part {
+            line,
+            text,
+            reading,
+            mark: self.mark,
+        });
+    }
+
+    fn sentences(&mut self) {
+        let mut text = String::new();
+        let mut starts = Vec::new();
+        for (line, words) in std::mem::take(&mut self.prose) {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            starts.push((text.len(), line));
+            text.push_str(&words);
+        }
+        let Some(&(_, mut line)) = starts.first() else {
+            return;
+        };
+        let read = bare(&text);
+        let ends: Vec<usize> = ENDED
+            .captures_iter(&read)
+            .filter(|found| {
+                let before = &read[..found.get_match().start()];
+                !before.ends_with("e.g") && !before.ends_with("i.e")
+            })
+            .map(|found| found.name("next").map_or(text.len(), |next| next.start()))
+            .chain([text.len()])
+            .collect();
+        let mut from = 0;
+        for end in ends {
+            if let Some((_, at)) = starts.iter().rev().find(|(start, _)| *start <= from) {
+                line = *at;
+            }
+            let sentence = &read[from..end];
+            let reading = figure(sentence) && tells(sentence);
+            self.push(line, text[from..end].trim_end().to_owned(), reading);
+            sentence.clone_into(&mut self.lead);
+            from = end;
+        }
+    }
+
+    fn table(&mut self, rows: &[(usize, String)]) {
+        let introduced = tells(&std::mem::take(&mut self.lead));
+        let mut heads: Vec<bool> = Vec::new();
+        for (at, (line, row)) in rows.iter().enumerate() {
+            if at == 1 {
+                continue;
+            }
+            let read = bare(row);
+            let cells: Vec<&str> = read.trim_matches('|').split('|').collect();
+            let told: Vec<bool> = cells.iter().map(|cell| tells(cell)).collect();
+            let reading = cells.iter().enumerate().any(|(column, cell)| {
+                let headed = heads.get(column).copied().unwrap_or(false);
+                figure(cell) && (told[column] || at > 0 && (introduced || headed))
+            });
+            if at == 0 {
+                heads = told;
+            }
+            self.push(*line, row.clone(), reading);
+        }
+    }
+}
+
+fn words(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn fence(line: &str) -> Option<(char, usize)> {
+    let sign = line.chars().next().filter(|sign| "`~".contains(*sign))?;
+    let rest = line.trim_start_matches(sign);
+    let length = line.len() - rest.len();
+    (length >= 3 && !(sign == '`' && rest.contains(sign))).then_some((sign, length))
+}
+
+pub fn page(text: &str) -> Page {
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_start_matches([' ', '\t', '>']).trim_end())
+        .collect();
+    let mut reader = Reader::default();
+    let mut open: Option<(char, usize)> = None;
+    let mut at = 0;
+    while at < lines.len() {
+        let (number, line) = (at + 1, lines[at]);
+        at += 1;
+        let next = lines.get(at).copied().unwrap_or("");
+        if line.is_empty() {
+            reader.sentences();
+            reader.mark = None;
+        } else if let Some((sign, length)) = open {
+            if line.trim_start_matches(sign).is_empty() && line.len() >= length {
+                open = None;
+            } else {
+                reader.push(number, words(line), figure(line) && tells(line));
+            }
+        } else if line.starts_with("<!--") && line.contains("figures") {
+            let ahead = reader.prose.is_empty() && reader.mark.is_none() && !next.is_empty();
+            reader.sentences();
+            match Kind::ALL.into_iter().find(|kind| kind.mark() == line) {
+                Some(kind) if ahead => reader.mark = Some(kind),
+                _ => reader.page.untaken.push((number, words(line))),
+            }
+        } else if let Some(opened) = fence(line) {
+            reader.sentences();
+            reader.lead.clear();
+            open = Some(opened);
+        } else if line.contains('|') && next.contains('|') && DELIMITER.is_match(next) {
+            reader.sentences();
+            let first = at - 1;
+            while at < lines.len() && !lines[at].is_empty() && !lines[at].starts_with("<!--") {
+                at += 1;
+            }
+            let rows: Vec<(usize, String)> = (first..at)
+                .map(|row| (row + 1, words(lines[row])))
+                .collect();
+            reader.table(&rows);
+        } else {
+            let item = ITEM.find(line).map_or(0, |found| found.end());
+            let heading = line.starts_with('#');
+            if item > 0 || heading {
+                reader.sentences();
+            }
+            reader.prose.push((number, words(&line[item..])));
+            if heading {
+                reader.sentences();
+            }
+        }
+    }
+    reader.sentences();
+    reader.page
+}
+
+#[cfg(test)]
+#[path = "pages_tests.rs"]
+mod tests;

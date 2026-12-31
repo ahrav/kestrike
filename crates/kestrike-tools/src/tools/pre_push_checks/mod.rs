@@ -121,6 +121,7 @@
 mod cancel;
 mod clock;
 mod devices;
+mod figures;
 mod lock;
 mod piped;
 mod place;
@@ -316,7 +317,9 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     for line in &lines {
         let mut noted = Ok(());
         let planned = plan.line(&argument(line), |skipped| {
-            noted = say(&format!("pre-push: {skipped}"));
+            noted = say(&format!(
+                "pre-push: {skipped}, document-figure scan skipped"
+            ));
         });
         cancel::check()?;
         noted?;
@@ -345,6 +348,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
             ));
         }
     }
+    failures.extend(figures::failures(&plan)?);
     let stderr = io::stderr();
     for commit in plan.sent() {
         let said = say(&format!(
