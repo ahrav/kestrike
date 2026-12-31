@@ -3606,7 +3606,13 @@ row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
 envelope but for `eni` and the network function of `devices`, and the two
 aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
-`supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
+`supported`. The platform owner is the lead whose session is to run a row's
+profiles. The mark shows no pass: the lane refuses a profile on an unsupported
+row ahead of its build, so the mark opens the runs, and each credit rests on the
+receipts of its own run. The owner sets it once at least one profile `runs` on
+the row, every field of the envelope is read from a host of its instance type,
+and a second reader who took none of those readings has compared the two. The
+change that sets it names what stays `pending`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 `cpu family` and `model` on x86_64), which the host must report exactly. Each
 profile names a disposition on every row: `runs`, `pending` while the
