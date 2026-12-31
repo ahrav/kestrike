@@ -1903,8 +1903,10 @@ pub(super) fn reusing_with<C: Call>(
     let name = record_name("reuse", last);
     let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
     // The settle record stands only over a taken record, behind a cut and behind the reuse record. A fault
-    // between the two publications then leaves a reuse record with no settle record, which `check` reads as
-    // no result, and never a settle record that states the form `killed` beside no reuse record.
+    // between the two publications then leaves a reuse record with no settle record. The missing settle
+    // record keeps `check` from passing the cycle, and a hit that fails the cycle still reads `check:1` or
+    // `check:2` ahead of it. No fault leaves a settle record that states the form `killed` beside no reuse
+    // record.
     let form_stated = match (&published, &took, &passed) {
         (Ok(()), Some(record), Err(why)) if cut(why) => {
             late_completion::stated((dir, base, last), late_completion::Form::Killed, record)

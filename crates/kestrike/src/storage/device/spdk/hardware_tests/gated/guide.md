@@ -2166,18 +2166,24 @@ The settle record is written at the pass's end, only behind a cut and only behin
 
 | How the pass ended | What `reuse` does |
 | --- | --- |
-| a call ended with the channel's report of a channel that ended or broke, which is what the kill leaves, behind the two lines | publishes its reuse record, whose list ends at the key of the cut call, then `cell-settle.<ordinal>` with the form `killed`, the number of the taken ask and the SHA-256 of the taken record, and exits 0. Where the reuse record cannot be published it publishes no settle record and exits 1 |
+| a call ended with the channel's report of a channel that ended or broke, which is what the kill leaves, behind the two lines | publishes its reuse record, whose list ends at the key of the cut call, then `cell-settle.<ordinal>` with the form `killed`, the number of the taken ask and the SHA-256 of the taken record, and exits 0 |
 | whole, at a call's limit or on another error, behind the two lines | publishes its reuse record and no settle record, says why on the error stream and exits 1: the kill cut nothing, and `check` reads the cycle as no result, since no settle record states its form |
-| with no record taken | prints no line, publishes its reuse record and exits 1 |
+| with no record taken | publishes its reuse record and exits 1. It has printed no line, or `ASKED` alone where the `INSTANT` line could not be written behind it. A pass that meets a hit with other bytes ahead of a take ends as the next row states, with exit 0 |
 | at a hit with other bytes | as every `reuse`: it names the key under `other`, writes no settle record and exits 0, and `check` fails the cycle with `check:1` |
+
+An error of either publication takes precedence over the row's own exit: where the reuse record or the
+settle record cannot be published, `reuse` exits 1, also in a row that states exit 0, and where the reuse
+record cannot be published it publishes no settle record.
 
 It exits 1 as well, behind its reuse record and with no settle record, where an ask cannot be published,
 where no record answers one inside its limit or one answers under another session, and where the record it
 would take holds no counts of `late` or names a range.
 
-The settle record of this form states that a write was outstanding at the taken ask and that the channel's
-end cut the pass behind it; it does not show that this write was outstanding at the signal, nor that the
-kill was what ended the channel.
+The settle record of this form states that this `reuse` read a record of the owner that names a payload
+write or a metadata command outstanding at the taken ask, and that a call of the pass behind it ended with an
+error of the channel. It does not show a write in every case, since a metadata command may be a read; it
+does not show that the named command was outstanding at the signal, nor that the kill was what ended the
+channel.
 
 `quiet` is started behind the second tenure's `reuse`, ahead of `check`. It reads the delay's record, returns
 once the wall clock reads at or past the delay's end plus its latency, and prints `QUIET` with the record's
