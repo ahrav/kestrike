@@ -6209,9 +6209,11 @@ fn host_rows(side: &str, sole: Option<&Result<String, String>>, boot: Option<&st
 /// host's read of its IOMMU class. A value whose read failed or was not made is `None`, and its row
 /// reads `unread`: no row is left out. The state directory reads `this-cycle` only where the check of
 /// retained state holds, behind a look ahead of the start that held, which every caller has passed.
-/// The volume reads `this-cycle cleared-whole` with what the read ahead of the start showed, `cleared`,
-/// only where that read's volume is the one that the serving child's two files name; else it reads
-/// `unread`. The fresh open
+/// The volume's two rows stand only where the check of retained state holds, since that check alone
+/// holds the child's two files to the child of the readiness line: `volume id` then reads the volume
+/// that both files name, and the volume reads `this-cycle cleared-whole` with what the read ahead of
+/// the start showed, `cleared`, where that read's volume is that one; else both read `unread`. The
+/// fresh open
 /// is the row `volume-roots`. No row is of the store's table.
 fn look_rows(
     owners: Option<u8>,
@@ -6234,7 +6236,8 @@ fn look_rows(
         Some(true) => "present",
         None => unread,
     };
-    let volume = retained.and_then(|(kept, _)| kept.volume());
+    let held = retained.filter(|(_, shown)| shown.is_ok());
+    let volume = held.and_then(|(kept, _)| kept.volume());
     let cleared = cleared.filter(|read| volume.as_deref() == Some(read.volume.as_str()));
     let state = match retained {
         Some((_, Ok(_))) => Place::ThisCycle,
@@ -9280,13 +9283,17 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&dead))),
         row(1, "LOOK\towners\tstatus\t0")
     );
-    // A warm open: state that is retained, and roots that are not this cycle's.
+    // A warm open: state that is retained, and roots that are not this cycle's. The volume's two
+    // rows read `unread` with it: the two files name one volume, and the check that holds them to
+    // the child of the readiness line refused.
     let loaded = Retained {
         files: [Some(&warm), Some(&own)],
         ..kept
     };
     let other = [
+        (5, "LOOK\tvolume\tid\tunread".to_owned()),
         (6, "LOOK\tplace\tstate-directory\tother".to_owned()),
+        (7, "LOOK\tplace\tvolume\tunread".to_owned()),
         (8, "LOOK\tplace\tvolume-roots\tother".to_owned()),
     ];
     assert_eq!(
@@ -9341,6 +9348,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         Some(false),
     );
     let two = [
+        (5, "LOOK\tvolume\tid\tunread".to_owned()),
         (6, "LOOK\tplace\tstate-directory\tother".to_owned()),
         (7, "LOOK\tplace\tvolume\tunread".to_owned()),
     ];
