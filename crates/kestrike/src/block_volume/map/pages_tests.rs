@@ -113,9 +113,15 @@ fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
         tree.read(&mut pages, top, 26_111, &mut pair).unwrap();
         assert_eq!(pair, want);
     }
-    // Page two is the left directory, needed by both roots. A seal alone cannot distinguish the wrong kind or first block.
+    // Page two is the left directory, needed by both roots. A seal alone cannot distinguish the wrong kind or first block, or a byte behind the 128 children, which end at 12 + 128 * 8 = 1,036.
     let saved = pages.0[1];
-    for (at, reseal) in [(0, true), (4, true), (4095, false)] {
+    for (at, reseal) in [
+        (0, true),
+        (4, true),
+        (1036, true),
+        (4091, true),
+        (4095, false),
+    ] {
         pages.0[1][at] ^= 1;
         if reseal {
             close(Crc32c::detect(), &mut pages.0[1]);
@@ -123,7 +129,7 @@ fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
         assert_eq!(
             tree.read(&mut pages, next, 26_111, &mut [None]),
             Err(Error::Corrupt),
-            "wrong directory field at byte {at}"
+            "wrong directory byte {at}"
         );
         assert_eq!(tree.read(&mut pages, next, 26_112, &mut [None]), Ok(()));
         pages.0[1] = saved;

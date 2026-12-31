@@ -87,8 +87,14 @@ impl Tree {
         level: u8,
         base: u64,
     ) -> Result<Page, Error<P::Fault>> {
-        self.codec
-            .read(pages, id, MAP_KIND + u32::from(level), base)
+        let page = self
+            .codec
+            .read(pages, id, MAP_KIND + u32::from(level), base)?;
+        // The entries of a leaf end at its seal. Behind the children of a directory only zeros stand; a byte there would be copied into each later version and keep an emptied directory in the map.
+        if level > 0 && !zero_until_seal(&page, BODY + (8 << RADIX_BITS)) {
+            return Err(Error::Corrupt);
+        }
+        Ok(page)
     }
 
     fn leaf<P: Pages>(
