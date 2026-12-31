@@ -34,7 +34,8 @@
 - A transfer withdraws only once the device has posted a success for every payload write and every checkpoint-unit
   write of the owner's tenure (`Planned::wrote_out` in `failover/planned/machine.rs`). That such a write lands no
   later is an assumption on a shared `io2` volume and no guarantee of the device. `docs/storage-assumptions.md`
-  names that assumption COMPLETED-LANDS-NO-LATER. The stop of mutations gives up
+  names that assumption COMPLETED-LANDS-NO-LATER. That such a write is then on the volume, and that a host's loss
+  reverts none of it, is another assumption of that document, DURABLE. The stop of mutations gives up
   each payload write the owner has yet to submit (`Owner::drain` in `net/owner.rs`), and the owner reads the writes
   in the turn of the withdrawal. The request's deadline bounds the wait: with a write still open there the exit
   reads `resumed-deadline` and the owner serves on. Where the owner's authority ended ahead of the deadline, nothing
@@ -52,7 +53,9 @@
   blocks of the cut it published (`Duties::publish_ahead`), so `checkpoint-stale` can
   fire on it behind 900 s.
 - A same-host restart and a roll wait for no such write. The owner's own drain proves the stop of its device ahead
-  of the next start (`teardown` in `host/serve.rs`). A restart behind a killed process has no such drain and rests on
+  of the next start (`teardown` in `host/serve.rs`). That a write of the ended owner without an observed completion
+  cannot land behind that stop is an assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. A restart
+  behind a killed process has no such drain and rests on
   the first disable of the controller behind the kill (STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`). A start's
   proof under a mark of the running boot may make that disable; its landing cutoff is unmeasured. Otherwise the assumed
   end is the disable by the first connect behind the kill, where that connect finds the controller enabled, whether or
