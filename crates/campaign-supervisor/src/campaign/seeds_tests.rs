@@ -7054,6 +7054,22 @@ fn named(name: &str) -> usize {
         .count()
 }
 
+/// How many threads carry the name `name`, listed again until `expected` of
+/// them show, for 100 ms at most. A joined thread stands in the listing until
+/// the kernel has released it, and a listing that another thread's end cuts
+/// can pass over a thread that stays. The bound is shorter than the 0.3 s
+/// for which a case here holds a reader in its read.
+fn named_once_settled(name: &str, expected: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_millis(100);
+    loop {
+        let listed = named(name);
+        if listed == expected || Instant::now() >= deadline {
+            return listed;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// A worker script that starts a process which moves itself out of its pen
 /// into the cgroup `outside`, writes its process ID to `marker`, and then
 /// holds the worker's standard error open for `seconds`. The worker waits
@@ -7073,14 +7089,15 @@ fn leaving(outside: &Path, marker: &Path, seconds: &str) -> String {
 
 /// Replays run 0 of `upload` of `frozen` on a thread named [`REPLAYS`], in
 /// a pen of `host`. Returns what the replay returned, an error as its
-/// debug text, how many threads carried the name when it returned, and
-/// whether it took more than ten seconds. A replay that takes that long
-/// has the process `marker` names ended under it, which closes the pipe
-/// that process held.
+/// debug text, how many threads carried the name when it returned, as
+/// [`named_once_settled`] counts them for `expected`, and whether it took
+/// more than ten seconds. A replay that takes that long has the process
+/// `marker` names ended under it, which closes the pipe that process held.
 fn replayed(
     host: &Delegation,
     frozen: &Frozen<'_>,
     marker: &Path,
+    expected: usize,
 ) -> (Result<(), String>, usize, bool) {
     let limits = Limits {
         memory: frozen.plan.memory,
@@ -7103,7 +7120,7 @@ fn replayed(
             .spawn_scoped(scope, move || {
                 let ended = frozen.replay(0, pen, profile, 0, seed, &Block::default());
                 let ended = ended.map_err(|error| format!("{error:?}"));
-                let _ = done.send((ended, named(REPLAYS)));
+                let _ = done.send((ended, named_once_settled(REPLAYS, expected)));
             })
             .unwrap();
         let first = returned.recv_timeout(Duration::from_secs(10));
@@ -7139,7 +7156,7 @@ fn a_replay_returns_once_the_thread_that_read_its_standard_error_has_ended() {
     let outside = host.root.parent().unwrap().join("controller");
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, &leaving(&outside, &marker, "0.3"));
-    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker, 1);
     assert!(
         ended.is_ok() && !waited,
         "premise: the replay ends, within ten seconds: {ended:?}"
@@ -7169,7 +7186,7 @@ fn a_replay_returns_at_its_bound_while_a_process_outside_the_pen_holds_the_stand
     let outside = host.root.parent().unwrap().join("controller");
     let plan = plan(&case, 1);
     let frozen = frozen(&plan, &leaving(&outside, &marker, "60"));
-    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker, 2);
     assert!(ended.is_ok(), "premise: the replay ends: {ended:?}");
     assert!(
         marker.exists(),
@@ -7213,7 +7230,7 @@ fn a_replay_whose_gate_failed_reads_the_gate_s_line_from_a_pipe_held_past_the_bo
         line = crate::exit::GATE_LINE,
     );
     std::fs::write(&frozen.gate, gate).unwrap();
-    let (ended, threads, waited) = replayed(&host, &frozen, &marker);
+    let (ended, threads, waited) = replayed(&host, &frozen, &marker, 1);
     assert!(
         marker.exists() && !waited,
         "premise: a process of the gate left the pen with the standard error open, for two seconds"

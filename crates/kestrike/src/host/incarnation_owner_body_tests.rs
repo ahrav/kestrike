@@ -1490,6 +1490,20 @@ fn threads() -> usize {
     tasks.count()
 }
 
+/// How many threads the process has, listed again until `expected` of them show, for ten
+/// seconds at most. A joined thread stands in the listing until the kernel has released it, and
+/// a listing that another thread's end cuts can pass over a thread that stays.
+fn threads_once_settled(expected: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = threads();
+        if listed == expected || Instant::now() >= deadline {
+            return listed;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their_start() {
     const ROUNDS: usize = 20;
@@ -1515,7 +1529,11 @@ fn twenty_rounds_of_a_stop_and_a_start_leave_threads_mappings_and_locks_at_their
         assert!(held.is_empty(), "{held:?}");
         let lines = sim.lines();
         assert_eq!(over, Over::Requested, "{lines:?}");
-        assert_eq!(threads(), before, "every thread of the rounds is joined");
+        assert_eq!(
+            threads_once_settled(before),
+            before,
+            "every thread of the rounds is joined"
+        );
         let whole = (Kept::default(), false, false, false, true);
         let ended = ends(&lines, 0);
         assert_eq!(ended.len(), ROUNDS + 1, "{lines:?}");
