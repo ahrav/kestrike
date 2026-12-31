@@ -202,7 +202,11 @@
 //! read with exact bytes or as a miss. A file that does not read fails its rule: no value that the case
 //! did not read makes `ok` true. The files are carried copies, held to their text alone: the case reads
 //! no state directory, no device and no record of the store, so the two digests are what the two owners
-//! printed and no reading of the device's registrants.
+//! printed and no reading of the device's registrants. Each carried file is read as the serving open file
+//! is: as a regular file that is opened without a wait, so a path that names a FIFO, a directory or a
+//! device does not read, and to a bound, above which the file is refused whole: 4,097 bytes for an open
+//! file and for a registrant file, and 16 MiB for the record, the most of a record's end that the
+//! record's own reader takes.
 //!
 //! Where the former owner's record is given, the case writes one line more behind the `RESULT` line, in
 //! the same write: `WITHDRAWAL <label>`, the withdrawal label that the record's reader
@@ -1016,7 +1020,22 @@ impl Former {
     /// The former owner's files as the environment names them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
     /// unset, which is a check of no takeover.
     fn stated() -> Option<Self> {
-        Self::read(&|name| std::env::var_os(name).map(|path| std::fs::read(path).ok()))
+        Self::read(&|name| {
+            let path = std::env::var_os(name)?;
+            Some(Self::carried(name, std::path::Path::new(&path)))
+        })
+    }
+
+    /// The bytes of the carried file at `path` that the input `name` names, read as a regular file that
+    /// is opened without a wait: of [`RECORD_BYTES`] at the most for the former owner's record, and of
+    /// [`OPEN_BYTES`] for an open file and for a registrant file. `None` for a path that is no such
+    /// file, a FIFO among them, and for a longer file, which is refused whole.
+    fn carried(name: &str, path: &std::path::Path) -> Option<Vec<u8>> {
+        let bound = match name {
+            "KESTRIKE_FORMER_RECORD" => RECORD_BYTES,
+            _ => OPEN_BYTES,
+        };
+        crate::bind::Host::bytes_of(path, bound)
     }
 
     /// The former owner's files as `file` gives them by an input's name: `None` for an input that is
@@ -1302,6 +1321,9 @@ const KEYS_BYTES: u64 = 64 << 10;
 /// The most bytes of a carried open file that `check` reads: an open line of 4,096 bytes and its line
 /// feed.
 const OPEN_BYTES: u64 = 4_097;
+/// The most bytes of a carried supervisor's record that a takeover's `check` reads, 16 MiB: the most of
+/// a record's end that the record's own reader takes.
+const RECORD_BYTES: u64 = 16 << 20;
 
 /// The principal and the key of the client at `index`, from the carried key file that
 /// `KESTRIKE_PRINCIPAL_KEYS` names. The case first reads the file's text for the principal of each line,
@@ -1854,6 +1876,50 @@ fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
     });
     let read = heard.recv_timeout(Duration::from_secs(5));
     assert_eq!(read, Ok(None), "a FIFO with no writer");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A takeover's `check` reads each carried file of the former owner as it reads the serving open file:
+/// as a regular file, to the bound of its input, without a wait. A file of its bound's length reads
+/// whole and one of a byte more is refused whole, for each of the five inputs: 4,097 bytes for the two
+/// open files and the two registrant files and 16 MiB for the record, written here as numbers. A FIFO
+/// with no writer at the path reads as no file, at once, under each input's name: a plain read of it
+/// waits for a writer, which under `check` holds the case with no `RESULT` line, and a plain read takes
+/// a file of any length whole. A path that names nothing reads as no file.
+#[test]
+fn a_takeover_s_carried_files_are_read_as_bounded_regular_files_without_a_wait() {
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-carried", 0o700);
+    let file = dir.join("carried");
+    let names = [
+        ("KESTRIKE_FORMER_OPEN_LINE", 4_097),
+        ("KESTRIKE_OPEN_LINE", 4_097),
+        ("KESTRIKE_FORMER_REGISTRANT", 4_097),
+        ("KESTRIKE_REGISTRANT", 4_097),
+        ("KESTRIKE_FORMER_RECORD", 16_777_216),
+    ];
+    for (name, bound) in names {
+        let sized = |bytes: u64| {
+            let carried = std::fs::File::create(&file).unwrap();
+            carried.set_len(bytes).unwrap();
+        };
+        sized(bound);
+        let read = Former::carried(name, &file).map(|bytes| bytes.len());
+        assert_eq!(read, usize::try_from(bound).ok(), "{name} at its bound");
+        sized(bound + 1);
+        let read = Former::carried(name, &file).map(|bytes| bytes.len());
+        assert_eq!(read, None, "{name} one byte past its bound");
+    }
+    let fifo = dir.join("fifo");
+    crate::bind::fixture::make_fifo(&fifo);
+    let (told, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = told.send(names.map(|(name, _)| Former::carried(name, &fifo)));
+    });
+    let read = heard.recv_timeout(Duration::from_secs(5));
+    assert_eq!(read, Ok([const { None }; 5]), "a FIFO with no writer");
+    let absent = dir.join("absent");
+    assert_eq!(Former::carried("KESTRIKE_FORMER_RECORD", &absent), None);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
