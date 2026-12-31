@@ -6417,7 +6417,9 @@ directory of its own.
 The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
 order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
 outputs (`outputs.rs`), the starts of the outputs and the form of a print (`prints.rs`) and the record's
-text (`record.rs`). It drives Cargo through `unshaped` and `ran` of
+text and its write (`record.rs`). The unit case of `record_tests.rs` holds the order of the write's two
+syncs: it gives the write a value of the host stop layer's `Files` that notes what stands in the
+record's directory at each sync. The tool drives Cargo through `unshaped` and `ran` of
 `crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
 `compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
 `crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
@@ -6431,6 +6433,7 @@ take in by path, so one text gives the scripts of both. The tool runs on Linux, 
 modules and cases are compiled on Linux alone: on another system the tool exits 2 with
 `build-record: error: the tool needs Linux`. No hook row and no workflow step starts the tool. Its cases
 run with the crate's cases, and alone by
+`cargo test -p kestrike-tools --lib -- tools::build_record::`,
 `cargo test -p kestrike-tools --test tools -- build_record::` and
 `cargo test -p kestrike --test inspect_cli -- formats::`.
 

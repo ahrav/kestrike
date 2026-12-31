@@ -28,7 +28,7 @@ use std::path::Path;
 use super::outputs::Output;
 use super::{INSPECTOR, OWNER};
 use crate::guest_binder::sha256;
-use crate::host_stop::{Disk, sync_directory};
+use crate::host_stop::{Files, sync_directory};
 
 /// The record of `outputs`, which stand in the order of their names, at the revision `commit`,
 /// with `prints`, the whole print of each output that printed, in the same order
@@ -68,7 +68,10 @@ const WRITING: &str = "build-record.writing";
 /// synced the directory with the record's name in it. Each sync holds as far as the file
 /// system keeps what was synced, and nothing above the record's directory is synced. A power
 /// loss ahead of the directory's sync can leave the first name beside no record, or neither
-/// name; a record that it leaves is whole, beside the first name or alone.
+/// name; a record that it leaves is whole, beside the first name or alone. The file's sync is
+/// [`Files::fsync`] of `files`, and the directory's open and sync are those of
+/// [`sync_directory`] through `files`; the first name's open, the write, the link and the
+/// removal are the system's own.
 ///
 /// # Errors
 ///
@@ -78,19 +81,23 @@ const WRITING: &str = "build-record.writing";
 /// file can leave the first name with a part of the text or with all of it, a failed removal
 /// leaves it beside the whole record, and a failed open or sync of the directory leaves the
 /// whole record alone, its name not known to be synced.
-pub(super) fn write(path: &Path, text: &str) -> io::Result<String> {
+pub(super) fn write(files: &impl Files, path: &Path, text: &str) -> io::Result<String> {
     let writing = path.with_file_name(WRITING);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&writing)?;
     file.write_all(text.as_bytes())?;
-    file.sync_all()?;
+    files.fsync(&file)?;
     drop(file);
     fs::hard_link(&writing, path)?;
     fs::remove_file(&writing)?;
     // A path of one name lies in the working directory.
     let above = path.parent().filter(|above| !above.as_os_str().is_empty());
-    sync_directory(&Disk, above.unwrap_or(Path::new(".")))?;
+    sync_directory(files, above.unwrap_or(Path::new(".")))?;
     sha256(text.as_bytes())
 }
+
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod tests;

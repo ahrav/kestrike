@@ -13,6 +13,7 @@ use std::path::Path;
 use super::checkout::{self, Source};
 use super::{NAME, outputs, prints, record};
 use crate::environ::Environ;
+use crate::host_stop::Disk;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::escaped;
 use crate::tools::end_to_end_inputs::fresh::unshaped;
@@ -201,7 +202,7 @@ fn write(
     };
     let path = directory.join("build-record");
     let text = record::text(&commit, &outputs, &prints);
-    let digest = record::write(&path, &text).map_err(|error| {
+    let digest = record::write(&Disk, &path, &text).map_err(|error| {
         format!(
             "the record {} is not written and synced: {error}",
             path.display()
