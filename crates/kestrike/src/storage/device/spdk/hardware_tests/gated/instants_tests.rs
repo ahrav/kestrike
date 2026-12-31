@@ -7,6 +7,7 @@ use std::time::{Duration, Instant as Reading};
 
 use super::super::cell::commands::{Put, put};
 use super::super::cell::exercise::{DISK, fill, record_name};
+use super::super::cell::inputs::{Base, Launch};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
@@ -296,6 +297,60 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         let stage = record.pass.expect("an armed tenure's record").stage;
         assert_eq!((record.ask, stage, held()), expected, "{across}");
     }
+}
+
+/// A wipe of the state directory can leave an ask at the name of a start whose ordinal a later launch takes again.
+#[test]
+fn an_order_of_another_launch_is_answered_and_starts_no_pass_and_releases_no_hold() {
+    let setup = owner_setup();
+    let launched = |id: Option<&str>| Base {
+        launch: id.map(|id| Launch {
+            id: id.repeat(16),
+            state: (1, 2),
+        }),
+        ..based(&setup.state)
+    };
+    let (dir, base) = (setup.state.clone(), launched(Some("a1")));
+    let storage = crate::storage::owner_fixture::storage(8);
+    assert_eq!(storage.with_suffix(opened).ok(), Some(true));
+    let instant = Some(Instant::Pass(PassStage::WalkDone));
+    let park = Box::new(|| panic!("a hold of the pass parks no owner"));
+    let _watching = watching(Watch::of(&dir, &base, (1, KEYS), instant, park).unwrap());
+    let hook = PASS_HOOK.get().unwrap();
+    let publish = |name: &str, bytes: &[u8]| super::super::cell::state::publish(&dir, name, bytes);
+    let now = Cell::new(0);
+    let look = || {
+        now.set(now.get() + ASK_PERIOD_US);
+        turned(|| Turn {
+            now_us: now.get(),
+            dir: &dir,
+            publish: &publish,
+            ..still(&storage, Counts::default(), 0)
+        });
+        Record::read(&dir, &base, 1).unwrap().expect("a record")
+    };
+    let ordered = |by: &Base, order: Order| {
+        let number = ordering(&dir, by, 1, Some(order)).unwrap();
+        assert_eq!(look().ask, Some(number), "{order:?}: the ask is answered");
+    };
+    let idle = || hook(Some(Point::Idle), named_first());
+    let held = || hook(Some(Point::WalkDone), named_first());
+    let others = [None, Some("b2")].map(launched);
+    assert!(idle(), "no pass starts without an order");
+    for other in &others {
+        ordered(other, Order::Start);
+        assert!(idle(), "{:?}", other.launch);
+    }
+    ordered(&base, Order::Start);
+    assert!(!idle(), "the order of the owner's own launch");
+    assert!(held());
+    assert_eq!(look().ask, None, "the hold's record");
+    for other in &others {
+        ordered(other, Order::Release);
+        assert!(held(), "{:?}", other.launch);
+    }
+    ordered(&base, Order::Release);
+    assert!(!held(), "the release of the owner's own launch");
 }
 
 /// A release needs a published record of the hold, whatever became of its own answer, and changes nothing while the

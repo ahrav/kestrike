@@ -8,8 +8,11 @@ use super::super::instants::{ASKED, ordering};
 use super::super::owner::{BRINGING, CAPTURE, WINDOW_US};
 use super::super::owner_tests::{shard_read, shard_record, tenured_by};
 use super::super::pass::{Loaded, Named, Order, Passing, Removal, Stage};
+use super::super::pass_commands::capturing;
 use super::*;
 use crate::storage::ServingClock;
+
+mod held;
 
 /// The deadline of a case that holds a lane's thread, in a child of its own: a lane that nothing wakes blocks its
 /// owner's join, and no watchdog of the tenure ends that.
@@ -54,6 +57,8 @@ struct Client<'c> {
     acts: &'c Acts,
     ordinal: u64,
     kill: &'c AtomicBool,
+    /// Raised, it keeps every device command of the owner until it falls.
+    stall: &'c AtomicBool,
     serving_us: &'c AtomicU64,
 }
 
@@ -95,6 +100,24 @@ impl Client<'_> {
         self.until("the hold", |record| record.ask.is_none())
     }
 
+    /// Runs `capture` until it relayed the hold at `word`, with its limit passed from then on, and returns the record
+    /// that it relayed, which stands as the owner's.
+    fn captured(&self, word: &str) -> Record {
+        let relayed = Cell::new(false);
+        let mut out = Relayed(&relayed, Vec::new());
+        let mut clock = || match relayed.get() {
+            true => Some(u64::MAX),
+            false => clock_us(),
+        };
+        let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+        let exit = capturing(self.exercise, own_euid(), timing, &mut out);
+        let record = self.until("the hold", |record| record.ask.is_none());
+        let lines = format!("\nHELD {}\n\nINSTANT {word}\n", line(&record).trim_end());
+        let out = String::from_utf8(out.1).unwrap();
+        assert_eq!((exit, out), (0, lines));
+        record
+    }
+
     fn fill(&self, given: &Given) {
         let (exit, out) = fill(self.exercise, given);
         assert_eq!((exit, out.as_str()), (0, ""), "the fill relays no instant");
@@ -128,6 +151,20 @@ impl Client<'_> {
     }
 }
 
+/// The output of `capture`, which raises its flag with the line `INSTANT`.
+struct Relayed<'r>(&'r Cell<bool>, Vec<u8>);
+
+impl std::io::Write for Relayed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.set(bytes.starts_with(b"\nINSTANT "));
+        self.1.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn run<T: Send>(
     cycle: &Cycle,
     (rig, doubled): (&mut Sim<'_>, &mut Doubled),
@@ -136,8 +173,20 @@ fn run<T: Send>(
 ) -> (Tenured, T) {
     cycle.started(ordinal, given);
     let flag = || Arc::new(AtomicBool::new(false));
-    let (kill, stop) = (flag(), flag());
-    killable(rig, Arc::clone(&kill), Arc::clone(&stop), untouched());
+    let (kill, stop, stall) = (flag(), flag(), flag());
+    let stalled = Arc::clone(&stall);
+    let mut kept = Vec::new();
+    let device: Device = Box::new(move |control| {
+        if stalled.load(Ordering::Acquire) {
+            for token in control.ready(crate::storage::device::sim::Stage::Execute) {
+                control.hold(token);
+                kept.push(token);
+            }
+        } else {
+            kept.drain(..).for_each(|token| control.release(token));
+        }
+    });
+    killable(rig, Arc::clone(&kill), Arc::clone(&stop), device);
     let park: Box<dyn FnMut()> = Box::new(|| panic!("a hold of the pass parked its owner"));
     let of = (ordinal, KEYS);
     let watch = Watch::of(cycle.dir(), cycle.base(), of, given.instant, park).unwrap();
@@ -157,6 +206,7 @@ fn run<T: Send>(
                 acts,
                 ordinal,
                 kill: &kill,
+                stall: &stall,
                 serving_us: &serving_us,
             })
         });
@@ -172,6 +222,7 @@ fn run<T: Send>(
             serving_clock: &|| Box::new(Read(Paced::open(), Arc::clone(&serving_us))),
             ticks_ns: &|| turns.read(),
             threaded,
+            launch: cycle.base().launch.as_ref().map(|launch| launch.id.clone()),
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, doubled, &cycle.setup, run);
@@ -241,7 +292,7 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
                     client.fill(&given);
                     let mut remote = client.remote();
                     let idle = client.ask(None);
-                    let held = client.hold();
+                    let held = client.captured(word);
                     let read = client.reads_whole(&mut remote) + client.reads_whole(&mut remote);
                     let still = client.ask(None);
                     client.kill.store(true, Ordering::Release);
@@ -284,11 +335,20 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
             assert_eq!(loaded(&cycle, 2), named, "{word}: what loaded");
             assert_eq!(2 * kept, read, "{word}: every owed fill is a hit");
             assert_eq!(record.pass, None, "{word}: a later start arms none");
-            assert_eq!((reused, checked), (0, (1, String::new())), "{word}");
+            assert_eq!((reused, checked.0), (0, 0), "{word}: {}", checked.1);
+            let result = tagged(&checked.1, "RESULT").expect("a RESULT line");
+            assert_eq!(result["ok"], true, "{word}: {result}");
             let report = cycle.report(2);
-            let why = report["no_result"].as_str().unwrap_or_default();
-            let rule = format!("start 1 was armed with {word}, an instant of the capture pass");
-            assert!(why.starts_with(&rule), "{report}");
+            assert_eq!(report["result"], result, "{word}");
+            let recovery = json!({
+                "word": word,
+                "stage": word,
+                "named": named,
+                "open": "warm",
+                "loaded": named,
+                "removal": null,
+            });
+            assert_eq!(report["pass"], recovery, "{word}");
         }
     });
 }

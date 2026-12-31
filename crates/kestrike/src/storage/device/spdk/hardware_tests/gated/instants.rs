@@ -863,6 +863,10 @@ pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
     }
 }
 
+fn launch_id(base: &Base) -> Option<String> {
+    base.launch.as_ref().map(|launch| launch.id.clone())
+}
+
 /// A command's ask for the owner's record, `cell-ask.<ordinal>`. The owner's answer states the ask's number. An ask
 /// can carry an order for the pass of an armed tenure, which the owner takes ahead of its answer; an ask with none
 /// holds no such member.
@@ -876,9 +880,18 @@ struct Ask {
     ask: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     order: Option<Order>,
+    /// The launch of the start that the order is for, by its identifier. A wipe that was cut can leave an order at the
+    /// name of a start whose ordinal a later launch takes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch: Option<String>,
 }
 
 impl Ask {
+    /// The ask's order, where the ask names the launch of `base`.
+    fn own_order(&self, base: &Base) -> Option<Order> {
+        self.order.filter(|_| self.launch == launch_id(base))
+    }
+
     /// `read` returns the standing ask of start `ordinal`, as [`recorded`] reads it.
     ///
     /// # Errors
@@ -919,8 +932,10 @@ pub(crate) fn ask(dir: &Path, base: &Base, ordinal: u64) -> Result<u64, String> 
     ordering(dir, base, ordinal, None)
 }
 
-/// `ordering` is [`ask`] with `order` for the pass of the tenure. The order goes with its ask's entry: an ask that
-/// replaces the entry ahead of the owner's look at it takes the order away with it, so an asker waits for its own
+/// `ordering` is [`ask`] with `order` for the pass of the tenure. The order names the launch that `base` states, and
+/// an owner of another launch answers the ask and lets its order have no effect. The order goes with its ask's entry: an
+/// ask that replaces the entry ahead of the owner's look at it takes the order away with it, so an asker waits for its
+/// own
 /// answer, or for the record of the hold it ordered, ahead of its next ask. The hold's record can replace an
 /// answer to its order ahead of every read of that answer. A release goes behind the hold's record: one that stood
 /// as the owner began that record is answered and changes nothing. One command at a time orders, and it reads the
@@ -948,6 +963,7 @@ pub(crate) fn ordering(
         ordinal,
         ask: number,
         order,
+        launch: order.and_then(|_| launch_id(base)),
     };
     state::publish(dir, &name, line(&ask).as_bytes())
         .map_err(|error| format!("{name}: {:?}", error.kind()))?;
@@ -1172,6 +1188,12 @@ impl Record {
         let ranged = self.unlisted_rise > 0 || !self.ranges.is_empty();
         let alone = !ranged && self.reuse.is_none();
         (self.pass).is_none_or(|pass| alone && pass.stated_by(self.session))
+    }
+
+    /// Whether the record states the hold of a parked owner, behind which the tenure acknowledges no act. An owner
+    /// that holds its pass serves on.
+    pub(super) fn parked(&self) -> bool {
+        self.ask.is_none() && self.pass.is_none()
     }
 
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
@@ -1574,7 +1596,8 @@ impl Watch {
     /// of its record a look. The owner takes an ask's order for the pass once, whether or not its answer is
     /// published, and the order has its effect behind its published answer alone, where the tenure is not ending by
     /// then. Where the pass cannot take the order yet, or the turn saw the tenure ending, the ask stands with no
-    /// answer; a tenure armed at no instant of the pass answers and orders nothing.
+    /// answer; a tenure armed at no instant of the pass answers and orders nothing, and so does one of another launch
+    /// than the order names.
     pub(super) fn asked(&mut self, turn: &Turn<'_>) {
         if turn.now_us.saturating_sub(self.looked_us) < ASK_PERIOD_US {
             return;
@@ -1590,7 +1613,7 @@ impl Watch {
         let Some((journal, _)) = self.sampled(turn) else {
             return;
         };
-        if let (Some(pass), Some(order)) = (&mut self.pass, ask.order)
+        if let (Some(pass), Some(order)) = (&mut self.pass, ask.own_order(&self.base))
             && (turn.ending || (turn.stopped)() || !pass.ordered(order, ask.ask))
         {
             return;

@@ -1,0 +1,607 @@
+//! The cases of `capture`, `mutate` and `settle` and of the rules of `check` behind a kill at a held pass.
+
+use super::super::super::super::cell::inputs::Launch;
+use super::super::super::super::cell::rules::{OPENED_COLD, OPENED_WARM};
+use super::super::super::crash::in_flight;
+use super::super::super::late_completion::SETTLE;
+use super::super::super::pass_commands::{Form, mutating, mutation, settle_command, settling};
+use super::super::super::pass_rules::unanswered;
+use super::*;
+
+/// A connection that keeps the owner's device from the send of an act whose reply its caller hooks: the invalidation
+/// that `mutate` leaves taken.
+struct Stalling<'s, C>(C, Option<&'s AtomicBool>);
+
+impl<C: Call> Call for Stalling<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.0.call(request)
+    }
+
+    fn called(&mut self, request: Request, sent: &mut dyn FnMut()) -> Result<Reply, String> {
+        if let Some(stall) = self.1 {
+            stall.store(true, Ordering::Release);
+        }
+        self.0.called(request, sent)
+    }
+}
+
+/// How long the owner's device keeps its commands from the send of that invalidation.
+#[derive(Clone, Copy, PartialEq)]
+enum Stall {
+    /// Until the owner's record states the invalidation as taken, with its removal unwritten.
+    Passes,
+    /// To the end of the tenure. The command reads its limit as passed once the record states the invalidation.
+    Stays,
+}
+
+/// Runs `mutate` and returns its exit and its output.
+fn mutate(client: &Client<'_>, stall: Option<Stall>) -> (i32, String) {
+    let taken = || {
+        let base = &client.exercise.base;
+        let record = Record::read(&base.state, base, client.ordinal).unwrap();
+        (record.and_then(|record| record.pass)).is_some_and(|pass| pass.removal.is_some())
+    };
+    let mut clock = || {
+        if client.stall.load(Ordering::Acquire) && taken() {
+            if stall == Some(Stall::Stays) {
+                return Some(u64::MAX);
+            }
+            client.stall.store(false, Ordering::Release);
+        }
+        clock_us()
+    };
+    let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+    let connect = |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
+        let stalls = stall.map(|_| client.stall);
+        commands::remote(exercise, pattern, opening).map(|call| Stalling(call, stalls))
+    };
+    let mut out = Vec::new();
+    let exit = mutating(client.exercise, own_euid(), connect, timing, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+fn settle(client: &Client<'_>) -> i32 {
+    let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+    settling(client.exercise, own_euid(), commands::remote, timing)
+}
+
+/// The exits of the three commands, `capture`'s under a limit of 2 seconds.
+fn exits(client: &Client<'_>) -> [i32; 3] {
+    let mut exercise = client.exercise.clone();
+    exercise.base.limit_s = 2;
+    let (mut out, timing): (Vec<u8>, Timing<'_>) = (
+        Vec::new(),
+        (&mut clock_us, &mut |pace| std::thread::sleep(pace)),
+    );
+    let captured = capturing(&exercise, own_euid(), timing, &mut out);
+    assert_eq!(out, b"", "no line of a hold");
+    [captured, mutate(client, None).0, settle(client)]
+}
+
+fn of(act: &Act) -> (Op, u64, u64) {
+    (act.op, act.key, act.version)
+}
+
+fn rows(client: &Client<'_>) -> Vec<(Op, u64, u64)> {
+    let ledger = client.ledger();
+    let row = |line: &Line| (line.op, line.key, line.version);
+    ledger.lines.iter().map(row).collect()
+}
+
+fn leaving(stage: Stage) -> Given {
+    Given {
+        leaves: true,
+        ..given(stage)
+    }
+}
+
+/// What `check` says of start 2: its verdict's `ok` and reason code, or why the cycle is no result; and the member
+/// `pass` of its report.
+fn judged(exercise: &Exercise) -> (Result<(bool, String), String>, Value) {
+    let (exit, out) = check(exercise);
+    let name = record_name("check", 2);
+    let report = state::read(&exercise.base.state, &name).unwrap().unwrap();
+    let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+    let word = |value: &Value| value.as_str().unwrap().to_owned();
+    let verdict = match tagged(&out, "RESULT") {
+        Some(result) => {
+            assert_eq!((exit, &report["result"]), (0, &result));
+            Ok((
+                result["ok"].as_bool().unwrap(),
+                word(&result["reason_code"]),
+            ))
+        }
+        None => {
+            assert_eq!(
+                (exit, out.as_str(), &report["result"]),
+                (1, "", &Value::Null)
+            );
+            Err(word(&report["no_result"]))
+        }
+    };
+    (verdict, report["pass"].clone())
+}
+
+fn passes() -> Result<(bool, String), String> {
+    Ok((true, OPENED_WARM.to_owned()))
+}
+
+fn fails(rule: &str) -> Result<(bool, String), String> {
+    Ok((false, rule.to_owned()))
+}
+
+#[test]
+fn a_mutation_at_a_held_publish_is_judged_behind_the_kill_by_where_the_record_places_its_removal() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::held::a_mutation_at_a_held_publish_is_judged_behind_the_kill_by_where_the_record_places_its_removal";
+    crate::exact_child::run(id, CHILD, || {
+        for persisted in [true, false] {
+            let given = leaving(Stage::PublishSubmitted);
+            let cycle = Cycle::new();
+            let steps = cycle.acts.acts();
+            let sent = KEYS as usize;
+            let gone = steps[sent];
+            assert_eq!(of(&steps[sent - 1]), (Op::Fill, KEYS - 1, 1));
+            assert_eq!(gone.op, Op::Invalidate);
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let mut doubled = Doubled::new();
+            let armed = (1, &given, true);
+            let (first, (mutated, rows)) = run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+                client.fill(&given);
+                assert_eq!(mutate(client, None).0, 1, "no hold stands yet");
+                assert_eq!(rows(client).len(), sent - 1, "nothing is sent ahead of one");
+                client.captured("publish-submitted");
+                let stall = if persisted {
+                    Stall::Passes
+                } else {
+                    Stall::Stays
+                };
+                let mutated = mutate(client, Some(stall));
+                client.kill.store(true, Ordering::Release);
+                (mutated, rows(client))
+            });
+            assert_eq!(first.open, Opened::Cold, "{first:?}");
+            assert_eq!(mutated.0, 0, "{}", mutated.1);
+            let acts: Vec<_> = steps[..sent].iter().map(of).collect();
+            assert_eq!(rows, acts, "the invalidation has no row");
+            let stands = cycle.record(1).unwrap();
+            let printed = format!("\nMUTATED {}\n", line(&stands).trim_end());
+            assert_eq!(mutated.1, printed);
+            let removal = Removal {
+                key: gone.key,
+                version: gone.version,
+                persisted,
+            };
+            assert_eq!(passing(&stands).removal, Some(removal));
+            assert_eq!((stands.acked, stands.owed), (KEYS, KEYS));
+            let fresh = shape().arena(TestPlatform::heap(4096));
+            let mut rig = rebooted(&rig, &fresh);
+            let (plain, answer) = (Given::default(), if persisted { "miss" } else { "hit" });
+            let behind = (2, &plain, false);
+            let (second, ()) = run(&cycle, (&mut rig, &mut doubled), behind, |client| {
+                judgments(client, &stands, answer);
+            });
+            assert_eq!(second.open, Opened::Warm, "{second:?}");
+            stops_clean(&second);
+        }
+    });
+}
+
+/// `check` of start 2 over the records of start 1 as they stand and over one change of them at a time. `answer` is
+/// what the recovery answers for the key whose removal `stands` states.
+fn judgments(client: &Client<'_>, stands: &Record, answer: &str) {
+    let (exercise, dir) = (client.exercise, client.exercise.base.state.as_path());
+    let publish = |kind: &str, ordinal: u64, text: &str| {
+        state::publish(dir, &record_name(kind, ordinal), text.as_bytes()).unwrap();
+    };
+    let removal = passing(stands).removal.unwrap();
+    let placed = |persisted: bool, stage: Stage| {
+        let mut record = stands.clone();
+        record.pass = Some(Passing {
+            stage: Some(stage),
+            removal: Some(Removal {
+                persisted,
+                ..removal
+            }),
+            ..passing(stands)
+        });
+        publish("instant", 1, &line(&record));
+    };
+    let stated = |persisted: bool| {
+        let (key, version) = (removal.key, removal.version);
+        json!({"key": key, "version": version, "persisted": persisted, "answer": answer})
+    };
+    let held = Stage::PublishSubmitted;
+    let served = match answer {
+        "hit" => fails("check:persisted-removal-served"),
+        _ => passes(),
+    };
+    for persisted in [removal.persisted, true, false] {
+        placed(persisted, held);
+        let (verdict, pass) = judged(exercise);
+        let expected = if persisted { served.clone() } else { passes() };
+        assert_eq!(verdict, expected, "{answer} beside persisted {persisted}");
+        assert_eq!(pass["removal"], stated(persisted));
+    }
+    placed(true, Stage::Idle);
+    let unshown = "the record of start 1 does not show the pass at publish-submitted";
+    assert_eq!(judged(exercise).0, Err(unshown.to_owned()));
+    std::fs::remove_file(dir.join(record_name("instant", 1))).unwrap();
+    let unrecorded = "start 1 was armed with publish-submitted and its owner left no record";
+    assert_eq!(judged(exercise).0, Err(unrecorded.to_owned()));
+    placed(true, held);
+    let ahead = passing(stands).ahead.unwrap();
+    let load = |checkpoint: Named| {
+        let base = &exercise.base;
+        let (_, text) = Loaded::of((&base.run, base.cycle, 2), Some(checkpoint));
+        publish("loaded", 2, &text);
+    };
+    load(named(
+        ahead.slot ^ 1,
+        ahead.session,
+        ahead.capture + 1,
+        ahead.units,
+    ));
+    assert_eq!(
+        judged(exercise).0,
+        fails("check:checkpoint"),
+        "{answer}: another one loaded"
+    );
+    std::fs::remove_file(dir.join(record_name("loaded", 2))).unwrap();
+    let why = judged(exercise).0.unwrap_err();
+    assert!(why.starts_with("cell-loaded.2 does not stand"), "{why}");
+    load(ahead);
+    let open = state::read(dir, &record_name("open", 2)).unwrap().unwrap();
+    let mut cold: Value = serde_json::from_str(open.trim_end()).unwrap();
+    (cold["open"], cold["reason_code"]) = ("cold".into(), OPENED_COLD.into());
+    if cold.get("warm_reads_peak").is_some() {
+        cold["warm_reads_peak"] = Value::Null;
+    }
+    publish("open", 2, &format!("{cold}\n"));
+    assert_eq!(judged(exercise).0, fails("check:checkpoint"), "a cold open");
+    publish("open", 2, &open);
+    // Bytes that no act of the pattern wrote fail by the standing check's rule, which stands ahead of these.
+    let foreign = client.sent(&mut client.remote(), (Op::Fill, removal.key, 9));
+    assert_eq!(foreign.unwrap().replied, Replied::Acked);
+    assert_eq!(judged(exercise).0, fails("check:1"));
+}
+
+/// The acts of the case's pattern behind its first fills, as `mutate` sends them at an instant that leaves the lane
+/// free. Keys 1, 3, 4 and 5 are filled again. Key 7 is the first one that is invalidated for good, behind the first
+/// refill, so its invalidation ends them.
+const MUTATION: [(Op, u64, u64); 9] = [
+    (Op::Invalidate, 1, 1),
+    (Op::Fill, 1, 2),
+    (Op::Invalidate, 3, 1),
+    (Op::Fill, 3, 2),
+    (Op::Invalidate, 4, 1),
+    (Op::Fill, 4, 2),
+    (Op::Invalidate, 5, 1),
+    (Op::Fill, 5, 2),
+    (Op::Invalidate, 7, 1),
+];
+
+#[test]
+fn a_mutation_beside_a_free_lane_takes_a_row_for_each_act_and_its_recovery_serves_what_it_left() {
+    for stage in [Stage::WalkDone, Stage::UnitsVerified] {
+        let word = stage.word();
+        let (cycle, given) = (Cycle::new(), leaving(stage));
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let armed = (1, &given, false);
+        let (_, (mutated, sent)) = run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+            client.fill(&given);
+            client.captured(word);
+            let mutated = mutate(client, None);
+            let sent = rows(client);
+            assert_eq!(
+                mutate(client, None).0,
+                2,
+                "the pattern's last first fill is sent"
+            );
+            client.kill.store(true, Ordering::Release);
+            (mutated.0, sent)
+        });
+        assert_eq!(mutated, 0, "{word}");
+        let fills = (0..KEYS).map(|key| (Op::Fill, key, 1));
+        assert_eq!(sent, fills.chain(MUTATION).collect::<Vec<_>>(), "{word}");
+        let stands = cycle.record(1).unwrap();
+        let acts = sent.len() as u64;
+        assert_eq!((stands.acked, stands.owed), (acts, acts), "{word}");
+        let pass = passing(&stands);
+        assert_eq!((pass.stage, pass.removal), (Some(stage), None), "{word}");
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let behind = (2, &given, false);
+        let (second, ()) = run(&cycle, (&mut rig, &mut doubled), behind, |client| {
+            assert_eq!(exits(client), [2; 3], "{word}: a later start arms no hold");
+            assert_eq!(judged(client.exercise).0, passes(), "{word}");
+            let kept = client.reads_whole(&mut client.remote());
+            let gone = sent.iter().filter(|(op, ..)| *op == Op::Invalidate).count();
+            let again = MUTATION.iter().filter(|(op, ..)| *op == Op::Fill).count();
+            assert_eq!(kept, KEYS as usize - gone + again, "{word}");
+        });
+        stops_clean(&second);
+    }
+}
+
+/// The last row releases a Publish over a record file of another mode, whose write ends unsent.
+#[test]
+fn a_settled_cycle_releases_its_hold_and_the_invalidation_sent_again_takes_its_row() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::pass::held::a_settled_cycle_releases_its_hold_and_the_invalidation_sent_again_takes_its_row";
+    crate::exact_child::run(id, CHILD, || {
+        use std::os::unix::fs::PermissionsExt;
+        for (stage, mutates, commits) in [
+            (Stage::PublishSubmitted, true, true),
+            (Stage::WalkDone, false, true),
+            (Stage::PublishCommitted, false, true),
+            (Stage::PublishSubmitted, true, false),
+        ] {
+            let row = (stage.word(), commits);
+            let given = Given {
+                leaves: mutates,
+                ..given(stage)
+            };
+            let cycle = Cycle::new();
+            let shard = (cycle.setup.state.join(crate::soak::STORE_DIR)).join("shard-1");
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let mut doubled = Doubled::new();
+            let armed = (1, &given, stage.on_lane());
+            let (first, ledgers) = run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+                client.fill(&given);
+                assert_eq!(settle(client), 1, "{row:?}: no hold stands yet");
+                client.captured(stage.word());
+                if mutates {
+                    assert_eq!(mutate(client, None).0, 0, "{row:?}");
+                }
+                let ahead = client.ledger();
+                let mode = |mode: u32| std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(&shard, mode(if commits { 0o600 } else { 0o640 }))
+                    .unwrap();
+                assert_eq!(settle(client), i32::from(!commits), "{row:?}");
+                std::fs::set_permissions(&shard, mode(0o600)).unwrap();
+                let behind = client.ledger();
+                assert_eq!(settle(client), 1, "{row:?}: the hold is over");
+                [ahead, behind]
+            });
+            stops_clean(&first);
+            let stands = cycle.record(1).unwrap();
+            let (pass, [ahead, behind]) = (passing(&stands), ledgers);
+            assert_eq!(pass.stage, Some(Stage::Idle), "{row:?}");
+            assert_eq!(pass.published.is_some(), commits, "{row:?}");
+            assert_eq!(stored(&cycle), pass.published.or(pass.ahead), "{row:?}");
+            assert_eq!(pass.removal.is_some(), mutates, "{row:?}");
+            assert_eq!(unanswered(Some(&stands), &ahead), pass.removal, "{row:?}");
+            let settled = if commits { None } else { pass.removal };
+            assert_eq!(unanswered(Some(&stands), &behind), settled, "{row:?}");
+            let sent = usize::from(mutates && commits);
+            assert_eq!(behind.lines.len(), ahead.lines.len() + sent, "{row:?}");
+            if !commits {
+                continue;
+            }
+            cycle.ended(1);
+            let fresh = shape().arena(TestPlatform::heap(4096));
+            let mut rig = rebooted(&rig, &fresh);
+            let (plain, removal) = (Given::default(), pass.removal);
+            let next = (2, &plain, false);
+            let (second, answers) = run(&cycle, (&mut rig, &mut doubled), next, |client| {
+                let gone = removal.map(|gone| client.get(&mut client.remote(), gone.key));
+                assert_eq!(exits(client), [2; 3], "{row:?}: a start with no instant");
+                (gone, judged(client.exercise).0)
+            });
+            stops_clean(&second);
+            assert_eq!(
+                answers,
+                (removal.map(|_| Replied::Miss), passes()),
+                "{row:?}"
+            );
+            assert_eq!(loaded(&cycle, 2), pass.published, "{row:?}");
+        }
+    });
+}
+
+/// An inline lane holds no Publish, so the ordered pass passes its instant by.
+#[test]
+fn a_capture_whose_pass_passes_its_instant_by_ends_at_its_limit_with_no_line() {
+    let (cycle, given) = (Cycle::new(), leaving(Stage::PublishSubmitted));
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let armed = (1, &given, false);
+    let (tenured, ()) = run(&cycle, (&mut rig, &mut Doubled::new()), armed, |client| {
+        client.fill(&given);
+        assert_eq!(exits(client), [1; 3], "no hold stands");
+        assert_eq!(rows(client).len(), KEYS as usize - 1, "no act is sent");
+        client.asks_until("the order's effect", |pass| pass.published.is_some());
+    });
+    stops_clean(&tenured);
+}
+
+/// The owner compares the launch that an order names with its own, so a command that took none from the open record
+/// would order nothing.
+#[test]
+fn an_order_of_a_command_names_the_launch_that_the_start_s_open_record_states() {
+    let mut cycle = Cycle::new();
+    cycle.exercise.base.launch = Some(Launch {
+        id: "5e".repeat(16),
+        state: (1, 2),
+    });
+    let given = given(Stage::WalkDone);
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let armed = (1, &given, false);
+    let (tenured, ()) = run(&cycle, (&mut rig, &mut Doubled::new()), armed, |client| {
+        // A command reads no launch from its own words.
+        let mut exercise = client.exercise.clone();
+        exercise.base.launch = None;
+        let client = Client {
+            exercise: &exercise,
+            ..*client
+        };
+        client.fill(&given);
+        client.captured("walk-done");
+        assert_eq!(settle(&client), 0);
+    });
+    stops_clean(&tenured);
+}
+
+#[test]
+fn a_mutation_needs_the_rows_of_a_fill_that_left_it_an_instant_it_knows_and_both_fates() {
+    let cycle = Cycle::new();
+    let (acts, session) = (&cycle.acts, 5);
+    let ledger = |acts: &Acts, sent: usize, session: u64| Ledger {
+        header: cycle.exercise.header(),
+        lines: (0..)
+            .zip(acts.steps().take(sent))
+            .map(|(seq, Act { op, key, version })| Line {
+                seq,
+                op,
+                key,
+                version,
+                session,
+            })
+            .collect(),
+    };
+    let left = KEYS as usize - 1;
+    let sends = |acts: &Acts, sent: usize, by: u64, stage: Stage| {
+        let sent = mutation(acts, (&ledger(acts, sent, by), session), stage)?;
+        Ok::<_, String>(sent.iter().map(of).collect::<Vec<_>>())
+    };
+    let first = (Op::Fill, KEYS - 1, 1);
+    let whole: Vec<_> = [first].into_iter().chain(MUTATION).collect();
+    for stage in [Stage::WalkDone, Stage::UnitsVerified] {
+        assert_eq!(sends(acts, left, session, stage), Ok(whole.clone()));
+    }
+    let held = Stage::PublishSubmitted;
+    assert_eq!(sends(acts, left, session, held), Ok(whole[..2].to_vec()));
+    for (sent, by) in [
+        (left - 1, session),
+        (left + 1, session),
+        (left, session + 1),
+    ] {
+        let why = sends(acts, sent, by, held).unwrap_err();
+        assert!(
+            why.contains("KESTRIKE_CELL_LEAVE=mutation"),
+            "{sent}: {why}"
+        );
+    }
+    for stage in [Stage::UnitWritten, Stage::PublishCommitted] {
+        let why = sends(acts, left, session, stage).unwrap_err();
+        assert!(why.ends_with(stage.word()), "{why}");
+    }
+    // The first keys of a pattern of these fates, and what follows the fill of its last key.
+    let (gone, again) = (Fate::Invalidated, Fate::Twice);
+    let (out, back) = (|key| (Op::Invalidate, key, 1), |key| (Op::Fill, key, 2));
+    let rows = [
+        ([gone, again, again], Some(vec![out(0), out(1), back(1)])),
+        ([again, gone, again], Some(vec![out(0), back(0), out(1)])),
+        ([gone, gone, Fate::Once], None),
+        ([again, again, Fate::Once], None),
+    ];
+    for (fates, behind) in rows {
+        let mut acts = acts.clone();
+        acts.keys = fates.len() as u64;
+        let fated = |acts: &Acts| (0..).zip(fates).all(|(key, fate)| acts.fate(key) == fate);
+        acts.seed = (0..10_000)
+            .find(|seed| {
+                acts.seed = *seed;
+                fated(&acts)
+            })
+            .expect("a seed of those fates");
+        let sent = sends(&acts, fates.len() - 1, session, Stage::WalkDone);
+        let whole = behind.map(|behind| {
+            let fill = (Op::Fill, fates.len() as u64 - 1, 1);
+            [vec![fill], behind].concat()
+        });
+        assert_eq!(sent.ok(), whole, "{fates:?}");
+    }
+}
+
+/// A record that states a taken invalidation names the key itself, and a pass's hold rules out no act behind it.
+#[test]
+fn a_check_reads_the_unanswered_invalidation_from_the_record_and_no_idle_owner_from_a_held_pass() {
+    let cycle = Cycle::new();
+    let steps = cycle.acts.acts();
+    let line = |(seq, act): (usize, &Act)| Line {
+        seq: seq as u64,
+        op: act.op,
+        key: act.key,
+        version: act.version,
+        session: SESSION,
+    };
+    let ledger = |sent: usize| Ledger {
+        header: cycle.exercise.header(),
+        lines: steps[..sent].iter().enumerate().map(line).collect(),
+    };
+    let sent = KEYS as usize;
+    let stated = |removal: Option<Removal>, pass: bool, ask: Option<u64>| {
+        let mut record = held_record(Stage::WalkDone.word(), (0, 0), &[]);
+        (record.acked, record.owed, record.ask) = (KEYS, KEYS, ask);
+        record.in_flight = None;
+        record.pass = pass.then(|| Passing {
+            stage: Some(Stage::WalkDone),
+            unit: None,
+            ahead: Some(named(1, SESSION, 1, 2)),
+            published: None,
+            removal,
+        });
+        [Interrupted {
+            ordinal: 1,
+            session: Some(SESSION),
+            armed: None,
+            record: Some(record),
+            settled: None,
+        }]
+    };
+    let flight = |sent: usize, start: &[Interrupted]| {
+        in_flight(&cycle.acts, &ledger(sent), start).map(|flight| flight.map(|(_, key)| key))
+    };
+    let gone = steps[sent];
+    assert_eq!(
+        flight(sent, &stated(None, false, None)),
+        Ok(None),
+        "a parked owner"
+    );
+    assert_eq!(flight(sent, &stated(None, true, None)), Ok(Some(gone.key)));
+    // Key 6 is no act that the pattern sends next.
+    let other = Some(Removal {
+        key: 6,
+        version: 1,
+        persisted: false,
+    });
+    assert_eq!(flight(sent, &stated(other, true, Some(1))), Ok(Some(6)));
+    let own = Some(Removal {
+        key: gone.key,
+        version: gone.version,
+        persisted: true,
+    });
+    let refilled = sent + 2;
+    let next = steps[refilled].key;
+    assert_eq!(
+        flight(refilled, &stated(own, true, Some(1))),
+        Ok(Some(next)),
+        "it has a row"
+    );
+}
+
+#[test]
+fn the_form_s_word_of_settle_is_held_or_published_and_held_reads_no_other_variable() {
+    let var = |word: Option<&'static str>| {
+        move |name: &str| {
+            assert_eq!(name, format!("KESTRIKE_CELL_{SETTLE}"));
+            word.map(std::ffi::OsString::from)
+        }
+    };
+    assert_eq!(settle_command(&var(Some("held"))), 0);
+    assert_eq!(Form::read(&var(Some("published"))), Ok(Form::Published));
+    let refused = "KESTRIKE_CELL_SETTLE: it admits held or published";
+    for word in ["", "settled", "Held"] {
+        assert_eq!(
+            Form::read(&var(Some(word))),
+            Err(refused.to_owned()),
+            "{word:?}"
+        );
+    }
+    assert!(Form::read(&var(None)).is_err());
+}
