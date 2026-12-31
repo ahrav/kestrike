@@ -1054,8 +1054,11 @@ A step that asks whether the owner of a shard serves asks it by this check:
 1. Read the shard record, strongly consistent ([reading a store record](#reading-a-store-record)): its
    owner, its active volume, its `generation:` `g` and its `attempts:` `E`.
 2. Behind that read, read the report of that owner's host ([reading a host report](#reading-a-host-report))
-   twice, two sealing periods of its writer apart. Both reads show one `writer.boot`, which the report's
-   source establishes as the host's current writer, and the later read shows a higher `sequence`.
+   twice, two sealing periods of its writer or more apart. Both reads show one `writer.boot`, which the report's
+   source establishes as the host's current writer. The `sequence` of the later read is higher by so many seals
+   that their periods together pass 3 s: by four or more where the writer seals each second. The agent seals one
+   status for up to 3 s behind its receipt (`STALE_US`) and leaves a period or more between two seals, so the
+   later report then holds a status that it took behind the earlier seal.
    `report_period_us` of the reconciler's configuration is the writer's period only where the deployment's
    evidence says so; a lab build's supervisor seals each second. Where the period or the current writer is
    not established, the check is unproven.
@@ -1074,8 +1077,8 @@ A step that asks whether the owner of a shard serves asks it by this check:
    bounds the time, so a reader leaves the check unproven. On a lab build's own host the two clocks are one,
    and there the reader records the age that he took.
 
-The `sequence` orders the seals and dates none of them. Where a step needs a report issued behind an
-event, show that order apart, or leave the check unproven.
+The `sequence` orders the seals and dates none of them. Where a step needs a status from behind an event, as from
+behind a recovery, show that the earlier of the two reports was sealed behind it, or leave the check unproven.
 
 One fresh report is not enough. Where a process ended and a later one of the volume published ahead of
 the next seal, the agent can keep the ended tenure's last status for one more report, with its serving

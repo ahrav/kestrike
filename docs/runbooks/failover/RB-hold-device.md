@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 133 |
+| Revision | 134 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -976,8 +976,10 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Effect:** READ-ONLY
 - **Precondition:** step V1.
 - **Target proof:** the owner entry of the active volume.
-- **Action:** take [the serving check](README.md#the-serving-check) of the owner, and read `entries.read_defects`,
-  `entries.flip`, `entries.recovery`, `entries.ended` and `entries.metadata` of the same entries.
+- **Action:** in a report of the owner's host read the shard's entry of the active volume, whatever tenure it names
+  and also where it names none, as a parked fresh acquisition's does: `entries.read_defects`, `entries.flip`,
+  `entries.recovery`, `entries.ended` and `entries.metadata`. For the decision whether the owner serves take
+  [the serving check](README.md#the-serving-check), which alone asks for the record's tenure.
 - **Expected invariant:** the owner passes the check, or its entry reads a hold; it does not retire the volume on impairment evidence alone.
 - **Timeout:** none.
 - **Deviation:** the entry reads a retirement request, in one of three forms: open

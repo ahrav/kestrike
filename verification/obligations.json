@@ -33510,6 +33510,7 @@
         "storage::recovery::delta_tests::an_entry_with_no_extent_or_too_many_has_no_body",
         "storage::recovery::delta_tests::the_delta_region_is_the_prefix_units_after_the_slots",
         "storage::recovery::delta_replay_tests::a_hole_is_damage_below_the_certified_end_or_before_a_passed_block_and_otherwise_the_tail",
+        "storage::recovery::delta_replay_tests::a_first_hole_is_the_tail_while_no_checked_block_of_a_later_command_stands_behind_it",
         "storage::recovery::delta_replay_tests::an_exclusion_applies_whatever_its_order_against_a_hole",
         "storage::recovery::suffix_tests::limits_with_no_queue_or_region_or_a_stall_bound_within_the_flush_interval_leave_the_log_closed",
         "storage::recovery::delta_tests::a_flipped_or_truncated_block_is_a_hole_and_never_another_decode",

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | A return stopped before a batch or before the hold clears (a deviation of step 2) or at an unverified batch (a deviation of step 3 or step 4): the verified batches run, the hosts not yet started stay stopped, `holds.operator` is recorded as the run last read it, and what stopped it is recorded with the runbook, the escalation or the pending read it stands at: a shard row, a count, a record, a listed volume or a receipt, by step 2's Deviation; a shard that held or parked, in [RB-blocker](RB-blocker.md); an owner entry that serves with a withhold or a refusal label, pending by step 4's Deviation; and an owner entry that serves without a warm load, a host that does not run or report, an origin rate past its budget, or a rate that leaves the batch decision "not established", at its escalation. A return that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops; no further host starts, and the return does not stop the hosts already started, whether step 4 has verified them or not. A return that stops at step 1 ahead of a set, or at step 5 on a flag already clear, where its operations in `{evidence_store}` under the lock take in sum longer than the time that the operator file gives for them, writes no flag on that pass and is not complete; no further host starts, and the return does not stop the hosts already started. On a completed return, every host of the zone runs again, and each shard of the zone serves on the host its record names: its recorded owner by a same-host restart, or a host that returned earlier and took the shard over while its owner was still down. Each fences its coverage before its first admission and serves warm at an unchanged generation; no volume was created. A shard whose `Replacing` row waits for the operator hold alone, a named row of step 2, is the exception: its volume is lost, it serves nothing, and in a build whose gate is open the shard's replacement goes on once step 5 has cleared the hold. A host whose instance reads `terminated` stays down. |
 | Applies to / excludes | The return of one zone's hosts after they stopped together. Excludes the loss of one host ([RB-blocker](RB-blocker.md)), a volume loss ([RB-correlated-hold](RB-correlated-hold.md)), an impaired volume ([RB-hold-device](RB-hold-device.md)) and a retirement request ([RB-retirement](RB-retirement.md)). |
@@ -744,16 +744,16 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   (`entry_class` in `failover/report/status/build.rs`). The four fields are a sample taken when the entry was built, and
   each of them can change inside
   one tenure. So take the entry from a report that advances when the step decides: read the host's report
-  twice then, two sealing periods apart, each read
+  twice then, as far apart as step 2 of that check asks, each read
   behind the host's start, and take the entry from the later read where it shows the same `writer.boot` as
-  the earlier one at a `sequence` above both that read's and any already read for that host and boot in this run.
+  the earlier one at a `sequence` above that read's by as many seals as that step asks, and above any already read for that host and boot in this run.
   The earlier read's entry passes the four fields at the same tenure as well, since one fresh report can carry the
   last status of a tenure that ended.
   Include reports without a matching entry, through retries and step 5.
   Use the top-level `report_period_us` from an authorized reading of the reconciler configuration in effect
   for this deployment. If the evidence does not establish that value as the host writer's sealing period,
   stop.
-  Before starting a batch, allow within `{restart_wait}` for startup, read time and four sealing periods
+  Before starting a batch, allow within `{restart_wait}` for startup, read time and twice the time between the two reads of a pair
   per group that must be verified in turn. If that schedule cannot fit, do not start. Count elapsed time
   from the first start in the batch. Allow for the same reads at takeover and before clearing, including
   the named standbys. Keep any earlier batch deadline while that batch is being verified. For an owner entry
