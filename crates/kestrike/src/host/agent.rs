@@ -20,7 +20,8 @@
 //!   silence rules judge it by its phase and its receipt times. When a status that names another shard replaces a
 //!   role's row, the agent measures that role's wait for its next status from the replaced row's silence anchor.
 //!   A process holds while its status shows the phase `Held`, or carries the exit label `Held` in a phase other
-//!   than `Serving`. A withdrawal label `suspend` in the status's entry overrides both conditions, and the next
+//!   than `Serving`. A withdrawal label `suspend` in the entry that [`Agent::own_entry`] returns for the status
+//!   overrides both conditions, and the next
 //!   start's `Starting` status, which carries the exit label `Held`, turns the bit. For refused-start and rerun exit labels, the `Held` phase determines the hold.
 //!   A `Parked` or `Closing` row is exempt from silence while its receipt is at most [`STALE_US`] old. A receipt is
 //!   the turn that handed the agent a status its process published since the previous turn. During `Parked` status
@@ -264,13 +265,14 @@ pub struct Inputs<'a> {
     /// with no time running: the caller gives a volume's statuses ahead of its successor's notice, as the
     /// supervisor's shell does, which takes the cell ahead of each start. An agent with a sync reads the
     /// notice by the same rule, and no caller gives one to such an agent.
-    pub unread: Option<(VolumeId, Incarnation)>,
+    pub unread: &'a [(VolumeId, Incarnation)],
     /// The recovery attempts of a shard's volume since the report writer's boot, for a caller that counts
     /// them over the volume's incarnations and gives the count in every turn. A seal lays it into each entry
     /// of that shard and volume whose status says a count, a latched and a retained status's entry among
     /// them, so no report says a lower count than one sealed before it where the caller's count never falls.
-    /// An entry whose status says none keeps none, and with `None` here each entry carries its status's own.
-    pub attempts: Option<(Shard, VolumeId, u32)>,
+    /// Each entry retains its status's attempt count unless the status supplies a count and `attempts` supplies a
+    /// replacement for the same shard and volume.
+    pub attempts: &'a [(Shard, VolumeId, u32)],
 }
 
 impl Inputs<'_> {
@@ -284,8 +286,8 @@ impl Inputs<'_> {
         clock: Clock::Untrusted,
         wall_us: 0,
         host: HostSample::UNAVAILABLE,
-        unread: None,
-        attempts: None,
+        unread: &[],
+        attempts: &[],
     };
 }
 
@@ -817,7 +819,7 @@ impl Agent {
         self.watch.hold(armed);
         self.expire(now);
         self.receive(inputs.statuses, now);
-        if let Some((volume, incarnation)) = inputs.unread {
+        for &(volume, incarnation) in inputs.unread {
             self.succeeded(volume, incarnation, now);
         }
         self.other_version_statuses =
@@ -1142,11 +1144,12 @@ impl Agent {
                 let short = || VolumeEntry::unobserved(status.volume, status.shard);
                 let mut own =
                     Self::own_entry(status).or_else(|| self.began_short(status).then(short))?;
-                if let (Some((shard, volume, total)), Some(count)) =
-                    (inputs.attempts, own.recovery.attempts.as_mut())
-                    && (own.shard, own.volume) == (shard, volume)
+                let counted = (inputs.attempts.iter())
+                    .find(|(shard, volume, _)| (own.shard, own.volume) == (*shard, *volume));
+                if let (Some((_, _, total)), Some(count)) =
+                    (counted, own.recovery.attempts.as_mut())
                 {
-                    *count = total;
+                    *count = *total;
                 }
                 if own.waiting_takeover() {
                     let waited = status.sampled_us.and_then(|at| now.checked_sub(at));
@@ -1773,7 +1776,7 @@ impl Agent {
     }
 
     fn suspended(status: &Status) -> bool {
-        (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend))
+        Self::own_entry(status).is_some_and(|own| own.withdrawal == Some(Withdrawal::Suspend))
     }
 
     fn held_short(status: &Status) -> bool {
@@ -2225,8 +2228,8 @@ impl Agent {
     }
 
     /// The host health bit at `now` under HOST-HEALTH. A process holds while its status shows the phase `Held`, or
-    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in its entry
-    /// overrides both. A process is silent when its row's silence,
+    /// carries the exit label `Held` in a phase other than `Serving`; a withdrawal label `suspend` in the entry
+    /// that [`Agent::own_entry`] returns for the status overrides both. A process is silent when its row's silence,
     /// counted from `Received::since`, exceeds the agent's restart grace, [`RESTART_GRACE_US`] unless a test set
     /// another. A `Parked` or `Closing` row is exempt from silence while its own receipt is at most [`STALE_US`]
     /// old.
@@ -2268,11 +2271,9 @@ impl Agent {
     }
 
     fn holds(status: &Status) -> bool {
-        let suspended =
-            (status.entry).is_some_and(|entry| entry.withdrawal == Some(Withdrawal::Suspend));
         let held = status.phase == Phase::Held
             || (status.ended == Some(Ended::Held) && status.phase != Phase::Serving);
-        held && !suspended
+        held && !Self::suspended(status)
     }
 
     /// Sets the restart grace. `sync` keeps a status
