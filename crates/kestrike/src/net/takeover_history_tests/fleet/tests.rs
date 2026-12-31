@@ -3126,6 +3126,7 @@ fn a_swept_tenure_is_accounted_only_with_every_object_served_and_none_excused() 
         served_bytes: 8 * 44,
         excused: Vec::new(),
         omitted: Vec::new(),
+        left_out: Vec::new(),
         dropped: 0,
     };
     assert!(accounted(std::slice::from_ref(&whole), &[swept]));

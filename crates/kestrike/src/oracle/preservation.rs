@@ -153,6 +153,10 @@ pub(crate) struct Preserved {
     /// coverage page and that recorded damage does not account for: one for
     /// each capture row, as `members` counts them.
     pub(crate) omitted: Vec<(KeyId, Label)>,
+    /// Each member that the activation's load left out for its page and that
+    /// its count holds ([`omitted`]), whatever a later tenure served of it and
+    /// whatever damage excuses it: the omitted ones and these.
+    pub(crate) left_out: Vec<(KeyId, Label)>,
     /// The entries the activation's cut captured before it, where the
     /// activation's own tenure dropped that cut, and 0 otherwise. A dropped
     /// cut has no member, so `members` alone reads it like a cut that
@@ -232,6 +236,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             served_bytes: 0,
             excused: Vec::new(),
             omitted: Vec::new(),
+            left_out: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
         let refused = refusals(&rows, &log, activation);
@@ -239,7 +244,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let named = entry.key().zip(entry.label);
             named.expect("a member of a retained set names its key and label")
         };
-        let mut missing = Vec::new();
+        let left_out = omitted(&rows, &log, activation, &members);
+        account.left_out = left_out.iter().map(|entry| named(entry)).collect();
         for entry in members {
             account.members += 1;
             if let Some(delivery) = served_by(&rows, &log, activation, entry) {
@@ -247,19 +253,16 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
             } else if excused_by_damage(&rows, &log, activation, &refused, entry) {
                 account.excused.push(named(entry));
+            } else if among(&left_out, entry) {
+                account.omitted.push(named(entry));
             } else {
-                missing.push(entry);
+                return Err(Verdict::Violation(Violation {
+                    obligation: Obligation::Restart,
+                    op: entry.op,
+                    rule: rule!(NEVER_SERVED),
+                }));
             }
         }
-        let omitted = omitted(&rows, &log, activation, &missing);
-        if let Some(entry) = missing.iter().find(|entry| !among(&omitted, entry)) {
-            return Err(Verdict::Violation(Violation {
-                obligation: Obligation::Restart,
-                op: entry.op,
-                rule: rule!(NEVER_SERVED),
-            }));
-        }
-        account.omitted = omitted.into_iter().map(named).collect();
         judged.push(account);
     }
     match unknown {

@@ -625,6 +625,42 @@ fn a_row_with_no_count_takes_nothing_from_a_row_with_one() {
     }
 }
 
+/// A load reads no payload, so it leaves a member with a damaged payload out for its page like any other, and that
+/// member stands in the load's count though damage excuses it. A member whose row unit is damaged never reaches the
+/// load's rules, and it stands in no count.
+#[test]
+fn a_member_that_damage_excuses_counts_among_those_left_out_unless_its_row_is_lost() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    let (row, payload) = (1, 11);
+    let cases: [(&str, u32, u64, bool); 4] = [
+        ("K lost beside J left out", payload, 1, false),
+        ("both left out", payload, 2, true),
+        ("K left out beside J's row", row, 1, true),
+        ("K lost beside J's row", row, 0, false),
+    ];
+    for (what, unit, left_out, passes) in cases {
+        let mut s = Script::new();
+        let [first, _] = captured(&mut s);
+        saturated(&mut s, K);
+        saturated(&mut s, J);
+        s.damaged(RECOVERED, Some(unit));
+        s.activate(RECOVERED, Some(T1), Some(CUT));
+        s.load_ended(RECOVERED, (T1, CUT), left_out);
+        let history = s.finish();
+        if !passes {
+            assert_lost(&history, lost, first, what);
+            continue;
+        }
+        let accounts = preserved(&history).unwrap_or_else(|verdict| panic!("{what}: {verdict:?}"));
+        let [account] = accounts.as_slice() else {
+            panic!("{what}: {accounts:?}");
+        };
+        assert_eq!(account.excused, [(J, C)], "{what}");
+        assert_eq!(account.omitted, [(K, A)], "{what}");
+        assert_eq!(account.left_out.len() as u64, left_out, "{what}");
+    }
+}
+
 /// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
 /// which the log starts that tenure, lends it none, and the tenure's page row is no use of a cut that it drops.
 #[test]

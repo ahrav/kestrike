@@ -2108,6 +2108,7 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
         served_bytes,
         excused,
         omitted,
+        left_out,
         dropped,
     } = account;
     assert_eq!(sum.tenure, tenure, "one activation's accounts");
@@ -2116,6 +2117,7 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.served_bytes += served_bytes;
     sum.excused.extend(excused);
     sum.omitted.extend(omitted);
+    sum.left_out.extend(left_out);
     sum.dropped += dropped;
 }
 
