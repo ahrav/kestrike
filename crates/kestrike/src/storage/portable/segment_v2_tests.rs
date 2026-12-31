@@ -4431,7 +4431,8 @@ fn same_verdict(
 ) -> (u8, String) {
     let verdict =
         super::recovery::Recovery::new(&contract.encode(), contract, reading, sample).verdict();
-    let (status, line) = super::owner_clock::line(contract, sample, reading, None);
+    let (status, line) =
+        super::owner_clock::line(contract, sample, reading, None, ClockWriter::Target);
     assert_eq!(
         status,
         u8::from(verdict.is_err()),
@@ -4456,6 +4457,16 @@ fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
         line.contains(&format!("latest={}", trusted.latest)),
         "{line}"
     );
+    // The width stands behind the later bound as a member of its own: the nanoseconds between the two bounds of
+    // a trusted reading, which the case subtracts itself, and a word for a reading whose bounds mean nothing.
+    let width = trusted.latest - trusted.earliest;
+    assert!(
+        line.contains(&format!(
+            " latest={} width_ns={width} max_uncertainty_ns=10000000 ",
+            trusted.latest
+        )),
+        "{line}"
+    );
     assert!(line.contains("max_uncertainty_ns=10000000"), "{line}");
     assert!(line.contains("sample=ahead"), "{line}");
     assert!(line.ends_with("digest=absent"), "{line}");
@@ -4470,6 +4481,10 @@ fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
     assert_eq!(status, 1, "{line}");
     assert!(line.contains("trust=untrusted"), "{line}");
     assert!(line.contains("sub_reason=Disrupted"), "{line}");
+    assert!(
+        line.contains(" earliest=0 latest=0 width_ns=unjudged max_uncertainty_ns=10000000 "),
+        "{line}"
+    );
 
     let (status, line) = same_verdict(&wide, None, &trusted);
     assert_eq!(status, 1, "{line}");
@@ -4491,10 +4506,101 @@ fn the_word_matches_the_warm_load_on_each_reading_a_segment_gives() {
     assert!(line.contains("sub_reason=Missing"), "{line}");
 
     let digest = [b'a'; 64];
-    let (_, named) = super::owner_clock::line(&wide, Some(MONO), &trusted, Some(&digest));
+    let named = |reading: &Reading, writer: ClockWriter| {
+        super::owner_clock::line(&wide, Some(MONO), reading, Some(&digest), writer).1
+    };
+    let line = named(&trusted, ClockWriter::Target);
     assert!(
-        named.ends_with(&format!("digest={}", "a".repeat(64))),
-        "{named}"
+        line.ends_with(&format!("digest={}", "a".repeat(64))),
+        "{line}"
+    );
+    // On a host whose reader rests on a record the line ends with the reader's word of its writer, behind the
+    // digest: `admitted` beside a trusted reading, and `unaudited` beside a reading that the floor refuses,
+    // which the digest alone does not tell from a daemon that does not publish. The words are the daemon
+    // page's.
+    let floor = Reading::untrusted(Untrusted::NoWriterUpdate);
+    for (reading, writer, word) in [
+        (&trusted, ClockWriter::Admitted, "admitted"),
+        (&floor, ClockWriter::Unaudited, "unaudited"),
+        (&floor, ClockWriter::NoRecord, "no-record"),
+    ] {
+        let line = named(reading, writer);
+        assert!(
+            line.ends_with(&format!(" digest={} writer={word}", "a".repeat(64))),
+            "{line}"
+        );
+    }
+    let inverted = Reading {
+        earliest: trusted.latest,
+        latest: trusted.earliest,
+        trust: Trust::Trusted,
+    };
+    assert!(
+        named(&inverted, ClockWriter::Target).contains(" width_ns=inverted "),
+        "a trusted reading whose bounds stand out of order has no width"
+    );
+}
+
+/// The files a reader names are the ones its descriptors hold, by the numbers of each open file and not by a
+/// path. The reader opens a segment file and, as its marker, `/dev/null`, the character device 1:3, whose
+/// device number is 259. Behind the open the case moves the segment's name to another file: the reader still
+/// names the file it opened, by the device number and the inode number that the case read from that file's own
+/// status ahead of the move, and the marker's device number beside its file's. A reader over a path that names
+/// no file names no file for it. An accessor that read the path's status names the second file.
+#[test]
+fn a_reader_names_the_two_files_its_descriptors_hold_and_not_what_their_paths_name() {
+    use std::os::unix::fs::MetadataExt;
+
+    use super::clock_writer::FileId;
+    use super::owner_clock::ReaderFiles;
+    use super::segment_v2::SegmentV2;
+
+    let dir = scratch_dir("segment-v2-held");
+    let (segment, other) = (dir.join("shm0"), dir.join("other"));
+    let marker = std::path::Path::new("/dev/null");
+    std::fs::write(&segment, image(SYNCED)).unwrap();
+    std::fs::write(&other, image(SYNCED)).unwrap();
+    let id = |path: &std::path::Path| {
+        let meta = std::fs::metadata(path).unwrap();
+        FileId {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }
+    };
+    let (first, second, device) = (id(&segment), id(&other), id(marker));
+    assert_ne!(first, second, "premise: two files");
+    let open = |segment: &std::path::Path| {
+        SegmentV2::open(segment, marker, ClockScale::UtcSmeared, 3, 100_000_000)
+            .expect("a reader on an admitted target")
+    };
+    let reader = open(&segment);
+    std::fs::rename(&other, &segment).unwrap();
+    assert_eq!(
+        id(&segment),
+        second,
+        "premise: the path names the second file"
+    );
+    let held = ReaderFiles {
+        segment: Some(Some(first)),
+        marker: Some(Some(device)),
+        marker_device: Some(259),
+    };
+    assert_eq!(reader.files(), held);
+    assert_eq!(
+        held.to_string(),
+        format!(
+            "segment-dev={} segment-ino={} marker-dev={} marker-ino={} marker-rdev=259",
+            first.dev, first.ino, device.dev, device.ino
+        )
+    );
+    let absent = open(&dir.join("absent")).files();
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(absent.segment, None);
+    assert!(
+        absent
+            .to_string()
+            .starts_with("segment-dev=unopened segment-ino=unopened marker-dev="),
+        "{absent}"
     );
 }
 
@@ -4560,4 +4666,50 @@ fn the_clock_reading_word_prints_its_settings_line_ahead_of_its_wait() {
         "{reading}"
     );
     assert_eq!(word(true), (Err("refused"), Vec::new(), Vec::new()));
+}
+
+/// The reading's line of the word `clock-reading` ends with the reader's word of its writer, the word the
+/// probe's third line ends with. Beside an admitted writer whose segment nobody writes again the line reads
+/// `NoWriterUpdate` and ends `writer=admitted`. Beside a writer whose digest the table does not hold the first
+/// reading reads the same cause, no wait changes it, so the word pauses for nothing, and the line ends
+/// `writer=unaudited`: the digest alone does not tell that host from one whose daemon does not publish. A word
+/// that printed the digest and no word of the writer ends both lines alike.
+#[test]
+fn the_clock_reading_word_ends_its_reading_s_line_with_the_reader_s_word_of_its_writer() {
+    let contract = soak_contract(10_000_000);
+    let word = |writer: ClockWriter| {
+        let now = Rc::new(Cell::new(MONO));
+        let host = Fake {
+            recorded: Some(writer),
+            ..ticking(SYNCED, &now)
+        };
+        let reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        let (mut lines, mut pauses) = (Vec::new(), 0);
+        let status = super::owner_clock::said(
+            reader,
+            &contract,
+            "settings",
+            Duration::from_secs(30),
+            |time| {
+                pauses += 1;
+                now.set(now.get() + time.as_nanos() as u64);
+            },
+            || false,
+            || Some(now.get()),
+            |line: &str| {
+                lines.push(line.to_owned());
+                Ok::<(), ()>(())
+            },
+        );
+        (status, pauses, lines.pop().expect("the reading's line"))
+    };
+    let floor = "trust=untrusted reason=Other sub_reason=NoWriterUpdate earliest=0 latest=0 width_ns=unjudged max_uncertainty_ns=10000000 sample=ahead digest=absent";
+    assert_eq!(
+        word(ClockWriter::Admitted),
+        (Ok(1), 100, format!("{floor} writer=admitted"))
+    );
+    assert_eq!(
+        word(ClockWriter::Unaudited),
+        (Ok(1), 0, format!("{floor} writer=unaudited"))
+    );
 }

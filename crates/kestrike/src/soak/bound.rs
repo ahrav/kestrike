@@ -2100,10 +2100,10 @@ fn owner_clock(wait: Duration) -> Result<SegmentV2, String> {
 }
 
 /// The word `clock-reading`, to its exit status and the line it owes standard error: it constructs a reader
-/// with the settings of the soak's start and writes on standard output `clock-reading` and those settings, as
-/// [`ReaderSettings`] prints them, ahead of that reader's wait, and the line of one reading of that reader
-/// behind it (`owner_clock::clock_reading`). Each line is written whole, or the word ends with the status of
-/// an output that standard output did not take.
+/// with the settings of the soak's start and writes on standard output `clock-reading`, those settings, as
+/// [`ReaderSettings`] prints them, and the two files that reader holds open (`SegmentV2::files`), ahead of the
+/// reader's wait, and the line of one reading of that reader behind it (`owner_clock::clock_reading`). Each
+/// line is written whole, or the word ends with the status of an output that standard output did not take.
 pub fn owner_clock_reading() -> (u8, Option<String>) {
     let word = || -> Result<u8, Unjudged> {
         let _serving =
@@ -2117,11 +2117,12 @@ pub fn owner_clock_reading() -> (u8, Option<String>) {
             settings.bracket_limit_ns,
         )
         .map_err(|error| format!("clock: {error:?}"))?;
+        let first = format!("clock-reading {settings} {}", reader.files());
         let mut out = output()?;
         crate::storage::portable::owner_clock::clock_reading(
             reader,
             &CLOCK,
-            &format!("clock-reading {settings}"),
+            &first,
             SMOKE_BOUND.clock_wait,
             Serving::requested,
             || LinuxPlatform.now_ticks(),

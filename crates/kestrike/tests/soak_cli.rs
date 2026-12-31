@@ -1582,6 +1582,14 @@ const HELP: &str = include_str!("../help/kestrike-soak.txt");
 /// prints the same six members behind its own first word. The case rejects a first line that spells a member
 /// otherwise than the probe's word, as `read_attempts` does, one that prints the scale under another name than the
 /// probe's word for it, one that prints a path outside quotes and one that leaves a setting out.
+///
+/// Behind the six the line names the two files the word's reader holds open, by the device number and the
+/// inode number of each, or by the word `unopened`. The case opens the two default paths itself, as the reader
+/// admits them, a regular file at the segment's path and a regular file or a character device at the marker's,
+/// and holds the line to what its own files give; the probe's first line ends with the same members.
+///
+/// The second line holds the reading's members in their order, each under its own name: the width stands
+/// behind the later bound as `width_ns`, and on AArch64 the line ends with the reader's word of its writer.
 #[test]
 fn the_clock_reading_word_prints_the_settings_a_probe_takes_and_one_reading_and_leaves_the_state_directory_unchanged()
  {
@@ -1617,7 +1625,31 @@ fn the_clock_reading_word_prints_the_settings_a_probe_takes_and_one_reading_and_
     let members = format!(
         "segment=\"{segment}\" marker=\"/dev/vmclock0\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=10000000"
     );
-    assert_eq!(settings, format!("clock-reading {members}"));
+    let held = |name: &str, path: &str, device: bool| {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let meta = fs::File::open(path)
+            .and_then(|file| file.metadata())
+            .ok()
+            .filter(|meta| {
+                meta.file_type().is_file() || (device && meta.file_type().is_char_device())
+            });
+        match meta {
+            Some(meta) if meta.file_type().is_char_device() => format!(
+                "{name}-dev={} {name}-ino={} {name}-rdev={}",
+                meta.dev(),
+                meta.ino(),
+                meta.rdev()
+            ),
+            Some(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
+            None => format!("{name}-dev=unopened {name}-ino=unopened"),
+        }
+    };
+    let files = format!(
+        "{} {}",
+        held("segment", segment, false),
+        held("marker", "/dev/vmclock0", true)
+    );
+    assert_eq!(settings, format!("clock-reading {members} {files}"));
     // One reading of a probe that is given each member as the word of its name. The probe opens the two paths
     // for reading and writes no file.
     let mut probe = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
@@ -1632,33 +1664,30 @@ fn the_clock_reading_word_prints_the_settings_a_probe_takes_and_one_reading_and_
         report.starts_with(&format!("clock-probe {members} wait-ms=0 ")),
         "{probed:?}"
     );
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    let keys = [
-        "trust=",
-        "reason=",
-        "earliest=",
-        "latest=",
-        "max_uncertainty_ns=",
-        "sample=",
-        "digest=",
-    ];
-    for key in keys {
-        assert!(
-            fields.iter().any(|field| field.starts_with(key)),
-            "{key} missing from {line}"
-        );
-    }
+    let first = report.lines().next().unwrap_or_default();
+    assert!(first.ends_with(&format!(" {files}")), "{probed:?}");
+    let names: Vec<&str> = line
+        .split_whitespace()
+        .map(|field| field.split_once('=').map_or(field, |(name, _)| name))
+        .collect();
+    let mut expected = vec!["trust", "reason"];
     match code {
-        Some(0) => {
-            assert!(line.contains("reason=none"), "{line}");
-            assert_eq!(fields.len(), 7, "{line}");
-        }
-        Some(1) => {
-            assert!(line.contains("sub_reason="), "{line}");
-            assert_eq!(fields.len(), 8, "{line}");
-        }
+        Some(0) => assert!(line.contains("reason=none"), "{line}"),
+        Some(1) => expected.push("sub_reason"),
         _ => unreachable!(),
     }
+    expected.extend([
+        "earliest",
+        "latest",
+        "width_ns",
+        "max_uncertainty_ns",
+        "sample",
+        "digest",
+    ]);
+    if cfg!(target_arch = "aarch64") {
+        expected.push("writer");
+    }
+    assert_eq!(names, expected, "{line}");
     assert_eq!(entries(&dir), before);
 }
 

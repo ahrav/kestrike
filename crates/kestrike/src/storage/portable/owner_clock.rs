@@ -6,6 +6,9 @@
 //!
 //! - ONE-TEXT: [`ReaderSettings`] prints the six settings for the probe's first line and for the settings line
 //!   of each owner's word, so a probe that was given an owner's settings prints that owner's six members.
+//!   [`ReaderFiles`] prints the two files a reader holds open for the same lines, [`width_ns`] the width of a
+//!   reading for the probe's third line and for the reading's line of `clock-reading`, and
+//!   `ClockWriter::member` the reader's word of its writer for both.
 //! - SETTINGS-AHEAD: the word `clock-reading` hands its settings line to its output ahead of the reader's wait
 //!   ([`said`]), so a run that waits has said what it waits on, and the reading's line follows the wait.
 
@@ -14,6 +17,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::clock::{ClockScale, Reading, Trust};
+use super::clock_writer::{ClockWriter, FileId};
 use super::contract::ClockContract;
 use super::reason::ClockReason;
 use super::recovery::Recovery;
@@ -56,11 +60,68 @@ impl fmt::Display for ReaderSettings<'_> {
     }
 }
 
+/// The two files that a reader holds open, each as its descriptor names it and not as a path does: the file of
+/// the segment and the file of the marker device, by the device number and the inode number that the status of
+/// the open file gives. A path is a name in one mount view at one instant; these numbers are of the object the
+/// reader reads.
+///
+/// It prints as four members, `segment-dev`, `segment-ino`, `marker-dev` and `marker-ino`, each a decimal
+/// number in the form `kestrike-inspect clock-writer` prints the segment's two, and a fifth, `marker-rdev`,
+/// behind them where the marker is a character device. An input that did not open prints the word `unopened`
+/// in the place of its two numbers, and one whose status cannot be read the word `unread`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReaderFiles {
+    /// The segment's file: `None` for an input that did not open, `Some(None)` for one whose status cannot be
+    /// read.
+    pub segment: Option<Option<FileId>>,
+    /// The marker device's file, in the form of `segment`.
+    pub marker: Option<Option<FileId>>,
+    /// The number of the device that the marker's file stands for, where that file is a character device.
+    pub marker_device: Option<u64>,
+}
+
+impl fmt::Display for ReaderFiles {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let numbers = |file: Option<Option<FileId>>| match file {
+            Some(Some(FileId { dev, ino })) => (dev.to_string(), ino.to_string()),
+            Some(None) => ("unread".to_owned(), "unread".to_owned()),
+            None => ("unopened".to_owned(), "unopened".to_owned()),
+        };
+        let (segment, marker) = (numbers(self.segment), numbers(self.marker));
+        write!(
+            f,
+            "segment-dev={} segment-ino={} marker-dev={} marker-ino={}",
+            segment.0, segment.1, marker.0, marker.1,
+        )?;
+        match self.marker_device {
+            Some(device) => write!(f, " marker-rdev={device}"),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The width of `reading` as a line prints it: the nanoseconds between the two bounds of a trusted reading, the
+/// word `inverted` for a trusted reading whose bounds stand out of order, and the word `unjudged` for an
+/// untrusted reading, whose bounds mean nothing and print as 0.
+pub fn width_ns(reading: &Reading) -> String {
+    match (reading.trust, reading.latest.checked_sub(reading.earliest)) {
+        (Trust::Untrusted(_), _) => "unjudged".to_owned(),
+        (Trust::Trusted, Some(width)) => width.to_string(),
+        (Trust::Trusted, None) => "inverted".to_owned(),
+    }
+}
+
+/// The line of one reading of an owner's reader and the exit status it stands for: 0 where a warm load takes
+/// the reading by `Recovery::verdict` under `contract` and the monotonic sample `sample`, and 1 otherwise. The
+/// line names the trust and the reason, the two bounds, the reading's width ([`width_ns`]) as `width_ns`, the
+/// contract's maximum uncertainty, whether the sample stood ahead and the daemon digest the reader parsed, and
+/// ends with the reader's word of its writer where the reader rests on a record (`ClockWriter::member`).
 pub(crate) fn line(
     contract: &ClockContract,
     sample: Option<u64>,
     reading: &Reading,
     digest: Option<&[u8; 64]>,
+    writer: ClockWriter,
 ) -> (u8, String) {
     let verdict = Recovery::new(&contract.encode(), contract, reading, sample).verdict();
     let reason = match verdict {
@@ -83,8 +144,12 @@ pub(crate) fn line(
         None => "absent".to_owned(),
     };
     let text = format!(
-        "trust={trust} {reason} earliest={} latest={} max_uncertainty_ns={} sample={sample} digest={digest}",
-        reading.earliest, reading.latest, contract.max_uncertainty_ns,
+        "trust={trust} {reason} earliest={} latest={} width_ns={} max_uncertainty_ns={} sample={sample} digest={digest}{}",
+        reading.earliest,
+        reading.latest,
+        width_ns(reading),
+        contract.max_uncertainty_ns,
+        writer.member(),
     );
     (u8::from(verdict.is_err()), text)
 }
@@ -119,7 +184,7 @@ pub(crate) fn said<H: Host, E>(
     let sample = sample();
     let reading = reader.read();
     let digest = reader.writer_digest();
-    let (status, text) = line(contract, sample, &reading, digest.as_ref());
+    let (status, text) = line(contract, sample, &reading, digest.as_ref(), reader.writer());
     print(&text)?;
     Ok(status)
 }

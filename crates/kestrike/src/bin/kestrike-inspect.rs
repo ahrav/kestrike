@@ -109,14 +109,21 @@ mod clock_probe {
     //!   kernel that keeps one time namespace; and `time-ns=unreadable` where the link cannot be read for another
     //!   cause, a directory that is missing, cannot be listed or lists no namespace entry among them. `inputs` says
     //!   which of the two inputs opened: `both-opened`, `segment-unopened`, `marker-unopened` or `both-unopened`, so
-    //!   two inputs that opened and gave nothing are told from two that did not open;
+    //!   two inputs that opened and gave nothing are told from two that did not open. The line ends with the two
+    //!   files the reader holds open, each as its descriptor names it and not as its path does: `segment-dev` and
+    //!   `segment-ino`, then `marker-dev` and `marker-ino`, the device number and the inode number of each file in
+    //!   decimal, as `clock-writer` prints the segment's two, and behind a marker that is a character device
+    //!   `marker-rdev`, the number of the device that file stands for. An input that did not open prints the word
+    //!   `unopened` in the place of its two numbers, and one whose status cannot be read the word `unread`;
     //! - `read=1 readable` where the segment gave a snapshot, and `read=1 unreadable` where it gave none;
     //! - `read=2` with `equal` or `mismatch` for the marker device's marker beside the snapshot's, `unreadable` for a
     //!   device that gives no marker, and `unjudged` for a marker with no snapshot to compare it with;
     //! - `read=3` with the reading's `trust`, its `cause` (the reader's `Untrusted` variant, or `none`), its
     //!   `earliest` and `latest` bounds in nanoseconds since the Unix epoch on the scale `--scale` names, its `width`
     //!   (`inside` for a trusted reading no wider than `--max-uncertainty-ns`, `wider` for a trusted reading past
-    //!   it, `unjudged` for an untrusted reading, whose bounds mean nothing and print as 0), the count of
+    //!   it, `unjudged` for an untrusted reading, whose bounds mean nothing and print as 0), behind it `width-ns`,
+    //!   the nanoseconds between the two bounds of a trusted reading (the word `unjudged` for an untrusted reading,
+    //!   and `inverted` for a trusted one whose bounds stand out of order), the count of
     //!   `readings` and the whole milliseconds waited from the word's start on the monotonic clock, rounded up for a
     //!   run that ended past a `--wait-ms` above zero, so that its time reads above it. In a run that was given no
     //!   bound, where a wait applies, the line opens with the word `blocked` ahead of those members:
@@ -160,7 +167,7 @@ mod clock_probe {
 
     use kestrike::storage::portable::{
         ClockWriter, DEFAULT_MARKER, DEFAULT_SEGMENT, MarkerRead, ReaderSettings, Reading,
-        SegmentV2Inputs,
+        SegmentV2Inputs, width_ns,
     };
     use kestrike::storage::{ClockScale, PhysicalClock, SegmentV2, Trust};
 
@@ -481,13 +488,13 @@ mod clock_probe {
         let settled_failure = *settled && matches!(reading.trust, Trust::Untrusted(_));
         let blocked = wait.bound.is_none() && wait.ordered && wait.opened && !settled_failure;
         let verdict = if blocked { "blocked " } else { "" };
-        let recorded = match writer {
-            ClockWriter::Target => String::new(),
-            writer => format!(" writer={writer}"),
-        };
         let lines = format!(
-            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} readings={} waited-ms={waited_ms}{recorded}\n",
-            reading.earliest, reading.latest, taken.readings,
+            "read=1 {read_1}\nread=2 {read_2}\nread=3 {verdict}trust={trust} cause={cause} earliest={} latest={} width={judged} width-ns={} readings={} waited-ms={waited_ms}{}\n",
+            reading.earliest,
+            reading.latest,
+            width_ns(reading),
+            taken.readings,
+            writer.member(),
         );
         let passes = inputs.snapshot
             && inputs.marker == MarkerRead::Equal
@@ -648,7 +655,8 @@ mod clock_probe {
             None => "no-wait-bound".to_owned(),
         };
         // `ReaderSettings` prints the six settings under the names of their words. It escapes the bytes a path
-        // holds that are not UTF-8, so the line names each path exactly. The line goes out in one write.
+        // holds that are not UTF-8, so the line names each path exactly. The line ends with the two files the
+        // reader holds open, as their descriptors name them. It goes out in one write.
         let settings = ReaderSettings {
             segment: &words.segment,
             marker: &words.marker,
@@ -658,10 +666,11 @@ mod clock_probe {
             max_uncertainty_ns: words.max_uncertainty_ns,
         };
         let first = format!(
-            "clock-probe {settings} {bound} arch={} time-ns={} inputs={}\n",
+            "clock-probe {settings} {bound} arch={} time-ns={} inputs={} {}\n",
             standing.arch,
             standing.time_ns.word(),
             standing.inputs,
+            reader.files(),
         );
         out.write_all(first.as_bytes())?;
         out.flush()?;
@@ -2379,12 +2388,12 @@ mod clock_probe_tests {
         let (lines, status) = report(&once(trusted(WIDTH)), &numeric());
         assert_eq!(
             lines,
-            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
+            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside width-ns=1000000 readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 0);
         // A narrower reading lies inside the width as well.
         let (lines, status) = report(&once(trusted(WIDTH - 1)), &numeric());
-        assert!(lines.contains(" width=inside "), "{lines}");
+        assert!(lines.contains(" width=inside width-ns=999999 "), "{lines}");
         assert_eq!(status, 0);
     }
 
@@ -2395,7 +2404,7 @@ mod clock_probe_tests {
         let (lines, status) = report(&once(trusted(WIDTH + 1)), &numeric());
         assert_eq!(
             lines,
-            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000001 width=wider readings=1 waited-ms=0\n"
+            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000001 width=wider width-ns=1000001 readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 1);
         let inverted = Reading {
@@ -2404,7 +2413,7 @@ mod clock_probe_tests {
             trust: Trust::Trusted,
         };
         let (lines, status) = report(&once(inverted), &numeric());
-        assert!(lines.contains(" width=wider "), "{lines}");
+        assert!(lines.contains(" width=wider width-ns=inverted "), "{lines}");
         assert_eq!(status, 1);
     }
 
@@ -2416,7 +2425,7 @@ mod clock_probe_tests {
         let (lines, status) = report(&once(reading), &numeric());
         assert_eq!(
             lines,
-            "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+            "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 1);
     }
@@ -2439,7 +2448,7 @@ mod clock_probe_tests {
             report(&taken, &numeric())
         };
         let unordered = Reading::untrusted(Untrusted::UnorderedWriter);
-        let third = "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0";
+        let third = "read=1 readable\nread=2 equal\nread=3 trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0";
         for (writer, member) in [
             (ClockWriter::Target, ""),
             (ClockWriter::NoRecord, " writer=no-record"),
@@ -2459,7 +2468,9 @@ mod clock_probe_tests {
         }
         let (lines, status) = over(trusted(WIDTH), ClockWriter::Admitted);
         assert!(
-            lines.ends_with(" width=inside readings=1 waited-ms=0 writer=admitted\n"),
+            lines.ends_with(
+                " width=inside width-ns=1000000 readings=1 waited-ms=0 writer=admitted\n"
+            ),
             "{lines}"
         );
         assert_eq!(status, 0);
@@ -2563,7 +2574,7 @@ mod clock_probe_tests {
         let (lines, status) = report(&taken, &numeric());
         assert!(
             lines.ends_with(
-                "read=3 trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=7 waited-ms=2345\n"
+                "read=3 trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged width-ns=unjudged readings=7 waited-ms=2345\n"
             ),
             "{lines}"
         );
@@ -2738,7 +2749,7 @@ mod clock_probe_tests {
         );
         let (lines, status) = report(&late, &numeric());
         assert!(
-            lines.ends_with(" width=inside readings=1 waited-ms=21\n"),
+            lines.ends_with(" width=inside width-ns=1000000 readings=1 waited-ms=21\n"),
             "{lines}"
         );
         assert_eq!(status, 1);
@@ -2754,7 +2765,7 @@ mod clock_probe_tests {
         );
         let (lines, status) = report(&at, &numeric());
         assert!(
-            lines.ends_with(" width=inside readings=1 waited-ms=20\n"),
+            lines.ends_with(" width=inside width-ns=1000000 readings=1 waited-ms=20\n"),
             "{lines}"
         );
         assert_eq!(status, 0);
@@ -2805,7 +2816,7 @@ mod clock_probe_tests {
         let (lines, status) = report(&taken, &numeric());
         assert_eq!(
             lines,
-            "read=1 unreadable\nread=2 unjudged\nread=3 trust=untrusted cause=NoSnapshot earliest=0 latest=0 width=unjudged readings=2 waited-ms=40\n"
+            "read=1 unreadable\nread=2 unjudged\nread=3 trust=untrusted cause=NoSnapshot earliest=0 latest=0 width=unjudged width-ns=unjudged readings=2 waited-ms=40\n"
         );
         assert_eq!(status, 1);
         // Inside the bound the same retry stands with its own observations, and the run ends 0.
@@ -2984,7 +2995,8 @@ mod clock_probe_tests {
             assert_eq!(status, 1, "{arch} {marker}");
             assert_eq!(pauses.into_inner(), expected, "{arch} {marker}");
             let first = format!(
-                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\" inputs={opened}\n"
+                "clock-probe segment=\"/dev/null\" marker=\"{marker}\" scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=6 wait-ms=25 arch={arch} time-ns=\"{TIME_NS}\" inputs={opened} {}\n",
+                files(Path::new("/dev/null"), Path::new(marker)),
             );
             let held = held.into_inner();
             assert!(
@@ -2994,7 +3006,7 @@ mod clock_probe_tests {
             assert_eq!(
                 writerless(&String::from_utf8(out.into_inner()).unwrap()),
                 format!(
-                    "{first}read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged {counts}\n"
+                    "{first}read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged width-ns=unjudged {counts}\n"
                 )
             );
         }
@@ -3013,7 +3025,7 @@ mod clock_probe_tests {
     }
 
     /// The first line of a run that is given `time_ns`, over two inputs that give nothing, on a target where the run
-    /// takes one reading.
+    /// takes one reading, up to the members of the files the reader holds.
     fn first_line(time_ns: &TimeNs) -> String {
         let settings = "--segment /dev/null --marker /dev/null --scale utc-smeared --read-attempts 1 --bracket-limit-ns 1000000 --max-uncertainty-ns 6 --wait-ms 0";
         let words = words(settings.split(' ').map(OsString::from))
@@ -3034,7 +3046,28 @@ mod clock_probe_tests {
         )
         .unwrap();
         let out = String::from_utf8(out).unwrap();
-        out.lines().next().unwrap().to_owned()
+        let (line, _) = out.split_once(" segment-dev=").expect("the files' members");
+        line.to_owned()
+    }
+
+    /// The members that end a first line for a reader over the files at `segment` and at `marker`: the device
+    /// number and the inode number that each path's own status gives the case, behind a marker that is a
+    /// character device the number of that device, and the word `unopened` for a path that names no file.
+    fn files(segment: &Path, marker: &Path) -> String {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let numbers = |name: &str, path: &Path| match std::fs::metadata(path) {
+            Ok(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
+            Err(_) => format!("{name}-dev=unopened {name}-ino=unopened"),
+        };
+        let device = std::fs::metadata(marker)
+            .ok()
+            .filter(|meta| meta.file_type().is_char_device())
+            .map_or_else(String::new, |meta| format!(" marker-rdev={}", meta.rdev()));
+        format!(
+            "{} {}{device}",
+            numbers("segment", segment),
+            numbers("marker", marker)
+        )
     }
 
     /// The first line's last word names the time namespace of the process whose `ns` directory the word is given.
@@ -3133,13 +3166,13 @@ mod clock_probe_tests {
         let (lines, status) = report(&once(fresh), &no_bound(true, true));
         assert_eq!(
             lines,
-            "read=1 readable\nread=2 equal\nread=3 blocked trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
+            "read=1 readable\nread=2 equal\nread=3 blocked trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside width-ns=1000000 readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 1);
         let (lines, status) = report(&once(floor), &no_bound(true, true));
         assert!(
             lines.ends_with(
-                "read=3 blocked trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+                "read=3 blocked trust=untrusted cause=NoWriterUpdate earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n"
             ),
             "{lines}"
         );
@@ -3154,7 +3187,7 @@ mod clock_probe_tests {
         let (lines, status) = report(&once(fresh), &numeric());
         assert_eq!(
             lines,
-            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside readings=1 waited-ms=0\n"
+            "read=1 readable\nread=2 equal\nread=3 trust=trusted cause=none earliest=1700000000000000000 latest=1700000000001000000 width=inside width-ns=1000000 readings=1 waited-ms=0\n"
         );
         assert_eq!(status, 0);
         let missing = once_over(
@@ -3165,7 +3198,7 @@ mod clock_probe_tests {
             let (lines, status) = report(&missing, &no_bound(ordered, opened));
             assert_eq!(
                 lines,
-                "read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n",
+                "read=1 unreadable\nread=2 unreadable\nread=3 trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n",
                 "ordered {ordered}, opened {opened}"
             );
             assert_eq!(status, 1);
@@ -3269,7 +3302,7 @@ mod clock_probe_tests {
     #[test]
     fn two_empty_inputs_and_two_absent_inputs_print_different_first_lines() {
         let absent = "/dev/null/absent";
-        let third = "trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n";
+        let third = "trust=untrusted cause=Missing earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n";
         for (segment, marker, opened) in [
             ("/dev/null", "/dev/null", "both-opened"),
             (absent, "/dev/null", "segment-unopened"),
@@ -3306,7 +3339,8 @@ mod clock_probe_tests {
                 assert_eq!(
                     writerless(&String::from_utf8(out).unwrap()),
                     format!(
-                        "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}"
+                        "clock-probe segment=\"{segment}\" marker=\"{marker}\" scale=utc-smeared read-attempts=1 bracket-limit-ns=1000000 max-uncertainty-ns=6 {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs={opened} {}\nread=1 unreadable\nread=2 unreadable\nread=3 {verdict}{third}",
+                        files(Path::new(segment), Path::new(marker)),
                     ),
                     "{settings} on {arch}"
                 );
@@ -3448,7 +3482,8 @@ mod clock_probe_tests {
             assert_eq!(
                 lines[0],
                 format!(
-                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns={width} {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs=both-opened"
+                    "clock-probe segment={segment:?} marker={marker:?} scale=utc-smeared read-attempts=3 bracket-limit-ns=3600000000000 max-uncertainty-ns={width} {bound} arch={arch} time-ns=\"{TIME_NS}\" inputs=both-opened {}",
+                    files(&segment, &marker),
                 )
             );
             assert_eq!(lines[1..3], ["read=1 readable", "read=2 equal"], "{out}");
@@ -3462,7 +3497,10 @@ mod clock_probe_tests {
                     "{out}"
                 );
                 assert!(
-                    lines[3].ends_with(&format!(" width={judged} readings=1 waited-ms=0")),
+                    lines[3].ends_with(&format!(
+                        " width={judged} width-ns={} readings=1 waited-ms=0",
+                        2 * BOUND
+                    )),
                     "{out}"
                 );
                 assert_eq!(status, u8::from(!inside || blocked), "{out}");
@@ -3471,7 +3509,7 @@ mod clock_probe_tests {
                 assert_eq!(
                     writerless(&format!("{}\n", lines[3])),
                     format!(
-                        "read=3 {verdict}trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged readings=1 waited-ms=0\n"
+                        "read=3 {verdict}trust=untrusted cause=UnorderedWriter earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1 waited-ms=0\n"
                     )
                 );
                 assert_eq!(status, 1);

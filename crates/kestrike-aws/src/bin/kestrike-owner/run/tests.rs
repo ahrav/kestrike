@@ -4570,15 +4570,18 @@ const SETTINGS: &str = "pub(crate) fn settings() -> ReaderSettings<'static> { Re
 /// the restart's reader that is let go. Each of the two takes the paths, the scale, the attempts and the
 /// bracket limit of the settings the function was handed, and the wait their maximum uncertainty.
 const SEGMENT_ARM: &str = "ClockSource::Segment => { \
-    let mut restart = SegmentV2::open(segment, marker, scale, attempts, bracket_ns)?; \
-    let attachment = SegmentV2::open_waiting(segment, marker, scale, attempts, bracket_ns, WAIT, \
+    let mut restart = opened(settings)?; \
+    let attachment = SegmentV2::open_waiting(settings.segment, settings.marker, settings.scale, \
+    settings.read_attempts, settings.bracket_limit_ns, WAIT, \
     || stop.load(Ordering::Acquire), settings.max_uncertainty_ns)?; \
     let _ = restart.read(); \
     Clocks { restart: Box::new(restart), attachment: Box::new(attachment) } }";
 
-/// The function's reading of the settings it was handed, ahead of that arm.
-const TAKEN: &str = "let (segment, marker, scale) = (settings.segment, settings.marker, settings.scale); \
-    let (attempts, bracket_ns) = (settings.read_attempts, settings.bracket_limit_ns);";
+/// The reader that opens with no wait: the five settings of its construction, each from the settings it is
+/// handed.
+const OPENED: &str = "fn opened(settings: &ReaderSettings<'_>) -> Result<SegmentV2, SegmentV2Error> { \
+    SegmentV2::open(settings.segment, settings.marker, settings.scale, settings.read_attempts, \
+    settings.bracket_limit_ns) }";
 
 /// A start says which clock source it loaded, by one line on standard error that holds the word `segment`
 /// or `fixture` and nothing of the file or of a clock, and says it directly ahead of the call that builds its
@@ -4609,9 +4612,10 @@ fn a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_bui
 /// calls the function for each owner with the same settings. The incarnation takes the name
 /// from its parts, binds it nowhere else and gives
 /// `clocks.restart` to the restart's judgment and `clocks.attachment` to the attachment, each directly.
-/// In the function the reader that `SegmentV2::open` returns is the field `restart`, the one that
+/// In the function the reader that opens with no wait, by the file's one call of `SegmentV2::open`, is the
+/// field `restart`, the one that
 /// `SegmentV2::open_waiting` returns is the field `attachment`, and one `restart.read()` stands between
-/// them and the pair. No other source of the binary names the fixture's constructor or the segment's
+/// them and the pair. The word `clock-settings` constructs its reader by that same open. No other source of the binary names the fixture's constructor or the segment's
 /// reader, by whose name every constructor of that reader is reached. A helper in another file that built
 /// a provider for itself, a wrapper around the word that the start passes, a call between a provider and
 /// its place, the two readers exchanged in the function, a start that names settings of its own and a word
@@ -4697,12 +4701,8 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
             1,
         ),
         ("run/clock.rs", &clock, "settings()", 2),
-        (
-            "run/clock.rs",
-            &clock,
-            &format!("{TAKEN} Ok(match source {{"),
-            1,
-        ),
+        ("run/clock.rs", &clock, OPENED, 1),
+        ("run/clock.rs", &clock, "opened(settings)", 2),
         ("run/clock.rs", &clock, SEGMENT_ARM, 1),
         ("run/clock.rs", &clock, "SegmentV2::open(", 1),
         ("run/clock.rs", &clock, "SegmentV2::open_waiting(", 1),
@@ -4765,7 +4765,9 @@ fn read_under(source: ClockSource, segment: &Path, marker: &Path) -> (Reading, R
 /// nothing on its error stream: `clock-settings` and the six settings of those readers, each under the name of
 /// the word of `kestrike-inspect clock-probe` that takes its value, the two paths in quotes, the scale as
 /// `utc-smeared`, the soak's four read attempts, its suspend bracket of one millisecond and the plan's width
-/// of ten, written out here. Under `fixture` it ends 1 with nothing on its output and the one sentence that a
+/// of ten, written out here, and behind them the two files its reader holds open: the device number and the
+/// inode number that the case reads from the status of its own segment file, and the word `unopened` for the
+/// marker, whose path names no file. Under `fixture` it ends 1 with nothing on its output and the one sentence that a
 /// start constructs no reader of a segment, and a line its output refuses ends 1 with the stream named. The
 /// settings of a start itself print the reader's two default paths. A word that printed a member under its
 /// field's name, as `read_attempts`, that printed settings under `fixture` or that ended 0 behind a refused
@@ -4796,6 +4798,15 @@ fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
         let printed = std::fs::read_to_string(&printed).unwrap_or_default();
         (status, printed, String::from_utf8(said).expect("text"))
     };
+    let held = {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&segment).expect("the case's segment");
+        format!(
+            "segment-dev={} segment-ino={} marker-dev=unopened marker-ino=unopened",
+            meta.dev(),
+            meta.ino()
+        )
+    };
     let answers = [
         word(ClockSource::Segment, false),
         word(ClockSource::Fixture, false),
@@ -4816,7 +4827,7 @@ fn both_clocks_of_an_owner_follow_its_configuration_s_word() {
     );
     let counts =
         "scale=utc-smeared read-attempts=4 bracket-limit-ns=1000000 max-uncertainty-ns=10000000";
-    let line = format!("clock-settings segment={segment:?} marker={marker:?} {counts}\n");
+    let line = format!("clock-settings segment={segment:?} marker={marker:?} {counts} {held}\n");
     let none = "kestrike-owner: clock-settings: the configuration's clock is the fixture: a start \
                 constructs no reader of a segment, and the word prints no settings\n";
     let unwritten = "kestrike-owner: clock-settings: standard output: closed\n";

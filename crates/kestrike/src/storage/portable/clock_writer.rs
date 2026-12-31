@@ -216,6 +216,18 @@ impl fmt::Display for ClockWriter {
     }
 }
 
+impl ClockWriter {
+    /// The member that ends a reading's line with this word: one space and `writer=<word>`, or nothing for
+    /// [`Self::Target`], the word of a reader that rests on no record. The third line of
+    /// `kestrike-inspect clock-probe` and the reading's line of an owner's `clock-reading` both end with it.
+    pub fn member(self) -> String {
+        match self {
+            Self::Target => String::new(),
+            writer => format!(" writer={writer}"),
+        }
+    }
+}
+
 pub fn living_start(line: &[u8]) -> Option<u64> {
     let line = line.strip_suffix(b"\n")?;
     let close = line.iter().rposition(|byte| *byte == b')')?;
@@ -250,10 +262,11 @@ pub(crate) struct SegmentFile {
     pub(crate) owner: FileOwner,
 }
 
+/// The device number and the inode number of a file, as its status gives them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct FileId {
-    pub(crate) dev: u64,
-    pub(crate) ino: u64,
+pub struct FileId {
+    pub dev: u64,
+    pub ino: u64,
 }
 
 pub(crate) trait Facts {

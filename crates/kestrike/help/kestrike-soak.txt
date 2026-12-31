@@ -37,10 +37,21 @@ name of the word of `kestrike-inspect clock-probe` that takes its value,
 without that word's two hyphens, in the order and the text of that probe's
 first line. So a probe of this program's reader takes its six words from
 this line, and a probe that was given them prints the same six members
-behind the word `clock-probe`. The second line, written behind the wait,
+behind the word `clock-probe`. Behind the six the line names the two files
+the reader holds open, as its descriptors name them: `segment-dev` and
+`segment-ino`, then `marker-dev` and `marker-ino`, the device number and
+the inode number of each file, and `marker-rdev`, the number of the device
+itself, behind a marker that is a character device. An input that did not
+open prints the word `unopened` in the place of its two numbers. The
+numbers are of this run's reader: a start constructs a reader of its own.
+The second line, written behind the wait,
 names the trust and the reason, the earliest and latest bounds, the
+reading's width in nanoseconds as `width_ns` (the word `unjudged` for an
+untrusted reading), the
 contract's maximum uncertainty, whether the monotonic sample stood ahead,
-and the daemon digest the reader parsed. Exit status 0 is a reading a warm
+and the daemon digest the reader parsed. On AArch64 it ends with `writer`,
+the reader's word of the segment's writer, in the words the probe's third
+line ends with. Exit status 0 is a reading a warm
 load takes. Exit status 1 is a reading under which a warm load that may hold a present expiry pair is refused. The word opens no cache
 device, sends no store request and changes no record. A reading it prints
 ahead of a start is no reading at the start: the start judges its own again.

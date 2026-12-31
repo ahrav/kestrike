@@ -33,12 +33,16 @@
 //!   the reader's own error, and the caller ends its start on it.
 //!
 //! `clock-settings --config FILE` loads the configuration as a start does (`lab_provision`) and answers for the
-//! word its key `clock` names. Under `segment` it prints one line on standard output, `clock-settings` and the
-//! six members of [`settings`] as `ReaderSettings` prints them, each under the name of the word of
-//! `kestrike-inspect clock-probe` that takes its value, and ends 0. Under `fixture` a start constructs no
-//! reader of a segment: the word says so in one line on standard error, prints nothing on standard output and
-//! ends 1. Another command line and a configuration the loader or the admission of its places refuses end 2,
-//! and a line that standard output refuses ends 1. The word takes no lock and no gate and writes no file.
+//! word its key `clock` names. Under `segment` it constructs one reader as a start constructs the reader of
+//! its restart's judgment ([`opened`]) and prints one line on standard output: `clock-settings`, the six
+//! members of [`settings`] as `ReaderSettings` prints them, each under the name of the word of
+//! `kestrike-inspect clock-probe` that takes its value, and the two files that reader holds open, by the
+//! device number and the inode number of each (`SegmentV2::files`). It ends 0. The numbers are of this run's
+//! reader: a start constructs readers of its own, which open the two paths again. Under `fixture` a start
+//! constructs no reader of a segment: the word says so in one line on standard error, prints nothing on
+//! standard output and ends 1. Another command line and a configuration the loader or the admission of its
+//! places refuses end 2, and a reader that refuses its construction and a line that standard output refuses
+//! end 1. The word opens the two paths for reading, takes no lock and no gate and writes no file.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -96,6 +100,18 @@ pub(crate) fn settings() -> ReaderSettings<'static> {
     }
 }
 
+/// A reader with `settings`, opened with no wait: the reader of a restart's judgment, and the reader whose
+/// files the word `clock-settings` prints.
+fn opened(settings: &ReaderSettings<'_>) -> Result<SegmentV2, SegmentV2Error> {
+    SegmentV2::open(
+        settings.segment,
+        settings.marker,
+        settings.scale,
+        settings.read_attempts,
+        settings.bracket_limit_ns,
+    )
+}
+
 /// Builds both providers of the kind `source` names (ONE-WORD, NO-STAND-IN): two lab clocks, or two readers
 /// with `settings`. The attachment's reader polls for its first trusted reading within the settings' maximum
 /// uncertainty, within the budget [`WAIT`] and while `stop` reads unset (WAIT-BOUNDED).
@@ -109,21 +125,19 @@ pub(crate) fn clocks(
     settings: &ReaderSettings<'_>,
     stop: &AtomicBool,
 ) -> Result<Clocks, SegmentV2Error> {
-    let (segment, marker, scale) = (settings.segment, settings.marker, settings.scale);
-    let (attempts, bracket_ns) = (settings.read_attempts, settings.bracket_limit_ns);
     Ok(match source {
         ClockSource::Fixture => Clocks {
             restart: lab_clock(),
             attachment: lab_clock(),
         },
         ClockSource::Segment => {
-            let mut restart = SegmentV2::open(segment, marker, scale, attempts, bracket_ns)?;
+            let mut restart = opened(settings)?;
             let attachment = SegmentV2::open_waiting(
-                segment,
-                marker,
-                scale,
-                attempts,
-                bracket_ns,
+                settings.segment,
+                settings.marker,
+                settings.scale,
+                settings.read_attempts,
+                settings.bracket_limit_ns,
                 WAIT,
                 || stop.load(Ordering::Acquire),
                 settings.max_uncertainty_ns,
@@ -168,10 +182,11 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
 }
 
 /// The answer of `clock-settings` for a configuration whose key `clock` names `source`, where a start's
-/// readers take `settings`: under `segment` the one line on `out` and [`DONE`]; under `fixture` the sentence
-/// on `err` that a start constructs no reader of a segment, nothing on `out`, and [`FAILED`]. A line that
-/// `out` refuses is named on `err` and ends [`FAILED`], so no caller takes a status of 0 for a line it did
-/// not get.
+/// readers take `settings`: under `segment` the one line on `out`, of the settings and of the files a reader
+/// with them holds open, and [`DONE`]; under `fixture` the sentence on `err` that a start constructs no reader
+/// of a segment, nothing on `out`, and [`FAILED`]. A reader that refuses its construction and a line that
+/// `out` refuses are named on `err` and end [`FAILED`], so no caller takes a status of 0 for a line it did not
+/// get.
 pub(crate) fn answered(
     source: ClockSource,
     settings: &ReaderSettings<'_>,
@@ -188,14 +203,17 @@ pub(crate) fn answered(
             FAILED
         }
         ClockSource::Segment => {
-            let line = format!("clock-settings {settings}\n");
-            match out.and_then(|mut out| out.write_all(line.as_bytes())) {
+            let written = opened(settings)
+                .map_err(|refused| format!("the clock's reader is refused: {refused:?}"))
+                .and_then(|reader| {
+                    let line = format!("clock-settings {settings} {}\n", reader.files());
+                    out.and_then(|mut out| out.write_all(line.as_bytes()))
+                        .map_err(|error| format!("standard output: {error}"))
+                });
+            match written {
                 Ok(()) => DONE,
-                Err(error) => {
-                    said(
-                        err,
-                        format_args!("clock-settings: standard output: {error}"),
-                    );
+                Err(failed) => {
+                    said(err, format_args!("clock-settings: {failed}"));
                     FAILED
                 }
             }

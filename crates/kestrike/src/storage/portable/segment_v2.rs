@@ -28,6 +28,7 @@ use super::clock::{
 use super::clock_writer::{ClockWriter, FileId, LinuxFacts, Writer, file_id, open_input};
 use super::contract::ClockContract;
 use super::expiry::NANOS_PER_SECOND;
+use super::owner_clock::ReaderFiles;
 
 /// The segment's default path.
 #[cfg(not(target_arch = "aarch64"))]
@@ -1035,6 +1036,25 @@ impl SegmentV2 {
     /// The `sha256` field of the writer record the reader's last admission parsed.
     pub fn writer_digest(&self) -> Option<[u8; 64]> {
         self.0.writer_digest()
+    }
+
+    /// The two files this reader holds open at this call, each by the device number and the inode number that
+    /// the status of its descriptor gives, and for a marker that is a character device the number of the device
+    /// it stands for. The numbers are read from the descriptors and from no path. On AArch64 a reader that was
+    /// opened by paths opens them again ahead of each admission of a writer, so a later call can name another
+    /// segment file, or a marker device that had not opened before.
+    pub fn files(&self) -> ReaderFiles {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let host = &self.0.host;
+        let device = |file: &File| {
+            let meta = file.metadata().ok()?;
+            meta.file_type().is_char_device().then(|| meta.rdev())
+        };
+        ReaderFiles {
+            segment: host.segment.as_ref().map(file_id),
+            marker: host.marker.as_ref().map(file_id),
+            marker_device: host.marker.as_ref().and_then(device),
+        }
     }
 
     /// Regardless of the last reading's verdict, `inputs` reports whether the reader holds both files open, whether a snapshot exists, and whether the device marker matches the snapshot's marker. A reading names only the first check that fails, and the marker's check stands behind the status, age and support checks; this call answers for the two inputs whatever that verdict was. It reads the marker device once, writes nothing and leaves every later reading as the reader takes it without the call.

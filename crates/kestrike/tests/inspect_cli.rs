@@ -4115,6 +4115,15 @@ mod clock_probe {
             (true, false) => "marker-unopened",
             (false, false) => "both-unopened",
         };
+        // The line ends with the two files the reader holds, which the case's own open of each path names.
+        let (first, held) = first
+            .rsplit_once(" segment-dev=")
+            .expect("the files' members");
+        assert_eq!(
+            format!("segment-dev={held}"),
+            files(paths.0, paths.1),
+            "{stdout}"
+        );
         let (first, inputs) = first.rsplit_once(" inputs=").expect("the inputs' word");
         assert_eq!(inputs, opened, "{stdout}");
         // The word ahead of it names the run's time namespace; one case holds its value.
@@ -4151,7 +4160,29 @@ mod clock_probe {
     /// The third line of an untrusted reading taken once, without the time waited.
     fn untrusted(cause: &str) -> String {
         format!(
-            "read=3 trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged readings=1"
+            "read=3 trust=untrusted cause={cause} earliest=0 latest=0 width=unjudged width-ns=unjudged readings=1"
+        )
+    }
+
+    /// The members that end a first line for a reader over the files at `segment` and at `marker`: the device
+    /// number and the inode number of the file that the case's own open of each path holds, behind a marker
+    /// that is a character device the number of that device, and the word `unopened` for a path that the case
+    /// cannot open for reading.
+    fn files(segment: &Path, marker: &Path) -> String {
+        use std::os::unix::fs::FileTypeExt;
+        let status = |path: &Path| fs::File::open(path).and_then(|file| file.metadata());
+        let numbers = |name: &str, path: &Path| match status(path) {
+            Ok(meta) => format!("{name}-dev={} {name}-ino={}", meta.dev(), meta.ino()),
+            Err(_) => format!("{name}-dev=unopened {name}-ino=unopened"),
+        };
+        let device = status(marker)
+            .ok()
+            .filter(|meta| meta.file_type().is_char_device())
+            .map_or_else(String::new, |meta| format!(" marker-rdev={}", meta.rdev()));
+        format!(
+            "{} {}{device}",
+            numbers("segment", segment),
+            numbers("marker", marker)
         )
     }
 
@@ -4632,6 +4663,9 @@ mod clock_probe {
             Err(error) => panic!("premise: the child's link is read: {error}"),
         };
         let first = report.lines().next().expect("the first line");
+        let (first, _) = first
+            .rsplit_once(" segment-dev=")
+            .expect("the files' members");
         assert!(
             first.ends_with(&format!(
                 " arch={} time-ns={expected} inputs=both-opened",

@@ -51,7 +51,7 @@ pub use clock::{
 };
 pub use clock_record::{MAPPING_WAIT, inspect_writer};
 pub use clock_writer::{
-    AUDITED_WRITERS, AuditedWriter, ClockWriter, RecordRefusal, WriterRecord, living_start,
+    AUDITED_WRITERS, AuditedWriter, ClockWriter, FileId, RecordRefusal, WriterRecord, living_start,
 };
 pub(crate) use contract::CONTRACT_LEN;
 #[cfg(test)]
@@ -59,7 +59,7 @@ pub(crate) use contract::Malformed;
 pub(crate) use contract::PROTOCOL_VERSION as CONTRACT_VERSION;
 pub use contract::{ClockContract, ContractError};
 pub use expiry::Absent;
-pub use owner_clock::ReaderSettings;
+pub use owner_clock::{ReaderFiles, ReaderSettings, width_ns};
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};
