@@ -67,7 +67,7 @@
     },
     {
       "item": "d-standing-mc-cas-result-reclamation",
-      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the handoff kernel, over the module's own substitutions: loom atomics for the index entry, the slot's record and the claimed bound, the kernels' service and reclaimers, and the strength Model for the production Sequential. loom is no backend of the formal binary. Record mc-cas-result-reclamation, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's loom lane, class bounded check, the record's kernels within the preemption bounds the module sets, 3 for the grace kernel and 2 for the handoff kernel, over the module's own substitutions: loom atomics for the index entry, the slot's record and the claimed bound, the kernels' service and reclaimers, and the strength Model for the production Sequential. loom is no backend of the formal binary. Record mc-cas-result-reclamation, the row d-mc-cas-result-reclamation of verification/checkpoint-recovery/ledger.json."
     },
     {
       "item": "d-standing-persisted-prefix-advances-only-over-gapless-completions-verified",
