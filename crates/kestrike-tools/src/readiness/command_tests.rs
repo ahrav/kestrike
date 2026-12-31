@@ -25,7 +25,7 @@ use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane;
-use crate::hit_gate::test_support::{UNFIT_LIMIT, top};
+use crate::hit_gate::test_support::{UNFIT_BUFFER, UNFIT_LIMIT, top};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -3344,7 +3344,7 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
 }
 
 /// `admits` panics where a case under `limit` could not reach its writer. The command under test
-/// reads its twin's copy of the committed catalog, in one request of the copy's length and one byte;
+/// reads its twin's copy of the committed catalog into one buffer of the copy's length and one byte;
 /// `admits` takes that length from the checkout's own catalog and reads neither file. A write of the
 /// fixture's copy of the catalog or of a file of `longest` bytes past the soft file size limit
 /// would end the test process by SIGXFSZ.
@@ -3367,11 +3367,12 @@ fn admits(limit: usize, longest: usize) {
 /// escape `\u007f`, so a count of them whose five copies alone pass the limit gives a report longer
 /// than it from a record under [`RECORD_LIMIT`], where as many `e` in the same place give a report
 /// that fits. The case runs under `UNFIT_LIMIT`, and its twin holds a copy of the committed catalog,
-/// so [`admits`] panics where that catalog is not under the limit. A third record holds nine tenths
-/// as many U+007F in the same place: its report is shorter than the limit and is written under it,
-/// which no limit below the report's length allows, so the case fails under a limit of its own below
-/// the shared one. [`RECORD_LIMIT`] bounds the padding: a record one byte under it gives a report of
-/// 28,973,111 bytes, and a raise of `UNFIT_LIMIT` past that needs another fixture.
+/// so [`admits`] panics where that catalog is not under the limit. A third record holds fewer U+007F
+/// in the same place: its report is shorter than the limit and longer than half of `UNFIT_BUFFER`,
+/// so its writer asks for that whole buffer and the case fails under a limit of its own below it.
+/// The buffer is as large as the shared limit where that is a power of two. [`RECORD_LIMIT`] bounds
+/// the padding: a record one byte under it gives a report of 28,973,111 bytes, and a raise of
+/// `UNFIT_LIMIT` past that needs another fixture.
 #[test]
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "rollback-refusal-retention";
@@ -3384,9 +3385,10 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
     assert_eq!(record.matches(WAIVED).count(), 1, "one waived item's id");
-    let count = UNFIT_LIMIT / (5 * r"\u007f".len()) + 1;
+    let copies = 5 * r"\u007f".len();
+    let (count, fewer) = (UNFIT_LIMIT / copies + 1, UNFIT_BUFFER / copies / 10 * 9);
     let [plain, wide] = ["e", "\u{7f}"].map(|pad| format!("{WAIVED}{}", pad.repeat(count)));
-    let near = format!("{WAIVED}{}", "\u{7f}".repeat(count / 10 * 9));
+    let near = format!("{WAIVED}{}", "\u{7f}".repeat(fewer));
     let at = |name: &str, id: &str| {
         let text = record.replace(WAIVED, id);
         assert!(u64::try_from(text.len()).expect("a length") < RECORD_LIMIT);
@@ -3412,7 +3414,15 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     assert!(narrow.1.contains(&plain), "the report holds the id");
     assert!(narrow.1.len() < limit, "{} bytes", narrow.1.len());
     assert_eq!((close.0, close.2.as_str()), (0, ""));
-    assert!(close.1.len() < limit, "{} bytes", close.1.len());
+    assert!(
+        close.1.contains(&r"\u007f".repeat(fewer)),
+        "the third record's report holds the id"
+    );
+    assert!(
+        close.1.len() > UNFIT_BUFFER / 2 && close.1.len() < UNFIT_BUFFER,
+        "{} bytes",
+        close.1.len()
+    );
     assert!(whole.1.len() > limit, "{} bytes", whole.1.len());
     assert_eq!((whole.0, whole.2.as_str()), (0, ""));
     assert_eq!(refused, (2, String::new(), refusal("")));
@@ -3429,7 +3439,7 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
 #[test]
 fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_replaced() {
     let limit = UNFIT_LIMIT;
-    let longest = limit + (1 << 20);
+    let longest = limit + (1 << 17);
     admits(limit, longest);
     let mut judging = judging(Rows::Agree);
     let case = Case::new();
