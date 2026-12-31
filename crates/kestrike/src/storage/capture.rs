@@ -993,8 +993,9 @@ impl<P: Platform> Storage<P> {
     /// Where the storage holds a block-write verdict, an unused log packs under it before `f` runs
     /// ([`seals`](super::recovery::suffix::SuffixLog::seals)), which changes only a log that never opened. A caller
     /// whose closure can refuse such a log for the storage's attached pair takes
-    /// [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it. A closure that compares
-    /// an opened log's pair alone runs here: a log that opened keeps its packer.
+    /// [`with_suffix_attached`](Self::with_suffix_attached), which leaves the packer to it, or on the owner thread
+    /// its counted form, [`with_suffix_attached_counted`](Self::with_suffix_attached_counted). A closure that
+    /// compares an opened log's pair alone runs here: a log that opened keeps its packer.
     ///
     /// # Errors
     ///
@@ -1022,6 +1023,24 @@ impl<P: Platform> Storage<P> {
         f: impl FnOnce(&mut super::recovery::suffix::SuffixLog) -> T,
     ) -> Result<T, CaptureError> {
         let tried = self.with_suffix(f);
+        if matches!(tried, Err(CaptureError::Unavailable)) {
+            self.pool.count_lost_capture_try();
+        }
+        tried
+    }
+
+    /// [`with_suffix_attached`](Self::with_suffix_attached) for a caller on the owner thread: a try that finds the
+    /// capture mutex held raises the pool's count of lost tries by one, and the call returns what
+    /// `with_suffix_attached` returns. Like that entry it changes nothing of the log ahead of `f`.
+    ///
+    /// # Errors
+    ///
+    /// As [`with_suffix_attached`](Self::with_suffix_attached).
+    pub(crate) fn with_suffix_attached_counted<T>(
+        &self,
+        f: impl FnOnce(&mut super::recovery::suffix::SuffixLog, Option<Attachment>) -> T,
+    ) -> Result<T, CaptureError> {
+        let tried = self.with_suffix_attached(f);
         if matches!(tried, Err(CaptureError::Unavailable)) {
             self.pool.count_lost_capture_try();
         }

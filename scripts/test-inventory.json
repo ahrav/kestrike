@@ -4855,6 +4855,7 @@
             "host::duties::step_tests::lost_try_tests::a_step_whose_certification_lost_the_capture_mutex_lands_the_certified_end_on_the_turn_that_adopts_it",
             "host::duties::step_tests::lost_try_tests::a_step_whose_sample_lost_the_capture_mutex_goes_again_where_the_log_shows_no_need",
             "host::duties::step_tests::lost_try_tests::an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification_lands_with_no_need_standing",
+            "host::duties::step_tests::lost_try_tests::an_owed_end_leaves_an_unopened_log_as_it_found_it_on_a_storage_attached_under_another_pair",
             "host::duties::step_tests::lost_try_tests::control_an_end_the_store_did_not_commit_moves_no_end_of_the_log",
             "host::duties::step_tests::lost_try_tests::negative_control_duties_that_drop_an_owed_end_at_a_lost_repeat_fail_the_check",
             "host::duties::step_tests::one_change_after_idle_ceilings_starts_the_next_pass_within_one_ceiling",

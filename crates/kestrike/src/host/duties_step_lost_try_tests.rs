@@ -1433,3 +1433,60 @@ fn a_certified_end_behind_a_step_that_ended_in_a_store_error_lands_from_the_next
          holds, behind the store error and behind `Chain`"
     );
 }
+
+/// An owed end over a log that never opened, on a storage attached under another pair. On the tenure's first turn,
+/// ahead of its open, the case reads the block write the unused log packs under, sets the storage's attachment to
+/// the other block write under a pair of another session, and owes the log the ends 24 and 31. The turn's try
+/// takes the log and refuses it for the pair: the log's ends stand where they stood, its packer packs as it did,
+/// the debt stands, and the try counts no lost try. Duties whose try enters by the entry that packs an unused log
+/// under the storage's block write ahead of the closure leave the log packing under the foreign attachment's.
+#[test]
+fn an_owed_end_leaves_an_unopened_log_as_it_found_it_on_a_storage_attached_under_another_pair() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let mut duties = step_duties_on(&stage, stage.store.clone(), None, 1 << 40);
+        let storage = stage.storage;
+        let mut read = None;
+        let (served, _) = stage.serve_until(
+            |_, _, _| {},
+            |owner, now| {
+                let state = || {
+                    let state = storage.with_suffix_attached(|log, attachment| {
+                        (log.block_write(), log.tenure(), log.recorded(), attachment)
+                    });
+                    state.expect("the capture mutex is free")
+                };
+                let (own, write) = (storage.attached_pair(), storage.block_write());
+                let (own, write) = own.zip(write).expect("the stage's attach");
+                let (packed, ..) = state();
+                let foreign = (own.0, own.1 + 1);
+                storage
+                    .set_block_write(packed.other())
+                    .expect("a live pool");
+                storage.set_attached_pair(foreign).expect("a live pool");
+                let (before, lost) = (state(), storage.capture_lost());
+                duties.owed_ends = Some((24, 31));
+                let exit = duties.turn(owner, now);
+                let lost = storage.capture_lost() - lost;
+                read = Some((foreign, before, state(), duties.owed_ends, lost));
+                storage.set_block_write(write).expect("a live pool");
+                storage.set_attached_pair(own).expect("a live pool");
+                exit.or(Some(Exit::Stopped))
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (foreign, before, after, owed, lost) = read.expect("the tenure's first turn");
+        let (packed, tenure, ends, attachment) = before;
+        assert_eq!(
+            (tenure, attachment),
+            (None, Some((packed.other(), Some(foreign)))),
+            "premise: the log never opened, and the storage's attachment holds the other block write under \
+             another pair"
+        );
+        assert_eq!(
+            (after.0, after.2, owed, lost),
+            (packed, ends, Some((24, 31)), 0),
+            "the try left the log's packer as it found it, moved no end of the log and kept the debt, and it \
+             lost no try"
+        );
+    });
+}

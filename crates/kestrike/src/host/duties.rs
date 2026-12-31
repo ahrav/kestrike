@@ -1916,9 +1916,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// debt once both stand in the log. The ends are of the owner's tenure, which these duties serve from their
     /// making to their drop, and only that tenure's opened log on the storage attached under it takes them. A log
     /// that opened and is not of that pair ends the debt with nothing raised. A log that never opened, and a
-    /// storage attached under another pair, raise nothing and keep it. The closure reads the storage's attached pair
-    /// only for a log that opened under the tenure's pair, which keeps its packer, so it runs under the counted
-    /// entry (`Storage::with_suffix_counted`), whose packing of an unused log changes none that this test refuses.
+    /// storage attached under another pair, raise nothing and keep it. The try enters by the counted entry that
+    /// hands the closure the log with the storage's attachment and sets no packer
+    /// (`Storage::with_suffix_attached_counted`): the closure reads the attached pair from that attachment, so a log
+    /// it refuses for the pair, an unused one included, stays as the try found it, and a log that opened under the
+    /// tenure's pair keeps the packer it opened with.
     /// The log raises its certified end no further than its durable prefix (`SuffixLog::certified`), so a
     /// continuation's cut stays owed until its blocks are written. It raises its reserved end no further than its
     /// capacity (`SuffixLog::extend`), so a reserved end above the capacity stays owed until a step's sample raises
@@ -1933,11 +1935,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     ) {
         let tenure = (owner.tenure().shard(), owner.tenure().get());
         let storage = owner.storage();
-        let stands = storage.with_suffix_counted(|log| {
+        let stands = storage.with_suffix_attached_counted(|log, attachment| {
             if log.of_another(tenure) {
                 return true;
             }
-            if log.tenure() != Some(tenure) || storage.attached_pair() != Some(tenure) {
+            let attached = attachment.and_then(|(_, pair)| pair);
+            if log.tenure() != Some(tenure) || attached != Some(tenure) {
                 return false;
             }
             let held = log.recorded();
