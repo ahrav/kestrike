@@ -1946,8 +1946,10 @@ pub(crate) fn behind(exit: i32, base: &Base, before: u64, out: &mut impl Write) 
     let text = match read(&base.state, &name) {
         Ok(Some(text)) => text,
         Ok(None) => {
-            let entered = read(&base.state, &record_name("tenure", ordinal));
-            let entered = !matches!(entered, Ok(None));
+            // An owner that entered may have sent its write. The start exits 1 only where the cell's admission
+            // of an owner finds no entry at the name of the tenure record or of a record that only an entered
+            // owner writes; an entry at one of them, and a lookup of one that fails, leave the write unsettled.
+            let entered = commands::unentered(&base.state, ordinal).is_err();
             told(format_args!(
                 "start {ordinal} left no {name}; its tenure entered: {entered}"
             ));

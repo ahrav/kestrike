@@ -918,14 +918,14 @@ that reads the last start's open through `last_open` of `cell/commands.rs`, whic
 `reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
 `successor`, `overwrite`, `readback` and `late`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
-gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the three
+gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the four
 readers named below. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each
 kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
 neither a staging name nor a removal name of an open, ready or took record), or an entry at a record's name
 that is no regular file, is refused, so they neither count such an entry nor read it as absent. The
 reading holds a record's writer and the
-starts between the writer and itself by the same records. Three more readers read these names. The
+starts between the writer and itself by the same records. Four more readers read these names. The
 owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
 tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
 ahead of its launch and an owner ahead of its tenure, refuses an entry of an earlier start that holds no
@@ -946,7 +946,10 @@ owner writes it behind its accepted open alone, and not that a request was serve
 open point: the crash cases' fixture lays a ready record ahead of an open, and three of those cases hold
 the lookup to pass it. And a successor's
 restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
-cases" states. A wipe begins a cycle. The
+cases" states. And `returned_start`, for the start it launched that left no `cell-returned`, reads the list
+of the cell's admission of an owner: it exits 1 only where no entry stands at the name of that start's
+tenure record or of one of the seventeen, and 3 where one stands or where the look at one of those names
+fails. A wipe begins a cycle. The
 record is one more entry of the state
 directory, inside the reserve the start confirms. The record covers that tenure alone: its header states the
 start's ordinal and `started`, the SHA-256 of that start's own start record, which states the start's boot
