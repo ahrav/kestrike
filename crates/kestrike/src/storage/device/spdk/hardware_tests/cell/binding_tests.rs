@@ -10336,16 +10336,19 @@ fn the_run_form_names_the_block_s_environment_and_an_absolute_scratch_directory(
     }
 }
 
+/// The child has one base it can take, the directory `relative`, which is private under every umask: its environment
+/// holds no `HOME`, so a selection that refuses that directory ends the child in its refusal and fails the case.
 #[test]
 fn a_relative_temporary_directory_gives_a_bash_row_s_scratch_paths_one_meaning_in_its_child() {
     let scratch = Scratch::new();
     let outer = scratch.path();
-    std::fs::create_dir(outer.join("relative")).unwrap();
+    super::owner_tests::private(&outer.join("relative"));
     let module = module_path!().split_once("::").expect("a module").1;
     let case = format!("{module}::undo_rolls_the_measure_copy_back_between_the_two_renames_alone");
     let mut child = std::process::Command::new(std::env::current_exe().unwrap());
     child.args(["--exact", &case, "--test-threads=1"]);
     child.current_dir(outer).env("TMPDIR", "relative");
+    child.env_remove("HOME");
     let ran = super::commands_tests::ran_as_a_child(&case, child, true, super::measure::clock_us);
     let (status, text) = ran.unwrap_or_else(|ran| {
         panic!(
