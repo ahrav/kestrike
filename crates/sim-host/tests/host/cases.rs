@@ -7713,13 +7713,14 @@ fn the_harness_waits_for_a_child_it_started() {
 }
 
 /// A build's `campaign` is [`fake::launcher`]'s program, which is shorter
-/// than one block of 4,096 bytes, so each store, fetch and install of it
-/// writes one block where this executable's megabytes would go. Started
-/// at a build's path it becomes the fake `campaign`: the fake runs in the
-/// process that was started, with the words that start gave, and names
-/// that path as its program. The case's `bin`, which the host has on
-/// `PATH`, holds no `campaign`, so only a start of a build's own file
-/// reaches the fake.
+/// than one block of 4,096 bytes, where this executable's megabytes would
+/// go to each store, fetch and install. Started at a build's path it
+/// becomes the fake `campaign`: the fake runs in the process that was
+/// started, with the words that start gave, and names that path as its
+/// program. The file that [`fake::write_launcher`] leaves holds those
+/// bytes and no more. The case adds no `campaign` to the host's `PATH`:
+/// its `bin` holds none, and the host's environment holds no `SHELLOPTS`
+/// for the launcher's shell to read.
 fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
     let case = Case::new("launcher");
     assert!(fake::launcher().len() < 4096, "{}", fake::launcher().len());
@@ -7814,7 +7815,7 @@ fn two_runs_alive_at_once_each_keep_the_directory_of_their_case() {
     case.put("owner", id.as_bytes());
     if std::env::var_os(SECOND_RUN).is_none() {
         let second = Command::new(std::env::current_exe().expect("this executable"))
-            .args(["--exact", NAME])
+            .args(["--exact", NAME, "--test-threads=1"])
             .env_remove(fake::CASE)
             .env(SECOND_RUN, "")
             .stdin(Stdio::null())

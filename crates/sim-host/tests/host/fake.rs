@@ -19,7 +19,7 @@ pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
 /// Where, under a case's directory, the link stands that [`launcher`]'s
 /// program starts: this executable under the fake `campaign`'s name. It
 /// stands outside the case's `bin`, the directory a case puts on `PATH`,
-/// so a start of `campaign` by its bare name finds no fake.
+/// so a case adds no `campaign` to `PATH`.
 pub const CAMPAIGN: &str = "fake/campaign";
 
 /// Names, to the fake that [`launcher`]'s program started, the path that
@@ -32,7 +32,9 @@ const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
 /// path in [`LAUNCHED`]. The fake so runs in the process the host
 /// started, and each store, fetch, digest and install of a build's
 /// `campaign` carries these few bytes where this executable's would
-/// write megabytes to the volume for each build of each case.
+/// write megabytes to the volume for each build of each case. The
+/// variables of the start reach the fake through the shell, which sets
+/// [`LAUNCHED`] and may set its own, as `PWD`.
 pub fn launcher() -> &'static [u8] {
     static BYTES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BYTES

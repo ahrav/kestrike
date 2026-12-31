@@ -2896,10 +2896,11 @@ on the path it was started under. A store, a fetch and an install of a
 build's `campaign` so carry those few bytes, and the fake runs in the
 process that `sim-host` started.
 The target has no libtest harness, and its runner states how many cases
-run side by side: eight for each thread that `RUST_TEST_THREADS` names,
-or for each of four where it names none, since a case sleeps through the
-stints and gaps it plays. A `--test-threads` word behind `--` stands as
-given.
+it holds side by side at the most: eight for each thread that
+`RUST_TEST_THREADS` names, thirty-two where the variable is absent or no
+number and eight where it is zero, since a case sleeps through the
+stints and gaps it plays. A positive `--test-threads` word behind `--`
+stands as given, and the runner refuses a zero.
 A watch case that counts cache entries or cache reads starts its watch
 with `--cache-reserve 0`, so its result is the same on a host with
 little free space; the case of the reserve's refusal reads the free

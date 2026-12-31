@@ -17,9 +17,10 @@ use super::cases::{CASES, base, remove_base};
 const CASES_A_THREAD: usize = 8;
 
 /// The count of cases the runner holds side by side. `word`, the count of
-/// a `--test-threads` word, stands as given: a caller that wants one case
-/// at a time passes that word, as the cases that start this executable on
-/// one case do. Without the word the count is [`CASES_A_THREAD`] cases for
+/// a `--test-threads` word, which the runner admits only where it is
+/// positive, stands as given: a caller that wants one case at a time
+/// passes that word, as the cases that start this executable on one case
+/// do. Without the word the count is [`CASES_A_THREAD`] cases for
 /// each thread `environment` names, the value of `RUST_TEST_THREADS`, which
 /// reads as four threads where it is absent or no number and as one where
 /// it is zero.
