@@ -4,7 +4,8 @@
 //! Invariants:
 //!
 //! - LINE-BEHIND-TRIP: `HELD <name>` and `INSTANT <name>` are printed only behind the cycle's trip record
-//!   ([`tripped`]), which the recording wrapper replaces in one synced act once its hold stands. A `start`
+//!   ([`hold_of`]), which the recording wrapper replaces once its hold stands and a reader takes only
+//!   as a record whose publish is confirmed ([`Trip::standing`]). A `start`
 //!   prints its line only for the hold of the tenure it launched, and a `fill` only for a hold that came
 //!   to stand since it began, or, in a cycle held in its start, behind the pattern record it published
 //!   itself: each line is printed once in a cycle.
@@ -34,7 +35,7 @@ use super::super::cell::exercise::{Exercise, FILL_RESERVE, last_start};
 use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::state;
-use super::super::cell::tools::{Printed, PrintedWithin};
+use super::super::cell::tools::{Printed, PrintedWithin, sha256_of};
 use super::super::cell::units::{Live, POLL, Runner, Stopped, Units, Unlaunched};
 use super::commands::{named, usage};
 use super::hold::{self, Trip};
@@ -50,13 +51,20 @@ pub(crate) const INSTANT_TAG: &str = "INSTANT";
 pub(crate) const HOLD_STANDS: &str = "the tenure's hold stands: its trip record is written, and its unit \
                                       stays at the hold with no open record";
 
-/// `tripped` is the cycle's trip record in `dir`: the record of a hold of `instant`, of `(run, cycle)`, that
-/// is the hold of the tenure the writes record there states. `None` where no such record stands.
-pub(crate) fn tripped(dir: &Path, (run, cycle): (&str, u64), instant: Instant) -> Option<Trip> {
+/// The trip record of `dir` where it is the hold of the tenure the writes record there states: the two
+/// records' headers are one. `None` where either is missing or unread, and where they differ.
+fn recorded(dir: &Path) -> Option<Trip> {
     let trip = Trip::standing(dir).ok()??;
-    let stated = hold::standing(dir).ok()??;
-    let of = (trip.of.run.as_str(), trip.of.cycle, trip.of.instant);
-    (trip.of == stated && of == (run, cycle, instant)).then_some(trip)
+    (hold::standing(dir).ok()?? == trip.of).then_some(trip)
+}
+
+/// `hold_of` is the cycle's trip record in `dir`: the record of a hold of `instant`, of `(run, cycle)`, that
+/// is the hold of the tenure the writes record there states. `None` where no such record stands.
+pub(crate) fn hold_of(dir: &Path, (run, cycle): (&str, u64), instant: Instant) -> Option<Trip> {
+    let own = |trip: &Trip| {
+        (trip.of.run.as_str(), trip.of.cycle, trip.of.instant) == (run, cycle, instant)
+    };
+    recorded(dir).filter(own)
 }
 
 /// The units of a gated start, with the hold of the tenure the start launches. Every call passes to the
@@ -64,7 +72,10 @@ pub(crate) fn tripped(dir: &Path, (run, cycle): (&str, u64), instant: Instant) -
 /// its unit. From then on the listing of the active
 /// units and the showing of the unit's environment refuse with [`HOLD_STANDS`]: the cell's launch asks the
 /// first while it waits for the open record, so its wait ends, and the second before it stops the unit
-/// and releases the device, so it does neither ("start releases nothing while the unit may run").
+/// and releases the device, so it does neither ("start releases nothing while the unit may run"). A launch
+/// that asks for a stop has found no hold: from its stop on the value looks for none, so a hold that comes
+/// to stand behind the stop's request is none this start leaves its unit at, and the launch ends as the
+/// cell's.
 pub(crate) struct Tripping<'u, U> {
     units: &'u mut U,
     dir: PathBuf,
@@ -94,20 +105,19 @@ impl<'u, U> Tripping<'u, U> {
 
     /// Whether the trip record of the tenure this start launched stands: a trip record of the start's run
     /// and cycle and of the state its unit was handed that names the start by its ordinal and its start
-    /// record's digest, beside the writes
-    /// record of the same tenure. It is looked for only behind the unit's submission, and stays found.
+    /// record's digest, beside the writes record of the same tenure. It is looked for only behind the
+    /// unit's submission and ahead of a stop this start asks for, and stays found.
     fn stands(&mut self) -> bool {
         if self.held.is_none()
             && let Some((ordinal, started)) = &self.own
             && let Some(state) = self.state
         {
-            let found = Trip::standing(&self.dir).ok().flatten();
             let own = |trip: &Trip| {
-                let scope = (self.scope.0.as_str(), self.scope.1);
-                (trip.of.ordinal, trip.of.started.as_str()) == (*ordinal, started.as_str())
-                    && tripped(&self.dir, scope, state).is_some()
+                let (of, scope) = (&trip.of, &self.scope);
+                (of.run.as_str(), of.cycle, of.instant) == (scope.0.as_str(), scope.1, state)
+                    && (of.ordinal, of.started.as_str()) == (*ordinal, started.as_str())
             };
-            self.held = found.filter(own);
+            self.held = recorded(&self.dir).filter(own);
         }
         self.held.is_some()
     }
@@ -142,6 +152,7 @@ impl<U: Units> Units for Tripping<'_, U> {
     }
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        self.own = None;
         self.units.stop(unit, limit_us)
     }
 
@@ -202,13 +213,24 @@ type Clocks = ((Option<u64>, Option<u64>, Option<u64>), bool);
 ///
 /// # Errors
 ///
-/// As the cell's reading of the workload, and [`instant::refused`] with the class's record and the
+/// As the cell's reading of the workload, for a workload that is no longer the bytes of
+/// `workload_sha256`, which the start read first, and [`instant::refused`] with the class's record and the
 /// bound.
-pub(crate) fn reached(state: Option<Instant>, exercise: &Exercise) -> Result<(), String> {
+pub(crate) fn reached(
+    state: Option<Instant>,
+    exercise: &Exercise,
+    workload_sha256: &str,
+) -> Result<(), String> {
     let Some(Instant::SegmentWrite | Instant::SegmentLanded) = state else {
         return Ok(());
     };
     let workload = commands::admitted_workload(exercise)?;
+    if sha256_of(&workload) != workload_sha256 {
+        let name = Reader::name("WORKLOAD");
+        return Err(format!(
+            "{name}: the workload changed behind its first read"
+        ));
+    }
     let (_, shape) = exercise.shaped(&workload, None)?;
     let (buffer, extent) = (
         shape.values().buffer_bytes as usize,
@@ -240,9 +262,9 @@ pub(crate) fn launched<U: Runner>(
     clocks: Clocks,
     caller: (u32, &Host),
 ) -> i32 {
-    let (exercise, ..) = given;
+    let (exercise, _, workload_sha256) = given;
     let state = handed(binder);
-    if let Err(why) = reached(state, exercise) {
+    if let Err(why) = reached(state, exercise, workload_sha256) {
         return usage(&why);
     }
     let base = &exercise.base;
@@ -268,12 +290,25 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 
 /// What a fill's line has come to: the watcher prints it and the fill's end decides whether it may still
 /// be printed, each under the one lock, so a fill that ended prints no line and a line that is out keeps
-/// the fill from ending.
+/// the fill from ending. A line that does not print leaves the fill waiting: it ends as one with no line.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Line {
     Waiting,
     Printed,
     Ended,
+}
+
+/// Ends the wait for a fill's line where the cell's fill ends, by its return or by an unwind, so the
+/// watcher beside it ends too.
+struct Ending<'l>(&'l Mutex<Line>);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        let mut line = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if *line == Line::Waiting {
+            *line = Line::Ended;
+        }
+    }
 }
 
 /// `fill_under` is the one composition the command and its cases run: the cycle's fill for the words of
@@ -284,7 +319,7 @@ enum Line {
 ///
 /// With a state of a fill it refuses, with 1, a cycle whose trip record stands already: the hold came to
 /// stand under no fill of this command's. It then runs `cell` on its own thread beside a watcher, which
-/// prints `INSTANT` and the state's name to `out` once the cycle's trip record stands ([`tripped`]). The
+/// prints `INSTANT` and the state's name to `out` once the cycle's trip record stands ([`hold_of`]). The
 /// fill's operations end, by their own limit, behind an owner that parked at its hold. Behind a printed
 /// line the command calls `park`, which does not return in a process, and returns 0 behind one that does.
 /// With no line it returns the status of `cell`, or 1 where that is 0.
@@ -313,7 +348,7 @@ pub(crate) fn fill_under(
     };
     let (dir, scope) = (exercise.base.state.clone(), exercise.base.run.clone());
     let scope = (scope.as_str(), exercise.base.cycle);
-    let stands = || tripped(&dir, scope, instant).is_some();
+    let stands = || hold_of(&dir, scope, instant).is_some();
     let failed = |why: &str| {
         told(format_args!("{why}"));
         1
@@ -341,11 +376,11 @@ pub(crate) fn fill_under(
         );
     }
     let line = Mutex::new(Line::Waiting);
-    let held = || line.lock().unwrap_or_else(PoisonError::into_inner);
-    let (exit, printed) = std::thread::scope(|threads| {
+    let locked = || line.lock().unwrap_or_else(PoisonError::into_inner);
+    let exit = std::thread::scope(|threads| {
         threads.spawn(|| {
             loop {
-                let mut line = held();
+                let mut line = locked();
                 if *line == Line::Ended {
                     return;
                 }
@@ -360,14 +395,10 @@ pub(crate) fn fill_under(
                 std::thread::sleep(POLL);
             }
         });
-        let exit = cell(var);
-        let mut line = held();
-        let printed = *line == Line::Printed;
-        if !printed {
-            *line = Line::Ended;
-        }
-        (exit, printed)
+        let _ended = Ending(&line);
+        cell(var)
     });
+    let printed = *locked() == Line::Printed;
     match (printed, exit) {
         (true, _) => {
             park();
@@ -389,13 +420,13 @@ pub(crate) fn fill_under(
 /// that stands already, for a lifecycle lock another command holds, and for a publish that fails.
 fn patterned(exercise: &Exercise) -> Result<(), String> {
     let workload = commands::admitted_workload(exercise)?;
+    let admitted = roomed(&exercise.base, "fill", FILL_RESERVE).map_err(|(_, why)| why)?;
     let (record, standing) = commands::patterned(exercise, &workload)?;
     if standing {
         return Err(format!(
             "{PATTERN} stands: the cycle's fill ran, and its line is printed once in a cycle"
         ));
     }
-    let admitted = roomed(&exercise.base, "fill", FILL_RESERVE).map_err(|(_, why)| why)?;
     let published = state::publish(&exercise.base.state, PATTERN, record.as_bytes());
     drop(admitted);
     published.map_err(|error| format!("the pattern record: {:?}", error.kind()))
