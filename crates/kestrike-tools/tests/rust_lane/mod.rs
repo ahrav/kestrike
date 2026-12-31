@@ -394,7 +394,10 @@ impl Lane {
     }
 
     /// `command_over` first removes each name of `inherited` that [`removed`] matches and then sets
-    /// the lane's own values, so the lane's `STUB_PIDS` replaces an inherited one.
+    /// the lane's own values, so the lane's `STUB_PIDS` replaces an inherited one. It removes `CC`
+    /// as well: the install script starts its compiler by that variable's words, so a `CC` of the
+    /// test process would lead past the lane's stand-in `cc` to the host's compiler, and a case
+    /// would read what the test host holds. A case that needs a `CC` sets it on its command.
     fn command_over(
         &self,
         program: impl AsRef<OsStr>,
@@ -413,6 +416,7 @@ impl Lane {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", self.path("git-config"))
             .env_remove("WEAKEN_BUILD_RECORD")
+            .env_remove("CC")
             .env_remove("BASH_ENV")
             .env_remove("CDPATH")
             .env_remove("SHELLOPTS")
