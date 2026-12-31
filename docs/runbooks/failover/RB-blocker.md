@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 271 |
+| Revision | 272 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1093,7 +1093,9 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   refuses `unfenced` where the second entry names the pair, and refuses `recorded-holder` again where neither
   does. Until a poll reads such a record the tenure stays
   withdrawn and polling (`withdrawn` in `host/serve.rs`).
-- **Timeout:** `{recovery_wait}`; `shard-blocked` tickets after three reports of class `blocked`. A firing of
+- **Timeout:** `{takeover_wait}`: the fence's mark, ahead of which no takeover writes, stands two settle
+  periods and two ticks behind the loop's detach at the earliest, 620 s at the default configuration.
+  `shard-blocked` tickets after three reports of class `blocked`. A firing of
   the row ends at a status that counts no blocked shard, and it fires again only once 30 consecutive statuses
   have counted none (`again` of the row in `failover/report/alarms.json`): a count that returns sooner
   resumes the ended firing and raises no second ticket. The row reads the zone's count, so another shard that
@@ -1233,7 +1235,9 @@ successor observation or a planned exit closed the flip first. It ends at its ne
   shard record names another host owner, or a stop request ended the process while that transfer was
   outstanding. Every other withdrawal of this section ends the serving tenure on the turn that takes it, ahead
   of the stop flag (`serve` and `withdrawn` in `host/serve.rs`).
-- **Timeout:** `{recovery_wait}`.
+- **Timeout:** `{takeover_wait}`: where a standby takes the shard over, the fence's mark, ahead of which no takeover
+  writes, stands two settle periods and two ticks behind the loop's detach at the earliest, 620 s at the default
+  configuration.
 - **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The restart refuses:
   return to step 2 and take its check through step 3. `entries.withdrawal` reads `planned`: follow
   [RB-handoff](RB-handoff.md#step-3-watch-the-exit). `entries.ended` reads `stopped`: read the shard record.
@@ -5407,7 +5411,8 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
   for the shard and the record keeps naming that owner. The blocker fences nothing. Where that entry reads ended,
   the fence has started: the loop goes on with it, and the record names the standby
   owner once the mark of every displaced host stands.
-- **Timeout:** `{recovery_wait}`.
+- **Timeout:** `{takeover_wait}`: the fence's mark, ahead of which no takeover writes, stands two settle
+  periods and two ticks behind the loop's detach at the earliest, 620 s at the default configuration.
 - **Deviation:** the row reads `Unobserved`, or it reads another blocker or none on a document whose `complete.store`,
   `complete.instances` or `complete.reports` reads false: the document does not judge the premise, and the page does
   not ring a second time when the row returns. Keep this step open, take the unread source by its own ticket, and read

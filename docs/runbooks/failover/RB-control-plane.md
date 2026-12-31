@@ -1976,7 +1976,7 @@
     raised the running process's limit, or where a build that sets no limit of its own ran under a unit file
     that sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
     holds the directory's keys, the key that seals the status and the role's credentials, so leave what the
-    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped,
+    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless the service manager stopped it; when it is stopped,
     start it once, by the start rule above. When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
     same one or another (a panic after a kill, say), and the two stand in a row, this step's Deviation judges the two runs, with both runs'
@@ -2076,9 +2076,10 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   restarted loop starts at 0 as well: it holds no entry of an earlier run, and it ends an attempt whose abandon
   that run owed from the records, on the readings that [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists; over
   a lost active volume with none of them the receipt waits for the operator as a rejection's does.
-- **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
-  read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
-  in the zone.
+- **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until its settle time passed and each source
+  read complete once. That settle time is the longer of two report periods and `attach_settle_us`, 30 s at the
+  default configuration. With the report source answering `Unreachable`, the hold stays on while the directory lists
+  a host in the zone.
 - **Timeout:** `{warm_up_wait}`.
 - **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks. Beside a shard record of single
   reach no create is sent: open
