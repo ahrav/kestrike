@@ -5813,5 +5813,369 @@ fn a_renewal_whose_vetting_step_refuses_writes_its_limits_unadmitted_once_and_en
     }
 }
 
+/// The store behind a planned handoff: the restart fixture's owner bumps the takeover fixture's record, which names C
+/// standby, and its transfer write hands the shard to C. The record then names C owner at `E = 6` with no standby.
+fn handed_off() -> Shared {
+    use crate::storage::Session;
+    use crate::storage::store::Outgoing;
+    let store = store(shard_record(), with_c());
+    let mut owner = client(&store);
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
+    let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let gate = StandbyGate::qualified();
+    (owner.transfer(&gate, &read, &Outgoing::of(&session), c_host())).unwrap();
+    store
+}
+
+/// Names the former owner standby at the target of `store`'s record, through the store client, and marks the record's
+/// owner, the handoff's target, as fenced.
+fn designate_former_owner(store: &Shared) {
+    let mut reconciler = client(store);
+    let read = reconciler.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+    let target = Target::of(read.value());
+    (reconciler.designate(&read, target, owner_host())).unwrap();
+    fence_owner(store);
+}
+
+/// One wait of the former owner over `store` and `registry`, which finds the volume's recovery status `found` and takes
+/// what `nominate` returns in each view period, and the status that its link's cell holds at the wait's end. A stop
+/// request in the third period ends a wait that nothing ended before it.
+fn former_owner_waits(
+    store: &Shared,
+    registry: &Control,
+    found: crate::failover::report::RecoveryStatus,
+    nominate: &dyn Fn() -> Option<Revalidated>,
+) -> (Stood, Option<super::Status>) {
+    let (now, link) = (Cell::new(0), super::Link::default());
+    let run = Standby {
+        link: Some(&link),
+        found,
+        ..standby(owner_host(), local_record(), registry, &now)
+    };
+    let mut script = |period: u32, stop: &AtomicBool| {
+        stop.store(period == 3, Ordering::Release);
+        nominate()
+    };
+    let waited = stood(store, &run, &mut script, &no_persist);
+    (waited, link.status.take())
+}
+
+/// The former owner's restart over `store` and `registry`, from the volume's recovery status `left`: whether its tenure
+/// went through the lineage arm and the tenure's `E`, or the exit of a restart that acquired none; and the status's
+/// recovery part [`AGE_US`] behind the restart's start, with whether it holds a recovery slot.
+fn former_owner_restarts(
+    store: &Shared,
+    registry: &Control,
+    mut left: crate::failover::report::RecoveryStatus,
+) -> (Result<(bool, u32), Exit>, (Recovery, bool)) {
+    use super::recover::Recovery as Recovered;
+    let (arena, clock) = (arena_with(16, 9), Ticking::default());
+    let (disk, _control) = super::recover_tests::driver(registry);
+    let recovered = super::recover_tests::recovered_on(
+        Role::Restart,
+        store,
+        disk,
+        &arena,
+        &clock,
+        Box::new(ZeroClock),
+        (&mut left, 50),
+    );
+    let end = match recovered {
+        Recovered::Tenure(tenure) => Ok((tenure.lineage(), tenure.target().attempts)),
+        Recovered::Ended(ended) => Err(ended.exit),
+        Recovered::Waits => panic!("a restart role waits"),
+    };
+    (end, (left.recovery(50 + AGE_US), left.holds_slot()))
+}
+
+/// The owner, the standby and the `E` of `store`'s shard record.
+fn named(store: &Shared) -> (Host, Option<Host>, u32) {
+    let record = shard_now(store);
+    (record.owner, record.standby, record.attempts)
+}
+
+/// Each registrant of the reservation table, in table order, with whether it holds the reservation.
+fn registrants(registry: &Control) -> Vec<(crate::failover::evidence::Pair, bool)> {
+    (registry.borrow().entries.iter())
+        .map(|entry| (entry.pair, entry.holder))
+        .collect()
+}
+
+/// The former owner of a shard it handed off, designated standby again once the handoff's target is fenced, takes the
+/// shard back through its wait. The arms differ in where the target stopped. In `short` it stopped ahead of its bump,
+/// and in `registered` behind its registration, so the former owner's own pair still holds the reservation. Its
+/// takeover then writes the record, refuses on its own holder and reruns, and the restart behind it acquires the
+/// tenure as the second attempt of one recovery status. In `preempted`, the control, the target holds the reservation,
+/// and the takeover itself ends in the tenure.
+#[test]
+fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_wait() {
+    use crate::failover::report::{RecoveryKind, RecoveryOutcome, RecoveryStatus};
+    let (a, c) = (own(), c_pair());
+    for (arm, bumped, table, attempts) in [
+        ("short", false, vec![(a, true)], 6),
+        ("registered", true, vec![(a, true), (c, false)], 7),
+        ("preempted", true, vec![(c, true)], 7),
+    ] {
+        let store = handed_off();
+        if bumped {
+            let mut target = client(&store);
+            let read = target.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+            target.bump(&read).unwrap();
+        }
+        designate_former_owner(&store);
+        let row = |&(pair, holds): &_| registrant(pair, if pair == a { 1 } else { 2 }, holds);
+        let registry = shared_table(table.iter().map(row).collect());
+        assert_eq!(
+            (named(&store), registrants(&registry)),
+            ((c_host(), Some(owner_host()), attempts), table.clone()),
+            "{arm}: the record and the table ahead of the wait"
+        );
+
+        // [`c_standing`] gives the status of the standby that the record names, which is the former owner here.
+        let (standing, witness) = (c_standing(&store), witness_of(&store));
+        let (waited, last) =
+            former_owner_waits(&store, &registry, RecoveryStatus::NO_ATTEMPT, &|| {
+                Some(witness)
+            });
+        let refused = arm != "preempted";
+        let class = (RecoveryCheck::Holder, RecoveryNext::Restart);
+        assert_eq!(
+            (
+                waited.exit,
+                waited.class,
+                waited.tenure.map(|tenure| (tenure.owner, tenure.attempts)),
+                waited.device
+            ),
+            (
+                refused.then_some(Exit::Rerun(Rerun::Takeover)),
+                refused.then_some(class),
+                (!refused).then_some((owner_host(), attempts + 1)),
+                "driver"
+            ),
+            "{arm}: the wait's end"
+        );
+        let issued: &[_] = match refused {
+            true => &["report"],
+            false => &["report", "register", "lineage", "report"],
+        };
+        // The two writes of coverage pages that follow the shard record's in the arm `preempted` are not counted here.
+        let written = writes(&waited.calls);
+        let shard_writes = written.iter().filter(|key| **key == Key::Shard(shard()));
+        assert_eq!(
+            (commands(&registry), shard_writes.count(), waited.periods),
+            (issued.to_vec(), 1, 1),
+            "{arm}: the wait's device commands, shard writes and periods"
+        );
+        let holder = Cause::Takeover(Check::Holder(crate::storage::HolderRefusal::Own));
+        let text = "takeover::Check::Holder refusal=Own".to_owned();
+        assert_eq!(
+            waited.cause.map(|cause| (cause.to_string(), cause)),
+            refused.then_some((text, holder)),
+            "{arm}: the wait's cause with its text"
+        );
+        let next = role(&mut client(&store), shard(), &holder_of(owner_host()));
+        let behind = if refused {
+            table.clone()
+        } else {
+            vec![(a, true)]
+        };
+        assert_eq!(
+            (named(&store), next, registrants(&registry)),
+            (
+                (owner_host(), None, attempts + 1),
+                Ok(Role::Restart),
+                behind
+            ),
+            "{arm}: the record, the former owner's role and the table behind the wait"
+        );
+        let part = match refused {
+            true => Recovery {
+                check: Some(class.0),
+                next: Some(class.1),
+                ..takeover_part(RecoveryOutcome::Refused, 1)
+            },
+            false => takeover_part(RecoveryOutcome::Completed, 1),
+        };
+        assert_eq!(
+            (waited.recovery, waited.status.holds_slot()),
+            (part, refused),
+            "{arm}: the recovery status the wait left"
+        );
+        assert_eq!(last, Some(standing), "{arm}: the link's last status");
+        if !refused {
+            continue;
+        }
+
+        let (end, left) = former_owner_restarts(&store, &registry, waited.status);
+        assert_eq!(
+            (
+                end,
+                commands(&registry),
+                named(&store),
+                registrants(&registry)
+            ),
+            (
+                Ok((false, attempts + 2)),
+                vec!["report", "report", "preempt", "report"],
+                (owner_host(), None, attempts + 2),
+                table
+            ),
+            "{arm}: the restart's end, with the takeover's command ahead of its own"
+        );
+        let part = Recovery {
+            kind: Some(RecoveryKind::Restart),
+            ..takeover_part(RecoveryOutcome::Completed, 2)
+        };
+        assert_eq!(left, (part, false), "{arm}: the restart's recovery status");
+    }
+}
+
+/// A former owner whose takeover write ends with an unknown outcome leaves, as its link's last status, the standby's
+/// own status with no recovery part, so the alarm row for an unknown recovery write fires on nothing over that entry.
+/// Where the write did not commit, the record still names the handoff's target. The next wait's first status then
+/// carries the unknown write at the target it aimed at, and the row fires once over it; the wait takes the shard over in
+/// the record at the fence's mark, with no nomination, and reruns on its own holder as the second attempt. Where the
+/// write committed, the record names the former owner, and its restart acquires the tenure as the second attempt; the
+/// row fires once over an entry of the owner's role in the phase `Recovering` that carries the attempt's part.
+#[test]
+fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recovery_part() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::failover::report::tests::bare;
+    use crate::failover::report::{
+        RecordedRole, RecoveryKind, RecoveryOutcome, RecoveryStatus, StoreClass, VolumeEntry,
+    };
+    // The entry of `status` as the agent seals it, with the status's phase and exit label.
+    let sealed = |status: super::Status| {
+        let entry = status
+            .entry
+            .expect("a waiting standby's status has an entry");
+        VolumeEntry {
+            phase: Some(status.phase),
+            ended: status.ended,
+            ..entry
+        }
+    };
+    let fires = |entry: VolumeEntry| fired_on_entries("unknown-recovery-write", &[entry]);
+    for (arm, commit) in [("lost", false), ("landed", true)] {
+        let store = handed_off();
+        designate_former_owner(&store);
+        // The handoff's target stopped ahead of its registration, so the former owner's pair is the table's one row.
+        let registry = shared_table(vec![registrant(own(), 1, true)]);
+        let (standing, witness) = (c_standing(&store), witness_of(&store));
+        let armed = store.clone();
+        let (waited, last) =
+            former_owner_waits(&store, &registry, RecoveryStatus::NO_ATTEMPT, &|| {
+                // The period's role read and the takeover's step-1 reads pass; its write times out.
+                for pass in [Arm::Pass; 4] {
+                    armed.schedule(pass);
+                }
+                armed.schedule(Arm::Timeout { commit });
+                Some(witness)
+            });
+        let rerun = Some(Exit::Rerun(Rerun::Takeover));
+        let class = (RecoveryCheck::TakeOver, RecoveryNext::Restart);
+        assert_eq!(
+            (
+                waited.exit,
+                waited.class,
+                waited.device,
+                commands(&registry)
+            ),
+            (rerun.clone(), Some(class), "unconnected", vec![]),
+            "{arm}: the wait's end"
+        );
+        let unknown = Recovery {
+            check: Some(class.0),
+            next: Some(class.1),
+            store: Some(StoreClass::Unknown),
+            ..takeover_part(RecoveryOutcome::Refused, 1)
+        };
+        assert_eq!(
+            (waited.recovery, waited.status.holds_slot()),
+            (unknown, true),
+            "{arm}: the recovery status the wait left"
+        );
+        assert_eq!(last, Some(standing), "{arm}: the link's last status");
+        assert_eq!(
+            last.map(sealed).map(fires),
+            Some(0),
+            "{arm}: the row over the entry of the wait that ran the takeover"
+        );
+        let next = role(&mut client(&store), shard(), &holder_of(owner_host()));
+        let (record, held) = match commit {
+            true => ((owner_host(), None, 7), Role::Restart),
+            false => ((c_host(), Some(owner_host()), 6), standby_role(&store)),
+        };
+        assert_eq!(
+            (named(&store), next),
+            (record, Ok(held)),
+            "{arm}: the record and the former owner's role behind the wait"
+        );
+        if commit {
+            let carried = VolumeEntry {
+                volume: volume_id(),
+                shard: shard(),
+                phase: Some(Phase::Recovering),
+                recovery: waited.recovery,
+                ..bare(volume_id().as_str(), RecordedRole::Owner)
+            };
+            assert_eq!(
+                fires(carried),
+                1,
+                "{arm}: the row over an entry that carries the attempt"
+            );
+            let part = Recovery {
+                kind: Some(RecoveryKind::Restart),
+                ..takeover_part(RecoveryOutcome::Completed, 2)
+            };
+            assert_eq!(
+                former_owner_restarts(&store, &registry, waited.status),
+                (Ok((false, 8)), (part, false)),
+                "{arm}: the restart's end"
+            );
+            continue;
+        }
+
+        let (next, first) = former_owner_waits(&store, &registry, waited.status, &|| None);
+        let first = first.map(sealed).expect("the next wait published a status");
+        let tenure = first.tenure.map(|(g, epoch)| (g.get(), epoch.get()));
+        let unknown = Recovery {
+            age_us: Some(0),
+            ..unknown
+        };
+        assert_eq!(
+            (first.phase, tenure, first.recovery),
+            (Some(Phase::Standby), Some((3, 12)), unknown),
+            "{arm}: the next wait's first status, at `g = 3` and `2E = 12` of the target"
+        );
+        assert_eq!(fires(first), 1, "{arm}: the row over that status's entry");
+        // A takeover preempts another host's registration only, so one whose first Report shows its own pair holding
+        // refuses behind its write, and the wait reruns.
+        let class = (RecoveryCheck::Holder, RecoveryNext::Restart);
+        let holder = Cause::Takeover(Check::Holder(crate::storage::HolderRefusal::Own));
+        assert_eq!(
+            (next.exit, next.class, next.cause, next.tenure),
+            (rerun, Some(class), Some(holder), None),
+            "{arm}: the next wait's end"
+        );
+        assert_eq!(
+            (commands(&registry), next.periods, named(&store)),
+            (vec!["report"], 1, (owner_host(), None, 7)),
+            "{arm}: the next wait's commands and periods, and the record behind it"
+        );
+        let part = Recovery {
+            check: Some(class.0),
+            next: Some(class.1),
+            ..takeover_part(RecoveryOutcome::Refused, 2)
+        };
+        assert_eq!(
+            (next.recovery, next.status.holds_slot()),
+            (part, true),
+            "{arm}: the recovery status the next wait left"
+        );
+    }
+}
+
 #[path = "standby_listing_tests.rs"]
 mod listing;
