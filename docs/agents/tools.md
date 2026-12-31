@@ -6495,8 +6495,9 @@ makes no scratch directory.
 The script and `crates/spdk-sys/native/header-digest.sh` unset `CDPATH` ahead of their first `cd`. That
 `cd`, and the first `cd` of `crates/spdk-sys/native/generator-digest.sh`, is physical (`cd -P --` on the
 path the script was started by), the install script takes the crate's path from its process with the program
-`pwd`, and it and the header digest script take the directory of a relative `TMPDIR`, `RUSTUP_HOME`,
-`CARGO_HOME` or `PATH` entry from the process as well. So the launcher, the patches and the bindings they
+`pwd`, and it takes the directory of a relative `TMPDIR`, `RUSTUP_HOME` or `CARGO_HOME` from the process as
+well, as the header digest script does for a relative `TMPDIR` or `PATH` entry. So the launcher, the patches
+and the bindings they
 read stand in the checkout the script was started in, also where the caller's `BASH_ENV` file renamed that
 checkout and put another at its path ahead of the script's first command. The guarantee covers a script
 started by a relative path.
