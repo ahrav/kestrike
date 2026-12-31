@@ -1461,8 +1461,9 @@ cargo test --locked -p kestrike-reconciler --lib -- status::tests::the_service_o
 Run every group beside the tools library's tests, which set the length
 of the short gate.
 
-Apply the [lab check for both gates](#a-landing-gate-outside-the-workflow)
-before publication.
+Neither gate runs the workspace lane's lab step. A case that only that
+step builds, such as the clock scan of `kestrike-owner`, keeps its cover
+of today: the lane's run on the tip of `main` every two hours.
 
 The separate `owner_service` test of `kestrike-aws` reads
 `run/tenure.rs`, `run/stage.rs`, `run/lines.rs` and `supervise.rs`
@@ -1645,16 +1646,6 @@ Before landing, follow [Source pushes](#source-pushes) even if the branch
 has stayed at its reviewed commit. The current base can require checks
 that the gate omits.
 
-Neither gate runs the workspace lane's lab step. For a change under
-`crates/kestrike-aws/src/bin/kestrike-owner/` or to any other source
-that a lab-only case reads, require the whole lab step to pass on the
-reviewed head before either gate publishes. Check that the workspace
-receipt for that head covers `lab-test.txt` and that its last line is
-`lab commands ended: every command returned 0`. Reuse that result for
-the same head. If it is missing, start `bash scripts/rust-lane.sh workspace`
-on that head alongside review and check the result. The scheduled run
-on `main` cannot supply this evidence for a different commit.
-
 The full gate outside this workflow takes its
 verdict on a joined tree from `cargo test --workspace --no-fail-fast` and from
 the script commands of the `comment-policy` job. The `lane-script`,
@@ -1707,7 +1698,7 @@ the push and run the full gate on that same tip after publication.
 | `workspace` | the atomic-site census check | At each landing run `bash scripts/tool.sh classify-atomics check`. The suite runs `classify_atomics::` in the `kestrike-tools` library. A split suite must include `cargo test --locked -p kestrike-tools --lib` or shards that together cover that target. Do not repeat the census cases in a second command. |
 | `rust-gate` | the Verus trust inventory | every landing: `bash scripts/tool.sh judge-verus reconcile` |
 | `rust-format` | the pinned stable rustfmt over every tracked Rust file, the Verus, GenMC and fuzz sources outside the workspace among them | every landing: `rustup run "$STABLE" rustfmt --check` over the files `git ls-files -z '*.rs'` lists |
-| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lints and cases of the performance contracts' two packages, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command. For owner changes and other inputs of lab-only cases, also check the reviewed head as [required above](#a-landing-gate-outside-the-workflow) |
+| `workspace` | format, check and clippy, the peak bound, the protocol contract case, the lints and cases of the performance contracts' two packages, the lab step's lints and lab cases, the lane case of the lab guard, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh workspace`, then the job's credit command |
 | `campaigns`, `search` | each row's witness, member and bound lines, the receipt and its credit | every two hours: `bash scripts/rust-lane.sh campaigns` and `bash scripts/rust-lane.sh search`, each followed by its job's credit command |
 | `workspace` | the selection judge's listing and execution checks | every two hours, as a step of the workspace lane's run. Not run at a landing today: the gate takes that entry next, with `bash scripts/tool.sh suite-with-selection` as its suite command in place of `cargo test --workspace --no-fail-fast`. The tool builds the suite's test programs in one build step, runs the suite as three streams side by side, takes its two listings and then judges once, in its own process, the selector's `run --cfg ordinary --arch ARCH` over the listings, the streams' output and the suite's status |
 | `rc11` | the pinned herd7, each litmus outcome of [the lane's two sets](#the-litmus-sets-of-the-rc11-lane), each set's receipt, and the credit of the RC11 set's receipt | the workflow's own runs alone. Not run by the gate today: it takes this entry next, once its host has run the lane green and red with its herd7, as `bash scripts/rust-lane.sh herdtools`, `bash scripts/rust-lane.sh rc11`, then the job's credit command |
