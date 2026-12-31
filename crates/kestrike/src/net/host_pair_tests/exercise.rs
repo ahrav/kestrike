@@ -429,7 +429,14 @@
 //!   or the checks end in the minute's last 10 s or behind it, the case sends none, prints `kill
 //!   skipped: the minute has
 //!   passed` and fails; behind checks that ended so it first removes the marker they wrote, as it does
-//!   where the clock behind the checks reads ahead of the minute, with a line of its own. A value in
+//!   where the clock behind the checks reads ahead of the minute, with a line of its own. The wait
+//!   for the minute pauses 2,100 s in all at the most, and a clock that reads 0 or that reads behind
+//!   its last reading ends it, each with a line of its own. A check that turns the kill down gives
+//!   its line, and nothing follows it. Behind the acts that stand ahead of the signal's command the
+//!   clock is read once more, directly ahead of that command: outside the minute, or in its last
+//!   10 s, no signal is sent; the marker goes where those acts laid nothing, and stays, with the
+//!   line saying so, where they laid a mask. The calls of the service manager ahead of that read
+//!   have no deadline of their own. A value in
 //!   any other form, and one that names a date or a time of day that the calendar does not hold, is
 //!   refused by the word's name ahead of every act. The clock is the host's, read in whole seconds;
 //!   the signal's row holds the second read right behind the signal's command. Where that second
@@ -600,7 +607,9 @@
 //!   its last status reads `Serving`, it has no end and no custody line, and its process runs. Behind
 //!   the mask's status 0 it
 //!   reads the unit's `LoadState` and requires `masked`, since a mask that holds nothing down lets the
-//!   manager start the unit again behind the kill, and it looks at the child once more. It waits 60 s
+//!   manager start the unit again behind the kill, and it looks at the child once more. An act that
+//!   does not hold behind a mask that ended at 0 sends no signal and keeps the case's marker, since
+//!   the unit may stand masked for the boot. It waits 60 s
 //!   at the most for the unit to read `failed` or `inactive` and reads the record again: that child is
 //!   still the newest, with no end or with an end by signal 9. Only then it prints its readiness line,
 //!   `owner killed and its unit held stopped: unit=U state=S`: a child that ended ahead of the kill,
@@ -4851,12 +4860,23 @@ fn minute_named(word: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<u64, 
 enum Sent {
     /// The signal's command ended at status 0.
     Signalled,
-    /// An act ahead of the signal's command ended otherwise than at 0, with its words: no signal was
-    /// sent.
-    Held(String),
     /// The signal's command ended otherwise than at 0, with its words: a signal may have been sent.
     Unknown(String),
 }
+
+/// Why the acts ahead of a signal's command sent no signal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unready {
+    /// An act ended otherwise than at 0 with nothing laid on the host, with its words.
+    Bare(String),
+    /// An act did not hold behind a mask that ended at 0, with its words: the mask may stand for the
+    /// running boot, so the host is not as a case that ends ahead of its kill leaves it.
+    Masked(String),
+}
+
+/// What a kill form says of a mask that it laid and does not take back.
+const MASK_KEPT: &str = "the case takes no mask back, and a runtime mask that was laid stands for the \
+                         running boot";
 
 /// Why a kill gave no row of a signal that was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4873,23 +4893,35 @@ enum Unsent {
 
 /// Sends a kill's one signal inside the minute whose first second is `minute`, and gives the signal's
 /// row with the second of UTC read right behind it. `now` reads the second of UTC and `pause` waits
-/// the seconds it is given. The wait ends where a reading of the clock stands inside the minute.
-/// Inside the minute `checks` runs every check that stands ahead of a kill, in their order, and ends
-/// the case itself where one refuses. The minute is held at one read of the clock behind them, the
-/// last ahead of the signal's acts: only where it stands inside the minute, ahead of the minute's
-/// last [`MINUTE_MARGIN_SECONDS`], `signal` makes the signal's acts. The row's second is read behind
-/// the signal's command: it is the time of that command's return, and no time of a delivery.
+/// the seconds it is given. The wait ends where a reading of the clock stands inside the minute. It
+/// pauses [`MINUTE_AHEAD_SECONDS`] in all at the most, the most that [`minute_named`] admits ahead of
+/// a minute, and takes no reading of 0, as a clock that did not read gives it, and none behind the
+/// reading ahead of it.
+/// Inside the minute `checks` runs every check that stands ahead of a kill, in their order, and gives
+/// the line of a kill that one of them turns down: nothing follows such a line. The minute is held at
+/// one read of the clock behind them: only where it stands inside the minute, ahead of the minute's
+/// last [`MINUTE_MARGIN_SECONDS`], `ahead` makes the acts that stand ahead of the signal's command,
+/// and says whether it laid a mask. The clock is read once more behind those acts, directly ahead of
+/// the command, and held to the same seconds: only then `signal` runs the command. The row's second
+/// is read behind the signal's command: it is the time of that command's return, and no time of a
+/// delivery.
 ///
 /// # Errors
 ///
-/// [`Unsent::Skipped`] with the line `kill skipped: the minute has passed`, with no signal sent: where
-/// the minute's last second has passed when the wait would start or at a later look of the wait, with
-/// no check run; and where the checks end in the minute's last [`MINUTE_MARGIN_SECONDS`] or behind
-/// them, behind `unmark`, which ends the reservation that the checks made. [`Unsent::Skipped`] with a
-/// line of its own, behind `unmark` as well, where the read behind the checks stands ahead of the
-/// minute, as behind a clock that stepped back and behind a read that failed. [`Unsent::Skipped`]
-/// with the words of an act ahead of the signal's
-/// command that ended otherwise than at 0, behind `unmark` as well. [`Unsent::Unknown`] with the words
+/// [`Unsent::Skipped`] with no signal sent, in each case below. With a line of the wait, and no check
+/// run: `kill skipped: the minute has passed`, where the minute's last second has passed when the
+/// wait would start or at a later look of it; the line of a clock that does not read; the line of a
+/// clock that stepped back; and the line of a wait that would pass its bound. With the line that
+/// `checks` gave, and nothing behind it: the marker is left to the checks, which write it last.
+/// With `kill skipped: the minute has passed` where the checks end in the minute's last
+/// [`MINUTE_MARGIN_SECONDS`] or behind them, and with a line of its own where the read behind the
+/// checks stands ahead of the minute, as behind a clock that stepped back and behind a read that
+/// failed: each behind `unmark`, which ends the reservation that the checks made. With the words of
+/// an act of `ahead` that did not hold: behind `unmark` where nothing was laid
+/// ([`Unready::Bare`]), and with the marker kept where a mask may stand ([`Unready::Masked`]). With a
+/// line of its own where the read directly ahead of the signal's command stands outside the seconds
+/// in which a signal is sent: behind `unmark` where `ahead` laid no mask, and with the marker kept
+/// and [`MASK_KEPT`] in the line where it laid one. [`Unsent::Unknown`] with the words
 /// of a signal's command that ended otherwise than at 0: a signal may have been sent, and the
 /// reservation stays. [`Unsent::Outside`] where the read behind a signal's command that ended at 0
 /// stands outside the minute: the signal was sent, the reservation stays, and the cycle does not count.
@@ -4897,22 +4929,45 @@ fn signal_in(
     minute: u64,
     now: &mut dyn FnMut() -> u64,
     pause: &mut dyn FnMut(u64),
-    checks: &mut dyn FnMut(),
+    checks: &mut dyn FnMut() -> Result<(), String>,
     unmark: &mut dyn FnMut(),
+    ahead: &mut dyn FnMut() -> Result<bool, Unready>,
     signal: &mut dyn FnMut() -> Sent,
 ) -> Result<String, Unsent> {
     let passed = || Unsent::Skipped("kill skipped: the minute has passed".to_owned());
+    let (mut last, mut paused) = (0, 0);
     loop {
         let at = now();
+        if at == 0 {
+            let dark = "kill skipped: the clock does not read";
+            return Err(Unsent::Skipped(dark.to_owned()));
+        }
+        if at < last {
+            return Err(Unsent::Skipped(format!(
+                "kill skipped: the clock stepped back in the wait for the minute, from {} to {}",
+                stamped(last),
+                stamped(at)
+            )));
+        }
         if at > minute + 59 {
             return Err(passed());
         }
         if at >= minute {
             break;
         }
+        paused += minute - at;
+        if paused > MINUTE_AHEAD_SECONDS {
+            return Err(Unsent::Skipped(format!(
+                "kill skipped: the wait for the minute would pass its bound of \
+                 {MINUTE_AHEAD_SECONDS} s"
+            )));
+        }
+        last = at;
         pause(minute - at);
     }
-    checks();
+    if let Err(line) = checks() {
+        return Err(Unsent::Skipped(line));
+    }
     let at = now();
     if at < minute {
         unmark();
@@ -4924,6 +4979,29 @@ fn signal_in(
     if at > minute + 59 - MINUTE_MARGIN_SECONDS {
         unmark();
         return Err(passed());
+    }
+    let laid = match ahead() {
+        Ok(laid) => laid,
+        Err(Unready::Bare(why)) => {
+            unmark();
+            return Err(Unsent::Skipped(format!("kill skipped: {why}")));
+        }
+        Err(Unready::Masked(why)) => return Err(Unsent::Skipped(format!("kill skipped: {why}"))),
+    };
+    // The last read ahead of the act that sends: the acts of `ahead` wait on the service manager with
+    // no deadline of their own.
+    let at = now();
+    if !(minute..=minute + 59 - MINUTE_MARGIN_SECONDS).contains(&at) {
+        let mut line = format!(
+            "kill skipped: the clock reads {} directly ahead of the signal's command, outside the \
+             seconds of its minute in which a signal is sent",
+            stamped(at)
+        );
+        match laid {
+            true => line.push_str(&format!("; {MASK_KEPT}")),
+            false => unmark(),
+        }
+        return Err(Unsent::Skipped(line));
     }
     match signal() {
         Sent::Signalled => {
@@ -4939,10 +5017,6 @@ fn signal_in(
                     ),
                 )),
             }
-        }
-        Sent::Held(why) => {
-            unmark();
-            Err(Unsent::Skipped(format!("kill skipped: {why}")))
         }
         Sent::Unknown(what) => Err(Unsent::Unknown(what)),
     }
@@ -4970,23 +5044,29 @@ fn minute_given() -> u64 {
 }
 
 /// Sends a kill form's signal inside its minute on this host ([`signal_in`]), by the host's clock, and
-/// prints the signal's row. `checks` are the checks ahead of the kill and `signal` the signal's own
-/// acts; `binary`, the configuration `config` and the state directory `state` name the unit whose
-/// marker ends where no signal was sent, and whose stop is asked where one may have been.
+/// prints the signal's row. `checks` are the checks ahead of the kill, `ahead` the acts ahead of the
+/// signal's command and `signal` that command; `binary`, the configuration `config` and the state
+/// directory `state` name the unit whose
+/// marker ends where no signal was sent and nothing was laid, and whose stop is asked where one may
+/// have been.
 ///
 /// # Panics
 ///
-/// With the line `kill skipped: ...`, printed first: the minute has passed, the clock read behind the
-/// checks stands ahead of it, or an act ahead of the
-/// signal's command ended otherwise than at 0. No signal was sent, and the host stands as a case that
-/// ends ahead of its kill leaves it. Where the signal's command itself ended otherwise than at 0, a
+/// With the line `kill skipped: ...`, printed first: the wait for the minute turned its clock down,
+/// the minute has passed, a check turned the kill down, the clock read behind the
+/// checks stands ahead of it, an act ahead of the
+/// signal's command did not hold, or the clock read directly ahead of that command stands outside the
+/// seconds in which a signal is sent. No signal was sent. The host stands as a case that
+/// ends ahead of its kill leaves it, but for a mask that the line names as kept and for a marker
+/// that the line of its write names as left. Where the signal's command itself ended otherwise than at 0, a
 /// signal may have been sent: behind the row `RUN signal unread`, with the end of a cycle that is not
 /// met ([`unmet_end`]). Where that command ended at 0 and returned outside the minute, the signal was
 /// sent: behind its row, with the same end.
 fn signalled(
     minute: u64,
     (binary, config, state): (&str, &str, &std::path::Path),
-    checks: &mut dyn FnMut(),
+    checks: &mut dyn FnMut() -> Result<(), String>,
+    ahead: &mut dyn FnMut() -> Result<bool, Unready>,
     signal: &mut dyn FnMut() -> Sent,
 ) {
     let mut pause = |seconds: u64| std::thread::sleep(Duration::from_secs(seconds));
@@ -4997,6 +5077,7 @@ fn signalled(
         &mut pause,
         checks,
         &mut unmark,
+        ahead,
         signal,
     );
     match sent {
@@ -5086,12 +5167,14 @@ fn supervised(beside: Beside) {
             .expect("the kill form's read of its volume");
         let iommu = crate::bind::Host::system().guest_iommu();
         // The case serves until its minute begins. Inside the minute: exclusive use of the host and
-        // the state the kill can alter, verified and reserved, and then the signal. A refusal sends
-        // none.
+        // the state the kill can alter, verified and reserved, and then the signal. A check that
+        // turns the kill down sends none.
         let mut checks = || {
             let profile = "owner-supervised-sigkill";
-            reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu));
+            reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu))
         };
+        // The supervised form lays nothing ahead of its signal's command.
+        let mut ahead = || Ok(false);
         let mut note = String::new();
         let mut signal = || {
             let (status, text) = ran(&binary, &["kill", "--config", &config]);
@@ -5105,7 +5188,7 @@ fn supervised(beside: Beside) {
             }
         };
         let unit = (binary.as_str(), config.as_str(), directory);
-        signalled(minute, unit, &mut checks, &mut signal);
+        signalled(minute, unit, &mut checks, &mut ahead, &mut signal);
         // The starts behind the kill, by the supervisor's record and the mark of the boot: a start
         // that is turned down stops the unit, and the case ends there with its marker kept.
         let served = restarted(&binary, &config, directory, serving, iommu);
@@ -5322,41 +5405,49 @@ fn killed_child(
 /// gives them.
 type Managed = (Option<i32>, String);
 
-/// The acts of the signal of a takeover's owner, in their order. `manager` runs the service manager
+/// The acts ahead of the signal's command of a takeover's owner, in their order. `manager` runs the
+/// service manager
 /// with the words it is given, and `look` holds the record's newest child to the readiness line's
 /// child once more ([`killed_child`]). The runtime mask of `unit` stands ahead of the kill, so the
 /// service manager starts no process of the unit behind it. A mask that ended at 0 is not taken for
 /// one that holds: the unit's `LoadState` must read `masked`, since a mask that holds nothing down
 /// lets the manager start the unit again behind the kill. Behind the mask the child is looked at
-/// once more, since the checks approved it ahead of the mask. Then the kill of the unit's processes.
+/// once more, since the checks approved it ahead of the mask. Gives `true`, for a mask that was
+/// laid, where each act held: the kill of the unit's processes follows ([`takeover_kill`]).
 ///
-/// An act ahead of the kill that does not hold gives [`Sent::Held`] with its words: no signal is
-/// sent. Behind a mask that ended at 0 the words say that the case takes no mask back: a runtime
-/// mask that was laid stands for the running boot. A kill that ended otherwise than at 0 gives
-/// [`Sent::Unknown`]: a signal may have been sent.
-fn takeover_signal(
+/// # Errors
+///
+/// [`Unready::Bare`] with the words of a mask that ended otherwise than at 0. [`Unready::Masked`]
+/// with the words of an act behind a mask that ended at 0, which say that the case takes no mask
+/// back ([`MASK_KEPT`]). No signal follows either.
+fn takeover_ahead(
     unit: &str,
     manager: &mut dyn FnMut(&[&str]) -> Managed,
     look: &mut dyn FnMut() -> Result<(), String>,
-) -> Sent {
+) -> Result<bool, Unready> {
     let (status, out) = manager(&["mask", "--runtime", unit]);
     if status != Some(0) {
         let out = out.trim_end();
-        return Sent::Held(format!("the mask of {unit} ended at {status:?}: {out}"));
+        return Err(Unready::Bare(format!(
+            "the mask of {unit} ended at {status:?}: {out}"
+        )));
     }
-    let kept = "the case takes no mask back, and a runtime mask that was laid stands for the \
-                running boot";
     let (status, load) = manager(&["show", "--property=LoadState", "--value", unit]);
     let load = load.trim_end();
     if status != Some(0) || load != "masked" {
-        return Sent::Held(format!(
+        return Err(Unready::Masked(format!(
             "the mask of {unit} is not shown to hold: its LoadState reads {load:?} at status \
-             {status:?}; {kept}"
-        ));
+             {status:?}; {MASK_KEPT}"
+        )));
     }
-    if let Err(other) = look() {
-        return Sent::Held(format!("{other}; {kept}"));
-    }
+    look().map_err(|other| Unready::Masked(format!("{other}; {MASK_KEPT}")))?;
+    Ok(true)
+}
+
+/// The signal's command of a takeover's owner: the service manager's kill of every process of
+/// `unit`, by `SIGKILL`. A kill that ended otherwise than at 0 gives [`Sent::Unknown`]: a signal may
+/// have been sent.
+fn takeover_kill(unit: &str, manager: &mut dyn FnMut(&[&str]) -> Managed) -> Sent {
     let (status, out) = manager(&["kill", "--signal=SIGKILL", unit]);
     match status {
         Some(0) => Sent::Signalled,
@@ -6999,46 +7090,49 @@ fn stored_in(state: &std::path::Path) -> Option<usize> {
 /// reads of retained state ([`Retained::shown`]), whose lines it prints; the running boot's id; then the
 /// marker's write, confirmed ([`marked`]), whose line it prints. Ahead of those lines it prints the rows
 /// of the look ([`look_rows`]), whichever way the checks answer. Its caller sends its signal only behind
-/// this call's return. The lane's reservation,
+/// this call's `Ok`. The lane's reservation,
 /// which the case holds or takes, stands to the end of the case's process; the marker stands until
 /// [`exclusive_ended`] removes it, and behind every other end from the kill on it stays, to the host's
 /// boot.
 ///
-/// # Panics
+/// # Errors
 ///
-/// With the line `kill skipped: ...` and its reason, printed first, where the configuration states more
+/// The line `kill skipped: ...` with its reason, behind the rows, which it prints, where the
+/// configuration states more
 /// than one owner, where a read does not show exclusive
 /// use ([`skipped`]), where a read shows state that is retained or does not show the state to be this
-/// cycle's alone, where the boot's id does not read, or where the marker's write is not confirmed. No
-/// signal was sent, and the host stands as a case that ends ahead of its kill leaves it.
+/// cycle's alone, where the boot's id does not read, or where the marker's write is not confirmed. Its
+/// caller sends no signal behind such a line and prints it. The host stands as a case that ends ahead
+/// of its kill leaves it.
 fn reserve_exclusive(
     profile: &str,
     binary: &str,
     config: &str,
     serving: &str,
     (cleared, iommu): (&Cleared, Option<bool>),
-) {
+) -> Result<(), String> {
     let boot = crate::bind::Host::system().shown_instance_and_boot();
     let boot = boot.map(|(_, boot)| boot);
-    let sole = sole(binary, config).unwrap_or_else(|reason| {
-        // A read ahead of the checks failed: each row whose read was not made reads `unread`.
-        for row in look_rows(
-            None,
-            (None, Place::Unread),
-            None,
-            None,
-            boot.as_deref(),
-            iommu,
-        ) {
-            eprintln!("{row}");
+    let sole = match sole(binary, config) {
+        Ok(sole) => sole,
+        Err(reason) => {
+            // A read ahead of the checks failed: each row whose read was not made reads `unread`.
+            for row in look_rows(
+                None,
+                (None, Place::Unread),
+                None,
+                None,
+                boot.as_deref(),
+                iommu,
+            ) {
+                eprintln!("{row}");
+            }
+            for row in check_rows(None, None, [utc_second(); 2]) {
+                eprintln!("{row}");
+            }
+            return Err(skipped(&reason));
         }
-        for row in check_rows(None, None, [utc_second(); 2]) {
-            eprintln!("{row}");
-        }
-        let line = skipped(&reason);
-        eprintln!("{line}");
-        panic!("{line}");
-    });
+    };
     let exclusive_at = utc_second();
     let unit = unit_of(config).expect("the unit that the reads of exclusive use named");
     let unit = unit.as_str();
@@ -7105,11 +7199,7 @@ fn reserve_exclusive(
     for row in check_rows(Some(&sole.shown), Some(&retained), seconds) {
         eprintln!("{row}");
     }
-    let lines = reserved_ahead(loaded.owners, sole.shown, retained, boot.as_deref(), mark);
-    let lines = lines.unwrap_or_else(|line| {
-        eprintln!("{line}");
-        panic!("{line}");
-    });
+    let lines = reserved_ahead(loaded.owners, sole.shown, retained, boot.as_deref(), mark)?;
     for line in lines {
         eprintln!("{line}");
     }
@@ -7117,6 +7207,7 @@ fn reserve_exclusive(
     if let Some(lock) = sole.taken {
         std::mem::forget(lock);
     }
+    Ok(())
 }
 
 /// Ends the reservation of [`reserve_exclusive`] behind a release that gave the host's devices back:
@@ -7270,26 +7361,28 @@ fn succeeded(side: Side) {
         Side::Owner => {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
-            let recorded = || {
-                recorded_whole(std::path::Path::new(&state))
-                    .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
-            };
             let cleared = cleared.as_ref().expect("the owner's read of its volume");
             let iommu = crate::bind::Host::system().guest_iommu();
             // The owner serves until its minute begins. Inside the minute, ahead of the hold and the
             // kill: the child that the kill ends is the newest child of the supervisor's record, the
             // readiness line's, serves and has no end; then exclusive use of the host and the state
-            // the kill can alter, verified and reserved. A refusal masks nothing and sends no signal.
+            // the kill can alter, verified and reserved. A check that turns the kill down masks
+            // nothing and sends no signal.
             let mut checks = || {
+                let runs = recorded_whole(std::path::Path::new(&state));
+                let runs = runs.map_err(|unread| {
+                    format!("kill skipped: the supervisor's record does not read: {unread}")
+                })?;
                 let running = &crate::bind::supervise::running;
-                killed_child(&recorded(), serving, false, running)
-                    .unwrap_or_else(|other| panic!("{other}"));
+                killed_child(&runs, serving, false, running)
+                    .map_err(|other| format!("kill skipped: {other}"))?;
                 let profile = "owner-standby-takeover";
-                reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu));
+                reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu))
             };
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
-            // behind it: the mask, the read that it holds, the child once more, and the kill.
-            let mut signal = || {
+            // behind it: the mask, the read that it holds and the child once more, and then, behind
+            // one more read of the clock, the kill.
+            let mut ahead = || {
                 let mut manager = |words: &[&str]| ran("systemctl", words);
                 let mut look = || {
                     let runs = recorded_whole(std::path::Path::new(&state));
@@ -7298,15 +7391,16 @@ fn succeeded(side: Side) {
                     })?;
                     killed_child(&runs, serving, false, &crate::bind::supervise::running)
                 };
-                takeover_signal(&unit, &mut manager, &mut look)
+                takeover_ahead(&unit, &mut manager, &mut look)
             };
+            let mut signal = || takeover_kill(&unit, &mut |words: &[&str]| ran("systemctl", words));
             let minute = minute.expect("the owner's minute, read ahead of the start");
             let owner = (
                 binary.as_str(),
                 config.as_str(),
                 std::path::Path::new(&state),
             );
-            signalled(minute, owner, &mut checks, &mut signal);
+            signalled(minute, owner, &mut checks, &mut ahead, &mut signal);
             // Behind the signal a reading that does not show the cycle takes the end of a cycle that
             // is not met: the unit's stop asked once, the rows of what stands, and the failure.
             let directory = std::path::Path::new(&state);
@@ -7668,12 +7762,13 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     assert_eq!(killed_child(&runs, serving, false, &|_| false), Err(dead));
     assert_eq!(killed_child(&runs, serving, true, &|_| false), Ok(()));
 
-    // The signal's acts of a takeover's owner, in their order ([`takeover_signal`]), over a service
-    // manager that answers `mask`, the `LoadState` and `kill` as the row states: the kill is sent
-    // only behind a mask that ended at 0, a unit that reads `masked` and a child that the record
-    // still shows serving. A unit that reads `loaded` behind a mask's status 0 is not held down, as
-    // one that is inactive with no process reads: no signal. A sender that took the mask's status
-    // for a mask that holds, or that did not look at the child again, kills in those rows.
+    // The acts ahead of the signal's command of a takeover's owner, in their order
+    // ([`takeover_ahead`]), and that command ([`takeover_kill`]), over a service manager that
+    // answers `mask`, the `LoadState` and `kill` as the row states: the kill follows only behind a
+    // mask that ended at 0, a unit that reads `masked` and a child that the record still shows
+    // serving. A unit that reads `loaded` behind a mask's status 0 is not held down, as one that is
+    // inactive with no process reads: no signal. A sender that took the mask's status for a mask
+    // that holds, or that did not look at the child again, kills in those rows.
     let unit = "kestrike-owner@lab.service";
     let acts = |answers: [(Option<i32>, &str); 3], child: Result<(), String>| {
         let done = std::cell::RefCell::new(Vec::new());
@@ -7692,21 +7787,25 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
             done.borrow_mut().push("look".to_owned());
             child.clone()
         };
-        let sent = takeover_signal(unit, &mut manager, &mut look);
+        let ahead = takeover_ahead(unit, &mut manager, &mut look);
+        let sent = ahead.map(|laid| (laid, takeover_kill(unit, &mut manager)));
         (sent, done.into_inner().join(", "))
     };
     let (ok, masked) = ((Some(0), ""), (Some(0), "masked\n"));
     assert_eq!(
         acts([ok, masked, ok], Ok(())),
-        (Sent::Signalled, "mask, show, look, kill".to_owned())
+        (
+            Ok((true, Sent::Signalled)),
+            "mask, show, look, kill".to_owned()
+        )
     );
-    let kept = "the case takes no mask back, and a runtime mask that was laid stands for the \
-                running boot";
+    // Behind a mask that ended at 0 an act that does not hold leaves a mask that may stand: it is
+    // told apart from a mask that was not laid, since the marker of the first stays.
     let unheld = |load: &str, status: i32| {
-        Sent::Held(format!(
+        Err(Unready::Masked(format!(
             "the mask of {unit} is not shown to hold: its LoadState reads {load:?} at status \
-             Some({status}); {kept}"
-        ))
+             Some({status}); {MASK_KEPT}"
+        )))
     };
     assert_eq!(
         acts([ok, (Some(0), "loaded\n"), ok], Ok(())),
@@ -7719,14 +7818,14 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     let refused = "the mask of kestrike-owner@lab.service ended at Some(1): refused";
     assert_eq!(
         acts([(Some(1), "refused\n"), masked, ok], Ok(())),
-        (Sent::Held(refused.to_owned()), "mask".to_owned())
+        (Err(Unready::Bare(refused.to_owned())), "mask".to_owned())
     );
     let gone =
         format!("the child of the readiness line ended ahead of the kill, exit=3: {serving}");
     assert_eq!(
         acts([ok, masked, ok], Err(gone.clone())),
         (
-            Sent::Held(format!("{gone}; {kept}")),
+            Err(Unready::Masked(format!("{gone}; {MASK_KEPT}"))),
             "mask, show, look".to_owned()
         )
     );
@@ -7735,7 +7834,7 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     assert_eq!(
         acts([ok, masked, (Some(1), "no\n")], Ok(())),
         (
-            Sent::Unknown(unknown.to_owned()),
+            Ok((true, Sent::Unknown(unknown.to_owned()))),
             "mask, show, look, kill".to_owned()
         )
     );
@@ -10155,21 +10254,28 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     assert_eq!(named(Some("18:40"), 0), Err(refused.to_owned()));
 
     // One kill under a clock that gives `readings` in their order, the last of them at every later
-    // look: what the kill gave, and its acts in their order, a pause with its seconds. The signal's
-    // own acts give `sent`.
-    let kill_with = |readings: &[u64], sent: Sent| {
+    // look: what the kill gave, and its acts in their order, a pause with its seconds. The checks
+    // give `checked`, the acts ahead of the signal's command `readied`, and that command `sent`.
+    type Parts = (Result<(), String>, Result<bool, Unready>, Sent);
+    let kill_with = |readings: &[u64], (checked, readied, sent): Parts| {
         let (looks, acts) = (Cell::new(0), RefCell::new(Vec::new()));
         let read = || readings[(looks.get() - 1_usize).min(readings.len() - 1)];
         let mut now = || {
             looks.set(looks.get() + 1);
+            assert!(looks.get() <= 16, "the kill reads its clock without end");
             read()
         };
         let mut pause = |seconds: u64| acts.borrow_mut().push(format!("pause {seconds}"));
         let mut checks = || {
             assert!(read() >= minute, "the checks run inside the minute");
             acts.borrow_mut().push("checks".to_owned());
+            checked.clone()
         };
         let mut unmark = || acts.borrow_mut().push("unmark".to_owned());
+        let mut ahead = || {
+            acts.borrow_mut().push("ahead".to_owned());
+            readied.clone()
+        };
         let mut signal = || {
             acts.borrow_mut().push("signal".to_owned());
             sent.clone()
@@ -10180,27 +10286,57 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
             &mut pause,
             &mut checks,
             &mut unmark,
+            &mut ahead,
             &mut signal,
         );
         (sent, acts.into_inner().join(", "))
     };
-    let kill = |readings: &[u64]| kill_with(readings, Sent::Signalled);
+    let kill = |readings: &[u64]| kill_with(readings, (Ok(()), Ok(false), Sent::Signalled));
     let row = |stamp: &str| Ok(format!("RUN\tsignal\t9\t{stamp}"));
-    // The signal inside the minute, with its row.
+    let skip = |line: &str| Err(Unsent::Skipped(line.to_owned()));
+    // The signal inside the minute, with its row: the clock is read in the wait, behind the checks,
+    // directly ahead of the signal's command and behind it.
     assert_eq!(
-        kill(&[minute - 100, minute, minute + 3, minute + 4]),
+        kill(&[minute - 100, minute, minute + 2, minute + 3, minute + 4]),
         (
             row("2026-12-31T18:40:04Z"),
-            "pause 100, checks, signal".to_owned()
+            "pause 100, checks, ahead, signal".to_owned()
         )
     );
-    // A clock that stepped back in the wait is waited out.
+    // The wait pauses 2,100 s in all at the most, what the word admits ahead of a minute: a first
+    // reading further ahead, and a clock that stands still behind a pause, are turned down, and so
+    // are a reading of 0 and a reading behind the one ahead of it. A wait that paused at each
+    // reading ahead of the minute sleeps as long as a clock that does not read, or that stepped
+    // back, tells it.
     assert_eq!(
-        kill(&[minute - 10, minute - 20, minute + 1, minute + 2, minute + 2]),
+        kill(&[minute - 2_100, minute, minute, minute, minute]),
         (
-            row("2026-12-31T18:40:02Z"),
-            "pause 10, pause 20, checks, signal".to_owned()
+            row("2026-12-31T18:40:00Z"),
+            "pause 2100, checks, ahead, signal".to_owned()
         )
+    );
+    let bound = "kill skipped: the wait for the minute would pass its bound of 2100 s";
+    assert_eq!(kill(&[minute - 2_101]), (skip(bound), String::new()));
+    assert_eq!(
+        kill(&[minute - 1_500, minute - 1_500]),
+        (skip(bound), "pause 1500".to_owned())
+    );
+    assert_eq!(
+        kill(&[0]),
+        (skip("kill skipped: the clock does not read"), String::new())
+    );
+    assert_eq!(
+        kill(&[minute - 10, 0]),
+        (
+            skip("kill skipped: the clock does not read"),
+            "pause 10".to_owned()
+        )
+    );
+    let back = "kill skipped: the clock stepped back in the wait for the minute, from \
+                2026-12-31T18:39:50Z to 2026-12-31T18:39:40Z";
+    assert_eq!(
+        kill(&[minute - 10, minute - 20, minute + 1]),
+        (skip(back), "pause 10".to_owned())
     );
     // A minute that has passed when the wait would start, and one that passes inside the wait.
     let passed = || Err(Unsent::Skipped(passed.to_owned()));
@@ -10208,6 +10344,18 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     assert_eq!(
         kill(&[minute - 5, minute + 60]),
         (passed(), "pause 5".to_owned())
+    );
+    // A check that turns the kill down: its line, and nothing behind it. No act ahead of the signal
+    // and no signal's command runs, and the marker is left to the checks, which write it last. A
+    // sender that went on behind a check that only printed its line sends the signal.
+    let refusal = "kill skipped: exclusive use of this host is not shown: process 60 executes the \
+                   owner program outside the unit";
+    assert_eq!(
+        kill_with(
+            &[minute + 1],
+            (Err(refusal.to_owned()), Ok(false), Sent::Signalled)
+        ),
+        (skip(refusal), "checks".to_owned())
     );
     // Checks that end behind the minute's last second, and checks that end in its last 10 s: no
     // signal's acts begin there, since their command could return behind the minute.
@@ -10225,7 +10373,10 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
     // The last second in which the signal's acts begin, and its row.
     assert_eq!(
         kill(&[minute + 1, minute + 49, minute + 49]),
-        (row("2026-12-31T18:40:49Z"), "checks, signal".to_owned())
+        (
+            row("2026-12-31T18:40:49Z"),
+            "checks, ahead, signal".to_owned()
+        )
     );
     // A clock that stepped back during the checks, and a read behind them that failed, which reads
     // as 0: the read stands ahead of the minute, and no signal is sent.
@@ -10239,6 +10390,51 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         ahead("2026-12-31T18:39:55Z")
     );
     assert_eq!(kill(&[minute + 1, 0]), ahead("1970-01-01T00:00:00Z"));
+    // The clock is read once more directly ahead of the signal's command, behind the acts that
+    // stand ahead of it, which wait on the service manager with no deadline of their own: where it
+    // passed the minute's last 10 s, stepped back ahead of the minute or did not read, no signal is
+    // sent. Where those acts laid nothing the marker goes; where they laid a mask it stays, and the
+    // line says that the mask is kept. A sender that held the minute behind the checks alone sends
+    // in each of these rows.
+    let late = |stamp: &str, kept: &str| {
+        skip(&format!(
+            "kill skipped: the clock reads {stamp} directly ahead of the signal's command, outside \
+             the seconds of its minute in which a signal is sent{kept}"
+        ))
+    };
+    let kept = "; the case takes no mask back, and a runtime mask that was laid stands for the \
+                running boot";
+    assert_eq!(
+        kill(&[minute + 1, minute + 2, minute + 50]),
+        (
+            late("2026-12-31T18:40:50Z", ""),
+            "checks, ahead, unmark".to_owned()
+        )
+    );
+    assert_eq!(
+        kill(&[minute + 1, minute + 2, minute - 1]),
+        (
+            late("2026-12-31T18:39:59Z", ""),
+            "checks, ahead, unmark".to_owned()
+        )
+    );
+    assert_eq!(
+        kill(&[minute + 1, minute + 2, 0]),
+        (
+            late("1970-01-01T00:00:00Z", ""),
+            "checks, ahead, unmark".to_owned()
+        )
+    );
+    assert_eq!(
+        kill_with(
+            &[minute + 1, minute + 2, minute + 50],
+            (Ok(()), Ok(true), Sent::Signalled)
+        ),
+        (
+            late("2026-12-31T18:40:50Z", kept),
+            "checks, ahead".to_owned()
+        )
+    );
     // A signal whose command returned outside the minute was sent and does not count: its row, and
     // the words of a cycle that is not met. The reservation stays.
     let outside = |stamp: &str| {
@@ -10246,34 +10442,67 @@ fn a_kill_s_signal_is_sent_inside_its_minute_or_not_at_all() {
         let sent = format!("RUN\tsignal\t9\t{stamp}");
         (
             Err(Unsent::Outside(sent, what)),
-            "checks, signal".to_owned(),
+            "checks, ahead, signal".to_owned(),
         )
     };
     assert_eq!(
-        kill(&[minute + 1, minute + 49, minute + 60]),
+        kill(&[minute + 1, minute + 49, minute + 49, minute + 60]),
         outside("2026-12-31T18:41:00Z")
     );
     assert_eq!(
-        kill(&[minute + 1, minute + 2, minute - 1]),
+        kill(&[minute + 1, minute + 2, minute + 2, minute - 1]),
         outside("2026-12-31T18:39:59Z")
     );
-    // An act ahead of the signal's command that ended above 0: no signal was sent, the reservation
-    // ends, and the kill is skipped with the act's words.
+    // An act ahead of the signal's command that ended above 0 with nothing laid: no signal was
+    // sent, the reservation ends, and the kill is skipped with the act's words.
     let held = "the mask of kestrike-owner@lab.service ended at Some(1): masked";
     assert_eq!(
-        kill_with(&[minute], Sent::Held(held.to_owned())),
+        kill_with(
+            &[minute],
+            (Ok(()), Err(Unready::Bare(held.to_owned())), Sent::Signalled)
+        ),
         (
-            Err(Unsent::Skipped(format!("kill skipped: {held}"))),
-            "checks, signal, unmark".to_owned()
+            skip(&format!("kill skipped: {held}")),
+            "checks, ahead, unmark".to_owned()
         )
     );
+    // An act that did not hold behind a mask that ended at 0, in each of its two ends, a unit that
+    // does not read `masked` and a child that the look turned down: no signal was sent, and the
+    // marker stays, since the unit may stand masked for the boot. A sender that ended the
+    // reservation there leaves a changed host that the lane reads as free.
+    let unmasked = "the mask of kestrike-owner@lab.service is not shown to hold: its LoadState \
+                    reads \"loaded\" at status Some(0); the case takes no mask back, and a runtime \
+                    mask that was laid stands for the running boot";
+    let turned = "the child is not shown to run: start volume=vol-0a incarnation=2 \
+                  serving_us=1150; the case takes no mask back, and a runtime mask that was laid \
+                  stands for the running boot";
+    for laid in [unmasked, turned] {
+        assert_eq!(
+            kill_with(
+                &[minute],
+                (
+                    Ok(()),
+                    Err(Unready::Masked(laid.to_owned())),
+                    Sent::Signalled
+                )
+            ),
+            (
+                skip(&format!("kill skipped: {laid}")),
+                "checks, ahead".to_owned()
+            ),
+            "{laid}"
+        );
+    }
     // The signal's command ended above 0: a signal may have been sent, and the reservation stays.
     let unknown = "kill ended at Some(1), and a signal may have been sent: refused";
     assert_eq!(
-        kill_with(&[minute], Sent::Unknown(unknown.to_owned())),
+        kill_with(
+            &[minute],
+            (Ok(()), Ok(false), Sent::Unknown(unknown.to_owned()))
+        ),
         (
             Err(Unsent::Unknown(unknown.to_owned())),
-            "checks, signal".to_owned()
+            "checks, ahead, signal".to_owned()
         )
     );
 }
