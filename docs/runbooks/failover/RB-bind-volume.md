@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 186 |
+| Revision | 187 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -1148,9 +1148,15 @@ What the read does not see:
     `kestrike-bind: identity: unverifiable what=rings-reads` and
     `kestrike-bind: identity: unverifiable what=rings-passes`: a process opened, closed or moved descriptors
     through every listing of its table the reading allows; a ring showed no whole listing of its registered
-    files at every read, as a ring busy with submissions can; or a task's table showed a sign of a moved ring in
-    every pass, a descriptor that vanished, rings at other numbers, or a ring whose `fdinfo` entry was missing
-    while its descriptor stood. Run step 2 and this step again. From Linux 6.14 a whole printing of a ring whose
+    files at every read, as a ring can whose lock another holds at each of them, a ring busy with submissions
+    or a ring whose `fdinfo` another process reads at that moment, a second bind on the host among them; or a
+    task's table showed a sign of a moved ring in every pass, a descriptor that vanished, rings at other
+    numbers, or a ring whose `fdinfo` entry was missing while its descriptor stood. Run step 2 and this step
+    again. The readers of one bind's reading end it under the reads label for no read of their own: they read
+    the records of rings one at a time (`rings_of` in `bind/rings.rs`), so none meets another's read of a ring
+    that two processes hold, and a number that another file took behind the tool's read of its link is a ring
+    that left its number, which the tool's passes read on behind. From Linux 6.14 a whole printing of a ring
+    whose
     registered files are empty slots alone and whose table of registered buffers holds no slot shows a count of
     registered files above zero with no slot line behind it. The tool takes that record for a listing that may
     be short, and refuses each run under the reads label while the ring stands, on a host whose release
