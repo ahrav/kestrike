@@ -20,6 +20,8 @@ use super::runner::{beneath, planted};
 pub(super) const ROW: &str = "e-a-long-run-holds";
 pub(super) const EXACT: &str = "e-selects-an-exact-case-of-the-long-run-lane";
 pub(super) const RECORD: &str = "long-run-holds";
+/// The row over the lane's record whose expected text is part of a case's id.
+pub(super) const WORDED: &str = "e-expects-a-word-of-its-long-run-case-s-id";
 /// The value of the stand-ins under which Cargo builds the lane's one target by its package and
 /// the test executable holds its cases as ignored ones.
 const LANE: &str = "long-run";
@@ -129,7 +131,7 @@ const REPORT: &str = r#"{"baseline": "1111111111111111111111111111111111111111",
 
 /// `holds` says whether the row `id` is one of these cases'.
 pub(super) fn holds(id: &str) -> bool {
-    [ROW, EXACT].contains(&id)
+    [ROW, EXACT, WORDED].contains(&id)
 }
 
 /// `laid` changes the checkout under `top`, ahead of its commit, into one that runs the lane.
@@ -162,6 +164,9 @@ const CASES: &[Case] = &[
     Case { name: "a row of the long-run lane with no stored run",
         shows: "the recipe: the two steps of the judged commit's own workflow, the lane's in the folded form, run in a clean copy under the workflow's toolchains and its counts of Cargo's jobs and of test threads, which differ from the workspace arm's; exit 0",
         row: ROW, standin: LANE, stored: false, said: CREDITED, ..GOOD },
+    Case { name: "a row of the long-run lane whose target no rerun could start",
+        shows: "the live judgment rests on the lane's run alone: what only a rerun needs is asked for a mutant and for no live run; exit 0",
+        row: ROW, standin: "dashed-target", said: CREDITED, ..GOOD },
     Case { name: "a row of the long-run lane over a stored run of another commit",
         shows: "one full commit: the commit that the lane recorded is not the head; exit 2",
         revision: Some(OTHER_REVISION),
@@ -178,6 +183,10 @@ const CASES: &[Case] = &[
         shows: "the recipe: the summary's step runs behind the lane's, under a home that is the copy's own directory or not at all; exit 2",
         row: ROW, standin: "link-home", stored: false,
         said: "the entry home of the scratch copy is no directory of the caller's alone", ..REFUSED },
+    Case { name: "a row of the long-run lane whose job sets a count for the lane in an earlier step",
+        shows: "the recipe: a job that holds a step the recipe does not know, here one that gives the lane another count than the workflow's, has no recipe; exit 2",
+        committed: &[(WORKFLOW, "      - name: Run the lane\n        run: >-\n          env ROW_STEP", "      - run: echo RUST_TEST_THREADS=2 >> \"${{ github.env }}\"\n      - name: Run the lane\n        run: >-\n          env ROW_STEP")],
+        row: ROW, standin: LANE, stored: false, said: "states a step whose command is more than plain words", ..REFUSED },
     Case { name: "a row of the long-run lane under a configuration that names a lock file",
         shows: "one full commit: the lane resolves from the judged commit's lock file alone; exit 2 ahead of its first step",
         row: ROW, standin: "home-lock", stored: false, said: "names a lock file", ..REFUSED },
@@ -185,6 +194,10 @@ const CASES: &[Case] = &[
         shows: "the mutant: a rerun that cannot start is refused ahead of the live judgment, which this run would lose to its failed case; exit 2",
         evidence: FAILED, judged: true, mutated: true,
         row: ROW, standin: "dashed-target", said: "the package replay holds no integration test replay_it", ..REFUSED },
+    Case { name: "a mutant of a long-run row whose expected text is part of a case's id",
+        shows: "the mutant: a selection that no rerun can judge is refused ahead of the live judgment, which this run would lose to its failed case; exit 2",
+        evidence: FAILED, judged: true, mutated: true,
+        row: WORDED, standin: LANE, said: "is part of the id of the test camp::endures", ..REFUSED },
     Case { name: "a row of the long-run lane that selects an exact case",
         shows: "one interface a lane: the arm judges records alone, so a judge of the lane that selects exact tests is refused; exit 2",
         row: EXACT, standin: LANE, said: "the judge selects exact tests, which the arm of the job long-run does not judge", ..REFUSED },

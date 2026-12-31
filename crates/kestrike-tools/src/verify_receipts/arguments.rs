@@ -179,12 +179,13 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     For the long-run lane row judges a record of the lane, and exact tests are exit 2. With no\n\
     EVIDENCE row runs the long-run job's two steps, the lane's and its summary's, in a clean copy\n\
     as HEAD's workflow states them, under the workflow's pins and its counts of Cargo's jobs and\n\
-    of test threads, with SPDK_PKG_CONFIG_PATH as the caller names it. A job that gives a step an\n\
-    environment entry other than EVIDENCE, a shell or a working directory, and one that states\n\
-    either step in no form that row reads, are exit 2. --mutant reruns each case of the record\n\
-    through reproduce-test in the one target that HEAD's inventory names for the lane, built by\n\
-    its package alone, with a watchdog of 1800 seconds a case. A rerun reads whether the case\n\
-    passed and none of its witness lines, so a mutant that changes such a line alone survives.\n\
+    of test threads, with SPDK_PKG_CONFIG_PATH as the caller names it. row knows the job's keys,\n\
+    its one environment entry EVIDENCE and its four commands; a job with any other line, and one\n\
+    that states either step in no form that row reads, are exit 2. --mutant reruns each case of\n\
+    the record through reproduce-test in the one target that HEAD's inventory names for the lane,\n\
+    built by its package alone, with a watchdog of 1800 seconds a case. A rerun reads whether the\n\
+    case passed and none of its witness lines, so a mutant that changes such a line alone\n\
+    survives.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

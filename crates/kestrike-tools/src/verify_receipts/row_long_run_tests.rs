@@ -52,10 +52,11 @@ fn the_recipe_is_the_checkout_s_own_two_steps_ahead_of_the_receipt_step() {
     }
 }
 
-/// A workflow whose job is not the recipe that the hosted run takes gives none: each change of
-/// one line is refused by its own ground, and the workflow without the change is read. A line that
-/// opens with `#` inside the folded command is part of its text, as YAML reads it, so the shell
-/// starts no lane under it here as it starts none in the hosted job.
+/// A workflow whose job is not the recipe that the hosted run takes gives none, by its own
+/// ground: a line of the job that the reader does not know, a command that is more than plain
+/// words, a step beside the job's own four, and a job with not one step of each of the two or
+/// with the two in the other order. The workflow without the change is read, and so is one with
+/// a note among the values of its `env`.
 #[test]
 fn a_job_that_states_no_recipe_of_the_two_steps_is_refused_by_its_ground() {
     const STATED: &str = "env:
@@ -68,9 +69,15 @@ jobs:
       - run: bash scripts/rust-lane.sh workspace
   long-run:
     # The lane of the long runs.
+    needs:
+      - workspace
     env:
       EVIDENCE: evidence
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash scripts/rust-lane.sh toolchains
       - name: Lane
         run: >-
           timeout 70m
@@ -78,6 +85,7 @@ jobs:
 
         timeout-minutes: 80
       - name: Summary
+        if: always()
         run: bash scripts/rust-lane.sh summary long-run
   loom:
     env:
@@ -87,8 +95,18 @@ jobs:
 ";
     let lane = "timeout 70m bash scripts/rust-lane.sh long-run";
     let summary = "bash scripts/rust-lane.sh summary long-run";
-    let read = steps(STATED).unwrap_or_else(|fault| panic!("{}", fault.reason()));
-    assert_eq!(read, [lane, summary]);
+    let changed = |old: &str, new: &str| {
+        assert_eq!(STATED.matches(old).count(), 1, "{old:?} stands once");
+        STATED.replace(old, new)
+    };
+    let noted = "      # A note.\n      EVIDENCE: evidence\n";
+    for workflow in [
+        STATED.to_owned(),
+        changed("      EVIDENCE: evidence\n", noted),
+    ] {
+        let read = steps(&workflow).unwrap_or_else(|fault| panic!("{}", fault.reason()));
+        assert_eq!(read, [lane, summary]);
+    }
     let folded =
         "        run: >-\n          timeout 70m\n          bash scripts/rust-lane.sh long-run\n";
     let own = format!("        run: {summary}\n");
@@ -96,20 +114,23 @@ jobs:
         .replace(folded, "        run: SUMMARY\n")
         .replace(&own, &format!("        run: {lane}\n"))
         .replace("SUMMARY", summary);
-    let changed = |old: &str, new: &str| {
-        assert_eq!(STATED.matches(old).count(), 1, "{old:?} stands once");
-        STATED.replace(old, new)
-    };
-    let value = |line: &str| changed("      EVIDENCE: evidence\n", line);
-    let noted = changed("timeout 70m\n", "timeout 70m\n          # the runner\n");
-    let noted = steps(&noted).unwrap_or_else(|fault| panic!("{}", fault.reason()));
-    assert_eq!(
-        noted[0],
-        "timeout 70m # the runner bash scripts/rust-lane.sh long-run"
-    );
-    let given = "gives a step what the recipe does not run under";
+    let line = "is none that the recipe knows";
+    let words = "states a step whose command is more than plain words";
+    let step = "states a step that the lane's recipe does not know";
+    let two = "states 2 steps that end in `bash scripts/rust-lane.sh summary long-run`";
     let no_lane = "states 0 steps that end in `bash scripts/rust-lane.sh long-run`";
-    let no_summary = "states 0 steps that end in `bash scripts/rust-lane.sh summary long-run`";
+    let value = |text: &str, ground| (changed("      EVIDENCE: evidence\n", text), ground);
+    let block = |text: &str| (changed("    env:\n      EVIDENCE: evidence\n", text), line);
+    let ahead = |text: &str, ground| {
+        let lane = "      - name: Lane\n";
+        (changed(lane, &format!("{text}{lane}")), ground)
+    };
+    let within = |text: &str| {
+        let lane = "      - name: Lane\n";
+        (changed(lane, &format!("{lane}{text}")), line)
+    };
+    let last = |text: &str, ground| (changed(&own, text), ground);
+    let long = "        run: >-\n          timeout 70m\n";
     for (workflow, ground) in [
         (
             changed("  long-run:\n", "  long-runs:\n"),
@@ -119,108 +140,76 @@ jobs:
             changed("  loom:\n", "  long-run:\n"),
             "holds 2 of them, not one",
         ),
-        (value("      CARGO_BUILD_JOBS: \"8\"\n"), given),
-        (
-            value("      EVIDENCE: evidence\n      RUSTFLAGS: -g\n"),
-            given,
+        value("      CARGO_BUILD_JOBS: \"8\"\n", line),
+        value("      EVIDENCE: evidence\n      RUSTFLAGS: -g\n", line),
+        value(
+            "      EVIDENCE: evidence\n# A note.\n      RUST_TEST_THREADS: \"1\"\n",
+            line,
         ),
-        (
-            value("      EVIDENCE: evidence\n# A note.\n      RUST_TEST_THREADS: \"1\"\n"),
-            given,
+        value(
+            "      EVIDENCE: evidence\n    env: {RUST_TEST_THREADS: \"2\"}\n",
+            line,
         ),
-        (
-            value("      EVIDENCE: evidence\n    env: {RUST_TEST_THREADS: \"2\"}\n"),
-            given,
+        block("    env: *heavy\n"),
+        block("    env: *heavy\n      EVIDENCE: evidence\n"),
+        block("    \"env\" :\n      RUSTFLAGS: -g\n"),
+        block("    container: image\n"),
+        block("    defaults: {run: {working-directory: crates}}\n"),
+        within("        env:\n          CARGO_BUILD_JOBS: \"1\"\n"),
+        within("        working-directory: crates\n"),
+        within("        shell: bash -l {0}\n"),
+        within("        if: false\n"),
+        ahead("      - {name: Note, shell: sh, run: 'true'}\n", line),
+        ahead("      - uses: actions/setup-python@v5\n", line),
+        ahead(
+            "      - run: echo RUST_TEST_THREADS=2 >> \"$GITHUB_ENV\"\n",
+            words,
         ),
-        (
-            changed("    env:\n      EVIDENCE: evidence\n", "    env: *heavy\n"),
-            given,
+        ahead(
+            "      - run: echo RUST_TEST_THREADS=2 >> \"${{ github.env }}\"\n",
+            words,
         ),
+        ahead("      - run: bash scripts/other.sh\n", step),
+        ahead("      - run: bash scripts/rust-lane.sh loom\n", step),
+        (changed("timeout 70m", "timeout ${{ env.LIMIT }}"), words),
+        (changed("timeout 70m", "timeout $LIMIT"), words),
+        (changed("timeout 70m", "timeout `cat limit`"), words),
+        (
+            changed("timeout 70m\n", "timeout 70m\n          # the runner\n"),
+            words,
+        ),
+        (changed("run: >-", "run: |"), line),
+        (changed("timeout 70m\n", "timeout 70m\n\n"), line),
+        (changed("timeout 70m\n", "timeout 70m\n          \n"), line),
+        (changed("timeout 70m\n", "timeout 70m\n  "), line),
         (
             changed(
-                "    env:\n      EVIDENCE: evidence\n",
-                "    \"env\" :\n      RUSTFLAGS: -g\n",
+                &format!("{long}          bash scripts/rust-lane.sh long-run\n"),
+                "        run: bash scripts/rust-lane.sh toolchains\n",
             ),
-            given,
-        ),
-        (
-            changed(
-                "      - name: Lane\n",
-                "      - name: Lane\n        env:\n          CARGO_BUILD_JOBS: \"1\"\n",
-            ),
-            given,
-        ),
-        (
-            changed(
-                "      - name: Lane\n",
-                "      - run: echo RUST_TEST_THREADS=2 >> \"$GITHUB_ENV\"\n      - name: Lane\n",
-            ),
-            given,
-        ),
-        (
-            changed(
-                "      - name: Lane\n",
-                "      - name: Lane\n        working-directory: crates\n",
-            ),
-            given,
-        ),
-        (
-            changed(
-                "      - name: Lane\n",
-                "      - name: Lane\n        shell: bash -l {0}\n",
-            ),
-            given,
-        ),
-        (
-            changed(
-                "    env:\n      EVIDENCE: evidence\n",
-                "    container: image\n    env:\n      EVIDENCE: evidence\n",
-            ),
-            given,
-        ),
-        (
-            changed(
-                "      - name: Lane\n",
-                "      - run: echo /opt/x >> \"$GITHUB_PATH\"\n      - name: Lane\n",
-            ),
-            given,
-        ),
-        (
-            changed("timeout 70m", "timeout ${{ env.LIMIT }}"),
-            "states a step with an expression",
-        ),
-        (
-            changed("timeout 70m", "timeout $LIMIT"),
-            "states a step with an expression",
-        ),
-        (changed("run: >-", "run: |"), no_lane),
-        (changed("timeout 70m\n", "timeout 70m\n\n"), no_lane),
-        (
-            changed("timeout 70m\n", "timeout 70m\n          \n"),
             no_lane,
         ),
-        (changed("timeout 70m\n", "timeout 70m\n  "), no_lane),
-        (
-            changed(&own, &format!("{own}          || true\n")),
-            no_summary,
+        last(&format!("{own}          || true\n"), line),
+        last(
+            "        run: bash scripts/rust-lane.sh summary loom\n",
+            step,
         ),
-        (
-            changed(
-                &own,
-                "        run: bash scripts/rust-lane.sh summary loom\n",
+        last(&format!("        run: !!str {summary}\n"), line),
+        last(&format!("        run: &told {summary}\n"), line),
+        last(&format!("        run: {summary} # {summary}\n"), words),
+        last(
+            &format!(
+                "        run: |\n          cat <<END\n          run: {summary}\n          END\n"
             ),
-            no_summary,
+            line,
         ),
-        (
-            changed(&own, &format!("{own}      - run: {summary}\n")),
-            "states 2 steps that end in `bash scripts/rust-lane.sh summary long-run`",
-        ),
+        last(&format!("{own}      - run: {summary}\n"), two),
         (swapped, "states the lane's summary ahead of the lane"),
     ] {
         let refused = steps(&workflow).err();
         let reason = refused.map(|fault| fault.reason().to_string());
-        let reason = reason.unwrap_or_else(|| panic!("{ground}: the workflow is read"));
-        assert!(reason.contains(ground), "{ground}: {reason}");
+        let reason = reason.unwrap_or_else(|| panic!("{ground}: the workflow is read: {workflow}"));
+        assert!(reason.contains(ground), "{ground}: {reason}: {workflow}");
     }
 }
 

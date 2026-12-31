@@ -91,7 +91,8 @@ const PART: &str = "part.sh";
 const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\"\n  SPDK_COMMIT: 44b23be7\n  SPDK_VERSION: \"25.5.1\"\n  DPDK_COMMIT: cf36799c\n  DPDK_VERSION: \"25.03.0\"\n  SPDK_PKG_CONFIG_PATH: /opt/spdk/lib/pkgconfig\n";
 /// What the caller's environment holds beside the fixture's own under a value of
 /// `ROW_STANDIN`: under `caller-pins` a toolchain and a version of the native install that the
-/// workflow does not state, and a place of the caller's host; under `startup-file` the
+/// workflow does not state, and a place of the caller's host; under `long-run` counts of Cargo's
+/// jobs and of test threads that the workflow does not state; under `startup-file` the
 /// start-up file of a shell, [`STARTUP`], under both names by which a shell is given one;
 /// under `lock-path` the path of a lock file outside every scratch copy; under
 /// `build-directory` a build directory of Cargo's outside every scratch copy; under
@@ -116,7 +117,9 @@ const PINS: &str = "env:\n  STABLE: \"1.99.0\"\n  NIGHTLY: \"nightly-2026-07-27\
 /// configuration that names a file of the receipts' directory as the target of the event
 /// trace, and so under `quint-traced`, which also holds what `quint-results` gives a stored
 /// run.
-const CALLER: [(&str, &str, &str); 31] = [
+const CALLER: [(&str, &str, &str); 33] = [
+    ("long-run", "CARGO_BUILD_JOBS", "9"),
+    ("long-run", "RUST_TEST_THREADS", "9"),
     ("caller-pins", "STABLE", "0.0.0"),
     ("caller-pins", "SPDK_VERSION", "0.0.0"),
     ("caller-pins", "SPDK_PKG_CONFIG_PATH", "/caller/pkgconfig"),
@@ -367,7 +370,7 @@ fn model_row(id: &str, record: &str, model: &str, mutant: [&str; 2], expect: &st
 /// selects the integration test's own test in it; and the two of [`row_selection`], whose
 /// mutant's target is the step's source, under a project file of their own. Behind
 /// them stand the rows of the Quint lane, each with its own mutant, the row of the TLC lane and
-/// the two of [`row_long_run`].
+/// the three of [`row_long_run`].
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -482,6 +485,9 @@ fn ledger(mutant: [&str; 2]) -> String {
             record(row_long_run::ROW, row_long_run::RECORD),
         )
         .replace("--job workspace", "--job long-run"),
+        expects(row_long_run::WORDED, "endures")
+            .replace("--job workspace", "--job long-run")
+            .replace("--record unit-one", "--record long-run-holds"),
         plain(
             row_long_run::EXACT,
             tests(row_long_run::EXACT, "--test camp::endures"),

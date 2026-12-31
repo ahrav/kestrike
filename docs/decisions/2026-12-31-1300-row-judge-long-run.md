@@ -13,10 +13,15 @@ way. Reason: records of this lane state claims on seeded histories that no
   compares with the checkout. Reason: a change of the step's limit then needs
   no change of the arm, and a row judged at an earlier commit runs that
   commit's step.
-- **A job that the reading cannot follow is refused**, at exit 2 and ahead of
-  the lane: one that states a step in a form other than one line or an even
-  folded block, and one that gives a step an environment entry other than
-  `EVIDENCE`, a shell or a working directory. The arm reads lines and no YAML.
+- **The arm takes the lines of the job that it knows and refuses every other
+  one**, at exit 2 and ahead of the lane: a key of the job or of a step outside
+  its list, an environment entry other than `EVIDENCE`, a `run` in a form other
+  than one line or an even folded block, and a command other than the job's own
+  four. Reason: a list of what to refuse, as the arm held it first, let through
+  what it did not name, such as a step that sets a count through
+  `${{ github.env }}`. The cost is that a new step or a new key of the job also
+  needs a line in the arm; the unit case that reads the checkout's own workflow
+  fails until it has one. The arm reads lines and no YAML.
 - **A mutant run reruns the record's cases** in the target that the
   inventory's `qualified` entry names, by its package alone, as the lane builds
   it. It reads whether a case passed and none of its witness lines, so a
