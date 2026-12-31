@@ -445,6 +445,64 @@ fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word
     }
 }
 
+/// A word of the prior pair that stands a second time, and a word of that pair beside `--uncompared`, is
+/// refused where it is seen, ahead of its value, in either order and through both commands. The line names
+/// the word that cannot stand there, and asks for no value and no other word of the pair, which could not
+/// make the command line one the command takes. A pair that lacks a word, with no `--uncompared`, still reads
+/// the line of the word it lacks.
+#[test]
+fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() {
+    const APART: &str = "expected no `--prior` beside `--uncompared`";
+    let digest = "ab".repeat(32);
+    let check = ["check", "--config", "/cfg", "--candidate", "/new"];
+    let install = [
+        "install",
+        "--config",
+        "/cfg",
+        "--candidate",
+        "/new",
+        "--sha256",
+        &digest,
+        "--lock",
+        "/lock",
+        "--directory",
+        "/dir",
+    ];
+    let pair = ["--prior", "/kept", "--prior-sha256", &digest];
+    let tails: [(Vec<&str>, &str); 10] = [
+        (
+            [&pair[..], &["--prior"]].concat(),
+            "expected `--prior` at most once",
+        ),
+        (
+            [&pair[..], &["--prior-sha256"]].concat(),
+            "expected `--prior-sha256` at most once",
+        ),
+        (vec!["--uncompared", "--prior", "/kept"], APART),
+        (vec!["--prior", "/kept", "--uncompared"], APART),
+        (vec!["--uncompared", "--prior-sha256", &digest], APART),
+        (vec!["--prior-sha256", &digest, "--uncompared"], APART),
+        (vec!["--uncompared", "--prior"], APART),
+        (vec!["--uncompared", "--prior-sha256"], APART),
+        (
+            vec!["--prior", "/kept"],
+            "expected `--prior-sha256 <digest>` beside `--prior <file>`",
+        ),
+        (
+            vec!["--prior-sha256", &digest],
+            "expected `--prior <file>` beside `--prior-sha256 <digest>`",
+        ),
+    ];
+    for head in [&check[..], &install[..]] {
+        for (tail, line) in &tails {
+            let args: Vec<String> = (head.iter().chain(tail))
+                .map(|word| (*word).to_owned())
+                .collect();
+            assert_eq!(parse(&args), Err((*line).to_owned()), "{args:?}");
+        }
+    }
+}
+
 /// `help` is a word as `--help` and `-h` are: alone it parses as the help, and a word behind one of the
 /// three is refused in a line that names which of the three it stands behind. A command line with no word
 /// is refused for the missing command, in a line that opens with `expected`; a word that stands where a

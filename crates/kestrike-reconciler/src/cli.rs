@@ -256,31 +256,54 @@ fn once(flag: &str, taken: bool) -> Result<(), String> {
     }
 }
 
+/// The line of `--uncompared` and a word of the prior pair on one command line, where `beside` says that the
+/// other of the two already stands.
+fn apart(beside: bool) -> Result<(), String> {
+    match beside {
+        true => Err("expected no `--prior` beside `--uncompared`".to_owned()),
+        false => Ok(()),
+    }
+}
+
 /// The optional words of `check` and `install` that `args` holds, the words behind the leading ones: each in
 /// any place and at most once, but `--retire` and `--lost`, which stand once for each host.
 ///
 /// # Errors
 ///
-/// The line of the first word the parse refuses, or behind the last word the line of two words that do not
-/// stand together. A line names the usage's own words and copies no word of `args`.
+/// The line of the first word the parse refuses. A word of the prior pair that stands a second time, and a
+/// word of that pair beside `--uncompared`, is refused where it is seen, ahead of its value; a pair that lacks
+/// one of its two words is refused behind the last word. A line names the usage's own words and copies no
+/// word of `args`.
 fn words(mut args: &[String]) -> Result<Words, String> {
     let mut words = Words::default();
     let (mut prior, mut sha256) = (None, None);
     loop {
+        match args.first().map(String::as_str) {
+            Some("--prior") => {
+                once("--prior", prior.is_some())?;
+                apart(words.uncompared)?;
+            }
+            Some("--prior-sha256") => {
+                once("--prior-sha256", sha256.is_some())?;
+                apart(words.uncompared)?;
+            }
+            Some("--uncompared") => {
+                once("--uncompared", words.uncompared)?;
+                apart(prior.is_some() || sha256.is_some())?;
+            }
+            _ => {}
+        }
         args = match args {
             [] => break,
             [flag, rest @ ..] if flag == "--uncompared" => {
-                once("--uncompared", words.uncompared)?;
                 words.uncompared = true;
                 rest
             }
             [flag, path, rest @ ..] if flag == "--prior" => {
-                once("--prior", prior.is_some())?;
                 prior = Some(PathBuf::from(path));
                 rest
             }
             [flag, text, rest @ ..] if flag == "--prior-sha256" => {
-                once("--prior-sha256", sha256.is_some())?;
                 sha256 = Some(digest("--prior-sha256", text)?);
                 rest
             }
@@ -301,9 +324,8 @@ fn words(mut args: &[String]) -> Result<Words, String> {
         };
     }
     words.prior = match (prior, sha256) {
-        (Some(path), Some(sha256)) if !words.uncompared => Some(Prior { path, sha256 }),
+        (Some(path), Some(sha256)) => Some(Prior { path, sha256 }),
         (None, None) => None,
-        (Some(_), Some(_)) => return Err("expected no `--prior` beside `--uncompared`".to_owned()),
         (Some(_), None) => {
             return Err("expected `--prior-sha256 <digest>` beside `--prior <file>`".to_owned());
         }
