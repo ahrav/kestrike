@@ -273,17 +273,20 @@ pub(crate) fn judged(
         "the measure run {name} exited {status}; its records stand in {}",
         state.display()
     );
-    let counted = recounted(launched, state).map_err(|fault| {
-        format!("the measure run {name} exited 0 and its outcome is unknown: {fault}")
-    })?;
+    let counted = bounded_text(&state.join(CELL_RECORD))
+        .and_then(|text| recounted(launched, state, &text))
+        .map_err(|fault| {
+            format!("the measure run {name} exited 0 and its outcome is unknown: {fault}")
+        })?;
     hold(name, &counted);
     Ok(counted)
 }
 
 /// `unknown_end` returns how the measure ended where `status` gives no verdict on the run: by a signal, with
-/// exit [`AHEAD_OF_A_RUN`], with an exit above it, or with exit [`REFUSED`] while the run's record of this launch
-/// states exit 0. When [`REFUSED`] or an exit above [`AHEAD_OF_A_RUN`] conflicts with that record, [`hold`] checks
-/// samples accepted by [`recounted`] before `unknown_end` reports the conflict.
+/// exit [`AHEAD_OF_A_RUN`], with an exit above it unless the run's record of this launch states exit [`REFUSED`],
+/// or with exit [`REFUSED`] while that record states exit 0. When [`REFUSED`] or an exit above [`AHEAD_OF_A_RUN`]
+/// conflicts with a record of exit 0, [`hold`] checks samples accepted by [`recounted`] before `unknown_end` reports
+/// the conflict.
 fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<String> {
     match status.code() {
         Some(0) => None,
@@ -292,14 +295,15 @@ fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<
             "exited {AHEAD_OF_A_RUN}, its refusal ahead of a run"
         )),
         Some(code) => {
-            let record = bounded_text(&state.join(CELL_RECORD));
-            let stands = record.is_ok_and(|text| Record::of(&text, launched).is_ok());
-            if stands && let Ok(counted) = recounted(launched, state) {
+            let text = bounded_text(&state.join(CELL_RECORD)).unwrap_or_default();
+            let stands = Record::of(&text, launched).is_ok();
+            if stands && let Ok(counted) = recounted(launched, state, &text) {
                 hold(&launched.run, &counted);
             }
+            let refused = Record::exited(&text, launched, REFUSED.unsigned_abs().into());
             if stands {
                 Some(format!("exited {status} over its record of exit 0"))
-            } else if code == REFUSED {
+            } else if code == REFUSED || refused.is_ok() {
                 None
             } else {
                 Some(format!(
@@ -311,10 +315,10 @@ fn unknown_end(launched: &Launched, state: &Path, status: ExitStatus) -> Option<
 }
 
 /// `recounted` counts the samples file of the bytes that the measure's judge read, by the digest in the run's record.
-fn recounted(launched: &Launched, state: &Path) -> Result<Saturation, String> {
+fn recounted(launched: &Launched, state: &Path, text: &str) -> Result<Saturation, String> {
     let (record, samples) = (state.join(CELL_RECORD), state.join("cell-samples"));
     let stated = |fault: String| format!("{}: {fault}", record.display());
-    let record = Record::of(&bounded_text(&record)?, launched).map_err(stated)?;
+    let record = Record::of(text, launched).map_err(stated)?;
     let named = |fault: String| format!("{}: {fault}", samples.display());
     let file = custody::regular(&samples).map_err(named)?;
     let mut reader = BufReader::new(sha256::Digested::new(file));
