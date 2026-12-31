@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 112 |
+| Revision | 113 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2392,6 +2392,12 @@ Bring the zone back in this order:
    then takes the drained file as its first directory and prints each edit as a change of it. A start that exits
    4 because the state directory is gone or holds no watermark goes to
    [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
+   That Rollback can leave the unit stopped: one that read `inactive` or `failed` ahead of the holds, one whose last
+   exit calls for no start, one under another hold and one whose table check refused get no start from it. Go on only
+   once `systemctl is-active kestrike-reconciler` prints `active` and `run.invocation` of `status.json` equals the
+   running unit's `InvocationID` (step 1). Where the unit stands stopped, take
+   [step 3](#step-3-restart-a-stopped-service) with its own checks ahead of a start. Where that step gives no start
+   either, leave the hosts `draining` and the zone's hold set, and escalate to `{escalation_owner}`.
 3. Set the hosts from `draining` to `active` by one edit.
 4. Where hosts of the zone stopped, return them and clear the zone's hold by [RB-zone-return](RB-zone-return.md),
    from its step 1, with the two readings of the way out as its baselines. Where none stopped, that runbook has no
