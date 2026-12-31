@@ -2880,7 +2880,7 @@ impl Serving<'_, '_> {
             (Some(cut), _) => Some(cut.clone()),
             (None, Some(drain)) if self.drained => drain.closed(now).err(),
             (None, Some(_)) => Some("the serving loop ended ahead of the drain".to_owned()),
-            (None, None) if self.server.is_some() && !super::handoff::landed() => {
+            (None, None) if self.server.is_some() && !super::handoff::withdrew() => {
                 Some("the serving loop ended with no drain".to_owned())
             }
             (None, None) => None,

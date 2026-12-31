@@ -2399,7 +2399,7 @@ fn replace() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable and attached to both hosts, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; the step start of the exercise planned-handoff runs it on the first host"]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable and attached to both hosts, a state directory whose host-local record holds the fixture pair and the KESTRIKE_CELL_* variables of the usage text; the step start of the two exercises of the planned handoff runs it on the first host"]
 fn handoff_start() {
     commands::run(super::handoff::commands::start_command);
 }
@@ -2411,13 +2411,13 @@ fn handoff_owner() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, the state directory of a handoff_start whose fill ended, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_STANDBY_INSTANCE of the gated guide; the step handoff of the exercise planned-handoff runs it on the first host behind successor_prepare on the second"]
+#[ignore = "needs a cell: root, the state directory of a handoff_start whose fill ended, the KESTRIKE_CELL_* variables of the usage text and KESTRIKE_CELL_STANDBY_INSTANCE of the gated guide; the step handoff of the two exercises of the planned handoff runs it on the first host behind successor_prepare on the second"]
 fn handoff() {
     commands::run(super::handoff::commands::handoff_command);
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory that holds the record successor_prepare laid and the store that the step handoff left on the first host, and the KESTRIKE_CELL_* variables of the usage text; the step successor of the exercise planned-handoff runs it on the second host"]
+#[ignore = "needs a cell: root, a disposable EBS volume that is bound or bindable, a state directory that holds the record successor_prepare laid and the store that the step handoff left on the first host, and the KESTRIKE_CELL_* variables of the usage text; the step successor of the exercise planned-handoff and the second step start of planned-handoff-refused run it on the second host"]
 fn handoff_successor() {
     commands::run(super::handoff::commands::successor_command);
 }
@@ -2429,7 +2429,19 @@ fn handoff_successor_owner() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a state directory whose last start is a handoff_successor that no fill has reached, or a handoff_start that still serves, the KESTRIKE_CELL_* variables of the usage text and on the second host the two of the peer's records; the step check of the exercise planned-handoff runs it"]
+#[ignore = "needs a cell: root, a state directory whose last start is a handoff_successor that no fill has reached, or a handoff_start that still serves, the KESTRIKE_CELL_* variables of the usage text and on the second host the two of the peer's records; the step check of the two exercises of the planned handoff runs it"]
 fn handoff_check() {
     commands::run(super::handoff::check::check_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, a state directory that holds the store that the step handoff left on the first host and the KESTRIKE_CELL_* variables of the usage text; the step resolve of the exercise planned-handoff-refused runs it on the second host behind the store's copy"]
+fn handoff_resolve() {
+    commands::run(super::handoff::commands::resolve_command);
+}
+
+#[test]
+#[ignore = "needs a cell: root, the state directory of a cycle of the exercise planned-handoff-refused and the KESTRIKE_CELL_* variables of the usage text; the step stop of that exercise runs it on each host"]
+fn handoff_stop() {
+    commands::run(super::handoff::commands::stop_command);
 }

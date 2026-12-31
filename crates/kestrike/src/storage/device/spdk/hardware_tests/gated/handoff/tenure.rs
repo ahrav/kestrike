@@ -146,9 +146,9 @@ pub(crate) fn next_start() -> Option<Box<dyn Composes>> {
     armed(|_| Box::new(Next(Composition::fixture((4, 9), 1 << 25))) as Box<dyn Composes>)
 }
 
-/// Whether the tenure ended by its own transfer, which the store acknowledged. Its exit is then the end that was asked
-/// for, with no stop request ahead of it.
-pub(crate) fn landed() -> bool {
+/// Whether the tenure ended by the transfer that it was asked for, which the store acknowledged. Its serving then closed
+/// behind the exit's own drain, with no stop request ahead of it.
+pub(crate) fn withdrew() -> bool {
     armed(|tenure| tenure.landed) == Some(true)
 }
 

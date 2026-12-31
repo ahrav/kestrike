@@ -152,6 +152,7 @@ fn asked(
     let record = store(dir).map_err(unmet)?;
     transferred(&record, session).map_err(unmet)?;
     let line = json!({
+        "outcome": "landed",
         "ordinal": ordinal,
         "session": session,
         "standby": answer.standby,
@@ -273,6 +274,15 @@ pub(in super::super) fn start_command(var: Var<'_>) -> i32 {
 
 pub(in super::super) fn successor_command(var: Var<'_>) -> i32 {
     start_of(var, true)
+}
+
+/// The two commands that only the exercise of a refused handoff takes. No build of this module runs that exercise.
+pub(in super::super) fn resolve_command(_: Var<'_>) -> i32 {
+    usage("handoff_resolve: this build runs no planned-handoff-refused")
+}
+
+pub(in super::super) fn stop_command(_: Var<'_>) -> i32 {
+    usage("handoff_stop: this build runs no planned-handoff-refused")
 }
 
 /// The first host's owner, which takes a handoff's ask.

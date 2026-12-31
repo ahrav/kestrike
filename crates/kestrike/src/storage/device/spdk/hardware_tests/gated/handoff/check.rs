@@ -5,18 +5,23 @@
 //! It exits 0 behind `RESULT`, whatever the verdict, 2 for a word or a record it cannot take, and 1 where the cycle gives
 //! no result. It takes no boundary of a takeover, no pending stream and no fence: the former ended by itself and clean.
 //!
+//! `RESULT` has the six members of the gated check, with both spans null, and on the second host `inherited` in the form
+//! of a takeover's check. The report `cell-check.<ordinal>` holds that result, and beside it `inside`, the count of the
+//! ledger's rows up to the boundary, and `membership`, every key that broke the rule.
+//!
 //! AHEAD-OF-REFILL: a second host on which a `fill` connected gives no result, since that host's own value can stand in the
 //! place of the former's.
 
 use std::io::Write;
 use std::path::Path;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::super::super::cell::binding::Host;
+use super::super::super::cell::boundary::BOUNDARY;
 use super::super::super::cell::commands::{self, PATTERN, Var, last_open, own_euid, pinned};
 use super::super::super::cell::exercise::{Exercise, record_name};
-use super::super::super::cell::inputs::Base;
+use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::{Book, LEDGER, Ledger};
 use super::super::super::cell::measure::tagged;
 use super::super::super::cell::owner::Opened;
@@ -29,6 +34,9 @@ use super::commands::{Cut, exited};
 use super::membership::Membership;
 use super::records::{HANDOFF, Handoff, Row};
 use super::standby;
+
+/// The short name of the variable that names a cell's event.
+const EVENT: &str = "EVENT";
 
 /// `inherited` holds the former's records at `former` to one another and to the record of this host's start `ordinal`, and
 /// returns the boundary's place in the former's ledger.
@@ -117,18 +125,28 @@ fn judged(exercise: &Exercise, owner: u32, out: &mut impl Write) -> Result<(), C
     ];
     let failed = rules.into_iter().find(|(fails, _)| *fails);
     let code = failed.map_or(open.reason_code.as_str(), |(_, code)| code);
-    let result = json!({
+    let mut result = json!({
         "ok": failed.is_none(),
         "open": open.open.word(),
         "reason_code": code,
-        "format_version": open.format_version,
-        "inside": inside,
-        "membership": read,
+        "format_version": open.format_version.to_string(),
+        "first_hit_ms": null,
+        "refill_s": null,
     });
     let missed = read.missed.len() as u64;
+    if exercise.peer.is_some() && open.open != Opened::Refused {
+        result["inherited"] = json!({
+            "owed": read.held + missed + read.altered.len() as u64,
+            "hit": read.held,
+            "missed": read.missed,
+            "excused": [],
+        });
+    }
     let report = commands::check_report(&exercise, ordinal, &result, missed);
+    let mut report: Value = serde_json::from_str(&report).expect("the report is one JSON object");
+    (report["inside"], report["membership"]) = (inside.into(), json!(read));
     let name = record_name("check", ordinal);
-    state::publish(dir, &name, report.as_bytes())
+    state::publish(dir, &name, format!("{report}\n").as_bytes())
         .map_err(|error| unmet(format!("the check report: {:?}", error.kind())))?;
     tagged(out, "RESULT", &result.to_string())
         .map_err(|error| unmet(format!("standard output: {:?}", error.kind())))
@@ -139,8 +157,34 @@ pub(super) fn check(exercise: &Exercise, owner: u32, out: &mut impl Write) -> i3
     exited(judged(exercise, owner, out))
 }
 
+/// `worded` hands `read` the variables of the check. The cell's reader takes the peer's records beside the event
+/// `successor` alone, so a set of variables that names them reads as that event's here.
+///
+/// # Errors
+///
+/// The refusal of `read`, and a word for an event or for a takeover's boundary, which this check takes from no caller.
+pub(super) fn worded<T>(
+    var: Var<'_>,
+    read: impl FnOnce(Var<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let reader = Reader(var);
+    for short in [EVENT, BOUNDARY] {
+        if let Some(word) = reader.set(short)?.filter(|word| !word.is_empty()) {
+            let rule = "a planned handoff's check takes no such word";
+            return Err(Reader::refused(short, &word, rule));
+        }
+    }
+    let peered = reader.set("PEER_OPEN")?.is_some() || reader.set("PEER_LEDGER")?.is_some();
+    let event = Reader::name(EVENT);
+    read(&|name| match name == event {
+        true => peered.then(|| "successor".into()),
+        false => var(name),
+    })
+}
+
 pub(in super::super) fn check_command(var: Var<'_>) -> i32 {
-    match commands::stated_as(var, (0, (own_euid(), &Host::system()))) {
+    let by = (0, (own_euid(), &Host::system()));
+    match worded(var, |var| commands::stated_as(var, by)) {
         Ok(exercise) => check(&exercise, 0, &mut Printed),
         Err(why) => usage(&why),
     }

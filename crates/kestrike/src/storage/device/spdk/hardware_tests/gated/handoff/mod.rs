@@ -27,4 +27,4 @@ mod standby;
 mod tenure;
 
 pub(super) use standby::Standing;
-pub(super) use tenure::{Turn, landed, next_start, requests, turned};
+pub(super) use tenure::{Turn, next_start, requests, turned, withdrew};
