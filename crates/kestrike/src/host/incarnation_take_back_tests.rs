@@ -474,7 +474,7 @@ fn waiting() -> Status {
     crate::host::recover::standing(named, records, None, false)
 }
 
-/// What the agent of C's host read and sealed over one timeline.
+/// What an agent read and sealed over one timeline.
 #[derive(Debug, PartialEq)]
 struct Sealed {
     /// The seconds of the sealed reports.
@@ -513,8 +513,7 @@ impl Sealed {
 
 /// The production agent of C's host over `seconds` seconds at the product's constants: one turn a second, the status
 /// period, and one report each ten. Each turn syncs the record that `records` lists from the latest second at or
-/// before it and takes the statuses of `feed` at its second. Each sealed report goes through the production reader
-/// and, as its contract view, to the reference evaluator of the alarm catalog.
+/// before it and takes the statuses of `feed` at its second. The reports are read as [`reported`] reads them.
 fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
     let own = c_host();
     let placement = [own, a_host(), b_host(), host(22)].map(|host| (host, Partition(1)));
@@ -527,8 +526,8 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
         reporting(own, 10 * STATUS_US),
     )
     .expect("an agent");
-    let (mut reader, mut inputs) = (Reader::default(), Vec::new());
     let mut sealed = Sealed::quiet("", "", None);
+    let mut reports = Vec::new();
     for second in 1..=seconds {
         let now = second * STATUS_US;
         let listed = records.iter().rfind(|(from, _)| *from <= second);
@@ -553,9 +552,23 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
             sealed.unhealthy.0.get_or_insert(second);
             sealed.unhealthy.1 += 1;
         }
-        let Some(bytes) = out.report else {
-            continue;
-        };
+        reports.extend(out.report.map(|bytes| (second, bytes)));
+    }
+    Sealed {
+        unhealthy: sealed.unhealthy,
+        refusing: sealed.refusing,
+        ..reported(reports)
+    }
+}
+
+/// What the sealed reports of one host say, each with its second, over a timeline whose host reads healthy and
+/// whose agent refuses nothing. Each report goes through the production reader and, as its contract view, to the
+/// reference evaluator of the alarm catalog.
+fn reported(reports: Vec<(u64, Vec<u8>)>) -> Sealed {
+    let (mut reader, mut inputs) = (Reader::default(), Vec::new());
+    let mut sealed = Sealed::quiet("", "", None);
+    for (second, bytes) in reports {
+        let now = second * STATUS_US;
         let report = reader.accept(&bytes, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.shard == shard());
         let mark = match entry.map(|entry| (entry.phase, entry.tenure)) {
