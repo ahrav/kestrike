@@ -2786,7 +2786,7 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   `new`, as `Command::new::<{ a > ("python3") }>(x);` holds one inside the list's braces; and a
   start whose argument's path ends, where each `>` is taken for the end of a list, at a name that
   holds the interpreter's, as `Command::new(Wrap::<{ a > ::PROGRAM) }>::OTHER)`. A start by a
-  constant, named alone or by a path, and one by a name that a `let`, a parameter or a field holds
+  constant, named alone or by a path, and one by the name of a `let` or a parameter
   is refused where any constant or static of the source
   under that name holds the interpreter's name, whatever path names it: module paths do not tell
   two constants apart.

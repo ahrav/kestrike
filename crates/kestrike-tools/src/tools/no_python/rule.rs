@@ -861,8 +861,8 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `Command::new` in parentheses that close ahead of its call, as in
 /// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. A start by a
 /// name is refused by the first form all the same where a constant or static of this source under
-/// that name holds the interpreter's, whatever the name means at the start: a `let`, a parameter, a
-/// field or a constant whose own value passes. As cases
+/// that name holds the interpreter's, whatever the name means at the start: a `let`, a parameter or
+/// a constant whose own value passes. A field behind a dot is no such name. As cases
 /// pin, three starts by the `new` of
 /// another type pass, `Pair::<Command, u8>::new("python3")`,
 /// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
