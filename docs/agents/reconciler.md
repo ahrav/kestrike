@@ -6183,8 +6183,11 @@ R1 hold. Read this unit's
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 evidence. A full read with no watermark referral in it passes, unless an
 outside write is known, a disable is recorded there with no escalation behind
-it, or that step's history read shows a run of this unit that ended at exit 3
-or 4, or that step's unit and service-manager journal reads leave the ending of
+it, or that step's history read shows a run of this unit that ended at exit 3 or
+4, or that printed `ClientWithdrawn`, `status did not publish`,
+`the watermark did not record` or a `state directory` line and ended in any
+other way, as by a signal inside a stop, or that step's unit and service-manager
+journal reads leave the ending of
 its last ended run unread, and no record there names that run as settled, by
 that step's repair or start or by the settling party's ruling. A unit that
 never ran on this host, or whose first run is still active, has no ended run.
