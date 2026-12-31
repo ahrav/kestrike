@@ -1564,65 +1564,145 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
     assert_eq!(text(state.join("environment")), environment);
 }
 
+const EBS_RUN: &str = r#"measure
+KESTRIKE_ALLOW_NO_IOMMU=1
+KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_BYTES=8192
+KESTRIKE_CELL_CLASS=characterization
+KESTRIKE_CELL_CLOCK=scripted
+KESTRIKE_CELL_COMMIT=0123456789abcdef0123456789abcdef01234567
+KESTRIKE_CELL_COMPARE=whole
+KESTRIKE_CELL_CYCLE=1
+KESTRIKE_CELL_DEVICE=/dev/nvme1n1
+KESTRIKE_CELL_LIMIT_S=60
+KESTRIKE_CELL_RUN=<run>
+KESTRIKE_CELL_SEED=3
+KESTRIKE_CELL_SHAPE=<top>/campaign-perf/bench/shape.json
+KESTRIKE_CELL_STATE=<root>/<run>
+KESTRIKE_CELL_TOOLS=<top>/target/campaign-perf/kestrike-tools
+KESTRIKE_CELL_TOP=<top>
+KESTRIKE_CELL_WC_MANIFEST=/m/wc.json
+KESTRIKE_CELL_WORKLOAD=<top>/campaign-perf/bench/workload.json
+commit 0123456789abcdef0123456789abcdef01234567
+source base-commit
+{"form":1,"exit":0,"compare":"whole","clock":"scripted","run":"<run>","kind":"ebs","seed":3,"workload_sha256":"<workload>","shape":{"sha256":"<shape>"},"executable_sha256":"<measure>","samples_sha256":"<samples>"}
+verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the base commit CAMPAIGN_PERF_BASE_COMMIT names
+verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
+"#;
+
+const NVME_RUN: &str = r#"kinds-measure
+KESTRIKE_ALLOW_NO_IOMMU=1
+KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_BYTES=8192
+KESTRIKE_CELL_CLASS=characterization
+KESTRIKE_CELL_CLOCK=scripted
+KESTRIKE_CELL_COMMIT=0123456789abcdef0123456789abcdef01234567
+KESTRIKE_CELL_COMPARE=edges
+KESTRIKE_CELL_CYCLE=1
+KESTRIKE_CELL_DEVICE=/dev/nvme1n1
+KESTRIKE_CELL_KIND=nvme
+KESTRIKE_CELL_LIMIT_S=60
+KESTRIKE_CELL_RUN=<run>
+KESTRIKE_CELL_SEED=3
+KESTRIKE_CELL_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_SHAPE=<top>/campaign-perf/nvme/bench/shape.json
+KESTRIKE_CELL_STATE=<root>/<run>
+KESTRIKE_CELL_TOOLS=<top>/target/campaign-perf/kestrike-tools
+KESTRIKE_CELL_TOP=<top>
+KESTRIKE_CELL_VOLUME=vol-0
+KESTRIKE_CELL_WC_MANIFEST=/m/wc.json
+KESTRIKE_CELL_WORKLOAD=<top>/campaign-perf/nvme/bench/workload.json
+commit 0123456789abcdef0123456789abcdef01234567
+source base-commit
+{"form":1,"exit":0,"compare":"edges","clock":"scripted","run":"<run>","kind":"nvme","seed":3,"workload_sha256":"<workload>","shape":{"sha256":"<shape>"},"executable_sha256":"<measure>","samples_sha256":"<samples>"}
+verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the base commit CAMPAIGN_PERF_BASE_COMMIT names
+verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
+"#;
+
+const WHOLE: [&str; 2] = ["--compare", "whole"];
+
+const VOLUME: &str = "vol0123456789abcdef0";
+
 #[test]
-fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the_cache_s_name() {
-    launched_on_a_disk(&[], "KESTRIKE_CELL_COMPARE=edges");
-    launched_on_a_disk(&["--compare", "whole"], "KESTRIKE_CELL_COMPARE=whole");
+fn a_run_of_kind_ebs_and_one_of_kind_nvme_hold_each_word_of_their_command_and_records() {
+    for added in [&[][..], &WHOLE] {
+        assert_eq!(words_of(&laid_run("ebs", BENCH, VOLUME, added)), EBS_RUN);
+    }
+    let disk = |added: &[&str]| words_of(&laid_run("nvme", DISK_BENCH, VOLUME, added));
+    assert_eq!(disk(&[]), NVME_RUN);
+    let whole = changed(
+        NVME_RUN,
+        &[
+            ("_COMPARE=edges\n", "_COMPARE=whole\n"),
+            ("\"compare\":\"edges\"", "\"compare\":\"whole\""),
+        ],
+    );
+    assert_eq!(disk(&WHOLE), whole);
 }
 
-fn on_a_disk(added: &[&str]) -> (Cell, PathBuf, Options) {
-    let cell = Cell::new("disk");
-    let disk = cell.top.join(DISK_BENCH);
-    fs::create_dir_all(&disk).expect("made");
-    fs::write(disk.join(WORKLOAD), b"{\"kind\": \"nvme\"}\n").expect("written");
-    fs::write(disk.join(SHAPE), b"{}\n").expect("written");
+fn changed(words: &str, pairs: &[(&str, &str)]) -> String {
+    pairs.iter().fold(words.to_owned(), |words, (from, to)| {
+        assert_eq!(words.matches(from).count(), 1, "{from}");
+        words.replace(from, to)
+    })
+}
+
+fn laid_run(kind: &str, inputs: &str, serial: &str, added: &[&str]) -> (Cell, Options) {
+    let mut cell = Cell::new("kinds");
+    let bench = cell.top.join(inputs);
+    fs::create_dir_all(&bench).expect("made");
+    let workload = format!("{{\"kind\": \"{kind}\"}}\n");
+    fs::write(bench.join(WORKLOAD), workload).expect("written");
+    fs::write(bench.join(SHAPE), b"{}\n").expect("written");
+    sys_with(&cell.scratch, serial);
+    cell.set("CAMPAIGN_PERF_VOLUME", Some(serial));
     cell.plan(0, Some(CLEAN));
-    let words = "--inputs campaign-perf/nvme/bench --bytes 8192 --seed 3 --limit-s 60";
+    let words = format!("--inputs {inputs} --bytes 8192 --seed 3 --limit-s 60");
     let words = words.split(' ').chain(added.iter().copied());
     let words: Vec<String> = words.map(str::to_owned).collect();
     let options = Options::parse(&words).expect("the options read");
-    (cell, disk, options)
+    (cell, options)
+}
+
+fn words_of((cell, options): &(Cell, Options)) -> String {
+    let mut out = Vec::new();
+    let ran = verified(&cell.top, options, &cell.host, &mut out);
+    ran.expect("the run is verified");
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let kept = ["arguments", "environment", RECORD, CELL_RECORD];
+    let kept = kept.map(|name| text(state.join(name))).concat();
+    let place = |path: &Path| path.to_str().expect("UTF-8").to_owned();
+    let digest = |path: PathBuf| crate::sha256::hex(text(path).as_bytes());
+    let bench = cell.top.join(&options.inputs);
+    let named = [
+        (digest(bench.join(WORKLOAD)), "<workload>"),
+        (digest(bench.join(SHAPE)), "<shape>"),
+        (crate::sha256::hex(STAND_IN.as_bytes()), "<measure>"),
+        (digest(state.join("cell-samples")), "<samples>"),
+        (place(&cell.top), "<top>"),
+        (place(&cell.root), "<root>"),
+        (
+            place(Path::new(state.file_name().expect("a name"))),
+            "<run>",
+        ),
+    ];
+    let words = kept + &shown(out);
+    (named.iter()).fold(words, |words, (held, name)| words.replace(held, name))
 }
 
 #[test]
 fn a_run_of_a_local_disk_whose_record_states_another_compare_than_its_launch_is_unknown() {
-    for (added, stated, launched) in [
-        (&["--compare", "whole"][..], "edges", "whole"),
-        (&[][..], "whole", "edges"),
-    ] {
-        let (cell, _, options) = on_a_disk(added);
+    for (added, stated, launched) in [(&WHOLE[..], "edges", "whole"), (&[], "whole", "edges")] {
+        let (cell, options) = laid_run("nvme", DISK_BENCH, VOLUME, added);
         fs::write(cell.top.join("plan").join("compare"), stated).expect("written");
         let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
         let refusal = ran.expect_err("another compare is refused");
         assert!(refusal.contains("its outcome is unknown"), "{refusal}");
         let fault = format!("the record is of another compare than {launched}");
         assert!(refusal.ends_with(&fault), "{refusal}");
-    }
-}
-
-fn launched_on_a_disk(added: &[&str], compare: &str) {
-    let (cell, disk, options) = on_a_disk(added);
-    let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
-    ran.expect("the run is verified");
-    let runs = cell.runs();
-    let [state] = runs.as_slice() else {
-        panic!("the state root holds {runs:?}, not one run directory");
-    };
-    assert_eq!(text(state.join("arguments")), "kinds-measure\n");
-    let environment = text(state.join("environment"));
-    for line in [
-        "KESTRIKE_CELL_KIND=nvme",
-        compare,
-        "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
-        "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
-        "KESTRIKE_CELL_VOLUME=vol-0",
-        &format!("KESTRIKE_CELL_WORKLOAD={}", disk.join(WORKLOAD).display()),
-        &format!("KESTRIKE_CELL_SHAPE={}", disk.join(SHAPE).display()),
-    ] {
-        assert!(
-            environment.lines().any(|held| held == line),
-            "{environment}"
-        );
     }
 }
 
