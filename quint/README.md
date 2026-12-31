@@ -6688,11 +6688,12 @@ A suffix step takes the set to the store lane and leaves a copy of its
 reservation (`stepOut`); a unit write beside the step reads that copy, and
 the step ends acknowledged, refused or unknown (`stepEnd`) with the
 reservation that its copy named. The recorded reserved end stays within the
-capacity, the lower of the floor and the record's start plus `J`, which
-`reserve_suffix` enforces in Rust by refusing a suffix ending past it. The
-takeover starts the successor's suffix at the predecessor's reserved end with
-nothing recorded, keeps the chain, and, under `END`, leaves the store's slot
-named and every other slot free and unexposed, with both flags up.
+capacity and within the store's own bound, the lower of the floor and the
+record's start plus `J`, which `reserve_suffix` enforces in Rust by refusing a
+suffix ending past it. The takeover starts the successor's suffix at the
+predecessor's reserved end with nothing recorded, keeps the chain, and, under
+`END`, leaves the store's slot named and every other slot free and unexposed,
+with both flags up.
 
 ### Second uses inside a tenure
 
@@ -6875,7 +6876,9 @@ each step. Three points differ from a call for each step:
   reservation; the replay compares that, and the word `submitted` is the
   driver's, as is `again` there, which the model gives as false.
 - The store double holds a sent Publish and answers it unknown, so `settle` is
-  the success of its exact retry.
+  the success of its exact retry. Behind that success and behind the one of
+  `settleByWrite` the store holds the record's bytes as they were, under
+  another version.
 - A Publish that commits a new cut moves the stored record ahead of the model's
   log part, which follows at `publish(c)`. Between the two the replay reads the
   floor as the last step of the log part left it, and the record's suffixes as
@@ -6910,7 +6913,7 @@ replay claims no conformance at them:
 | the host lost, or a store step of a living owner, between the store's commit of a Publish at cut `c` and `publish(c)` | `takeover` keeps the old, lower floor and can leave no room for a block that the code records; the model reaches the floor and the capacity that the code's successor works under when it takes `publish(c)` at the store's commit, ahead of `takeover` | the successor reads the floor `c` from the stored record |
 | `submit` of a stage with no unit written | takes it | refuses `Unverified` |
 | `recordSuffix` with no room left while the chain has a place | records an empty suffix | refuses `Chain` |
-| `recordSuffix(r)` past the capacity | cuts the end to the capacity | cuts it where six blocks or more are left, and refuses `Chain` otherwise |
+| `recordSuffix(r)` past the capacity while the model's chain has a place | cuts the end to the capacity | cuts it where six blocks or more are left, and refuses `Chain` otherwise |
 | `publish(c)` at the reserved end of the tenure's own suffix | goes on counting that suffix in `chain` | drops it from the stored record until a store step records a suffix from the cut on; where the tenure ends before that step, the code can admit a later tenure's suffix that the model answers with `refusedChain` |
 | `publish(c)` below the record's start | takes `c` as the floor | refuses a fresh Publish as `Chain` |
 | `written` below a published cut | raises the capacity at once | raises it at the next store step; both free the queue's place at once |
@@ -6930,24 +6933,28 @@ A driver that drops `written` fails `log` at state 12 on `durable`, one that
 drops `extend` at state 10 on `reserved`, and one that takes it to the store
 and not to the log at the same state on the log's own reserved end. A stray
 that does not reach the step's copy, and a unit write that asks for the
-reservation alone, fail `slots` at state 24. A capacity that ignores the floor
-fails `log` at state 10, and one that ignores it where it stands above the
-durable end at state 52. An append that ignores the queue fails at state 11, a
-set that abandons a write of unknown outcome at state 4, and a reservation that
-ignores the floor at state 36. One edit of a recorded state for each compared
-variable fails at that state on that variable; behind the stray of `stopped`, a
-capacity that takes room and a start that moves are two of them. A trace of
-another model text, step count or recipe is refused ahead of the driver. A
-check of its own refuses a model whose `step` holds one more choice.
+reservation alone, fail `slots` at state 24. A capacity that drops both of its
+bounds on a turning ring, the floor and the durable end, fails `log` at state
+10, and one that drops both at those store steps alone whose settled floor
+stands above the durable end fails it at state 52. A `settle` that takes its
+success from the read and sends no write fails `log` at state 6. An append that
+ignores the queue fails at state 11, a set that abandons a write of unknown
+outcome at state 4, and a reservation that ignores the floor at state 36. One
+edit of a recorded state for each compared variable fails at that state on that
+variable; behind the stray of `stopped`, a capacity that takes room and a start
+that moves are two of them. A trace of another model text, step count or recipe
+is refused ahead of the driver. A check of its own refuses a model whose `step`
+holds one more choice.
 
 The `saturation-replay` case makes the traces again, requires each to equal its
 committed fixture byte for byte and replays them, so a changed model fails it.
-The replay is a simulation result for these four schedules. It takes no typed
-start state, no `graceRelease`, no `stray` of a unit command, no two Publishes
-in flight at once, no store step that certifies and extends in one write, no
-extension that ends below the capacity, no `appendBlock`, `written` or `extend`
-behind a `stray`, and no step of the `prefixSaturation` projection. It drives
-no owner, no load and no device.
+Its result and its receipt state under `trace_bounds` the `BOUND` that each
+trace ran under. The replay is a simulation result for these four schedules. It
+takes no typed start state, no `graceRelease`, no `stray` of a unit command, no
+two Publishes in flight at once, no store step that certifies and extends in
+one write, no extension that ends below the capacity, no `appendBlock`,
+`written` or `extend` behind a `stray`, and no step of the `prefixSaturation`
+projection. It drives no owner, no load and no device.
 
 ## Cross-model joins
 

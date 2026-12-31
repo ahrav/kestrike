@@ -97,7 +97,8 @@ const LOG: &[&str] = &[
     "recordSuffix(2)", "appendBlock",
     "reserve(0)", "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle", "publish(5)",
 ];
-/// The slot part's quarantine and refusal, and a Publish in flight through the three ends of a suffix step.
+/// The slot part's quarantine and refusal, and a parked Publish that stays eligible behind the refused end of a suffix
+/// step, goes stale at the committed unknown one, and has left the pending set at the acknowledged one.
 #[rustfmt::skip]
 const SLOTS: &[&str] = &[
     "reserve(0)", "writeUnit(0)", "submit(0)", "send(0)", "commit(0)", "settle", "recordSuffix(1)",

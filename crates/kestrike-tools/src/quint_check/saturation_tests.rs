@@ -236,11 +236,28 @@ fn the_replay_has_a_replay_s_fields_the_argv_of_its_test_and_the_family_s_case_t
         ..CaseFields::new("saturation-replay")
     };
     assert_eq!(replay.fields(), &fields);
-    let test = "storage::checkpoint::tests::saturation_replay::generated_saturation_traces_replay";
-    let argv = forms::target_replay_argv(&["--test", "storage_unit"], test);
+    let argv = [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--test",
+        "storage_unit",
+        "--",
+        "--ignored",
+        "--exact",
+        "storage::checkpoint::tests::saturation_replay::generated_saturation_traces_replay",
+        "--nocapture",
+    ];
     for got in both(&replay) {
-        assert_eq!(got, Ok(argv.clone()));
+        assert_eq!(got.unwrap(), argv);
     }
+    let (member, stated) = DISPATCH.stated(&replay).unwrap();
+    assert_eq!(member, "trace_bounds");
+    assert_eq!(
+        crate::json::line_sorted(&crate::json::Value::Object(stated)),
+        r#"{"log": {"BOUND": 52}, "settledByWrite": {"BOUND": 5}, "slots": {"BOUND": 30}, "stopped": {"BOUND": 17}}"#
+    );
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
     let texts = DISPATCH.inputs(&replay, &source).unwrap();
     let case =

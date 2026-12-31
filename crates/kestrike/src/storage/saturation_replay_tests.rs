@@ -149,10 +149,13 @@ enum Fault {
     FlagsUnasked,
     /// A stray beside a suffix step reaches the set and the log, and not the copy that the step left.
     CopyUntold,
-    /// The log's capacity ignores the floor of a store step where that floor stands above the durable end.
+    /// The log's capacity drops the floor and, on a turning ring, the durable end, at a store step whose settled floor
+    /// stands above the durable end.
     RoomOverSent,
-    /// The log's capacity ignores the floor.
+    /// The log's capacity drops the floor and, on a turning ring, the durable end.
     FloorIgnored,
+    /// A `settle` takes its success from the read alone and sends no write.
+    SettledUnsent,
     /// The log's append ignores the queue's bound.
     QueueIgnored,
     /// A defect planted in the checkpoint module.
@@ -420,11 +423,33 @@ impl Driver {
     fn settle(&mut self) -> Result<(), String> {
         let (stage, proof) = self.sent.as_mut().ok_or("no sent stage")?;
         let held = read(&mut self.client);
+        if self.fault == Fault::SettledUnsent {
+            let write = self.possible.submit(Some(stage.slot()));
+            let named = held.value().checkpoint;
+            self.possible.succeeded(write, named, held.version());
+            return Ok(());
+        }
         let tenure = (self.own, held.value().checkpoint);
         let proof = (&*proof, self.storage.capture_epoch());
         let (client, possible) = (&mut self.client, &mut self.possible);
         let settled = publish(client, possible, &held, tenure, proof, stage);
         answered(settled).map(drop)
+    }
+
+    /// Runs `settle`, whose success settles the set. That success has to come from a write of the record's own value:
+    /// behind it the store holds the same bytes under another version.
+    fn rewritten(
+        &mut self,
+        settle: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let item = |store: &Shared| store.0.borrow().current(&Key::Shard(shard())).cloned();
+        let ahead = item(&self.store).unwrap();
+        settle(self)?;
+        let behind = item(&self.store).unwrap();
+        if behind.version == ahead.version || behind.value != ahead.value {
+            return Err("a success with no write of the record's own value".into());
+        }
+        Ok(())
     }
 
     /// Ends the suffix step with an own write of the chain, whose end is the one that the trace names in `ev`.
@@ -522,12 +547,12 @@ impl Driver {
                     return Err(format!("{released:?}"));
                 }
             }
-            "settle" => self.settle()?,
-            "settleByWrite" => {
-                let held = read(&mut self.client);
-                let settled = confirm(&mut self.client, &mut self.possible, &held, self.own);
-                answered(settled)?;
-            }
+            "settle" => self.rewritten(Self::settle)?,
+            "settleByWrite" => self.rewritten(|driver| {
+                let held = read(&mut driver.client);
+                let (client, possible) = (&mut driver.client, &mut driver.possible);
+                answered(confirm(client, possible, &held, driver.own)).map(drop)
+            })?,
             "stepOut" => self.terms = Some(UnitTerms::from(&self.possible)),
             "stray" => {
                 self.possible.stray();
@@ -805,6 +830,11 @@ fn a_departure_of_the_driver_the_log_or_the_set_fails_at_its_state() {
         ("log", Fault::ExtendDropped, "state 10: reserved"),
         ("log", Fault::ExtendUntold, "state 10: reserved of the log"),
         ("slots", Fault::FlagsUnasked, "state 24: admits"),
+        (
+            "log",
+            Fault::SettledUnsent,
+            "state 6: settle: a success with no write of the record's own value",
+        ),
         ("slots", Fault::CopyUntold, "state 24: reuses of the copy"),
         ("log", Fault::FloorIgnored, "state 10: capacity"),
         ("log", Fault::RoomOverSent, "state 52: capacity"),
