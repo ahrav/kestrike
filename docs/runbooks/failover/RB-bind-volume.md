@@ -3309,7 +3309,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   `kestrike-soak: cell-unstopped.<pid>.aside:` says that the mark could not be lifted: where the entry stands, at
   either name, the directory's next soak, bind and release in that boot are refused. An entry at a name
   `cell-unstopped.<pid>.aside` is lifted by no proof: where the owner's start is refused with that name in its
-  line, the host restarts. Start the
+  line, take the line by the table of RB-hold-device step M1. Start the
   owner whose configuration names the state directory once: its proofs lift the mark, and its line ends
   `the next start goes on`. Restart the host only where no owner's configuration names the directory or that start
   is refused.
