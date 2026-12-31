@@ -1472,7 +1472,7 @@ prints read 3 as failed with its cause, as a run with a bound does. A wait ends 
 prints read 3 as failed with its cause, where no wait changes the reading: on an AArch64 host whose record
 names a living process with a digest outside the table of audited executables (`writer=unaudited`), under a
 probe build whose table holds no entry, and on either target at a segment of another layout version or with disruption support off. On an x86-64 host whose segment's file stands on another file system than a tmpfs, a wait ends at the first reading whose cause is `UnorderedWriter`, and a run with no bound whose reading has that cause prints read 3 as failed with it. A bound of zero, `--wait-ms 0`, is the
-probe's numeric one-shot, one reading that can exit 0 behind a writer's update, and step 12 gives it to no
+probe's numeric one-shot, one reading that sets its reader's floor and is trusted on neither target, so the run does not exit 0, and step 12 gives it to no
 run. It exits 1 for every other reading, and 2 for a command line it refuses, an input that
 opens as a pipe
 or a reader that refuses its construction, with no line on standard output, and for a report it cannot write.

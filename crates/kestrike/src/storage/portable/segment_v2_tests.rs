@@ -126,6 +126,13 @@ fn slot(clock: ClockId) -> usize {
 impl Fake {
     /// A host whose segment holds `fields`, whose marker device holds the matching marker, and whose clocks read `REAL` and `MONO` with a boot offset of exactly `BOOT_OFFSET`, after one first bracket at monotonic `CONSTRUCTED`.
     pub(super) fn holding(fields: Fields) -> Self {
+        let mut host = Self::constructing(fields);
+        host.at(MONO);
+        host
+    }
+
+    /// [`holding`](Self::holding) with no bracket queued behind the first one: the clocks stand at `CONSTRUCTED` until a case queues another bracket.
+    fn constructing(fields: Fields) -> Self {
         let mut host = Self {
             current: Some(image(fields)),
             marker: Some(MARKER),
@@ -133,7 +140,6 @@ impl Fake {
             ..Self::default()
         };
         host.at(CONSTRUCTED);
-        host.at(MONO);
         host
     }
 
@@ -252,12 +258,27 @@ impl Host for Fake {
 pub(super) const LIMIT: u64 = 50_000;
 /// The monotonic instant of a reader's construction, ten seconds before every snapshot's `as_of`.
 const CONSTRUCTED: u64 = MONO - 11 * NANOS_PER_SECOND;
+/// The monotonic instant of the first reading of a reader that [`reader_over`] builds, one second behind its construction and nine seconds before every snapshot's `as_of`: that reader's floor.
+const FLOORED: u64 = CONSTRUCTED + NANOS_PER_SECOND;
 
-/// A reader built over a segment the daemon wrote before construction, then advanced to `fields`, which the daemon wrote after.
+/// [`reader_over`] the image of `fields`.
 fn reader(fields: Fields) -> Reader<Fake> {
-    let mut host = Fake::holding(before_construction(fields));
-    host.then([Some(image(fields))]);
-    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
+    reader_over(image(fields))
+}
+
+/// A reader built over a segment the daemon wrote before construction, which its first reading read at `FLOORED`, setting its floor there; the segment then advanced to `image`, which the daemon wrote behind that reading, and the clocks to `MONO`.
+fn reader_over(image: Vec<u8>) -> Reader<Fake> {
+    let mut host = Fake::constructing(before_construction(SYNCED));
+    host.at(FLOORED);
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "premise: the first reading reads the body written before construction"
+    );
+    reader.host_mut().at(MONO);
+    reader.host_mut().then([Some(image)]);
+    reader
 }
 
 /// `fields` at generation 2, written one second before construction.
@@ -419,12 +440,14 @@ fn a_reader_that_trusts_a_disrupted_status_fails_the_disruption_check() {
     assert_eq!(disruption_check(), Err("a disrupted snapshot was trusted"));
 }
 
-/// A snapshot the daemon wrote before construction shows no writer update since; once the daemon writes again the reading is trusted.
+/// A snapshot the daemon wrote before construction shows no writer update at the reader's first reading, which sets the floor; once the daemon writes again, behind that reading, the reading is trusted.
 #[test]
 fn a_reader_trusts_only_after_a_writer_update_since_construction() {
-    let host = Fake::holding(before_construction(SYNCED));
+    let mut host = Fake::constructing(before_construction(SYNCED));
+    host.at(FLOORED);
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+    reader.host_mut().at(MONO);
     reader.host_mut().then([Some(image(Fields {
         generation: 6,
         ..SYNCED
@@ -717,10 +740,18 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
     };
     host.clock_queue(ClockId::Monotonic, &[CONSTRUCTED, CONSTRUCTED + 40_000]);
     host.clock_queue(ClockId::Boottime, &[CONSTRUCTED + 20_000]);
+    host.bracketed(FLOORED, FLOORED + 40_000);
+    host.clock_queue(ClockId::Boottime, &[FLOORED + 20_000]);
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "premise: the first reading reads the body written before construction"
+    );
+    let host = reader.host_mut();
     host.bracketed(MONO, MONO + 40_000);
     host.clock_queue(ClockId::Boottime, &[MONO + 20_000]);
     host.then([Some(image(SYNCED))]);
-    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     assert_eq!(cause(reader.read()), None);
     // The shortest suspend these brackets detect: one nanosecond longer than their two 20 µs read gaps.
     let later = MONO + NANOS_PER_SECOND;
@@ -835,7 +866,7 @@ fn the_production_reader_trusts_a_fresh_segment_on_the_host_clocks() {
 
     let live = Live::shared("segment-v2");
     live.device();
-    let mut reader = live.behind(|| {
+    let mut reader = live.updated(|| {
         SegmentV2::open(
             &live.segment,
             &live.marker,
@@ -1159,9 +1190,7 @@ fn a_newer_body_replaces_the_cache_when_its_brackets_fail() {
 /// A snapshot adopted under a jittered bracket keeps trusting a later tight bracket at the true offset.
 #[test]
 fn a_snapshot_adopted_under_jitter_stays_trusted() {
-    let mut host = Fake::holding(before_construction(SYNCED));
-    host.then([Some(image(SYNCED))]);
-    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    let mut reader = reader(SYNCED);
     let host = reader.host_mut();
     host.clock_queue(ClockId::Monotonic, &[MONO, MONO + 40_000]);
     assert_eq!(cause(reader.read()), None);
@@ -1321,13 +1350,6 @@ fn a_refused_consistent_body_leaves_no_older_snapshot_to_trust() {
     );
 }
 
-/// A reader whose daemon wrote `image` after construction, as [`reader`] builds one from fields.
-fn reader_over(image: Vec<u8>) -> Reader<Fake> {
-    let mut host = Fake::holding(before_construction(SYNCED));
-    host.then([Some(image)]);
-    Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader")
-}
-
 /// A reading names only its first failing check, and the marker's check stands behind the status, age and support checks. Behind a snapshot that fails one of those three the reading keeps that check's cause whatever the marker device holds, and `inputs` still answers for the device: equal, another marker, or unreadable.
 #[test]
 fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_support_check_fails() {
@@ -1393,7 +1415,8 @@ fn the_inputs_answer_for_the_marker_behind_a_snapshot_whose_status_age_or_suppor
 /// With no snapshot a marker the device gives has nothing to be compared with and reads unjudged, and a device that gives none reads unreadable. No snapshot stands before the first reading, over an absent segment, and behind a consistent body the reader refused.
 #[test]
 fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
-    let mut unread = reader(SYNCED);
+    let mut unread = Reader::new(Fake::holding(SYNCED), ClockScale::UtcSmeared, 3, LIMIT)
+        .expect("a valid reader");
     assert_eq!(
         unread.inputs(),
         (false, MarkerRead::Unjudged),
@@ -1401,8 +1424,8 @@ fn the_inputs_of_a_reader_with_no_snapshot_leave_a_readable_marker_unjudged() {
     );
     assert_eq!(
         cause(unread.read()),
-        None,
-        "premise: the reading is trusted"
+        Some(Untrusted::NoWriterUpdate),
+        "premise: the first reading reads the segment whole and sets the floor"
     );
     assert_eq!(unread.inputs(), (true, MarkerRead::Equal));
 
@@ -1718,7 +1741,7 @@ fn a_recorded_host_trusts_only_a_snapshot_written_at_or_behind_its_writer_s_admi
     assert_eq!(
         cause(reader(SYNCED).read()),
         None,
-        "control: a host that rests on no record trusts the body written behind its construction"
+        "control: a host that rests on no record trusts the body written behind its first reading"
     );
     let (mut reader, now) = recorded(SYNCED);
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
@@ -1728,6 +1751,67 @@ fn a_recorded_host_trusts_only_a_snapshot_written_at_or_behind_its_writer_s_admi
     reader.host_mut().current = Some(image(update(8, MONO)));
     now.set(MONO + 2 * MS);
     assert_eq!(cause(reader.read()), None);
+}
+
+/// A reader sets its floor at the bracket of its first ordered snapshot, on a host with no recorded writer as on one that admits its writer, so no reading trusts a body that stood in the segment at construction, whenever the first reading comes. The segment holds generation 4 dated 35 ms behind construction, and nothing writes it again. A first reading 1 s behind construction finds that body behind the clock, so no attempt keeps the pair, and reads it as no writer update: the floor stands at that reading's bracket, an update dated 1 ns below it reads the same and one dated at it is trusted. A first reading 10 ms behind construction finds the body ahead of the clock and keeps the pair, which the reading 1 s behind construction refuses, and an update dated behind it is trusted.
+#[test]
+fn a_body_that_stood_at_construction_is_trusted_at_no_first_reading_with_or_without_a_recorded_writer()
+ {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let constructed = || {
+            let now = Rc::new(Cell::new(CONSTRUCTED));
+            let host = Fake {
+                recorded,
+                ..ticking(update(4, CONSTRUCTED + 35 * MS), &now)
+            };
+            let reader =
+                Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+            (reader, now)
+        };
+        let (mut reader, now) = constructed();
+        now.set(CONSTRUCTED + SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the body that stood at construction, first read 1 s behind it"
+        );
+        reader.host_mut().current = Some(image(update(6, CONSTRUCTED + SECOND - 1)));
+        now.set(CONSTRUCTED + SECOND + MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: an update dated 1 ns below the first reading's bracket"
+        );
+        reader.host_mut().current = Some(image(update(8, CONSTRUCTED + SECOND)));
+        now.set(CONSTRUCTED + SECOND + 2 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: an update dated at the first reading's bracket"
+        );
+
+        let (mut reader, now) = constructed();
+        now.set(CONSTRUCTED + 10 * MS);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}: a first reading 25 ms ahead of the body's `as_of`"
+        );
+        now.set(CONSTRUCTED + SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the same bytes 1 s behind construction, behind an early first reading"
+        );
+        reader.host_mut().current = Some(image(update(6, CONSTRUCTED + SECOND + 500 * MS)));
+        now.set(CONSTRUCTED + 2 * SECOND);
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}: an update dated behind both readings"
+        );
+    }
 }
 
 #[test]
@@ -1783,10 +1867,11 @@ fn a_sample_that_spans_its_writer_s_end_is_refused_and_drops_the_held_snapshot()
 #[test]
 fn a_trusted_sample_is_held_for_100_ms_on_a_recorded_host_and_an_untrusted_verdict_ends_the_hold() {
     let mut unrecorded = reader(SYNCED);
+    let before = unrecorded.host_mut().segment_reads;
     for reads in [3, 6] {
         assert_eq!(cause(unrecorded.read()), None);
         assert_eq!(
-            unrecorded.host_mut().segment_reads,
+            unrecorded.host_mut().segment_reads - before,
             reads,
             "control: a host that rests on no record samples at each reading"
         );
@@ -2046,7 +2131,7 @@ fn the_last_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_la
     }
 }
 
-/// A reading that ends at its brackets gives no verdict, and the snapshot its attempts read ahead of the clock is still trusted by no later reading. Each host first reads a body dated before construction, the reading at which a host that admits its writer sets its floor. The segment then holds a snapshot dated one second behind construction. Every attempt of the next reading reads it whole, each with a closing monotonic sample below that `as_of`, and each of the reading's four brackets is wider than the limit. Two seconds behind construction a tight reading reads the same bytes, with no update between.
+/// A reading that ends at its brackets gives no verdict, and the snapshot its attempts read ahead of the clock is still trusted by no later reading. Each host first reads a body dated before construction, the reading at which its reader sets its floor. The segment then holds a snapshot dated one second behind construction. Every attempt of the next reading reads it whole, each with a closing monotonic sample below that `as_of`, and each of the reading's four brackets is wider than the limit. Two seconds behind construction a tight reading reads the same bytes, with no update between.
 #[test]
 fn a_reading_that_ends_at_its_brackets_keeps_the_snapshot_it_read_ahead_of_the_clock() {
     const SECOND: u64 = NANOS_PER_SECOND;
@@ -2079,7 +2164,7 @@ fn a_reading_that_ends_at_its_brackets_keeps_the_snapshot_it_read_ahead_of_the_c
     }
 }
 
-/// A thread that stands still between an attempt's closing monotonic sample and the reading's bracket gives the verdict a sample behind the snapshot's `as_of`, so the verdict's own check does not find the snapshot ahead. The attempt's closing sample, taken behind its three reads, did, and the reading does not trust the snapshot, nor does a later one. Each host first reads a body dated before construction, the reading at which a host that admits its writer sets its floor. The segment then holds a snapshot dated one second behind construction: an attempt reads it with both samples at 900 ms, and the bracket behind it reads 1,100 ms. The control: an update dated between its attempt's opening sample and its closing one is trusted, since a sample that precedes the reads does not show the body ahead.
+/// A thread that stands still between an attempt's closing monotonic sample and the reading's bracket gives the verdict a sample behind the snapshot's `as_of`, so the verdict's own check does not find the snapshot ahead. The attempt's closing sample, taken behind its three reads, did, and the reading does not trust the snapshot, nor does a later one. Each host first reads a body dated before construction, the reading at which its reader sets its floor. The segment then holds a snapshot dated one second behind construction: an attempt reads it with both samples at 900 ms, and the bracket behind it reads 1,100 ms. The control: an update dated between its attempt's opening sample and its closing one is trusted, since a sample that precedes the reads does not show the body ahead.
 #[test]
 fn a_thread_that_stood_behind_its_attempt_keeps_the_snapshot_the_attempt_read_ahead_of_the_clock() {
     const SECOND: u64 = NANOS_PER_SECOND;
@@ -2163,6 +2248,7 @@ fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     );
 }
 
+/// A reader on a host with no recorded writer whose first reading, at `CONSTRUCTED`, read a body written before construction and set its floor there; the clocks then stand at `MONO` and the segment holds generation 4, dated one second before.
 fn unrecorded() -> (Reader<Fake>, Rc<Cell<u64>>) {
     let now = Rc::new(Cell::new(CONSTRUCTED));
     let host = Fake {
@@ -2170,6 +2256,11 @@ fn unrecorded() -> (Reader<Fake>, Rc<Cell<u64>>) {
         ..ticking(before_construction(SYNCED), &now)
     };
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "premise: the first reading reads the body written before construction"
+    );
     now.set(MONO);
     reader.host_mut().current = Some(image(update(4, MONO - NANOS_PER_SECOND)));
     (reader, now)
@@ -2192,12 +2283,13 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
         let (mut reader, _now) = unrecorded();
         let host = reader.host_mut();
         (host.stall_ns, host.stall_closing, host.check_ns) = (stall_ns, stall_closing, check_ns);
+        let before = host.segment_reads;
         assert_eq!(
             cause(reader.read()),
-            Some(Untrusted::NoSnapshot),
-            "three attempts, each longer than a second by {slow}"
+            Some(Untrusted::NoWriterUpdate),
+            "three attempts, each longer than a second by {slow}, leave the body written before construction"
         );
-        assert_eq!(reader.host_mut().segment_reads, 9, "{slow}");
+        assert_eq!(reader.host_mut().segment_reads - before, 9, "{slow}");
     }
 
     let (mut reader, _now) = unrecorded();
@@ -2261,8 +2353,13 @@ fn a_refusal_read_by_an_attempt_longer_than_one_second_ends_the_held_snapshot() 
 
 #[test]
 fn a_short_read_by_an_attempt_longer_than_one_second_reads_missing() {
-    let (mut reader, _now) = unrecorded();
-    reader.host_mut().current = Some(image(SYNCED)[..79].to_vec());
+    let now = Rc::new(Cell::new(MONO));
+    let host = Fake {
+        current: Some(image(SYNCED)[..79].to_vec()),
+        recorded: None,
+        ..ticking(SYNCED, &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).unwrap();
     reader.host_mut().stall_ns = NANOS_PER_SECOND + 1;
     assert_eq!(cause(reader.read()), Some(Untrusted::Missing));
 }
@@ -3031,6 +3128,68 @@ impl Live {
         panic!("premise: a reader opens within 50 ms of the image's write");
     }
 
+    /// `updated` returns the reader `open` makes with a writer's update behind its first reading, which that reader trusts while no write call changes the file. A stand-in for the daemon maps the segment shared and stores through the mapping ahead of `open`. The reader's first reading reads the body stored before `open` and sets its floor, and the stand-in then stores generation 4, dated behind that reading, through the same mapping. On a tmpfs a store through a mapping that stored before leaves the file's status-change time, which the premise holds.
+    fn updated(
+        &self,
+        open: impl Fn() -> super::segment_v2::SegmentV2,
+    ) -> super::segment_v2::SegmentV2 {
+        use super::clock::PhysicalClock;
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        self.publish(2);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.segment)
+            .unwrap();
+        let access = libc::PROT_READ | libc::PROT_WRITE;
+        // SAFETY: the call maps the 80 bytes that `publish` wrote to `file` at an address the kernel chooses.
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                80,
+                access,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(
+            mapped,
+            libc::MAP_FAILED,
+            "{}",
+            std::io::Error::last_os_error()
+        );
+        let store = |image: Vec<u8>| {
+            assert_eq!(image.len(), 80);
+            // SAFETY: `mapped` is the writable mapping of 80 bytes made above, `image` holds 80 bytes, and no reference is made into the mapping.
+            unsafe { std::ptr::copy_nonoverlapping(image.as_ptr(), mapped.cast::<u8>(), 80) };
+        };
+        let changed = || {
+            let meta = std::fs::metadata(&self.segment).unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        store(Self::fresh(2));
+        std::thread::sleep(TICKS);
+        let mut reader = open();
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "premise: the first reading reads the body stored before the reader opened"
+        );
+        let before = changed();
+        store(Self::fresh(4));
+        assert_eq!(
+            changed(),
+            before,
+            "premise: a store through a mapping that stored before leaves the file's status-change time"
+        );
+        // SAFETY: `mapped` is the mapping made above, which nothing else holds.
+        assert_eq!(unsafe { libc::munmap(mapped, 80) }, 0);
+        reader
+    }
+
     fn records(&self, child: &std::process::Child, file: &std::path::Path) {
         use std::os::unix::fs::{MetadataExt, PermissionsExt};
         let stat = std::fs::read(format!("/proc/{}/stat", child.id())).unwrap();
@@ -3366,7 +3525,7 @@ fn a_stamp_answers_for_the_held_time_alone_and_only_off_the_coarse_clock_s_value
     }
 }
 
-/// With no writer record, the reader trusts the body while the file remains unchanged since reader construction. After an identical 80-byte in-place rewrite, the reader reports `UnorderedWriter`. On the ordered read 30 ms later, the reader raises the floor past the body's `as_of` and reports `NoWriterUpdate`.
+/// With no writer record, the reader trusts a body published behind its first reading while no write call changes the file. After an identical 80-byte in-place rewrite, the reader reports `UnorderedWriter`. On the ordered read 30 ms later, the reader raises the floor past the body's `as_of` and reports `NoWriterUpdate`.
 #[test]
 fn a_segment_rewritten_in_place_ends_trust_in_the_body_it_held() {
     use super::clock::PhysicalClock;
@@ -3374,7 +3533,7 @@ fn a_segment_rewritten_in_place_ends_trust_in_the_body_it_held() {
 
     let live = Live::shared("segment-v2-stamp");
     live.device();
-    let mut reader = live.behind(|| {
+    let mut reader = live.updated(|| {
         super::segment_v2::SegmentV2::stamped(
             std::fs::File::open(&live.segment).ok(),
             std::fs::File::open(&live.marker).ok(),
@@ -3540,7 +3699,7 @@ fn a_segment_taken_from_its_path_ends_trust_in_its_body_for_good(name: &str, rem
 
     let live = Live::on_tmpfs(name);
     live.device();
-    let mut reader = live.behind(|| {
+    let mut reader = live.updated(|| {
         super::segment_v2::SegmentV2::stamped(
             std::fs::File::open(&live.segment).ok(),
             std::fs::File::open(&live.marker).ok(),
