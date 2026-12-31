@@ -6185,7 +6185,10 @@
             "formats::built_judges_every_output_where_one_has_no_laid_file_and_a_pipe_stands_at_another_s_path",
             "formats::built_ends_1_for_a_further_laid_file_and_for_a_capture_that_is_not_equal_to_the_record_s_set",
             "formats::built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture",
-            "formats::built_ends_2_where_its_report_cannot_be_written_whatever_its_verdict"
+            "formats::built_ends_2_where_its_report_cannot_be_written_whatever_its_verdict",
+            "formats::release_prints_a_descriptor_whole_and_under_listed_the_set_of_each_entry_alone",
+            "formats::the_list_of_a_descriptor_is_compared_with_prints_and_no_print_credits_the_owner",
+            "formats::release_refuses_a_file_that_is_no_whole_descriptor_in_both_forms_and_prints_nothing"
           ]
         },
         "kestrike": {
@@ -11516,6 +11519,7 @@
             "probe_fence",
             "readiness_words::controls",
             "readiness_words::walking",
+            "release_descriptor",
             "runbook_commands",
             "rust_lane_fuzz",
             "rust_lane_native",
@@ -11538,6 +11542,13 @@
             "build_record::an_output_that_is_not_this_build_s_one_file_of_its_program_is_refused",
             "build_record::a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_start",
             "build_record::the_fixture_s_outputs_are_the_binary_targets_cargo_lists_for_the_three_packages",
+            "release_descriptor::a_whole_run_writes_the_fixture_s_descriptor_byte_for_byte_and_prints_its_digest_and_path",
+            "release_descriptor::a_list_that_holds_the_owner_alone_is_written_as_it_is_and_the_printer_gets_no_entry",
+            "release_descriptor::a_record_that_names_no_owner_gives_no_target_and_no_list_without_it_is_written",
+            "release_descriptor::a_record_that_holds_no_print_for_an_entry_s_digest_is_refused_and_no_print_is_borrowed",
+            "release_descriptor::a_record_that_holds_two_sets_of_one_digest_is_refused_and_neither_set_is_taken",
+            "release_descriptor::each_fault_of_a_site_file_or_of_a_laid_file_is_refused_by_its_line_and_writes_nothing",
+            "release_descriptor::a_refused_command_line_a_standing_output_and_an_unread_file_end_2_and_write_nothing",
             "hardware_run::the_reset_and_kill_packages_credit_only_the_whole_retained_set_under_a_supported_row",
             "hardware_run::run_files::a_receipt_whose_standard_error_transcript_was_removed_behind_the_run_is_refused",
             "hardware_run::run_files::a_receipt_whose_exit_event_s_status_was_changed_in_the_observer_s_log_is_refused",

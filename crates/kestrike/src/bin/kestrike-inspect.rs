@@ -6,6 +6,7 @@
 //! kestrike-inspect formats listed <file>
 //! kestrike-inspect formats compare <listed file> <printed file>
 //! kestrike-inspect formats built --record <file> [--laid <file>]... [--printed <file>]...
+//! kestrike-inspect formats release <file> [--listed]
 //! kestrike-inspect bind-record --state-dir <dir> --address <pci> --volume <id> [--eni <id>]
 //! kestrike-inspect bind-record --state-dir <dir> --address <pci> --eni <id>
 //! kestrike-inspect bind-starts --ran <seconds> [--span <seconds>]
@@ -26,8 +27,8 @@
 //! the plan of one configuration file asks of its volume, and exits 1 with the plan's refusal.
 //! `owners` prints each running owner of the host's table of owner budgets with its bytes and its processor,
 //! and each ended owner whose start's files stand.
-//! `formats` reads files of the sets `format-set` prints, and a build record that holds such sets, as the
-//! `formats` module states its three words.
+//! `formats` reads files of the sets `format-set` prints, a build record that holds such sets and a release
+//! descriptor that holds them, as the `formats` module states its four words.
 //! The image scan is the default after the version check and first-argument command dispatch.
 //!
 //! The scan covers the whole image by default. Each candidate verifies under
@@ -769,13 +770,15 @@ mod clock_writer {
 }
 
 mod formats {
-    //! `kestrike-inspect formats`: three words over files of declared format sets, the text a program's word
-    //! `format-set` writes, and for the third over a build record that holds such sets.
+    //! `kestrike-inspect formats`: four words over files of declared format sets, the text a program's word
+    //! `format-set` writes, for the third over a build record that holds such sets and for the fourth over a
+    //! release descriptor that holds them.
     //!
     //! ```text
     //! kestrike-inspect formats listed <file>
     //! kestrike-inspect formats compare <listed file> <printed file>
     //! kestrike-inspect formats built --record <file> [--laid <file>]... [--printed <file>]...
+    //! kestrike-inspect formats release <file> [--listed]
     //! ```
     //!
     //! A file of sets holds sets, none, one or several, each a form line, a digest line and the family rows
@@ -797,24 +800,28 @@ mod formats {
     //!   behind the side's name. A printed file that holds no entry gets the one line
     //!   `absent: the printed file states no build`.
     //! - `built` holds laid files and captured prints to a build record, as the module `built` states it.
+    //! - `release` prints a release descriptor whole, or under `--listed` the set of each of its entries
+    //!   alone, as the module `release` states it.
     //!
     //! `equal` holds the rows of two entries of one digest to each other and says nothing more: it shows
     //! neither that the listed file is a release's whole list nor where either file came from. Whether two
     //! builds' sets are compatible is the word `format-compare` of this program, over two files of one set
-    //! each; these three words say nothing of it.
+    //! each; these four words say nothing of it.
     //!
     //! Exit status: 0 where `listed` printed its file, where `compare` printed `equal` for each entry of a
-    //! printed file that holds one or more, and where `built` read every output's laid file and every
-    //! capture as `equal`; 1 for another verdict, the `unread` among them that `built` gives a laid file
-    //! which is no regular file or which is not read whole; 2 for a refused command line, for a file of
-    //! sets or a build record that is no regular file, that cannot be read as text of at most [`LIMIT`]
-    //! bytes or that its reader refuses, and for a report that cannot be written, at the process's file
-    //! size limit too, where no signal ends the run. Each word opens the files it is given for reading and
-    //! writes to its two standard streams alone. A word reads its files whole and refuses them ahead of its
-    //! first write. `listed` and `compare` then write each entry or verdict as they decide it, so they hold
-    //! no report; `built` holds the lines of the record's outputs and of the laid files, which the record's
-    //! bound and the command line bound, and writes each capture's verdict as it decides it. A report that
-    //! cannot be written can end 2 behind the lines that were.
+    //! printed file that holds one or more, where `built` read every output's laid file and every capture
+    //! as `equal`, and where `release` printed its descriptor or the descriptor's sets; 1 for another
+    //! verdict, the `unread` among them that `built` gives a laid file which is no regular file or which is
+    //! not read whole; 2 for a refused command line, for a file of sets, a build record or a release
+    //! descriptor that is no regular file, that cannot be read as text of at most [`LIMIT`] bytes or that
+    //! its reader refuses, and for a report that cannot be written, at the process's file size limit too,
+    //! where no signal ends the run. Each word opens the files it is given for reading and writes to its two
+    //! standard streams alone. A word reads its files whole and refuses them ahead of its first write.
+    //! `listed` and `compare` then write each entry or verdict as they decide it, so they hold no report;
+    //! `built` holds the lines of the record's outputs and of the laid files, which the record's bound and
+    //! the command line bound, and writes each capture's verdict as it decides it; `release` holds the text
+    //! it prints, which the file's bound bounds. A report that cannot be written can end 2 behind the lines
+    //! that were.
 
     use std::ffi::{OsStr, OsString};
     use std::fs::{File, OpenOptions};
@@ -829,7 +836,7 @@ mod formats {
     use kestrike::failover::zone_loop::directory::MAX_HOSTS;
     use kestrike::version;
 
-    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file>, formats built --record <file> [--laid <file>]... [--printed <file>]... or formats release <file> [--listed]";
 
     /// The most bytes of one file a word takes as text; it reads one byte more to tell a longer file. A release
     /// lists at most `MAX_HOSTS + 1` format sets, one for each host a directory lists and one for its target,
@@ -1316,6 +1323,10 @@ mod formats {
             (Some("listed"), [file]) => listed(file),
             (Some("compare"), [listed, printed]) => compare(listed, printed),
             (Some("built"), _) => built::built(&rest),
+            (Some("release"), [file]) => release::release(file, false),
+            (Some("release"), [file, flag]) if flag.as_os_str() == "--listed" => {
+                release::release(file, true)
+            }
             _ => Err(USAGE.to_owned()),
         };
         // The report goes out through a buffered writer over a duplicate of standard output, whose write returns
@@ -1342,12 +1353,15 @@ mod formats {
         }
     }
 
-    #[cfg(test)]
     mod release {
-        //! The reader of a release descriptor: the file that states one release of default builds, its id,
-        //! its target and its whole list, one entry a digest with every ground for which the entry stands.
+        //! `kestrike-inspect formats release`: prints a release descriptor, the file that the tool
+        //! `release-descriptor write` leaves of one release of default builds: its id, its target and its
+        //! whole list, one entry a digest with every ground for which the entry stands. The word prints the
+        //! file whole, or under `--listed` the set of each entry alone, in the file's order: the text that
+        //! `formats listed` and `formats compare` take as a file of listed sets.
         //!
-        //! DESCRIPTOR-FORM: a descriptor is these lines, in this order, each ended by a line feed:
+        //! DESCRIPTOR-FORM: a descriptor is these lines, in this order, each ended by a line feed, as the
+        //! tool's module `form` states them:
         //!
         //! ```text
         //! release-descriptor=1
@@ -1391,11 +1405,25 @@ mod formats {
         //!
         //! WHOLE-BEFORE-PRINT: [`sets`] reads a descriptor through its counts, its trailer and its end and
         //! refuses a file that departs from the form in any line, so a file cut behind a whole entry gives
-        //! no list, and neither does a loose file of sets, which opens with another line.
+        //! no list, and neither does a loose file of sets, which opens with another line. The word reads its
+        //! file whole and refuses it ahead of its first write, in either form.
+        //!
+        //! LIST-AS-HELD: each line the word prints is a line of the file, byte for byte. Under `--listed`
+        //! an entry's set stands under the entry's own digest, the owner's among them: the rows of the
+        //! owner's set are the print of the build's inspector, which the entry's line names, and the word
+        //! puts no set under the digest of the file that printed it. So a print of the inspector, compared
+        //! with a list that holds the owner's entry alone, reads `absent`.
+        //!
+        //! The word reads one file and writes to its two standard streams alone. It constructs no gate and
+        //! no value of one: a descriptor is a file for a person's read, and no part of the controller's
+        //! interchange.
+
+        use std::path::Path;
 
         use kestrike::failover::rollout::print::{self, RowRefusal};
 
         use super::built::{INSPECTOR, OWNER, named, spelled};
+        use super::{Verdict, file};
 
         /// The five sentences every descriptor carries behind its count of entries, each one line.
         const SENTENCES: [&str; 5] = [
@@ -1547,7 +1575,7 @@ mod formats {
         ///
         /// The sentence of the first fault of the descriptor's form, with its line counted from 1. A last
         /// line that no line feed ends is that fault ahead of each line's own.
-        pub(super) fn sets(text: &str) -> Result<Vec<&str>, String> {
+        fn sets(text: &str) -> Result<Vec<&str>, String> {
             if !text.ends_with('\n') {
                 let last = text.lines().count();
                 return Err(format!("line {last} is not ended by a line feed"));
@@ -1682,63 +1710,19 @@ mod formats {
             }
         }
 
-        #[cfg(test)]
-        mod tests {
-            use super::sets;
-
-            /// The fixture's descriptor, written by hand over the digests of the build record's fixture.
-            const DESCRIPTOR: &str =
-                include_str!("../../tests/support/release_descriptor/descriptor");
-
-            /// The 26 rows of the build record's fixture, which each entry of the descriptor holds.
-            const ROWS: &str = include_str!("../../tests/support/build_record/rows");
-
-            /// The digests of the descriptor's four entries, in the file's order, written out: the
-            /// target's, the owner's, first, and then the binder's, the inspector's and the client's in
-            /// rising order.
-            const DIGESTS: [&str; 4] = [
-                "3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca",
-                "3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b",
-                "a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a",
-                "d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c",
-            ];
-
-            /// The fixture's descriptor reads whole and gives the set of each of its four entries through
-            /// the last row: the form line, the entry's digest and the 26 rows, the owner's entry under
-            /// the owner's digest though the inspector printed its rows. The fixture states an id, a
-            /// policy and a color order of 3, 1 and 2 with their sources and a configuration with none, so
-            /// a reader that took no member without a source, or held the colors to a sorted order, would
-            /// refuse it.
-            #[test]
-            fn the_fixture_s_descriptor_gives_the_set_of_each_entry_through_the_last_row() {
-                let expected: Vec<String> = DIGESTS
-                    .iter()
-                    .map(|digest| format!("format-set=1\nexecutable-sha256={digest}\n{ROWS}"))
-                    .collect();
-                assert_eq!(
-                    sets(DESCRIPTOR),
-                    Ok(expected.iter().map(String::as_str).collect())
-                );
-                assert!(DESCRIPTOR.contains("\nconfiguration-sha256 source=none\n"));
-                assert!(DESCRIPTOR.contains("\ncolor-order=3,1,2 source=deployment-record:"));
-            }
-
-            /// A descriptor cut behind its whole target entry, the entry's last row with its line feed,
-            /// is refused by the count of its entries: the file ends ahead of the second of four. A
-            /// reader that took the text's end behind a whole entry for the descriptor's end would give
-            /// the one set of the target as the release's whole list.
-            #[test]
-            fn a_descriptor_cut_behind_its_whole_target_entry_is_refused_by_its_count() {
-                let cut: String = DESCRIPTOR.split_inclusive('\n').take(44).collect();
-                assert!(cut.ends_with("\nfamily=SuffixBound reads=1-2 writes=2-2\n"));
-                assert_eq!(
-                    cut.matches("\nentry=").count(),
-                    1,
-                    "premise: one whole entry"
-                );
-                let refusal = "the file ends behind line 44, ahead of entry 2 of 4";
-                assert_eq!(sets(&cut), Err(refusal.to_owned()));
-            }
+        /// The word's report for the descriptor at `path`: the file whole, or under `listed` the set of
+        /// each entry alone (WHOLE-BEFORE-PRINT, LIST-AS-HELD).
+        pub(super) fn release(path: &Path, listed: bool) -> Verdict {
+            let text = file(path)?;
+            let sets = sets(&text).map_err(|sentence| format!("{path:?}: {sentence}"))?;
+            let report = match listed {
+                true => sets.concat(),
+                false => text,
+            };
+            Ok(Box::new(move |out| {
+                out.write_all(report.as_bytes())?;
+                Ok(0)
+            }))
         }
     }
 }

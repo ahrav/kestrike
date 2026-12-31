@@ -1219,6 +1219,8 @@ the tree, and a port's own script is listed until the change that deletes it.
 | `crates/kestrike-tools/src/tools/native_install/sums.rs` | `crates/spdk-sys/native/install.sh` | The form of an archive's line: `line` of the Rust module writes the SHA-256 as 64 lower-case hexadecimal digits, two spaces and the name, behind a backslash for a name it escapes, and `measure` of the script selects the lines it writes to `native-archives.txt` by `^\\?[0-9a-f]{64}  libspdk_` and `^\\?[0-9a-f]{64}  librte_` and prints each line of the word `archives` behind `Archive: `. `measure_lists_every_archive_once_in_byte_order_with_its_digest` of `crates/kestrike-tools/tests/rust_lane_native.rs` runs the script over the tool and holds both outputs to the archives' own digests. |
 | `crates/kestrike-tools/src/tools/peak_rss.rs` | `scripts/rust-lane.sh` | The start of the tool as Cargo's runner: `runner_variable` of the lane sets `BUILT` to `target/tools/<host>/debug/kestrike-tools` from its `rustc -vV` line, the path the launcher prints for the binary it built (`scripts/tool.sh`, `printf '%s' "$top/target/tools/$host/debug/kestrike-tools"`), and the lane's `RUN` names `$BUILT . peak-rss run`, the tool's `NAME` and its command `run`; the case `peak_rss::tool::the_lane_s_runner_value_names_the_binary_the_launcher_builds` of the tools crate reads both files as text and fails where the two paths part or the value names another tool. The lane's patterns: the five of `UNIT_TEST_PROCESSES`, which `peak_bound` passes to `own`, and `cargo`, which `compiler_bound` passes to `check`, stand inside NAME's subset, which `peak_rss::tool::each_pattern_the_lane_passes_is_one_the_check_compiles` holds. The lane's host and the launcher's are rustup's toolchain host by two reads, `rustc +$STABLE -vV` and `rustup show`, which agree where the launcher starts. |
 | `crates/kestrike-tools/src/tools/reach_measure/hold.rs` | `verification/reach/measure.sh` | The protocol of `reach-measure hold`: the stop end on descriptor 3 and the status end on descriptor 4, which the script's coprocess gives the tool as `3<&0 4>&1`, each a pipe end of its side, whose ownership the binary's `main` passes to the unsafe function `hold`, while the tool's entry `run` refuses the word `hold` with exit 2; `--group` for the batch pool alone; the line feeds that the tool writes to an empty status end, each of which ends one `read` of the script's wait; the grant, the script's read of the first line feed, ahead of which a byte on the stop end, its close or a signal ends the tool with no command started; behind the grant a stop at a byte on the stop end or at its close, where a byte `H`, `I` or `T`, which the script's `HUP`, `INT` and `TERM` traps write, names the script's signal; the drain of the group behind the leader's end with `--group`, whose scans count only where one descriptor of `/proc` gives both the mount ID, from `statx`, and the mount table, and which open that table and each member's record with `O_NONBLOCK` and `O_NOCTTY` and refuse one that is no regular file, with two things outside that check, the blocking read of `self/status` in `own_view` of `crates/kestrike-tools/src/process.rs` and a change of the mounts at `/proc`, a mount over it behind the open of that descriptor and an unmount or a change of its options behind the table's read; the answer, one line of decimal digits behind the reap of the tool's child: 125 first, 128 plus the named signal where a stop was asked and the command's status else, with a second answer for a signal named behind a command's own status; the script's wait in `builtin read` for the first line that is not empty, which it passes to `exit` as the tool wrote it where it is other than 0, and `measure.sh: reach-measure hold gave no status` with 125 where the status pipe ends with no such line and no signal came; the three signals set to ignored ahead of the script's close of its two ends where the answer is other than 0 or missing, so that a signal behind that close leaves the answer; a stop trap that exits with the last line of the status end that is not empty, keeps an answer other than 0 that the script read ahead of it only where the status end gives no further such line, and drops a 0, also one that it reads itself; the tool's exit at the close of the stop end, with 125 where a write of an answer failed; the tool's lines of standard error, each from a thread that blocks SIGXFSZ, so that a standard error at its file size limit leaves the tool's answer, as the script sets PIPE and XFSZ to ignored ahead of its own line of a missing answer. The cases of `crates/kestrike-tools/tests/reach_measure_hold.rs` start the built tool on two pipes of their own and hold the line feeds, the grant, the launch, the named signal, the stop signal and SIGCONT, the SIGKILL 60 seconds behind them, the drain of a group whose member outlives its leader, the two answers, the wait for the close and the answer behind a line that a standard error at its file size limit refuses; the cases of `crates/kestrike-tools/src/tools/reach_measure/hold_tests.rs` and `crates/kestrike-tools/src/tools/lane_supervise/members_tests.rs` hold the scan's one descriptor and its two opens. The cases of `verification/reach/tool/tests/measure.rs` run the script over the built tool and read these through each start's outcome, two of them replace `reach-measure hold` with a stand-in at each of its three starts and send the script one signal behind its read of the stand-in's answer or behind its close of its two ends, others send one signal while the script waits in its status read or in the write of a diagnostic to a full pipe, and one of them fails where the script defines a function beside `clean` and `freeze` or times a `read`; they run in no lane. |
+| `crates/kestrike-tools/src/tools/release_descriptor/bound.rs` | `crates/kestrike/src/bin/kestrike-inspect.rs` | Which build record is read. `read` of the Rust module reads the form that `text` of `crates/kestrike-tools/src/tools/build_record/record.rs` writes and refuses each record that `record` of the inspector's module `built` inside `formats` refuses whole: a line that is no line of a record in its place, a revision that is not 40 or 64 lowercase hexadecimal digits, an output's name out of the names' order, a name or a digest that two outputs share, an output that takes another file's set with no ` because=it-prints-none` or states one for its own, one other than `kestrike-owner` that states it, a line of `kestrike-owner` that states none or names another digest than that of `kestrike-inspect`, a set that no output of the record prints, a second set of one digest, an output whose set the record does not hold, and a last line that no line feed ends. Both take the two names from `OWNER` and `INSPECTOR`, the tool's of `crates/kestrike-tools/src/tools/build_record/mod.rs` and the inspector's of its module `built`. The tool reads a set through `rows` of `crates/kestrike-tools/src/tools/build_record/prints.rs` and the inspector through `entries` of `crates/kestrike/src/failover/rollout/print.rs`, as the row of `build_record/record.rs` above states the two. The whole runs of both sides read the fixture `crates/kestrike/tests/support/build_record/record`; the cases `a_record_that_holds_no_print_for_an_entry_s_digest_is_refused_and_no_print_is_borrowed`, `a_record_that_holds_two_sets_of_one_digest_is_refused_and_neither_set_is_taken` and `a_record_that_names_no_owner_gives_no_target_and_no_list_without_it_is_written` of `crates/kestrike-tools/tests/release_descriptor/mod.rs` hold three refusals on the tool's side, and `built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture` in `mod formats` of `crates/kestrike/tests/inspect_cli.rs` holds the inspector's list. No case gives one refused record to both readers: a change of what either refuses is the editor's to carry to the other, so that no descriptor is written from a record that the binding read does not take. |
+| `crates/kestrike-tools/src/tools/release_descriptor/form.rs` | `crates/kestrike/src/bin/kestrike-inspect.rs` | The form of a release descriptor. `text` of the Rust module writes the form line `release-descriptor=1`; the line `id=` and the line `target-sha256=`, each with ` source=` and its source; the lines `configuration-sha256`, `policy` and `color-order`, each with `=`, its value and its source or, where no record states the member, with ` source=none` alone; `entries=` with the count; the five sentences of `SENTENCES`; for each entry its line `entry=<digest> output=<name> printer=<name> set-printed-by=<digest> source=<source> grounds=<count> rows=<count>`, its ground lines, `ground=target source=<source>` first in the target's entry and then `ground=<reason> host=<name> source=<source>` with the reason `reported`, `reported-stale` or `startable`, and its set, the form line `format-set=1`, the digest line with the entry's digest and the rows; and the trailer `end-release-descriptor=1`. A source is `<kind>:<digest>:<line>` with the kind `build-record`, `deployment-record` or `host-record`. `sets` of the inspector's module `release` inside `formats` reads that form through its counts, its trailer and its end and refuses a file that departs from it: it holds the five sentences again as its own `SENTENCES`, word for word, takes the target's entry first, as the entry of `kestrike-owner` printed by `kestrike-inspect` under another digest, holds every further entry to naming its own output and digest and to the rising order of the digests, and holds an entry's grounds to their order, the target's first and then by host, a report ahead of `startable`. The two names are `OWNER` and `INSPECTOR` on both sides, as the row of `build_record/record.rs` above states them. The fixture `crates/kestrike/tests/support/release_descriptor/descriptor`, written by hand, is common to both: the case `a_whole_run_writes_the_fixture_s_descriptor_byte_for_byte_and_prints_its_digest_and_path` of `crates/kestrike-tools/tests/release_descriptor/mod.rs` holds the writer to its bytes, and the cases `release_prints_a_descriptor_whole_and_under_listed_the_set_of_each_entry_alone` and `release_refuses_a_file_that_is_no_whole_descriptor_in_both_forms_and_prints_nothing` in `mod formats` of `crates/kestrike/tests/inspect_cli.rs` hold the inspector to the same file, so a change of the form moves the fixture and both sets of cases. No case compares the two copies of the five sentences as text; the fixture's five lines hold each side to them. |
 | `crates/kestrike-tools/src/tools/start_form_overlays/table.rs` | `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe.md` | The constants of the measuring cell's lay over its start commit, `CELL` of the Rust module, where each stands once for the tool `start-form-overlays`: the start commit; the cell's directory `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/` and the three golden files of `crates/kestrike-tools/tests/measure/` that are laid beside it; the two names of the binding file, `binding.rs` and `binding_start.rs`; the file of test modules with the line `mod warm_cycle;` and the line `mod cell;` that the lay adds ahead of it; and the two patches `warmed.patch` and `tick.patch`, each with its SHA-256 and with the file it changes and that file's SHA-256 behind it. The recipe gives the same lay as shell lines under "Commands" and checks the same four digests. `the_table_s_rows_are_the_cell_as_its_recipe_states_it_and_the_kind_io2_itself` of `crates/kestrike-tools/src/tools/start_form_overlays/tests.rs` reads the recipe as text and requires, for each constant, the recipe's line that states it: the assignments of `start`, `cell`, `measure`, `volume`, `parent` and `overlay`, the `cp` of the binding file, the `sed` line that adds the module's line, the `git apply` of the two patches and the four digest lines. The case holds the text of those lines alone. It runs no line of the recipe, and the recipe's digest of the file of test modules behind the lay, its lock steps, its receipt and its builds stand in no constant of the tool, so they are the editor's to keep. The tool compiles the library's test target in the start tree and publishes nothing, where the recipe builds, probes and publishes the executor. An edit of a constant changes the Rust module and the recipe in one change. A change at or under the cell's directory, to one of the three golden files, to the root `Cargo.lock` or to a file of the tool's directory is checked by `bash scripts/tool.sh start-form-overlays` before it is pushed ([The tool start-form-overlays](#the-tool-start-form-overlays)). |
 | `crates/kestrike-tools/src/tools/weaken_orderings/execute.rs` | `scripts/rust-lane.sh` | The GenMC lane's deadlines: `GENMC_DEADLINE`, the sum of a case's `deadline 5m` for its `cargo check` and `deadline 15m` for its checker, and `GENMC_SETUP`, the lane's `deadline 40m` for the checker's provisioning plus 5 minutes; and `STOP_GRACE`, 45 seconds, which outlasts the stop of a lane's command by the tool `lane-supervise`: the 30 seconds of `GRACE` and the 10 seconds of `REAP` in `crates/kestrike-tools/src/tools/lane_supervise/supervise.rs`, and up to one second for each line the tool writes. A constant assertion beside `STOP_GRACE` fails the build where `STOP_GRACE` is at or below the sum of `GRACE` and `REAP`. |
 | `crates/kestrike-tools/src/tools/weaken_orderings/pins.rs` | `scripts/rust-lane.sh` | The codegen units and the LTO setting of the loom tests' release build of the library test target: `LIBRARY_TEST_UNITS` and `LIBRARY_TEST_LTO` in both, 16 and `false`, which the lane exports and the tool sets as `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` and `CARGO_PROFILE_RELEASE_LTO` in `lane_env`. `every_tool_that_builds_the_library_test_target_in_release_names_one_unit_count` of `crates/kestrike-tools/tests/rust_lane_loom.rs` reads both and fails where they differ; it also reads `CODEGEN_UNITS` of `crates/kestrike-tools/src/scan_tag_compare/run.rs` and `LIBRARY_TEST_UNITS` and `LIBRARY_TEST_LTO` of `crates/kestrike-tools/src/test_run/run.rs`, the values of the tool `reproduce-test`. |
@@ -6960,6 +6962,120 @@ modules and cases are compiled on Linux alone: on another system the tool exits 
 run with the crate's cases, and alone by
 `cargo test -p kestrike-tools --lib -- tools::build_record::`,
 `cargo test -p kestrike-tools --test tools -- build_record::` and
+`cargo test -p kestrike --test inspect_cli -- formats::`.
+
+## The tool release-descriptor
+
+```sh
+bash scripts/tool.sh release-descriptor write --record RECORD --deployment FILE --laid HOST FILE --output NEW
+```
+
+The tool writes the stored descriptor of one release of default builds, a file for a person's read of
+step 11 of `docs/runbooks/failover/RB-activation.md`: the release's id, its target and its whole list, one
+entry for each digest with every ground for which the entry stands. It writes the file from one build
+record, which [the tool build-record](#the-tool-build-record) left of one build, from the records of one
+deployment that serves no customer, one `--deployment` for each site file, and from the files laid on its
+hosts, one `--laid` with the host's name for each. `bash scripts/tool.sh release-descriptor -h` states
+each step, the two forms of a site file, the descriptor's lines, each refusal, the exit statuses 0, 1, 2
+and 120 and what a descriptor does not show. `docs/decisions/2026-12-31-1824-release-descriptor.md` holds
+the choices behind it with their reasons.
+
+A site file is a deployment record or a host record. The deployment record names the deployment, states
+`customers=none`, the revision the deployment stands at and the release's id, where it has one states the
+configuration's digest, the policy number and the color order, and lists the deployment's hosts. A host
+record states the digest the host reports, with `state=fresh` or `state=stale`, each digest it can start
+and, under `ran=`, each build that has run there. The run refuses a deployment record of another revision
+than the build record's, one that does not state `customers=none`, and a listed host with no host record.
+
+The list holds exactly the target, each digest a listed host reports, a report its record calls stale
+among them, and each digest a listed host can start. The target is the build record's digest of
+`kestrike-owner`, and one laid file or more of that name holds it: the tool computes the SHA-256 of each
+laid file itself and holds it to the record's output of the file's last name. A digest that a host can
+start stands only behind a laid file of that host with those bytes; a reported digest needs none, since
+the file that reported can be gone. A digest that several hosts ground has one entry with every ground. A
+digest that stands under `ran=` alone has no entry, and an output has none for printing a set. Each
+entry's set comes through the build record alone: the print that the record binds to the entry's digest,
+inline in the record. The default owner prints no set, so its entry holds the print of the build's
+`kestrike-inspect` and names that file's digest beside its own: the set is the build's declaration by the
+named sibling, and no print of the owner. A record form that named a capture by its SHA-256 in the place
+of an inline print would be a second road to a set; the record's form names none, and the tool reads
+none.
+
+No file is written where no record states the id, where a required entry is missing, where a digest has
+no set bound by the build record or where the record holds two sets of one digest, nor behind any other
+refusal: the run prints a line that opens with `refused:` for each cause and exits 1. A digest with no
+bound set returns the question to the ruling that allowed the descriptor; the tool borrows no other
+output's print and writes no partial list. A member of the three behind the target that the deployment
+record does not state is written as its key and `source=none`, with no value, and is never given a
+default. The id, the target, each further member, each entry and each ground name their source: the kind
+of the record, the SHA-256 of its file and the line. The text is written to a new file, `NEW.writing`,
+which is synced, linked at `NEW`, a name at which no entry may stand, and removed, and the directory is
+synced behind the removal, by the build record's own write.
+
+`kestrike-inspect formats release FILE` reads a descriptor and prints it whole: the id, the target and
+each entry with its grounds and its set. `kestrike-inspect formats release FILE --listed` prints the sets
+of its entries alone, byte for byte, the text that `kestrike-inspect formats listed` and
+`kestrike-inspect formats compare` take as a file of listed sets; the word writes no file, so its
+standard output is directed into one. Each form reads the file whole first, through its counts, its
+trailer and its end, and exits 2 with nothing on standard output for a file that is no whole descriptor:
+one that is not read, one cut behind a whole entry and a loose file of sets among them. Exit 0 says that
+the file was printed, and awards no pass.
+
+The comparison of the step is `kestrike-inspect formats compare LISTED PRINTED`, over the list that
+`--listed` printed and over fresh prints, each the output of the word `format-set` at exit 0 from a laid
+file. Hold the `executable-sha256` line of each print to the SHA-256 of the file that printed it and to
+the build record's digest of that output, and keep the names and the bytes of the list and of each print
+unchanged through the comparison and the copy into the evidence. `equal` is exact agreement, family by
+family, for the one digest that was compared. The owner's file prints no set, so `compare` writes no line
+for the owner's entry, and exit 0 gives it no verdict: a print of the inspector is the inspector's, and it
+is never given the owner's digest. A list that holds the owner's entry alone is no pass of the exercise:
+the comparison needs one grounded file that prints for itself, and the tool pads no list to get one.
+`kestrike-inspect format-compare --present PRESENT --target TARGET` tests whether two builds' sets are
+compatible, which is another question than equality. `Link` is read one way for each command: record
+the run for `start` and the run for `rollback` apart, each on its two fixed operands. Neither word shows
+what ran on a host or what a send carried.
+
+Keep the descriptor beside the step's two records, the format comparison record and the deployment
+evidence. Both name it by its SHA-256, and it is neither of them. In the step record that
+[the tool activation-records](#the-tool-activation-records) checks, the part of step 11's member for the
+named release alone records the ruling under which the descriptor was written, the descriptor's SHA-256
+where there is one, the reads that were made and, apart from them, the reads that are still missing; no
+other part changes. That part and the member close `blocked`, not `holds` and not `precondition-false`:
+the runbook's marks stand, and the descriptor meets none of them. The row of step 11 and the hand-over to
+step 13 carry the five sentences that every descriptor carries behind its count of entries: that the
+target runs no owner and the owner's declared format set is unread; that the default file only refuses
+and reads and writes no sealed root; that the descriptor was written from the build's record, for a
+deployment that serves no customer, by the people who took the step, and that no release pipeline and no
+controller wrote it; that no gate took it and it shows nothing of a send; and that it is not the release
+a gate-opening change would roll out, for which step 11 is taken again whole, with its own comparison
+record. One release and one descriptor count at a time: a changed id, target, list, deployment or build
+takes the step again, and the earlier evidence is kept. Where the first read finds that the deployment
+cannot be held to these rules, no descriptor is written. No agent makes a person's check or decision,
+approves, names a person or signs: `signed_by` stays empty, and step 13's precondition is unmet.
+
+A descriptor is no part of [the deploy controller](deploy-controller.md)'s interchange. Neither the tool
+nor the word uses a gate, a controller, a store, a pipeline, a lock or a device; the word writes no file;
+and no `Command`, `Authorization` or `Order` is made from the file outside tests. A descriptor holds no
+signature, so it cannot show who wrote it, and it states what the site files say, which the tool does not
+check against a host. No descriptor of a real release is committed: the fixture
+`crates/kestrike/tests/support/release_descriptor/` holds a deployment record, two host records and a
+descriptor written by hand over the digests of the build record's fixture, which are the digests of
+scripts that stand in for outputs.
+
+The tool's directory `crates/kestrike-tools/src/tools/release_descriptor/` holds the words, the help and
+the order of the steps (`command.rs`), the reader of a build record (`bound.rs`), the reader of the two
+site forms (`site.rs`), the selection of the list with each refusal (`select.rs`) and the descriptor's
+text (`form.rs`). It reads laid files through `regular` and `digest` of
+`crates/kestrike-tools/src/tools/build_record/outputs.rs`, a print's rows through `rows` of `prints.rs`
+beside it, and writes through `write` of `record.rs` beside it. The cases of
+`crates/kestrike-tools/tests/release_descriptor/mod.rs` start the built binary over the fixture's record
+and site files and over the scripts of the build record's fixture as laid files, under an empty
+environment, and hold the whole run to the fixture's descriptor byte for byte. The cases of the word
+`release` stand in `mod formats` of `crates/kestrike/tests/inspect_cli.rs` and read the same descriptor.
+The tool runs on Linux, and its modules and cases are compiled on Linux alone: on another system the tool
+exits 2 with `release-descriptor: error: the tool needs Linux`. No hook row and no workflow step starts
+the tool. Its cases run with the crate's cases, and alone by
+`cargo test -p kestrike-tools --test tools -- release_descriptor::` and
 `cargo test -p kestrike --test inspect_cli -- formats::`.
 
 ## The tool native-install

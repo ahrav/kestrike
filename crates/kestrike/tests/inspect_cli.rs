@@ -5180,7 +5180,7 @@ mod formats {
         "executable-sha256=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     /// The usage a refused command line of `formats` gets, written out.
-    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...";
+    const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file>, formats built --record <file> [--laid <file>]... [--printed <file>]... or formats release <file> [--listed]";
 
     /// The 26 rows of a whole set, written out: a fixture, which no case takes from the build under test.
     const ROWS: &str = "\
@@ -5788,11 +5788,14 @@ family=SuffixBound reads=1-2 writes=2-2
         assert_eq!(listing(&files.0), before, "a run changed the directory");
     }
 
-    /// A command line that names none of the three words, the word `compatible` among such lines, or gives
+    /// A command line that names none of the four words, the word `compatible` among such lines, or gives
     /// `listed` or `compare` another count of files, ends 2 with
     /// the usage and no verdict, and so does a `built` with no `--record` or a second one, an option with no
-    /// value, another option, two `--laid` paths of one last name or one of no last name. A file that cannot
-    /// be read as text within the word's bound ends 2 as well, the record of `built` among them: an
+    /// value, another option, two `--laid` paths of one last name or one of no last name, and a `release`
+    /// with no file, with another word than `--listed` behind its file, with the flag ahead of the file or
+    /// with a word behind the flag. A file that cannot
+    /// be read as text within the word's bound ends 2 as well, the record of `built` and the descriptor of
+    /// `release`, in both of its forms, among them: an
     /// absent file, a directory, which is no regular file, bytes that are no UTF-8 and a file one byte above
     /// the bound. A file that its user may read and not write, in a directory that user may not write, is no
     /// such file: each word reads it and gives its report, where a word that opened its file for writing as
@@ -5804,7 +5807,7 @@ family=SuffixBound reads=1-2 writes=2-2
         let files = Files::new("usage");
         files.write("whole", &print(BUILD_A, ROWS));
         let usage = refused(USAGE);
-        let lines: [&[&str]; 15] = [
+        let lines: [&[&str]; 19] = [
             &[],
             &["listed"],
             &["listed", "whole", "whole"],
@@ -5822,6 +5825,10 @@ family=SuffixBound reads=1-2 writes=2-2
                 "built", "--record", "whole", "--laid", "a/whole", "--laid", "b/whole",
             ],
             &["built", "--record", "whole", "--laid", ".."],
+            &["release"],
+            &["release", "whole", "whole"],
+            &["release", "--listed", "whole"],
+            &["release", "whole", "--listed", "whole"],
         ];
         for line in lines {
             let words: Vec<&OsStr> = line.iter().map(OsStr::new).collect();
@@ -5836,11 +5843,13 @@ family=SuffixBound reads=1-2 writes=2-2
             ("binary", "stream did not contain valid UTF-8"),
             ("long", "the file holds more than 8390656 bytes"),
         ] {
-            let lines: [&[&str]; 4] = [
+            let lines: [&[&str]; 6] = [
                 &["listed", name],
                 &["compare", name, "whole"],
                 &["compare", "whole", name],
                 &["built", "--record", name],
+                &["release", name],
+                &["release", name, "--listed"],
             ];
             for words in lines {
                 let words: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -6586,6 +6595,222 @@ family=SuffixBound reads=1-2 writes=2-2
                 "{words:?}: {stderr}"
             );
             assert_eq!(listing(&files.0), before, "a run changed the directory");
+        }
+    }
+
+    /// The digests of four outputs of the build record's fixture, written out, in the order of the entries
+    /// of the descriptor's fixture: the owner's, which is the target, the binder's, the inspector's and the
+    /// client's.
+    const LISTED: [&str; 4] = [
+        "3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca",
+        "3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b",
+        "a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a",
+        "d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c",
+    ];
+
+    /// The descriptor of the fixture `tests/support/release_descriptor/`, written by hand over the digests
+    /// of the build record's fixture.
+    fn descriptor() -> String {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/support/release_descriptor");
+        fs::read_to_string(fixture.join("descriptor")).unwrap()
+    }
+
+    /// The set of the descriptor's entry of `digest` as `--listed` prints it: the form line, the entry's
+    /// digest and the 26 rows.
+    fn listed_set(digest: &str) -> String {
+        print(&format!("executable-sha256={digest}"), ROWS)
+    }
+
+    /// The words of `release` over the file `file`, with `--listed` where `listed` is set.
+    fn release(file: &OsStr, listed: bool) -> Vec<&OsStr> {
+        let mut words = vec![OsStr::new("release"), file];
+        words.extend(listed.then_some(OsStr::new("--listed")));
+        words
+    }
+
+    /// `release` prints the fixture's descriptor whole, byte for byte, and ends 0: the id, the target, the
+    /// three further members, each entry's line with every ground of the entry, each set through its last
+    /// row, and the trailer. The premises hold the fixture to what the case names: the owner's entry states
+    /// both sibling digests, its own and the inspector's, whose print its rows are; the file holds eight
+    /// ground lines, the target's one and seven of hosts; and the trailer is its last line. Under
+    /// `--listed` the word prints the set of each of the four entries alone, in the file's order, the
+    /// owner's under the owner's digest, and no other line of the file: a `release` that let a line of the
+    /// descriptor's head, of an entry or of a ground through under the flag would print a text that
+    /// `formats listed` refuses.
+    #[test]
+    fn release_prints_a_descriptor_whole_and_under_listed_the_set_of_each_entry_alone() {
+        let files = Files::new("release");
+        let text = descriptor();
+        let [owner, _, inspector, _] = LISTED;
+        let entry = format!(
+            "\nentry={owner} output=kestrike-owner printer=kestrike-inspect set-printed-by={inspector} "
+        );
+        assert!(text.contains(&entry), "premise: the owner's entry line");
+        assert_eq!(text.matches("\nground=").count(), 8, "premise: the grounds");
+        assert!(
+            text.ends_with("\nfamily=SuffixBound reads=1-2 writes=2-2\nend-release-descriptor=1\n"),
+            "premise: the last entry's last row and the trailer"
+        );
+        let file = files.write("descriptor", &text);
+        assert_eq!(files.said(&release(file, false)), reported(0, &text));
+        let list: String = LISTED.iter().map(|digest| listed_set(digest)).collect();
+        assert_eq!(files.said(&release(file, true)), reported(0, &list));
+    }
+
+    /// The print of the fixture's program `name`, which the case lays into `files` with the rows beside it:
+    /// what the script writes for `format-set`, held to status 0. The shell is started with the script's
+    /// path, so the script sums its own file. The premise holds the print's digest line to the digest
+    /// `sha256sum` prints for the laid file.
+    fn printed(files: &Files, name: &str) -> String {
+        files.write("rows", ROWS);
+        files.write(name, &programs::text(name));
+        let path = files.0.join(name);
+        let output = Command::new("/bin/sh")
+            .arg(&path)
+            .arg("format-set")
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(status(&output), Some(0), "premise: {name} prints its set");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let digest = format!("\nexecutable-sha256={}\n", sha256sum(&path));
+        assert!(text.contains(&digest), "premise: {name} sums its own file");
+        text
+    }
+
+    /// The list that `release --listed` prints is a file that `listed` and `compare` take. The case writes
+    /// the word's standard output into a file, since the word writes none: `listed` prints that file as it
+    /// stands, and `compare` holds to it the prints of two files that the descriptor grounds and that print
+    /// for themselves, the binder's and the inspector's, each taken from the laid script at status 0: two
+    /// `equal` lines and exit 0, and no line for the owner, whose file prints no set. A second printed file
+    /// holds the inspector's print with one row changed: `compare` ends 1 with `differs` for that digest and
+    /// both rows, and `equal` for the binder's. The owner's set as the word printed it, the first 28 lines
+    /// of the list, taken alone as a listed file, gives the
+    /// inspector's print `absent`: the owner's rows are that print, and a `release` that put the owner's
+    /// set under the digest of the file that printed it would have `compare` read the inspector's print as
+    /// `equal` and credit the owner with it.
+    #[test]
+    fn the_list_of_a_descriptor_is_compared_with_prints_and_no_print_credits_the_owner() {
+        let files = Files::new("release-compare");
+        let [_, binder, inspector, _] = LISTED;
+        let file = files.write("descriptor", &descriptor());
+        let (ended, list, _) = files.said(&release(file, true));
+        assert_eq!(ended, Some(0), "premise: the list is printed");
+        let list_file = files.write("list", &list);
+        assert_eq!(
+            files.said(&["listed".as_ref(), list_file]),
+            reported(0, &list)
+        );
+        let (first, second) = (
+            printed(&files, "kestrike-bind"),
+            printed(&files, "kestrike-inspect"),
+        );
+        assert!(first.contains(binder) && second.contains(inspector));
+        let prints = files.write("prints", &format!("{first}{second}"));
+        let equal =
+            format!("executable-sha256={binder} equal\nexecutable-sha256={inspector} equal\n");
+        assert_eq!(
+            files.said(&["compare".as_ref(), list_file, prints]),
+            reported(0, &equal)
+        );
+        let frame = "family=Frame reads=3-3 writes=3-3\n";
+        let changed = second.replace(frame, "family=Frame reads=3-4 writes=3-4\n");
+        assert_ne!(changed, second, "premise: one row of the frame");
+        let prints = files.write("prints-changed", &format!("{first}{changed}"));
+        let differs = format!(
+            "executable-sha256={binder} equal\n\
+             executable-sha256={inspector} differs family=Frame held=both\n\
+             listed family=Frame reads=3-3 writes=3-3\n\
+             printed family=Frame reads=3-4 writes=3-4\n"
+        );
+        assert_eq!(
+            files.said(&["compare".as_ref(), list_file, prints]),
+            reported(1, &differs)
+        );
+        let alone: String = list.split_inclusive('\n').take(28).collect();
+        assert_eq!(
+            alone.matches("format-set=1\n").count(),
+            1,
+            "premise: one set of 26 rows"
+        );
+        let alone = files.write("list-owner", &alone);
+        let print = files.write("print-inspector", &second);
+        assert_eq!(
+            files.said(&["compare".as_ref(), alone, print]),
+            reported(1, &format!("executable-sha256={inspector} absent\n"))
+        );
+    }
+
+    /// `release` refuses, in both forms, at status 2 and with no byte on standard output, a file that is
+    /// no whole descriptor: the fixture cut behind its whole target entry, that entry's last row with its
+    /// line feed, which the count of entries refuses; the fixture without its trailer, with a line behind
+    /// its trailer, and without its last line feed; the fixture with one of its five sentences changed, the
+    /// fourth saying that a gate took the descriptor; and a loose file of sets, the list that `--listed`
+    /// itself prints, which opens with another line than a descriptor's. Each run leaves its file as it
+    /// stood. A `release` that printed what it had read ahead of the fault would print the target's entry
+    /// of the cut file, and under `--listed` its set, as a release's list, and one that took any five
+    /// lines behind the count of entries would print a descriptor that says another thing of itself.
+    #[test]
+    fn release_refuses_a_file_that_is_no_whole_descriptor_in_both_forms_and_prints_nothing() {
+        let files = Files::new("release-refused");
+        let text = descriptor();
+        let cut: String = text.split_inclusive('\n').take(44).collect();
+        assert!(cut.ends_with("\nfamily=SuffixBound reads=1-2 writes=2-2\n"));
+        assert_eq!(
+            cut.matches("\nentry=").count(),
+            1,
+            "premise: one whole entry"
+        );
+        let trailer = "end-release-descriptor=1\n";
+        let untrailed = text.strip_suffix(trailer).unwrap();
+        let unended = text.strip_suffix('\n').unwrap();
+        let list: String = LISTED.iter().map(|digest| listed_set(digest)).collect();
+        let sentence = "\nNo gate took it and it shows nothing of a send.\n";
+        assert_eq!(
+            text.matches(sentence).count(),
+            1,
+            "premise: the fourth sentence"
+        );
+        let unsaid = text.replace(sentence, "\nA gate took it and it shows a send.\n");
+        let rows: [(&str, &str, &str); 6] = [
+            (
+                "unsaid",
+                &unsaid,
+                "line 11 is no line of a release descriptor in its place",
+            ),
+            (
+                "cut",
+                &cut,
+                "the file ends behind line 44, ahead of entry 2 of 4",
+            ),
+            (
+                "untrailed",
+                untrailed,
+                "the file ends behind line 136, ahead of the trailer",
+            ),
+            (
+                "trailed",
+                &format!("{text}{trailer}"),
+                "line 138 is no line of a release descriptor in its place",
+            ),
+            ("unended", unended, "line 137 is not ended by a line feed"),
+            (
+                "loose",
+                &list,
+                "line 1 is no line of a release descriptor in its place",
+            ),
+        ];
+        for (name, text, sentence) in rows {
+            let file = files.write(name, text);
+            for listed in [false, true] {
+                assert_eq!(
+                    files.said(&release(file, listed)),
+                    refused(&format!("{name:?}: {sentence}")),
+                    "{name}, listed: {listed}"
+                );
+            }
         }
     }
 }
