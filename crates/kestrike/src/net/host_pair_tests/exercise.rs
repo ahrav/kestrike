@@ -638,15 +638,17 @@
 //! the first tenure of the seed's generation: the child loaded nothing that an earlier tenure or cycle
 //! wrote, so the volume's cache state is this cycle's. The registrant file names that child, and its
 //! `holder=` digest is its `own=` digest: the reservation's holder is the child's own pair. No kill
-//! file stands, and the file store's directory links nothing or is empty. So a kill is sent once in a
+//! file stands, and the file store's directory links nothing or is empty. The volume that the open
+//! file and the registrant file name is the one that the case read as zeros whole ahead of its
+//! `start`. So a kill is sent once in a
 //! cycle, to the cycle's first owner, behind the cycle's own seed: behind a warm or a cold open the
 //! kill is skipped. The check prints one line, `observe: retained state: none: ...`, which names what
 //! it does not show and what it did not read: that no other process held the owner lock between the
 //! look ahead of the start and the child's own lock, where the bind tool of the case's own `start`
-//! takes that lock and gives it back; the store's table; and what the volume held ahead of the fresh
-//! open, which stays the premise of the profile and of the run's own evidence.
+//! takes that lock and gives it back; and the store's table.
 //!
-//! One read of retained state stands ahead of the case's own `start`, with nothing bound: a look at the
+//! Two reads of retained state stand ahead of the case's own `start`, with nothing bound. The first is
+//! a look at the
 //! state directory's watermark log and at its local records, which the reads at the kill cannot make,
 //! since the serving child writes both. The log, read as a bounded regular file, decodes and holds the
 //! reset's first record alone, the empty watermark, or that record raised by the seed alone: its one
@@ -661,6 +663,27 @@
 //! not show both, the case prints `start skipped: the state directory is not shown to hold this
 //! cycle's state alone: <why>` and fails ahead of its `start`. The first owner-side case and the
 //! standby's case of a takeover make no such look.
+//!
+//! The second is a read of the whole volume, behind that look and ahead of the `start`, while the
+//! device stands on its kernel driver and no owner runs: a kill is admitted only over a volume that
+//! the case read as zeros whole. The case finds the device from the bind command's own words, the
+//! volume behind `--volume` with `--kind` and `--serial` where they stand, by the bind tool's own
+//! resolution, and holds it by the tool's own claim: the namespace's node, opened for reading alone
+//! and exclusively, on the device number that sysfs names. It reads through a second open of that
+//! same device past the page cache, in pieces of 4 MiB, and holds each piece to zeros. Three figures
+//! are held equal: the resolution's capacity, the end of the opened device, and the bytes read. The
+//! read ends at a bound of 1,500 s. Where it shows the volume cleared whole, the case prints the row
+//! `LOOK place volume this-cycle cleared-whole <id> <bytes> <seconds>`, with the volume's ID as the
+//! bind command gives it, and `observe: volume cleared whole: ...`, which names the namespace and the
+//! serial as well. Where the device is not found or not claimed, a figure differs, a byte is not zero
+//! or the bound passes, it prints `LOOK place volume unread` and `start skipped: the volume is not
+//! shown to be cleared whole: <why>`, with the place of the first byte that is not zero, and fails
+//! ahead of its `start`. Both descriptors close ahead of the bind. The read changes nothing: a case
+//! that ends at it has bound nothing. Over zeros both root slots decode as no root, so the cycle's
+//! fresh open is a first format; the case tells no first format from a reset of a former format by
+//! any line, and reads nothing of the volume behind its `start`. What only a host shows of this read:
+//! the resolution under the real sysfs, the claim, and the direct read of the device. The first
+//! owner-side case and the standby's case read no volume.
 //!
 //! The case then writes the marker `kill-<unit>.json` into the custody directory, in the form of the
 //! lane's own custody markers: one JSON object with the running boot's id, a null `pgid`, the profile,
@@ -697,7 +720,8 @@
 //!
 //! - At the look ahead of the `start`: `LOOK place watermark-log` and `LOOK place local-record`, each
 //!   `new`, `this-cycle`, `other` or `unread`: `new` for what the reset left alone, and `this-cycle`
-//!   for the log that the seed raised.
+//!   for the log that the seed raised. Behind them, `LOOK place volume`, by the read of the whole
+//!   volume.
 //! - At the look ahead of the signal, whichever way the two checks answer: `LOOK owners config <n>`,
 //!   the configuration's count; `LOOK owners status`, 1 where the record's newest child serves and 0
 //!   where it does not, and `unread` above one owner, since the record holds no status an owner;
@@ -706,8 +730,10 @@
 //!   none|present|unread`, the host's read of its IOMMU class; `LOOK volume id <id>`, the volume that
 //!   the serving child's open file and registrant file both name; `LOOK place state-directory`,
 //!   `this-cycle` only where the check of retained state holds behind a look ahead of the start that
-//!   held; `LOOK place volume unread`, in every run, since what lay beneath the fresh open is not
-//!   read; `LOOK place volume-roots`, `this-cycle` for the fresh open at tenure 1.2; `LOOK place
+//!   held; `LOOK place volume`, the row of the read ahead of the `start` once more, `this-cycle
+//!   cleared-whole` with the volume's ID, the bytes and the seconds only where that read's volume is
+//!   the one that the serving child's two files name, and `unread` otherwise; `LOOK place
+//!   volume-roots`, `this-cycle` for the fresh open at tenure 1.2; `LOOK place
 //!   custody-directory`, `this-cycle` where it holds the marker of this case's group alone; `LOOK place
 //!   cell-directories unread`, since the case is given no directory of the cell; and `RUN boot owner
 //!   <id>`. No row is of the store's table.
@@ -4182,10 +4208,12 @@ fn supervised(beside: Beside) {
     // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
     // stands behind it; the file's absence behind the release is then a change that the case saw.
     assert!(absent(), "a mappings file stands ahead of `start`");
-    if kill {
-        // A kill form starts only over a state directory that holds this cycle's state alone.
+    // A kill form starts only over a state directory that holds this cycle's state alone and over a
+    // volume that it read as zeros whole.
+    let cleared = kill.then(|| {
         looked_ahead(std::path::Path::new(&state));
-    }
+        volume_cleared(&bind)
+    });
     let start = start_checked(&config, ahead.as_deref(), &bind);
     let (status, out) = ran(&binary, &start);
     ahead_passed(ahead.as_deref(), &out);
@@ -4205,7 +4233,15 @@ fn supervised(beside: Beside) {
         std::thread::sleep(serve / 2);
         // Exclusive use of the host, verified and reserved right ahead of the kill: a refusal sends
         // no signal.
-        reserve_exclusive("owner-supervised-sigkill", &binary, &config, serving);
+        reserve_exclusive(
+            "owner-supervised-sigkill",
+            &binary,
+            &config,
+            serving,
+            cleared
+                .as_ref()
+                .expect("the kill form's read of its volume"),
+        );
         let (status, note) = ran(&binary, &["kill", "--config", &config]);
         assert_eq!(status, Some(0), "kill: {note}");
         eprintln!("{}", row("RUN", &["signal", "9"]));
@@ -4810,6 +4846,9 @@ struct Retained<'r> {
     /// How many entries the state directory's file store holds, 0 where its name links nothing, `None`
     /// where it did not list.
     stored: Option<usize>,
+    /// The volume that the case read as zeros whole ahead of its `start` ([`Cleared`]), `None` where
+    /// it made no such read.
+    cleared: Option<&'r str>,
 }
 
 impl Retained<'_> {
@@ -4940,15 +4979,25 @@ impl Retained<'_> {
             }
             None => return Err(unshown("the file store's directory does not list")),
         }
+        match (self.cleared, self.volume()) {
+            (Some(read), Some(served)) if read == served => {}
+            (None, _) => return Err(unshown("the volume was not read ahead of the start")),
+            (Some(read), served) => {
+                let served = served.as_deref().unwrap_or("none");
+                return Err(altered(format!(
+                    "the volume that the case read as zeros whole, {read}, is not the one that \
+                     the serving child's open file and registrant file name, {served}"
+                )));
+            }
+        }
         Ok(format!(
             "observe: retained state: none: the supervisor's record holds the one child of the \
              readiness line, volume={volume} incarnation={incarnation}; its open is a fresh one at \
              tenure 1.2; the reservation's holder is its own pair; it holds the owner lock of the \
-             state directory; no kill file and no file store stand; not shown: that no other process \
+             state directory; no kill file and no file store stand; its volume is the one that the \
+             case read as zeros whole ahead of its start; not shown: that no other process \
              held that lock between the look ahead of the start and this child's own lock, where the \
-             bind tool of the case's start takes it and gives it back; not read: the store's table, \
-             and what the volume held ahead of the fresh open, which stays the premise of the profile \
-             and of the run's own evidence"
+             bind tool of the case's start takes it and gives it back; not read: the store's table"
         ))
     }
 }
@@ -5151,12 +5200,15 @@ fn host_rows(side: &str, sole: Option<&Result<String, String>>, boot: Option<&st
 /// host's read of its IOMMU class. A value whose read failed or was not made is `None`, and its row
 /// reads `unread`: no row is left out. The state directory reads `this-cycle` only where the check of
 /// retained state holds, behind a look ahead of the start that held, which every caller has passed.
-/// The volume reads `unread` in every run: what lay beneath the fresh open is not read. The fresh open
+/// The volume reads `this-cycle cleared-whole` with what the read ahead of the start showed, `cleared`,
+/// only where that read's volume is the one that the serving child's two files name; else it reads
+/// `unread`. The fresh open
 /// is the row `volume-roots`. No row is of the store's table.
 fn look_rows(
     owners: Option<u8>,
     (sole, custody): (Option<&Result<String, String>>, Place),
     retained: Option<(&Retained<'_>, &Result<String, String>)>,
+    cleared: Option<&Cleared>,
     boot: Option<&str>,
     iommu: Option<bool>,
 ) -> Vec<String> {
@@ -5175,6 +5227,7 @@ fn look_rows(
         None => unread,
     };
     let volume = retained.and_then(|(kept, _)| kept.volume());
+    let cleared = cleared.filter(|read| volume.as_deref() == Some(read.volume.as_str()));
     let state = match retained {
         Some((_, Ok(_))) => Place::ThisCycle,
         Some((_, Err(clause))) if clause.starts_with("the kill could alter") => Place::Other,
@@ -5196,7 +5249,7 @@ fn look_rows(
             &["volume", "id", volume.as_deref().unwrap_or(unread)],
         ),
         row("LOOK", &["place", "state-directory", state.word()]),
-        row("LOOK", &["place", "volume", unread]),
+        volume_row(cleared),
         row("LOOK", &["place", "volume-roots", roots.word()]),
         row("LOOK", &["place", "custody-directory", custody.word()]),
         row("LOOK", &["place", "cell-directories", unread]),
@@ -5302,6 +5355,184 @@ impl Unmet<'_> {
             row("RUN", &["place", "state-directory", state.word()]),
         ]);
         rows
+    }
+}
+
+/// The most seconds that a kill form's read of its whole volume takes: behind them the read ends, and
+/// the volume reads `unread`.
+const CLEARED_SECONDS: u64 = 1_500;
+
+/// The bytes of one piece of that read.
+const PIECE_BYTES: usize = 4 << 20;
+
+/// The device that the bind command `bind` names, as the bind tool reads its own words: the volume
+/// behind `--volume`, with the kind behind `--kind` and the serial behind `--serial` where they stand.
+/// `None` where the words hold no `--volume`, hold one of the three twice or with no value behind it,
+/// or name a kind that is none.
+fn bind_device<'b>(bind: &[&'b str]) -> Option<crate::bind::DeviceRequest<'b>> {
+    let value = |name: &str| {
+        let mut places = bind.iter().enumerate().filter(|(_, word)| **word == name);
+        let found = places.next().map(|(at, _)| bind.get(at + 1).copied());
+        match (found, places.next()) {
+            (None, _) => Some(None),
+            (Some(Some(value)), None) => Some(Some(value)),
+            _ => None,
+        }
+    };
+    let volume = value("--volume")??;
+    let kind = match value("--kind")? {
+        Some(kind) => Some(crate::bind::DeviceKind::parse(kind)?),
+        None => None,
+    };
+    let serial = value("--serial")?;
+    Some(crate::bind::DeviceRequest::stated(kind, volume, serial))
+}
+
+/// Reads `source` to its end in pieces of the length of `piece`, holds every byte it reads to zero and
+/// the count of those bytes to `size`, and gives that count with the seconds the read took. `elapsed`
+/// gives the seconds since the read began, and the read ends where they pass [`CLEARED_SECONDS`].
+///
+/// # Errors
+///
+/// Why the source is not shown to hold `size` bytes of zeros: the bound that was passed, a read that
+/// failed, the place of the first byte that is not zero, or the byte at which the read ended where that
+/// is not `size`.
+fn cleared(
+    source: &mut dyn std::io::Read,
+    piece: &mut [u8],
+    size: u64,
+    elapsed: &mut dyn FnMut() -> u64,
+) -> Result<(u64, u64), String> {
+    let zeros = vec![0_u8; piece.len()];
+    let mut read = 0_u64;
+    loop {
+        if elapsed() > CLEARED_SECONDS {
+            return Err(format!(
+                "the read passed its bound of {CLEARED_SECONDS} s at byte {read} of {size}"
+            ));
+        }
+        let got = match source.read(piece) {
+            Ok(0) => break,
+            Ok(got) => got,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(format!("the read failed at byte {read}: {error}")),
+        };
+        if piece[..got] != zeros[..got] {
+            let first = piece[..got].iter().position(|byte| *byte != 0);
+            let at = read + first.map_or(0, |at| at as u64);
+            return Err(format!("the byte at {at} is not zero"));
+        }
+        read += got as u64;
+    }
+    if read != size {
+        return Err(format!("the read ended at byte {read} of {size}"));
+    }
+    Ok((read, elapsed()))
+}
+
+/// What a kill form's read of its whole volume showed ahead of its `start`: the volume's ID in its
+/// `vol-` form, as the bind command's word gives it, the bytes read as zeros, and the seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Cleared {
+    volume: String,
+    bytes: u64,
+    seconds: u64,
+}
+
+/// The row of the volume: `this-cycle cleared-whole` with the volume's ID, the bytes and the seconds
+/// where the case read the whole volume as zeros, and `unread` with no word behind it otherwise.
+fn volume_row(cleared: Option<&Cleared>) -> String {
+    let Some(cleared) = cleared else {
+        return row("LOOK", &["place", "volume", "unread"]);
+    };
+    let (bytes, seconds) = (cleared.bytes.to_string(), cleared.seconds.to_string());
+    let read = [
+        "this-cycle",
+        "cleared-whole",
+        &cleared.volume,
+        &bytes,
+        &seconds,
+    ];
+    row("LOOK", &[&["place", "volume"][..], &read[..]].concat())
+}
+
+/// Reads the whole volume that the bind command `bind` names, ahead of a kill form's `start`, and gives
+/// what it showed with its line. The device is found by the bind tool's own resolution of the bind
+/// command's volume, and held by the tool's own claim: the namespace's node, opened for reading alone
+/// and exclusively, on the device number that sysfs names. The read goes through a second open of
+/// that same device past the page cache, in pieces of [`PIECE_BYTES`]. Three figures are held equal:
+/// the resolution's capacity, the end of the opened device, and the bytes read. Both descriptors close
+/// with this call, ahead of the bind.
+///
+/// # Errors
+///
+/// Why the volume is not shown to be cleared whole: the bind command names no one volume, the
+/// resolution or the claim refused, the device's end is not its capacity, or what [`cleared`] gives.
+fn volume_read(bind: &[&str]) -> Result<(Cleared, String), String> {
+    use std::io::Seek;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let request = bind_device(bind).ok_or("the bind command names no one volume")?;
+    let volume = crate::bind::serial_of(request.volume).ok_or("the volume's ID is none")?;
+    let volume = format!("vol-{}", &volume["vol".len()..]);
+    let host = crate::bind::Host::system();
+    let found = host.resolve(&request);
+    let found = found.map_err(|refused| format!("the resolution of {volume}: {refused:?}"))?;
+    let (namespace, serial) = (found.namespace.as_str(), found.serial.as_str());
+    let claim = host.check_unused(namespace);
+    let claim = claim.map_err(|refused| format!("the claim of {namespace}: {refused:?}"))?;
+    let unopened = |error: std::io::Error| format!("the direct open of {namespace}: {error}");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_DIRECT);
+    let mut device = options
+        .open(format!("/proc/self/fd/{}", claim.as_raw_fd()))
+        .map_err(unopened)?;
+    let end = device.seek(std::io::SeekFrom::End(0)).map_err(unopened)?;
+    device.rewind().map_err(unopened)?;
+    if end != found.capacity {
+        return Err(format!(
+            "{namespace} ends at byte {end} and its capacity reads {}",
+            found.capacity
+        ));
+    }
+    // A buffer on the boundary of a page, inside a vector that is one page longer than a piece.
+    let mut space = vec![0_u8; PIECE_BYTES + 4096];
+    let at = space.as_ptr().align_offset(4096);
+    let since = Instant::now();
+    let piece = &mut space[at..at + PIECE_BYTES];
+    let (bytes, seconds) = cleared(&mut device, piece, end, &mut || since.elapsed().as_secs())?;
+    let line = format!(
+        "observe: volume cleared whole: {volume} on {namespace} serial={serial}: {bytes} bytes read \
+         as zeros in {seconds} s"
+    );
+    let cleared = Cleared {
+        volume,
+        bytes,
+        seconds,
+    };
+    Ok((cleared, line))
+}
+
+/// The read of a kill form's whole volume ahead of its `start` ([`volume_read`]), whose row and line
+/// it prints.
+///
+/// # Panics
+///
+/// With the line `start skipped: ...` and why the volume is not shown to be cleared whole, printed
+/// behind the row `unread`. Its caller has bound nothing and started no unit.
+fn volume_cleared(bind: &[&str]) -> Cleared {
+    match volume_read(bind) {
+        Ok((cleared, line)) => {
+            eprintln!("{}", volume_row(Some(&cleared)));
+            eprintln!("{line}");
+            cleared
+        }
+        Err(why) => {
+            eprintln!("{}", volume_row(None));
+            let line = format!("start skipped: the volume is not shown to be cleared whole: {why}");
+            eprintln!("{line}");
+            panic!("{line}");
+        }
     }
 }
 
@@ -5501,13 +5732,20 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
 /// use ([`skipped`]), where a read shows state that is retained or does not show the state to be this
 /// cycle's alone, where the boot's id does not read, or where the marker's write is not confirmed. No
 /// signal was sent, and the host stands as a case that ends ahead of its kill leaves it.
-fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
+fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str, cleared: &Cleared) {
     let boot = crate::bind::Host::system().shown_instance_and_boot();
     let boot = boot.map(|(_, boot)| boot);
     let iommu = crate::bind::Host::system().guest_iommu();
     let sole = sole(binary, config).unwrap_or_else(|reason| {
         // A read ahead of the checks failed: each row whose read was not made reads `unread`.
-        for row in look_rows(None, (None, Place::Unread), None, boot.as_deref(), iommu) {
+        for row in look_rows(
+            None,
+            (None, Place::Unread),
+            None,
+            None,
+            boot.as_deref(),
+            iommu,
+        ) {
             eprintln!("{row}");
         }
         let line = skipped(&reason);
@@ -5549,6 +5787,7 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
         files: files.each_ref().map(Option::as_deref),
         kill: (crate::bind::supervise::killed(state).ok()).map(|note| note.is_some()),
         stored,
+        cleared: Some(&cleared.volume),
     };
     let mark = |boot: &str| {
         marked(
@@ -5562,6 +5801,7 @@ fn reserve_exclusive(profile: &str, binary: &str, config: &str, serving: &str) {
         Some(loaded.owners),
         (Some(&sole.shown), sole.custody),
         Some((&kept, &retained)),
+        Some(cleared),
         boot.as_deref(),
         iommu,
     );
@@ -5660,10 +5900,11 @@ fn succeeded(side: Side) {
         eprintln!("{differs}");
     }
     assert!(absent(), "a mappings file stands ahead of `start`");
-    if matches!(side, Side::Owner) {
+    let cleared = if matches!(side, Side::Owner) {
         // The owner's side is a kill form: it starts only over a state directory that holds this
-        // cycle's state alone.
+        // cycle's state alone and over a volume that it read as zeros whole.
         looked_ahead(std::path::Path::new(&state));
+        Some(volume_cleared(&bind))
     } else {
         // The standby's own rows of its host at its start, by the reads of the owner's check.
         let read = sole(&binary, &config);
@@ -5671,7 +5912,8 @@ fn succeeded(side: Side) {
         for row in host_rows("standby", shown, boot().as_deref()) {
             eprintln!("{row}");
         }
-    }
+        None
+    };
     let start = start_checked(&config, ahead.as_deref(), &bind);
     let (status, out) = ran(&binary, &start);
     ahead_passed(ahead.as_deref(), &out);
@@ -5699,7 +5941,13 @@ fn succeeded(side: Side) {
             killed_child(&recorded(), serving, false).unwrap_or_else(|other| panic!("{other}"));
             // Exclusive use of the host, verified and reserved right ahead of the hold and the kill: a
             // refusal masks nothing and sends no signal.
-            reserve_exclusive("owner-standby-takeover", &binary, &config, serving);
+            reserve_exclusive(
+                "owner-standby-takeover",
+                &binary,
+                &config,
+                serving,
+                cleared.as_ref().expect("the owner's read of its volume"),
+            );
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
             // behind it.
             let (status, out) = ran("systemctl", &["mask", "--runtime", &unit]);
@@ -6464,17 +6712,18 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         files: [Some(&fresh), Some(&own)],
         kill: Some(false),
         stored: Some(0),
+        cleared: Some("vol-0a"),
     };
     let line = shown.shown().expect("this cycle's state alone");
     let opening = "observe: retained state: none: the supervisor's record holds the one child of the \
                    readiness line, volume=vol-0a incarnation=2; its open is a fresh one at tenure 1.2; ";
     assert!(line.starts_with(opening), "{line}");
     let unread = "it holds the owner lock of the state directory; no kill file and no file store \
-                  stand; not shown: that no other process held that lock between the look ahead of \
+                  stand; its volume is the one that the case read as zeros whole ahead of its start; \
+                  not shown: that no other process held that lock between the look ahead of \
                   the start and this child's own lock, where the bind tool of the case's start takes \
-                  it and gives it back; not read: the store's table, and what the volume held ahead \
-                  of the fresh open";
-    assert!(line.contains(unread), "{line}");
+                  it and gives it back; not read: the store's table";
+    assert!(line.ends_with(unread), "{line}");
 
     let altered = "the kill could alter state that is retained: ";
     let unshown = "the state the kill could alter is not shown to be this cycle's alone: ";
@@ -6625,6 +6874,23 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
                 ..shown
             },
             format!("{unshown}the readiness line names no child"),
+        ),
+        (
+            Retained {
+                cleared: None,
+                ..shown
+            },
+            format!("{unshown}the volume was not read ahead of the start"),
+        ),
+        (
+            Retained {
+                cleared: Some("vol-0b"),
+                ..shown
+            },
+            format!(
+                "{altered}the volume that the case read as zeros whole, vol-0b, is not the one \
+                 that the serving child's open file and registrant file name, vol-0a"
+            ),
         ),
     ];
     for (read, clause) in rows {
@@ -7028,26 +7294,34 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         files: [Some(&fresh), Some(&own)],
         kill: Some(false),
         stored: Some(0),
+        cleared: Some("vol-0a"),
     };
     let shown: Result<String, String> = Ok("observe: exclusive use: shown".to_owned());
+    let zeros = Cleared {
+        volume: "vol-0a".to_owned(),
+        bytes: 137_438_953_472,
+        seconds: 612,
+    };
     let look =
         |owners, sole: Option<&Result<String, String>>, custody, kept: Option<&Retained<'_>>| {
             let held = kept.map(Retained::shown);
             let retained = kept.zip(held.as_ref());
-            look_rows(owners, (sole, custody), retained, Some(boot), Some(false))
+            let (boot, iommu) = (Some(boot), Some(false));
+            look_rows(owners, (sole, custody), retained, Some(&zeros), boot, iommu)
         };
     let whole = look(Some(1), Some(&shown), Place::ThisCycle, Some(&kept));
     let stated = format!(
         "LOOK\towners\tconfig\t1\nLOOK\towners\tstatus\t1\nLOOK\thost\towner\tsole\tyes\n\
          LOOK\thost\towner\tboot\t{boot}\nLOOK\thost\towner\tiommu\tnone\nLOOK\tvolume\tid\tvol-0a\n\
-         LOOK\tplace\tstate-directory\tthis-cycle\nLOOK\tplace\tvolume\tunread\n\
+         LOOK\tplace\tstate-directory\tthis-cycle\n\
+         LOOK\tplace\tvolume\tthis-cycle\tcleared-whole\tvol-0a\t137438953472\t612\n\
          LOOK\tplace\tvolume-roots\tthis-cycle\nLOOK\tplace\tcustody-directory\tthis-cycle\n\
          LOOK\tplace\tcell-directories\tunread\nRUN\tboot\towner\t{boot}"
     );
     assert_eq!(whole, rows(&stated));
 
     // Nothing read: every row stands, and reads `unread`.
-    let nothing = look_rows(None, (None, Place::Unread), None, None, None);
+    let nothing = look_rows(None, (None, Place::Unread), None, None, None, None);
     let unread = "LOOK\towners\tconfig\tunread\nLOOK\towners\tstatus\tunread\n\
                   LOOK\thost\towner\tsole\tunread\nLOOK\thost\towner\tboot\tunread\n\
                   LOOK\thost\towner\tiommu\tunread\nLOOK\tvolume\tid\tunread\n\
@@ -7124,6 +7398,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     let none = [
         (5, "LOOK\tvolume\tid\tunread".to_owned()),
         (6, "LOOK\tplace\tstate-directory\tunread".to_owned()),
+        (7, "LOOK\tplace\tvolume\tunread".to_owned()),
         (8, "LOOK\tplace\tvolume-roots\tunread".to_owned()),
     ];
     assert_eq!(
@@ -7142,14 +7417,39 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     let two = [
         (5, "LOOK\tvolume\tid\tunread".to_owned()),
         (6, "LOOK\tplace\tstate-directory\tother".to_owned()),
+        (7, "LOOK\tplace\tvolume\tunread".to_owned()),
     ];
     assert_eq!(
         differs(look(Some(1), Some(&shown), Place::ThisCycle, Some(&moved))),
         two
     );
+    // A read of another volume than the serving child's: the volume's row reads `unread`.
+    let strayed = Retained {
+        cleared: Some("vol-0b"),
+        ..kept
+    };
+    let held = strayed.shown();
+    let other = Cleared {
+        volume: "vol-0b".to_owned(),
+        ..zeros.clone()
+    };
+    let stray = look_rows(
+        Some(1),
+        (Some(&shown), Place::ThisCycle),
+        Some((&strayed, &held)),
+        Some(&other),
+        Some(boot),
+        Some(false),
+    );
+    let two = [
+        (6, "LOOK\tplace\tstate-directory\tother".to_owned()),
+        (7, "LOOK\tplace\tvolume\tunread".to_owned()),
+    ];
+    assert_eq!(differs(stray), two);
     let present = look_rows(
         Some(1),
         (Some(&shown), Place::ThisCycle),
+        None,
         None,
         None,
         Some(true),
@@ -7388,6 +7688,119 @@ fn the_script_ahead_of_the_bind_stands_between_the_start_s_words_and_the_bind_co
         ahead_ended("start volume=vol-0a\nbind status=3 line=\n"),
         None
     );
+}
+
+/// A kill form's read of its whole volume ahead of its `start` ([`cleared`]), over a file in the
+/// device's place and with the read's own clock, so that the case waits for nothing. A file of zeros
+/// whose length is the stated size passes, with the bytes read and the seconds the clock gave. One byte
+/// that is not zero in the last piece is refused with its place: a read that stopped at its first piece
+/// passes it. A file that ends short of the stated size, and one that goes on beyond it, are refused
+/// with the byte at which the read ended: a loop that counted pieces and not bytes passes the first,
+/// whose three pieces would hold the stated size. A clock that passes the bound of 1,500 s ends the
+/// read where it stands. A read that failed is refused with its error.
+///
+/// The device is the one that the bind command names, as the bind tool reads its own words
+/// ([`bind_device`]): the volume, with the kind and the serial where they stand; words with no volume,
+/// with an option twice, with an option's value missing or with a kind that is none name no device.
+/// The volume's row ([`volume_row`]) holds the volume's ID, the bytes and the seconds behind
+/// `this-cycle cleared-whole`, and `unread` with no word behind it otherwise.
+///
+/// What only a host shows: the resolution of the volume's controller under the real sysfs, the bind
+/// tool's claim of its namespace, and the direct read of the device.
+#[test]
+fn a_kill_form_reads_its_whole_volume_as_zeros_ahead_of_its_start() {
+    use crate::bind::{DeviceKind, DeviceRequest};
+    let dir = std::env::temp_dir().join(format!("kestrike-cleared-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // One read of the file that holds `bytes`, in pieces of 4,096 bytes, held to `size`, under a clock
+    // that gives `seconds` at each look.
+    let read = |bytes: &[u8], size: u64, seconds: &[u64]| {
+        let file = dir.join("device");
+        std::fs::write(&file, bytes).unwrap();
+        let mut device = std::fs::File::open(&file).unwrap();
+        let mut looks = seconds.iter().copied();
+        let mut last = 0;
+        let mut clock = || {
+            last = looks.next().unwrap_or(last);
+            last
+        };
+        cleared(&mut device, &mut [0_u8; 4096], size, &mut clock)
+    };
+    let zeros = vec![0_u8; 10_000];
+    assert_eq!(read(&zeros, 10_000, &[0, 1, 2, 3, 7]), Ok((10_000, 7)));
+    let mut dirty = zeros.clone();
+    dirty[9_999] = 1;
+    assert_eq!(
+        read(&dirty, 10_000, &[0]),
+        Err("the byte at 9999 is not zero".to_owned())
+    );
+    assert_eq!(
+        read(&zeros, 12_288, &[0]),
+        Err("the read ended at byte 10000 of 12288".to_owned())
+    );
+    assert_eq!(
+        read(&zeros, 8_192, &[0]),
+        Err("the read ended at byte 10000 of 8192".to_owned())
+    );
+    assert_eq!(
+        read(&zeros, 10_000, &[0, 1_500, 1_501]),
+        Err("the read passed its bound of 1500 s at byte 8192 of 10000".to_owned())
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    struct Failing;
+    impl std::io::Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("the device is gone"))
+        }
+    }
+    assert_eq!(
+        cleared(&mut Failing, &mut [0_u8; 4096], 10_000, &mut || 0),
+        Err("the read failed at byte 0: the device is gone".to_owned())
+    );
+
+    let bind = [
+        "/usr/local/bin/kestrike-bind",
+        "--state-dir",
+        "/var/lib/kestrike/lab",
+        "--volume",
+        "vol-0a",
+        "--eni",
+        "eni-0b",
+    ];
+    assert_eq!(
+        bind_device(&bind),
+        Some(DeviceRequest::stated(None, "vol-0a", None))
+    );
+    let stated = [&bind[..], &["--kind", "nvme", "--serial", "S4EWNX0R"][..]].concat();
+    assert_eq!(
+        bind_device(&stated),
+        Some(DeviceRequest::stated(
+            Some(DeviceKind::Nvme),
+            "vol-0a",
+            Some("S4EWNX0R")
+        ))
+    );
+    let none: [&[&str]; 5] = [
+        &bind[..3],
+        &["kestrike-bind", "--volume"],
+        &["kestrike-bind", "--volume", "vol-0a", "--volume", "vol-0b"],
+        &["kestrike-bind", "--volume", "vol-0a", "--kind", "tape"],
+        &["kestrike-bind", "--volume", "vol-0a", "--serial"],
+    ];
+    for words in none {
+        assert_eq!(bind_device(words), None, "{words:?}");
+    }
+
+    let read = Cleared {
+        volume: "vol-0a".to_owned(),
+        bytes: 137_438_953_472,
+        seconds: 612,
+    };
+    assert_eq!(
+        volume_row(Some(&read)),
+        "LOOK\tplace\tvolume\tthis-cycle\tcleared-whole\tvol-0a\t137438953472\t612"
+    );
+    assert_eq!(volume_row(None), "LOOK\tplace\tvolume\tunread");
 }
 
 /// The owner's case of a takeover ends with custody kept to its host's boot only under the mark of the
