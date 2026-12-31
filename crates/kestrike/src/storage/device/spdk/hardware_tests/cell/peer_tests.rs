@@ -1180,6 +1180,55 @@ fn a_bounded_phase_holds_its_count_in_order_and_leaves_out_what_its_end_finds_un
     assert_eq!(left, [false, false, false, true, false]);
 }
 
+/// The restart of the sealed order is such a phase: its sends fall due by the tape, one count holds its places, and it ends
+/// behind three seconds. The get of the miss falls due behind the first of them, as the restart's first new key does. The
+/// get that waits takes the place that the miss gives back. The fill then starts in the next place that comes free, one step
+/// ahead of the end, and it is left out where none does.
+#[test]
+fn a_bounded_phase_starts_the_fill_of_a_miss_in_a_free_place_and_leaves_it_out_where_none_comes_ahead_of_its_end()
+ {
+    const DUE: u64 = 1_045_000_000;
+    const END: u64 = 3_000_000_000;
+    for free in [true, false] {
+        let due = |send: Planned| Planned { at: DUE, ..send };
+        let fill = Planned {
+            behind: true,
+            ..due(send(Op::Fill, 1, 0))
+        };
+        let get = |key| due(send(Op::Get, key, 0));
+        let sends = vec![get(1), fill, get(2), get(3)];
+        let mut phase = Phase::of((sends.into(), (0..4).collect(), false), Arc::default());
+        phase = phase.bounded(Some(2), Some(END), 0);
+        let ended = |end_kind| Answer {
+            end_kind,
+            ..super::loads_tests::answered(&get(1), 0, 0)
+        };
+        let admit = |phase: &mut Phase, now: u64| {
+            let mut started = Vec::new();
+            let start = |at: usize, _, _| {
+                started.push(at);
+                true
+            };
+            let kind = |send: &Planned| Ok([GETS, LARGE_PUTS][usize::from(send.op == Op::Fill)]);
+            (phase.admit((now, now), kind, start)).expect("the phase admits");
+            started
+        };
+        assert!(admit(&mut phase, DUE - 1).is_empty(), "ahead of the tape");
+        assert_eq!(admit(&mut phase, DUE), [0, 2]);
+        phase.answer(0, ended(End::Miss));
+        assert_eq!(admit(&mut phase, DUE + 10), [3], "a waiting get goes first");
+        assert!(admit(&mut phase, END - 2).is_empty(), "each place is taken");
+        if free {
+            phase.answer(2, ended(End::Hit));
+        }
+        let starts: &[usize] = if free { &[1] } else { &[] };
+        assert_eq!(admit(&mut phase, END - 1), starts, "ahead of the end");
+        phase.answer(3, ended(End::Hit));
+        assert!(admit(&mut phase, END).is_empty(), "at the end");
+        assert_eq!(phase.left_out(1), !free);
+    }
+}
+
 /// How late a send may begin on `ebs`, `nvme` and `hdd`.
 const LATE_NS: [u64; 3] = [5_000, 10_000, 1_000_000];
 

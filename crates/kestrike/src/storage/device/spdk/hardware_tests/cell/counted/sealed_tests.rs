@@ -560,28 +560,9 @@ fn at_once(rows: &[Taken]) -> usize {
     rows.iter().take(2_000).map(held).max().unwrap_or(0)
 }
 
-/// `room` returns the longest time of `from..to` through which fewer than `MOST` of `rows` were out.
-fn room(rows: &[Taken], (from, to): (u64, u64)) -> u64 {
-    let edges = rows.iter().flat_map(|row| [(row.start, 1), (row.end, -1)]);
-    let mut edges: Vec<(u64, i64)> = edges.collect();
-    edges.sort_unstable();
-    let most = i64::from(MOST);
-    let (mut out, mut since, mut longest) = (0, from, 0);
-    for (at, step) in edges.into_iter().chain([(to, most)]) {
-        let at = at.clamp(from, to);
-        if out < most && out + step >= most {
-            longest = longest.max(at - since);
-        }
-        if out >= most {
-            since = at;
-        }
-        out += step;
-    }
-    longest
-}
-
-/// `replays` returns how many gets of the tape `rows` holds, and how many of their misses have no fill. A fill can be left
-/// out where each place was taken up to the span's end, so no such miss had a place free for half of the span.
+/// `replays` returns how many gets of the tape `rows` holds, and how many of their misses have no fill. It does not show that
+/// the peer had no place for such a fill: the rows do not say when the peer took a place back. The peer's own cases hold
+/// that a fill starts in a free place ahead of its phase's end.
 fn replays(
     tape: &Tape,
     rows: &[Taken],
@@ -617,9 +598,6 @@ fn replays(
             .collect();
         let asked = match get.outcome.as_str() {
             "miss" if fills.is_empty() => {
-                let span = count as u64 * 1_000_000 / RATE;
-                let free = room(rows, (get.end, get.end.max(from + span)));
-                assert!(free < span / 2, "key {}: free for {free} us", get.key);
                 unfilled += 1;
                 continue;
             }
@@ -771,8 +749,8 @@ fn plays_whole(kind: DeviceKind) {
         );
     }
     // Two gets of one key can be out together where the host stands still between them. Then the later one can miss as well,
-    // and the peer sends one fill for both and cuts the phase by the one it left out. A get that went behind that fill's end
-    // hits, and none hits ahead of the fill.
+    // the peer sends one fill for both, and the load cuts the life by the fill that the peer left out. A get that went behind
+    // that fill's end hits, and none hits ahead of the fill.
     let mut behind = 0;
     let mut covered = None;
     for (at, (key, answer, stored)) in pairs().enumerate() {

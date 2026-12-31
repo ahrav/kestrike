@@ -16246,7 +16246,7 @@ fn re_pointed_at_a_failed_unlink() {
 }
 
 /// `Reopened` sets its directory to mode 0700 on drop, so the scratch cleanup can list and remove a directory that an unwinding row left at mode 0o000.
-struct Reopened(PathBuf);
+pub(super) struct Reopened(pub(super) PathBuf);
 
 impl Drop for Reopened {
     fn drop(&mut self) {

@@ -11,15 +11,17 @@
 //!   has the digest that the settle record states, and it names no command outstanding where that record states
 //!   the form `settled`. The command `settle` writes the settle record in the form it is given. In the cycle of
 //!   the form `killed` on a device no `settle` runs: the first tenure's `reuse` takes the owner's record inside
-//!   its pass, with a refill in flight, and writes the settle record at the pass's end, only where the kill cut
-//!   that pass. A hit with other bytes needs no record and fails the cycle without one.
+//!   its pass, with a refill in flight, and writes the settle record at the pass's end, only where a call of
+//!   that pass ended with an error of the channel, which the kill leaves and which does not show that the kill
+//!   was its cause. A hit with other bytes needs no record and fails the cycle without one.
 //! - REACHED: a cycle of the form `settled` passes only where its owner counted a late write or a late read
 //!   and its serving window stayed open; one of the form `killed` only where the owner's record counts a payload
 //!   write or a metadata command outstanding. A cycle that fails prints its `RESULT` also where its form's
 //!   precondition is unmet, so a failing `RESULT` does not show that the cycle reached its event. The record is
 //!   the one taken at the ask that the settle record names. Behind `settle` the kill is a later command. Behind
-//!   the first tenure's `reuse` the kill cut a later call of the pass that took the record, a read or a
-//!   refill. In neither does a record show that the counted write was still outstanding at the signal.
+//!   the first tenure's `reuse` a later call of the pass that took the record ended with an error of the
+//!   channel, a read or a refill. In neither does a record show that the counted write was still outstanding
+//!   at the signal.
 
 use std::path::Path;
 
@@ -36,8 +38,9 @@ pub(crate) const SETTLE: &str = "SETTLE";
 /// The form of one cycle of the exercise, which `settle` is given and `reuse` reads. In `Settled` the late
 /// terminals are counted inside the tenure and the kill lands behind them. In `Killed` the exercise sends the
 /// kill inside the delay, behind the ask whose record was taken: the one ask of `settle`, or, in the cycle on a
-/// device, the ask of the first tenure's `reuse`, which goes on refilling until the kill cuts its pass. Behind
-/// `settle` no record of the cycle shows where the signal landed; the reuse record of a pass that the kill cut
+/// device, the ask of the first tenure's `reuse`, which goes on refilling until a call of its pass ends with
+/// an error of the channel, as the kill leaves one. Behind
+/// `settle` no record of the cycle shows where the signal landed; the reuse record of a pass that ended so
 /// lists last the key at whose call the channel ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,6 +69,20 @@ impl Form {
             .into_iter()
             .find(|form| form.word() == word)
             .ok_or_else(|| Reader::name(SETTLE))
+    }
+
+    /// `given` takes the form's word for a command that reads it only where it is set: `None` for an unset
+    /// variable, and [`Form::read`]'s answer for every text.
+    ///
+    /// # Errors
+    ///
+    /// `given` returns [`Reader::set`]'s error for a value that is no UTF-8 text, and the variable's name
+    /// for another word than the two.
+    pub(crate) fn given(var: Var<'_>) -> Result<Option<Self>, String> {
+        match Reader(var).set(SETTLE)? {
+            None => Ok(None),
+            Some(_) => Self::read(var).map(Some),
+        }
     }
 
     /// Whether a `settle` of this form states its form over `record`: in `Settled` only over a record that

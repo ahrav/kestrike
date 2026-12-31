@@ -277,15 +277,16 @@
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
-use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::hardware_lane::defects::{ENDED, MAPPINGS_UNREAD, RELEASED_RECORDS, releases};
 use crate::hardware_lane::record::keyed;
 use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::paths::single;
 use crate::python::{equal, iterated, repr, str_of};
 use crate::text::{Text, newlines, strip_str, text};
@@ -1500,22 +1501,30 @@ fn events(run: &Path, section: Option<&Object>, most: usize) -> Result<Events, T
     })
 }
 
-/// `regular` opens `path` for reading, through any links and without waiting on a FIFO's writer, and
-/// returns the file where it is a regular file.
+/// `regular` opens `path` for reading through the crate's opener,
+/// [`open_regular`]: through any links and without waiting on a FIFO's writer, and
+/// returns the file where it is a regular file. The opener looks the path up ahead of its open
+/// and opens only what that lookup finds to be a regular file.
 ///
 /// # Errors
 ///
-/// `regular` returns the text of the open's or the status read's error, and a sentence for an entry
-/// that is no regular file.
+/// `regular` returns a sentence for an entry that is no regular file, also where the open of
+/// that entry would fail, and the text of the lookup's, the open's or the status read's error.
+/// The opener gives one answer for every path that holds no entry, so for such a path `regular`
+/// looks the path up once more and returns that lookup's error text, the kernel's own sentence
+/// for a missing file, a path through an entry that is no directory, a chain of links that
+/// ends nowhere and a NUL byte; where that second lookup finds an entry, the sentence is that
+/// of a missing file, which the first lookup found.
 pub(super) fn regular(path: &Path) -> Result<File, String> {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path);
-    match opened.and_then(|file| Ok((file.metadata()?.is_file(), file))) {
-        Ok((true, file)) => Ok(file),
-        Ok((false, _)) => Err("the entry is no regular file".to_owned()),
-        Err(error) => Err(error.to_string()),
+    match open_regular(path) {
+        Ok(Opened::File(file)) => Ok(file),
+        Ok(Opened::Other) => Err("the entry is no regular file".to_owned()),
+        Ok(Opened::Absent) => {
+            let missing = || io::Error::from_raw_os_error(libc::ENOENT);
+            let lookup = fs::metadata(path).err();
+            Err(lookup.unwrap_or_else(missing).to_string())
+        }
+        Err(error) => Err(error.error().to_string()),
     }
 }
 

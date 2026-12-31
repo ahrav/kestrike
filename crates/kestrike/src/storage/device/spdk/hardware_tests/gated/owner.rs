@@ -307,7 +307,8 @@ impl Direct {
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     let timeout = DEADLINE_FLOOR_US.saturating_mul(10);
-    ReservationLimits::new(2, 2, timeout, timeout).map_err(|_| Refused::new("limits"))
+    ReservationLimits::new(2, 2, timeout, timeout)
+        .map_err(|error| Refused::because("limits", format!("{error:?}")))
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
