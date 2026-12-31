@@ -90,6 +90,7 @@ frozen_paths:
   - crates/kestrike/src/storage/writable.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage/write_right_interval_tests.rs
+  - crates/kestrike/src/worker.rs
   - scripts/rust-lane.sh
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md
