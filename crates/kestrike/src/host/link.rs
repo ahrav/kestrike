@@ -857,6 +857,12 @@ impl StatusCell {
         }
         Held(self.0.slots.lock().unwrap())
     }
+
+    /// Holds the second slot as a call of the other side on a final status does.
+    #[cfg(test)]
+    fn hold_second(&self) -> impl Sized + '_ {
+        self.0.slots.lock().unwrap()
+    }
 }
 
 /// The messages delivered to one owner process that its next drain takes.

@@ -2,7 +2,7 @@ use std::cell::Cell;
 
 use super::{
     INBOX, Inbound, Incarnation, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN, REQUEST_MAX,
-    Request, Run, STATUS_LEN, Status, VERSION, decode, encode, encode_status,
+    Request, Run, STATUS_LEN, Status, StatusCell, VERSION, decode, encode, encode_status,
 };
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VolumeId};
@@ -529,6 +529,64 @@ fn a_concurrent_take_sees_rising_statuses_and_the_last_one() {
     assert!(taken.windows(2).all(|pair| pair[0] < pair[1]), "{taken:?}");
     assert_eq!(taken.last(), Some(&COUNT));
     assert_eq!(link.status.take(), None);
+}
+
+/// The `Starting` status of the run of process `pid`, and that run's final status for a hold on a collided load,
+/// which waits in the cell's second slot.
+fn starting_and_final(pid: u32) -> (Status, Status) {
+    use crate::host::agent::tests::{OWN, collided_load_final, record};
+    let last = collided_load_final(&record(1, OWN, None), run(pid));
+    let starting = Status::idle(last.shard, last.volume, run(pid), Phase::Starting);
+    (starting, last)
+}
+
+/// Runs `act` while another thread holds the second slot of `cell`. The hold stands for a publication of a final
+/// status under way beside a take, and for a take under way beside a publication or beside another take.
+fn beside_a_held_second_slot<T>(cell: &StatusCell, act: impl FnOnce() -> T) -> T {
+    let (holds, held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let _second = cell.hold_second();
+            holds.send(()).unwrap();
+            let _ = released.recv_timeout(PATIENCE);
+        });
+        (held.recv_timeout(PATIENCE)).expect("the other thread holds the second slot");
+        let acted = act();
+        drop(release);
+        acted
+    })
+}
+
+/// A take beside a held second slot gives the status that waits in the first slot. It gives no final status, with
+/// one waiting behind that status and with one waiting alone, and the final status stays for a later take. The
+/// channel puts the hold ahead of the take, so the case shows that overlap and explores no other interleaving.
+#[test]
+fn a_take_beside_a_held_second_slot_gives_the_first_slot_s_status_and_no_final_status() {
+    let (starting, last) = starting_and_final(7);
+    let cell = StatusCell::default();
+    assert!(cell.publish(starting));
+    let taken = beside_a_held_second_slot(&cell, || cell.take());
+    assert_eq!((taken, cell.waiting()), (Some(starting), false));
+    assert!(cell.publish(starting) && cell.publish(last));
+    let taken = beside_a_held_second_slot(&cell, || [cell.take(), cell.take()]);
+    assert_eq!((taken, cell.waiting()), ([Some(starting), None], true));
+    assert_eq!((cell.take(), cell.waiting()), (Some(last), false));
+}
+
+/// The cell accepts a successor's `Starting` status while a take of a lone waiting final status holds the second
+/// slot. The final status is an earlier incarnation's, so the take that gives the successor's status discards it:
+/// the take behind that one gives nothing. The channel puts the hold ahead of the publication, so the case shows
+/// that overlap and explores no other interleaving.
+#[test]
+fn a_successor_s_status_published_beside_a_held_second_slot_is_accepted_and_taken_alone() {
+    let (_, last) = starting_and_final(7);
+    let (successor, _) = starting_and_final(8);
+    let cell = StatusCell::default();
+    assert!(cell.publish(last));
+    assert!(beside_a_held_second_slot(&cell, || cell.publish(successor)));
+    assert_eq!((cell.take(), cell.waiting()), (Some(successor), false));
+    assert_eq!(cell.take(), None);
 }
 
 #[test]
