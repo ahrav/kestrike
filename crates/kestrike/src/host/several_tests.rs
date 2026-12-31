@@ -145,6 +145,43 @@ fn several_owners_take_the_ranges_road_with_a_plan_a_state_directory_and_an_endp
     }
 }
 
+#[test]
+fn a_process_names_each_owner_whose_blocks_outrun_two_passes_over_its_region() {
+    let drive = entry(DeviceKind::Nvme, DRIVE);
+    let outrun = Config {
+        volume_bytes: 32 << 30,
+        keys_max: 3_000_000,
+        object_bytes: 1_000,
+        engine_bytes: 32 * crate::host::config::ENGINE_BYTES,
+        ..shared_by(2)
+    };
+    let planned = |config: &Config| match road(config, cpus(), &drive) {
+        Ok(Road::Ranges(several)) => several.owners,
+        other => panic!("two owners plan the ranges of the drive: {other:?}"),
+    };
+    let line = |owner: u8| {
+        format!(
+            "owner {owner}: the volume's delta region holds 65539 blocks, which two capture passes of 3000000 \
+             objects fill at 2299 blocks a second; its owner seals up to 4800, and a PUT past the lesser rate \
+             can wait until a pass ends; no longer region is laid out for this volume"
+        )
+    };
+    let quiet = planned(&shared_by(2));
+    let both = planned(&outrun);
+    let second = quiet
+        .into_iter()
+        .take(1)
+        .chain(planned(&outrun).into_iter().skip(1));
+    let rows = [
+        (planned(&shared_by(2)), vec![]),
+        (both, vec![line(0), line(1)]),
+        (second.collect(), vec![line(1)]),
+    ];
+    for (owners, expected) in rows {
+        assert_eq!(Several { owners }.region_lines(), expected);
+    }
+}
+
 fn by_owners(refused: Result<Road, Unplanned>) -> Option<(u8, bool)> {
     let unplanned = refused.err()?;
     Some((unplanned.owner, unplanned.refused.keys == ["owners"]))

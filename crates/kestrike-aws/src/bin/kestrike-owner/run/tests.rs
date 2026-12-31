@@ -1236,6 +1236,60 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
 }
 
 #[test]
+fn a_start_of_two_owners_names_each_owner_whose_blocks_outrun_two_passes_over_its_region() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-several-rates");
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        capacity: 5_625_000_000_000,
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    let cpus = CpuSet::from_cpus(&[1]).expect("a CPU inside the set's width");
+    let small = "volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\n";
+    let engine = 32 * kestrike::host::config::ENGINE_BYTES;
+    let rows = [
+        (small.to_owned(), None),
+        (
+            format!(
+                "volume_bytes=34359738368\nkeys_max=3000000\nobject_bytes=1000\nengine_bytes={engine}\n"
+            ),
+            Some((65_539, 2_299, 4_800)),
+        ),
+    ];
+    for (sizes, rates) in rows {
+        let two = changed(&config, "two.conf", "port=4000\n", "port=4000\nowners=2\n");
+        let sized = changed(&two, "sized.conf", small, &sizes);
+        let gate = kestrike::host::several::gated;
+        let table = files.join("table");
+        let (status, lines) =
+            several_run_over(&sized, &drive, (cpus, 0), &table, (&|| Ok(()), &gate));
+        assert_eq!(
+            status, 2,
+            "premise: the closed gate ends the start: {lines}"
+        );
+        let said: Vec<_> = (lines.lines())
+            .filter(|line| line.contains("delta region holds"))
+            .collect();
+        let expected: Vec<_> = (rates.into_iter())
+            .flat_map(|(blocks, carried, sealed)| {
+                [0, 1].map(|owner| {
+                    format!(
+                        "kestrike-owner: run: owner {owner}: the volume's delta region holds {blocks} blocks, \
+                         which two capture passes of 3000000 objects fill at {carried} blocks a second; its \
+                         owner seals up to {sealed}, and a PUT past the lesser rate can wait until a pass \
+                         ends; no longer region is laid out for this volume"
+                    )
+                })
+            })
+            .collect();
+        assert_eq!(said, expected, "{sizes}");
+        std::fs::remove_file(two).expect("the case's own file");
+        std::fs::remove_file(sized).expect("the case's own file");
+    }
+    removed([files, state]);
+}
+
+#[test]
 fn a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records() {
     let _locks = locking();
     let (files, state, config) = keyed_host("run-kind");
