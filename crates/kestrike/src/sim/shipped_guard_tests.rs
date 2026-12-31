@@ -2,24 +2,25 @@
 //! Each row of [`CALLS`] names a function and a call it makes. A statement
 //! under a `cfg` that is false in every test build is compiled by no test,
 //! so a change of that statement alone fails none. The guard therefore
-//! refuses such a range in a named function, and asks that the call stand
-//! in the function outside the ranges that a shipped build leaves out. What
-//! a test plants stands in a block of test builds beside the call. A block
-//! that holds the call inside its function bears no attribute, since
-//! conditions of several blocks, or one that `cfg_attr` adds, can leave the
-//! call out of every test build where no single `cfg` does.
+//! refuses such a range in a named function, and asks that a shipped build
+//! compile the call there. A call that a shipped build compiles stands in
+//! the function's own block, in a statement that bears no attribute: a
+//! `cfg_attr`, or several conditions together, can leave a call out of every
+//! test build where no single `cfg` does. What a test plants stands beside
+//! the call, in a block that a shipped build leaves out, and may make it.
 //!
 //! The guard judges the named functions alone. It reads the files that
-//! `chaos_guard_tests::compiled` gives, and prints for each the count of
-//! ranges that every test build leaves out. A `cfg` on the declaration of a
-//! function's module is not read. The guard matches tokens, so a call that
-//! stands as text in a macro's input, `stringify!` for one, is outside it.
+//! `chaos_guard_tests::compiled` gives, and prints for each that holds one
+//! the count of ranges that every test build leaves out. Of an attribute
+//! ahead of the function or of a block around it, it reads an outer `cfg`
+//! alone, each by itself; a `cfg` on a declaration that loads the file from
+//! another is not read. The guard matches tokens: it resolves no name, and a
+//! call's text in a macro's input, `stringify!` for one, counts as the call.
 
 use std::path::Path;
 
 use super::chaos_guard_tests::{
-    Compiled, Function, closing, compiled, crate_sources, enclosing, excludes_test, functions,
-    item_end, left_out,
+    Compiled, Function, compiled, crate_sources, enclosing, excludes_test, functions, left_out,
 };
 use crate::oracle::guard_tests::tokens;
 
@@ -57,27 +58,39 @@ const CALLS: [Call; 4] = [
     },
 ];
 
-/// Whether a block that bears an attribute holds token `at` inside the function whose `fn` stands at `start`.
-fn in_an_attributed_block(unit: &Compiled<'_>, start: usize, at: usize) -> bool {
-    let tokens = &unit.tokens;
-    (start..at)
-        .filter(|&i| tokens[i..].starts_with(&["#", "["]))
-        .any(|i| {
-            let from = closing(tokens, i + 1) + 1;
-            let depth =
-                (tokens[from.min(at)..at].iter()).fold(0_i32, |depth, token| match *token {
-                    "{" => depth + 1,
-                    "}" => depth - 1,
-                    _ => depth,
-                });
-            from <= at && at < item_end(unit.source, tokens, from).0 && depth > 0
-        })
+/// Whether token `at` stands in the own block of the function whose `fn` stands at `start`, in a statement that
+/// bears no attribute. A statement begins behind the block's brace, behind a `;`, and behind a closed block that a
+/// name or an attribute follows; a brace of a pattern or of an expression has another token behind it.
+fn stands_bare(tokens: &[&str], start: usize, at: usize) -> bool {
+    let opens = |next: &str| {
+        next.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '#'))
+            && !matches!(next, "else" | "as" | "in")
+    };
+    let (mut block, mut group, mut statement) = (0_i32, 0_i32, start);
+    for i in start..at {
+        match tokens[i] {
+            "{" => block += 1,
+            "}" => block -= 1,
+            "(" | "[" => group += 1,
+            ")" | "]" => group -= 1,
+            _ => {}
+        }
+        let ends = match tokens[i] {
+            "{" | ";" => true,
+            "}" => opens(tokens[i + 1]),
+            _ => false,
+        };
+        if ends && (block, group) == (1, 0) {
+            statement = i + 1;
+        }
+    }
+    block == 1 && !tokens[statement..at].contains(&"#")
 }
 
 /// The findings over `calls` in `units`: each range of a named function
-/// that every test build leaves out, each call of a shipped build inside a
-/// block that bears an attribute, and each row whose function or call no
-/// shipped build compiles.
+/// that every test build leaves out, each call of a shipped build that
+/// [`stands_bare`] refuses, and each row whose function or call no shipped
+/// build compiles.
 fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
     let mut found = Vec::new();
     for row in calls {
@@ -106,13 +119,18 @@ fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
             let tokens_of = tokens(call);
             let skipped = |at: &usize| unit.skipped.iter().any(|range| range.contains(at));
             for (at, window) in unit.tokens.windows(tokens_of.len()).enumerate() {
-                let Some(held) = holder(at).filter(|_| window == tokens_of && !skipped(&at)) else {
+                // A receiver or a path ahead of the text makes another call of it.
+                let longer = at > 0 && matches!(unit.tokens[at - 1], "." | "::");
+                if window != tokens_of || longer || skipped(&at) {
+                    continue;
+                }
+                let Some(held) = holder(at) else {
                     continue;
                 };
                 shipped = true;
-                if in_an_attributed_block(unit, held.start, at) {
+                if !stands_bare(&unit.tokens, held.start, at) {
                     found.push(format!(
-                        "{file} {function}: a block that holds `{call}` bears an attribute"
+                        "{file} {function}: a statement or a block around `{call}` can leave it out"
                     ));
                 }
             }
@@ -183,7 +201,11 @@ fn a_named_call_back_under_the_attribute_fails_its_row() {
         assert_eq!(source.matches(statement).count(), 1, "{statement}");
         assert_eq!(judged(row, &source), [""; 0]);
         let gated = source.replace(statement, &format!("#[cfg(not(test))]\n{statement}"));
-        assert_eq!(judged(row, &gated), [finding]);
+        let bare = format!(
+            "{} {}: a statement or a block around `{}` can leave it out",
+            row.file, row.function, row.call
+        );
+        assert_eq!(judged(row, &gated), [finding, &bare]);
     }
 }
 
@@ -196,6 +218,8 @@ fn a_named_call_that_one_kind_of_build_leaves_out_is_a_finding() {
     };
     const ABSENT: &str =
         "held.rs Held::submitted: no shipped build compiles `self.sent(job)` there";
+    const AROUND: &str =
+        "held.rs Held::submitted: a statement or a block around `self.sent(job)` can leave it out";
     let held = |body: &str| judged(ROW, &format!("impl Held {{ {body} }}"));
     let under = |predicate: &str| {
         held(&format!(
@@ -204,20 +228,46 @@ fn a_named_call_that_one_kind_of_build_leaves_out_is_a_finding() {
     };
     for predicate in ["all(unix, not(test))", "not(any(test, loom))"] {
         let found = under(predicate);
+        assert_eq!(found.len(), 2, "{predicate}: {found:?}");
         assert!(
-            matches!(&found[..], [one] if one.contains("every test build leaves out")),
-            "{predicate}: {found:?}"
+            found[0].contains("every test build leaves out"),
+            "{found:?}"
         );
+        assert_eq!(found[1], AROUND, "{predicate}");
     }
     for predicate in ["unix", "any(unix, not(test))", "not(all(test, loom))"] {
-        assert_eq!(under(predicate), [""; 0], "{predicate}");
+        assert_eq!(under(predicate), [AROUND], "{predicate}");
     }
     assert_eq!(under("test"), [ABSENT], "a call of test builds alone");
-    assert_eq!(
-        held("fn submitted(&self) { #[cfg_attr(test, cfg(any()))] { self.sent(job); } }"),
-        ["held.rs Held::submitted: a block that holds `self.sent(job)` bears an attribute"],
-        "a block that every test build leaves out by an attribute that is no `cfg`"
-    );
+    let around = [
+        "#[cfg_attr(test, cfg(any()))] let sent = self.sent(job);",
+        "#[cfg_attr(test, cfg(any()))] { self.sent(job); }",
+        "#[cfg_attr(test, cfg(any()))] if let Ready { job } = state { self.sent(job); }",
+        "#[cfg_attr(test, cfg(any()))] if { ready() } { self.sent(job); }",
+        "#[cfg_attr(test, cfg(any()))] let Held { job } = self.sent(job);",
+        "#[cfg_attr(test, cfg(any()))] let sent: [u8; 2] = self.sent(job);",
+        "#[cfg(test)] let Held { job } = self.sent(job);",
+        "{ self.sent(job); }",
+    ];
+    for statement in around {
+        let found = held(&format!("fn submitted(&self) {{ ready(); {statement} }}"));
+        assert_eq!(found, [AROUND], "{statement}");
+    }
+    for ahead in [
+        "",
+        "ready();",
+        "#[cfg(test)] if ready() { self.sent(job); }",
+        "#[cfg(unix)] ready();",
+    ] {
+        let found = held(&format!(
+            "fn submitted(&self) {{ {ahead} let sent = self.sent(job); }}"
+        ));
+        assert_eq!(found, [""; 0], "behind {ahead:?}");
+    }
+    for other in ["other.self.sent(job)", "other::self.sent(job)"] {
+        let found = held(&format!("fn submitted(&self) {{ {other}; }}"));
+        assert_eq!(found, [ABSENT], "{other}");
+    }
     assert_eq!(held("fn submitted(&self) {}"), [ABSENT], "no call");
     assert_eq!(
         held("fn sends(&self) { self.sent(job); }"),

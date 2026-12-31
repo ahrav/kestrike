@@ -2006,8 +2006,8 @@ fn short_hold_status(
 }
 
 /// Publishes `status`, an incarnation's final status, to `cell`, trying up to `tries` times and yielding the thread
-/// between tries, since a publication fails only while the agent's caller holds the cell for a take. The tries bound
-/// the hand-over's work; a take holds the cell for one copy of a status.
+/// between tries, since a publication fails only while the agent's caller holds the status's slot for a take. The
+/// tries bound the hand-over's work; a take holds a slot for its look at the cell, which copies one status.
 ///
 /// # Errors
 ///

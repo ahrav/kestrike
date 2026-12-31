@@ -69,7 +69,7 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
     /// The cause that withdraws the authority at the transfer's withdrawal, before the planned withdrawal.
     static WITHDRAWN_FIRST: Cell<Option<crate::failover::serving::Cause>> = const { Cell::new(None) };
-    /// Whether the lane refuses the transfer's submit, as a lane with `DEPTH` jobs outstanding does.
+    /// Whether the lane refuses the transfer's next submit, as a lane with `DEPTH` jobs outstanding does.
     static REFUSE_TRANSFER: Cell<bool> = const { Cell::new(false) };
     /// The machine state from whose first turn on the harness feeds the duties one frozen clock reading.
     static FREEZE_AT: Cell<Option<crate::failover::planned::State>> = const { Cell::new(None) };
@@ -174,9 +174,9 @@ pub(super) fn withdrawn_first() -> Option<crate::failover::serving::Cause> {
     WITHDRAWN_FIRST.with(Cell::get)
 }
 
-/// Whether [`Lane::submit`](crate::host::lane::Lane::submit) refuses the transfer's job.
+/// Whether [`Lane::submit`](crate::host::lane::Lane::submit) refuses this one submit of the transfer's job.
 pub(crate) fn refuses_transfer() -> bool {
-    REFUSE_TRANSFER.with(Cell::get)
+    REFUSE_TRANSFER.take()
 }
 
 /// Runs `body` with the transfer's completion held for `turns` owner turns.
@@ -1261,14 +1261,22 @@ fn a_refused_transfer_ends_in_one_same_host_restart() {
 fn a_transfer_whose_lane_refuses_its_submit_issues_no_write_and_restarts_once() {
     use crate::failover::report::{ExitStatus, Restart};
     let before = record_of(&warm().0);
-    REFUSE_TRANSFER.with(|cell| cell.set(true));
-    let left = requested(
-        (warm(), transfer_request, at_open),
-        Answer::Commit,
-        super::roll_tests::deadline(),
-        |_| {},
+    REFUSE_TRANSFER.set(true);
+    let gate_home = std::rc::Rc::new(Cell::new(false));
+    let seen = gate_home.clone();
+    let left = probed(
+        move |turn| seen.set(turn.duties.standby.is_some()),
+        || {
+            requested(
+                (warm(), transfer_request, at_open),
+                Answer::Commit,
+                super::roll_tests::deadline(),
+                |_| {},
+            )
+        },
     );
-    REFUSE_TRANSFER.with(|cell| cell.set(false));
+    assert!(!REFUSE_TRANSFER.take(), "the lane refused the one submit");
+    assert!(gate_home.get(), "the refused job's gate is home");
     assert_eq!(left.exit, Exit::Rerun(crate::host::Rerun::Planned));
     assert_eq!(
         (left.record.owner, left.record.standby, left.record.attempts),

@@ -32855,6 +32855,30 @@
       "reference": "the constant ORDER of storage/device/spdk/quiet_tests.rs, the proof's calls beside the table's step numbers, whose first sixteen the admitted start's log equals; the refusal lines the proof's own cases hold, written out in the cases beside the standing words on the reboot; the kernel's names of the hugepage counts, sys/vm/nr_overcommit_hugepages under proc and nr_overcommit_hugepages and surplus_hugepages of a size under sys/kernel/mm/hugepages, written out in the case; the bind module's own lock of a controller's address, which the case takes as a bind does; the standing read of the mark (hardware_tests/cell/measure.rs marked), whose results for no mark, another boot's mark and a malformed mark the case holds unchanged; and the source of binding/proof.rs and device.rs for the removal's signature, its one call and the volume's read. The control runs the check of a refused start over a planted read of the mark that removes it on its own word with no call of the controller: the environment starts over a controller whose bus mastering reads set, and the check's first assertion fails. The scripted controller stands in for the function and its kernel: the proof on a controller of the kind that no owner holds, and the driver's attach behind it, are read by the ignored case storage::device::spdk::hardware_tests::quiet_route::the_proof_lifts_a_mark_of_this_boot_on_a_controller_no_owner_holds_and_the_driver_attaches_behind_it, which no lane runs"
     },
     {
+      "id": "status-cell-calls-give-what-one-lock-gives",
+      "property": "status-cell-calls-give-what-one-lock-gives",
+      "transition": "StatusCell::publish and StatusCell::take of host/link.rs over Loom's mutexes and atomics, on two threads: a publisher that publishes an incarnation's status and its final status, a successor's status and the successor's final status, and takes a successor's status back, beside one take or two of the agent's caller, behind a cell that is empty, holds one status or holds both",
+      "invariant": "in the model, what the calls of both threads gave and what they left in the cell is what a cell of one lock gives and leaves for one order of them that keeps each thread's own, where a refused call has no effect and a take that gave nothing can have been refused; a successor's status is accepted beside one take of a lone final status, and a final status is accepted beside one take of its incarnation's waiting status, which that take gives",
+      "job": "loom",
+      "module": "link_model",
+      "tests": [
+        "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
+        "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives",
+        "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither"
+      ],
+      "controls": [
+        {
+          "test": "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
+          "violation": "no order of the calls gives"
+        },
+        {
+          "test": "host::link::link_model::negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status",
+          "violation": "no order of the calls gives"
+        }
+      ],
+      "reference": "the loom model over the production publish and take, at a preemption bound of 3 and at most three calls behind at most two publications; each control relaxes one half of the pair on the first slot's flag, the Release of a take's clear or the Acquire of its load, in the model's own flag type, and runs the program of the first test; the cell's other words and the inbox stand outside the model, and the one-thread cases of host/link_tests.rs hold the same two calls to the same reference in the workspace job"
+    },
+    {
       "id": "stop-proof-gates-driver-and-return",
       "property": "P-E-131",
       "transition": "quiesce and the driver calls after a stop",
@@ -39889,6 +39913,7 @@
         "host::agent::tests::the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_final_status",
         "host::agent::tests::a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape",
         "host::agent::tests::a_held_restart_s_entry_handed_over_with_no_report_due_reaches_the_next_seal_past_its_freshness_bound",
+        "host::agent::tests::a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_a_full_report",
         "host::agent::tests::a_final_status_the_held_cell_refuses_returns_to_its_caller_and_a_free_cell_takes_it",
         "host::agent::tests::held_status_builds_only_the_held_restart_s_final_status",
         "host::agent_composed_tests::a_restart_held_after_an_unanswered_bump_is_taken_over_by_its_named_standby",

@@ -5695,7 +5695,8 @@ fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_n
     }
 }
 
-/// HELD-RESTART-LATCH's clearings and its successor rule. Four events end the latch. A later status of the latched
+/// HELD-RESTART-LATCH's successor rule and four of the events that end the latch. A turn past the restart grace and
+/// an erased store end it too, and have cases of their own. A later status of the latched
 /// incarnation does, with a tenure or without one, where it is no status delivered again. So does a later
 /// incarnation's `Starting` status, unless it names no tenure, carries no entry and is labelled `held`: that one
 /// keeps the latch, and the late final status of the incarnation it replaced changes nothing. So does a sync with
@@ -5742,6 +5743,7 @@ fn the_held_restart_latch_clears_on_each_of_its_four_events_and_takes_no_late_fi
         latched(&mut agent, 2 * REPORT_US, &[starting, held], None),
         "a redelivered Starting status and the late final status keep it"
     );
+    assert_eq!(agent.carried, [(held.volume, REPORT_US)], "and its grace");
     let entered = Status {
         entry: Some(VolumeEntry::unobserved(held.volume, held.shard)),
         ..starting
@@ -6111,6 +6113,7 @@ fn a_final_status_latches_after_its_own_starting_status_and_a_late_predecessor_c
         !agent.healthy(3 * REPORT_US),
         "the late predecessor leaves the health bit"
     );
+    assert_eq!(agent.carried, [(volume, 2 * REPORT_US)], "and the grace");
     let row = (agent.statuses.iter())
         .find(|kept| kept.status.volume == volume)
         .unwrap();
@@ -9205,9 +9208,9 @@ fn a_collided_load_s_final_status_behind_an_untaken_status_leaves_the_health_bit
 /// gives an untaken status of the first slot ahead of it, the cell reads as waiting until the take that leaves both
 /// slots empty, and a publication or a take that the held cell refuses changes neither slot. A status that
 /// `Agent::follows` does not name goes to the first slot and replaces an untaken one there, an unloadable hold's
-/// final status included, and so does a status that carries the final entry under another phase, exit label, target
-/// or tenure: the slot follows the agent's whole test of the final status. A later final status of the second slot
-/// replaces a waiting one.
+/// final status included, and so does a status that carries the final entry under another phase, with no exit label,
+/// with no target or with a tenure of its own: the slot follows the agent's whole test of the final status. A later
+/// final status of the second slot replaces a waiting one.
 ///
 /// A successor's `Starting` status published while the final status waits discards it: one take gives the successor's
 /// status and leaves the cell empty. A status of the final status's own incarnation that goes to the first slot

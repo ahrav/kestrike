@@ -178,6 +178,16 @@
         "workers::kept_model::negative_control_a_drop_that_lets_a_busy_worker_go_drops_its_handle_unjoined"
       ]
     },
+    "link_model": {
+      "target": "kestrike",
+      "tests": [
+        "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither",
+        "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
+        "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
+        "host::link::link_model::negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status",
+        "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives"
+      ]
+    },
     "lookup_model": {
       "target": "kestrike",
       "tests": [
@@ -4443,6 +4453,7 @@
             "host::agent::tests::a_full_report_seals_every_listed_row_s_entry_before_an_unlisted_row_s",
             "host::agent::tests::a_held_restart_s_entry_handed_over_with_no_report_due_reaches_the_next_seal_past_its_freshness_bound",
             "host::agent::tests::a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry",
+            "host::agent::tests::a_held_restart_s_latch_that_adds_a_listing_takes_no_place_of_its_own_pass_in_a_full_report",
             "host::agent::tests::a_held_status_seals_a_tenured_entry_only_in_the_held_restart_s_shape",
             "host::agent::tests::a_host_with_no_tenure_seals_one_valid_empty_report_per_period",
             "host::agent::tests::a_latch_kept_through_an_older_record_keeps_its_row_and_the_health_bit",

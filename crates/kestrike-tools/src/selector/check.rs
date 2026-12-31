@@ -3157,12 +3157,13 @@ const FAILOVER: Split = Split {
 };
 
 /// `HOST` is the second tree of `failover_unit`: `crates/kestrike/src/host/mod.rs` hands the tests of
-/// `host` to that target, and no module of `host` keeps its tests in the library's target.
+/// `host` to that target, and the one module of `host` that keeps its tests in the library's target is one that the
+/// Loom build alone compiles.
 const HOST: Split = Split {
     module: "host",
     target: "failover_unit",
-    library: &[],
-    loom: &[],
+    library: &[("link_model.rs", "host::link::link_model::")],
+    loom: &["link_model.rs"],
     inner: &[],
     commands: false,
 };
@@ -3351,6 +3352,8 @@ impl TestPrefixes {
 struct Routing {
     problems: Vec<Text>,
     prefixes: TestPrefixes,
+    /// The prefixes of the keepers that the ordinary build compiles, which the library's lists of the inventory hold.
+    ordinary: TestPrefixes,
     /// The tests the workspace job's records cite, through a record's tests or a control, less
     /// each one that a required target of another ordinary crate lists: the candidates of the
     /// routing to the kernel crate's targets. A member is no test that is known to exist or to
@@ -3366,7 +3369,7 @@ impl Routing {
     }
 
     fn library_lacks(&self, module: &Text) -> bool {
-        self.prefixes.library_lacks(module)
+        self.ordinary.library_lacks(module)
     }
 }
 
@@ -4312,6 +4315,16 @@ impl Split {
         }
     }
 
+    /// [`Self::prefixes`] of the keepers that the ordinary build compiles.
+    fn ordinary(&self) -> TestPrefixes {
+        let compiled = |(file, _): &&(&str, &str)| self.counted(file) == Build::Ordinary;
+        let keepers = self.library.iter().filter(compiled);
+        TestPrefixes {
+            library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
+            ..self.prefixes()
+        }
+    }
+
     /// `held` names the tests of the split's module in its target: the target alone where the
     /// module gives the target its name, as `failover` gives `failover_unit` its name, and the
     /// module with the target for a further tree of that target.
@@ -4354,12 +4367,7 @@ impl Split {
             return tree.built(name, exact);
         }
         let every = self.prefixes();
-        let compiled = |(file, _): &&(&str, &str)| self.counted(file) == Build::Ordinary;
-        let keepers = self.library.iter().filter(compiled);
-        let ordinary = TestPrefixes {
-            library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
-            ..self.prefixes()
-        };
+        let ordinary = self.ordinary();
         let above = |keeper: &Text| !exact && keeper.starts_with(name);
         let module = text!(name, "::");
         let whole = !exact && every.library.contains(&module);
@@ -4597,6 +4605,7 @@ impl Split {
         let mut routing = Routing {
             problems,
             prefixes: self.prefixes(),
+            ordinary: self.ordinary(),
             cited: cited(loaded),
             declared: text_list(at(
                 &loaded.committed,
@@ -5174,9 +5183,10 @@ fn entry_problems(target: &str, routing: &Routing, builds: impl Fn(&Text) -> boo
 }
 
 /// [`Split::routing`] holds `host`, the second tree of `failover_unit`, to that target as it holds
-/// `failover` to it, with no keeper: `host/mod.rs` hands its tests to `failover_unit_test!` by one
-/// `unit_test!` ahead of its module declarations, no file of `host` defines a `unit_test!` of its
-/// own, and `failover_unit`'s entry of the committed inventory lists each test of `host` that a
+/// `failover` to it: `host/mod.rs` hands its tests to `failover_unit_test!` by one
+/// `unit_test!` ahead of its module declarations, the one file of `host` that defines a `unit_test!` of its
+/// own is a model that the Loom build alone compiles, and `failover_unit`'s entry of the committed
+/// inventory lists each test of `host` that a
 /// record of the workspace job cites. The rule refuses a test of `host` among the names of
 /// [`library_placed`], in a registry row that binds it to the library's target and in the
 /// library's lists of the inventory. [`failover_unit_cited`] holds the entry's names to the two

@@ -1,7 +1,9 @@
 # 2026-12-31. Four shipped calls stand in one statement that every build compiles
 
-Each call below stands in one statement with no `cfg` attribute, and what a
-test plants stands in a block of test builds beside it:
+Each call below stands in one statement that a shipped build compiles. The
+statement stands in the function's own block and bears no attribute, and what a
+test plants stands beside it in a block of test builds, which may make the call
+as well:
 
 | Function | File under `crates/kestrike/src/` | Call |
 | --- | --- | --- |
@@ -17,9 +19,13 @@ case of those builds.
 The table `CALLS` of `crates/kestrike/src/sim/shipped_guard_tests.rs` holds the
 four rows. Its case fails where a range under a `cfg` that is false in every
 test build stands in a named function, a range that makes no call included,
-where a block that bears an attribute holds the call inside its function, and
-where the function or its call is not found in what a shipped build compiles. It
-judges no other function: it prints the count of such ranges in each file. The
+where a call that a shipped build compiles stands in an inner block of the
+function or in a statement that bears an attribute, and where the function or
+its call is not found in what a shipped build compiles. Any attribute is
+refused there, `#[cfg(unix)]` among them: a `cfg_attr`, or several conditions
+together, can leave the call out of every test build, and no row needs one. It
+judges no other function: it prints the count of such ranges in each file that
+holds one. The
 crate holds many of them, most of them items and bindings, and a rule for all
 would ask a reason for each. A shipped call that no test build compiles is
 brought to this form and gets a row when it is found.

@@ -108,7 +108,8 @@
 //!   A final status of the volume's newest incarnation latches, or of a later one whose `Starting` status the cell
 //!   lost before a take. The status carries no tenure, so it gives no heartbeat entry and no progress credit, and
 //!   HOST-HEALTH reads its process held where the final status takes the volume's row; behind the final status of
-//!   a refusal that the second slot holds, HOST-HEALTH reads the `Starting` row.
+//!   a refusal that the second slot holds, HOST-HEALTH reads the row that the agent keeps or writes for it, by the
+//!   rule below.
 //!   One final status is stored in no status row and writes none: that of a bring-up held on a warm load that ended
 //!   `collided` or `metadata-failed` ([`VolumeEntry::held_unrefused_load`]). It counts in INCARNATION-ORDER and
 //!   latches by the rule above, which replaces or clears its volume's latch. The status of the volume's row stays as
@@ -120,11 +121,11 @@
 //!   held, as a `Starting` status labelled `held` does. The latch alone turns nothing. The cell holds this final
 //!   status in a slot of its own ([`StatusCell`](super::link::StatusCell)), so its publication replaces no
 //!   untaken status of its incarnation: the agent receives that status first, as the volume's row at the take's
-//!   time, and the final status behind it, in the same turn where no other call holds that slot at the second take,
-//!   so the bit turns when it turns for a hold that hands over no final status. A take that the final status's
-//!   publication keeps out of that slot gives the status that waits in the first slot, and it returns nothing where
-//!   none waits there or where the first slot is held
-//!   by any publication, and the caller's next take gives what waits. While that latch stands, a fresh row of its
+//!   time, and the final status behind it, in the same turn on the terms of
+//!   [`StatusCell::take`](super::link::StatusCell::take), so the bit turns when it turns for a hold that hands over
+//!   no final status. A take that the final status's publication keeps out of that slot gives the status that waits
+//!   in the first slot, and it returns nothing where none waits there or where another call holds the first slot,
+//!   and the caller's next take gives what waits. While that latch stands, a fresh row of its
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report unless the report's
 //!   entry cap leaves it out: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
@@ -132,8 +133,9 @@
 //!   [`VolumeEntry::held_unrefused_load`] asks that the entry carries an account, and the codec refuses an account
 //!   whose first damage and unit counts disagree.
 //!   The second slot holds the final status of a restart refused at a named check or in its lineage arm
-//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it as the
-//!   volume's row, preserving the `Starting` status's `ended` value. That final status is stored in no row either.
+//!   ([`Agent::follows`]). The agent receives the restart's `Starting` status first and keeps it, with
+//!   its `ended` value, as the volume's row until a later status of the incarnation replaces it. That final status
+//!   is stored in no row either.
 //!   A row of its own incarnation keeps its status, whichever that is, and loses the Report metadata. Where the
 //!   volume's row is of another incarnation, or there is none, the agent writes a `Starting` row of its run with no
 //!   entry, labelled `held` where a latch of the volume stood ahead of it, and ends the role's unreported run.
@@ -1552,8 +1554,7 @@ impl Agent {
         }
     }
 
-    /// Clears the latch of `volume` where one stands, and the time its restart grace counts from. [`Agent::latch`]
-    /// calls it for a status that neither latches nor leaves the latch.
+    /// Clears the latch of `volume` where one stands, and the time its restart grace counts from.
     fn unlatch(&mut self, volume: VolumeId) {
         if let Some(at) = (self.latched.iter()).position(|held| held.volume == volume) {
             self.latched.swap_remove(at);

@@ -25,10 +25,11 @@ pub(super) fn trailing() -> bool {
     TRAILING.with(Cell::get)
 }
 
-/// The places of a call of the status cell between two of its acts on the slots' locks and flags, in the call's
+/// Five places of a call of the status cell between two of its acts on the slots' locks and flags, in the call's
 /// order: a take behind its try of the second slot, behind its load of the first slot's flag and behind its release
 /// of the first slot; a publication into the first slot behind its store there and behind its raise of the
-/// superseded incarnation.
+/// superseded incarnation. A take has none behind its look at the superseded incarnation, and a publication of a
+/// final status has none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Between {
     SecondTried,
@@ -562,7 +563,7 @@ fn a_concurrent_take_sees_rising_statuses_and_the_last_one() {
 
 /// The `Starting` status of the run of process `pid`, and that run's final status for a hold on a collided load,
 /// which waits in the cell's second slot.
-fn starting_and_final(pid: u32) -> [Status; 2] {
+pub(super) fn starting_and_final(pid: u32) -> [Status; 2] {
     use crate::host::agent::tests::{OWN, collided_load_final, record};
     let last = collided_load_final(&record(1, OWN, None), run(pid));
     let starting = Status::idle(last.shard, last.volume, run(pid), Phase::Starting);
@@ -570,13 +571,13 @@ fn starting_and_final(pid: u32) -> [Status; 2] {
 }
 
 /// A call of the status cell: a publication of the status it names, or a take.
-type Call = Option<Status>;
+pub(super) type Call = Option<Status>;
 
-const TAKE: Call = None;
+pub(super) const TAKE: Call = None;
 
 /// What a call gave.
 #[derive(Clone, Copy)]
-enum Gave {
+pub(super) enum Gave {
     Published(Status, bool),
     Took(Option<Status>),
 }
@@ -592,7 +593,7 @@ impl std::fmt::Debug for Gave {
     }
 }
 
-fn made(cell: &StatusCell, call: Call) -> Gave {
+pub(super) fn made(cell: &StatusCell, call: Call) -> Gave {
     match call {
         Some(status) => Gave::Published(status, cell.publish(status)),
         TAKE => Gave::Took(cell.take()),
@@ -623,15 +624,16 @@ fn overlapped(
 }
 
 /// The rule of the status cell under one lock, where calls take effect one behind another: a final status waits
-/// behind the other statuses, and each other status drops one of an earlier incarnation.
+/// behind the other statuses, and each other status drops one of an earlier incarnation. Its runs publish no held
+/// status that the cell keeps in the first slot, so the phase alone names a final status here.
 #[derive(Clone, Copy, Default)]
-struct OneLock {
+pub(super) struct OneLock {
     status: Option<Status>,
     last: Option<Status>,
 }
 
 impl OneLock {
-    fn publish(&mut self, status: Status) {
+    pub(super) fn publish(&mut self, status: Status) {
         if status.phase == Phase::Held {
             self.last = Some(status);
             return;
@@ -646,10 +648,10 @@ impl OneLock {
         self.status.take().or_else(|| self.last.take())
     }
 
-    /// Whether this cell gives what `calls` gave in their order, and then `left`. A refused call has no effect, and
-    /// a take that gave nothing can have been refused.
-    fn gives<'g>(mut self, calls: impl IntoIterator<Item = &'g Gave>, left: &[Status]) -> bool {
-        let given = calls.into_iter().all(|gave| match *gave {
+    /// Whether this cell gives what a call gave. A refused call has no effect, and a take that gave nothing can have
+    /// been refused.
+    pub(super) fn gave(&mut self, gave: &Gave) -> bool {
+        match *gave {
             Gave::Published(status, accepted) => {
                 if accepted {
                     self.publish(status);
@@ -658,8 +660,17 @@ impl OneLock {
             }
             Gave::Took(None) => true,
             Gave::Took(taken) => self.take() == taken,
-        });
-        given && std::iter::from_fn(|| self.take()).eq(left.iter().copied())
+        }
+    }
+
+    /// Whether this cell gives what `calls` gave in their order, and then `left`.
+    pub(super) fn gives<'g>(
+        mut self,
+        calls: impl IntoIterator<Item = &'g Gave>,
+        left: &[Status],
+    ) -> bool {
+        calls.into_iter().all(|gave| self.gave(gave))
+            && std::iter::from_fn(|| self.take()).eq(left.iter().copied())
     }
 }
 
@@ -681,9 +692,11 @@ fn sequences<T: Copy>(alphabet: &[T], most: usize) -> Vec<Vec<T>> {
 
 /// Overlapping calls of the cell give what a cell of one lock gives for one order of them, and leave what it leaves.
 /// Every history of at most two publications of two incarnations' statuses and final statuses stands ahead of a
-/// take or of a publication, and at most three calls stand at the places inside it: publications and takes inside a
-/// take, since a park takes on the publisher's thread, and takes inside a publication. The calls run on one thread,
-/// so no run shows a load that reads an older value than the last store.
+/// take or of a publication, and at most three calls stand at its places of [`Between`]: publications and takes
+/// inside a take, since a park takes on the publisher's thread, and takes inside a publication. A publication is
+/// refused only where its slot is held, which here is a final status's inside a take that holds the second. Each
+/// planted call runs to its end on the one thread, so no run has two calls that each wait partway, or a load that
+/// reads an older value than the last store.
 #[test]
 fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
     use Between::{FirstLeft, FirstStored, FullRead, Raised, SecondTried};
@@ -716,9 +729,9 @@ fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
             for others in inside {
                 let (cell, mut one_lock) = (StatusCell::default(), OneLock::default());
                 for &published in &before {
-                    if let Gave::Published(status, true) = made(&cell, published) {
-                        one_lock.publish(status);
-                    }
+                    let gave = made(&cell, published);
+                    assert!(matches!(gave, Gave::Published(_, true)), "alone: {gave:?}");
+                    one_lock.gave(&gave);
                 }
                 let Some((own, gave)) = overlapped(&cell, call, others) else {
                     continue;
@@ -729,9 +742,17 @@ fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
                     let (ahead, behind) = gave.split_at(at);
                     one_lock.gives(ahead.iter().chain([&own]).chain(behind), &left)
                 });
+                let accepted = |gave: &Gave, planted: bool| {
+                    let Gave::Published(status, false) = gave else {
+                        return true;
+                    };
+                    planted && status.phase == Phase::Held
+                };
+                let accepted =
+                    accepted(&own, false) && gave.iter().all(|gave| accepted(gave, true));
                 let places: Vec<Between> = others.iter().map(|(place, _)| *place).collect();
                 assert!(
-                    ordered && !cell.waiting(),
+                    ordered && accepted && !cell.waiting(),
                     "behind {:?}: {own:?} with {gave:?} at {places:?}, and {:?} left",
                     before
                         .iter()
@@ -744,8 +765,12 @@ fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
             }
         }
     }
-    println!("{reached} schedules");
-    assert!(reached > 10_000, "{reached} schedules");
+    // The figure, from the places and the calls. A take has three places, and up to three of five calls stand there in
+    // the places' order: 1 + 5 * 3 + 25 * 6 + 125 * 10 = 1,416 plants behind each of 1 + 4 + 16 = 21 histories,
+    // 29,736. A publication has takes alone planted. A final status passes no place: one plant for each of two behind
+    // the 21, 42. A status passes both places behind the 13 histories that leave a final status waiting, with
+    // 1 + 2 + 3 + 4 = 10 plants, and the first alone behind the other 8, with 4: 2 * (13 * 10 + 8 * 4) = 324.
+    assert_eq!(reached, 29_736 + 42 + 324, "schedules");
 }
 
 /// A take beside a held second slot gives the status that waits in the first slot. It gives no final status, with
@@ -762,9 +787,10 @@ fn a_take_beside_a_held_second_slot_gives_the_first_slot_s_status_and_no_final_s
     assert_eq!((cell.take(), cell.waiting()), (Some(last), false));
 }
 
-/// The cell accepts a successor's `Starting` status at each place of a take of a lone waiting final status. The
-/// final status is an earlier incarnation's, so no take gives it: the takes give the successor's status alone, and
-/// nothing where the publisher's own take has it back ahead of them.
+/// The cell accepts a successor's `Starting` status at each of the three places of a take of a lone waiting final
+/// status. The final status is an earlier incarnation's, and each place stands ahead of the take's look at the
+/// superseded incarnation, so no take gives it: the takes give the successor's status alone, and nothing where the
+/// publisher's own take has it back ahead of them.
 #[test]
 fn a_successor_s_status_is_accepted_at_each_place_of_a_take_of_a_lone_final_status() {
     let [_, last] = starting_and_final(7);
@@ -780,6 +806,10 @@ fn a_successor_s_status_is_accepted_at_each_place_of_a_take_of_a_lone_final_stat
                 matches!(gave[0], Gave::Published(_, true)),
                 "{place:?}: {gave:?}"
             );
+            if let Some(back) = gave.get(1) {
+                let own = matches!(back, Gave::Took(Some(status)) if *status == successor);
+                assert!(own, "{place:?}: the publisher {back:?}");
+            }
             let Gave::Took(taken) = own else {
                 unreachable!("the call is a take");
             };
@@ -797,7 +827,7 @@ fn a_successor_s_status_is_accepted_at_each_place_of_a_take_of_a_lone_final_stat
 }
 
 /// A take that a publication into the first slot refuses gives nothing, and the next take gives what waits: the
-/// published status, and no final status that it superseded.
+/// published status, and no final status, which the publication itself drops here.
 #[test]
 fn a_take_refused_by_a_publication_leaves_its_status_to_the_next_take() {
     let [_, last] = starting_and_final(7);
@@ -816,15 +846,20 @@ fn a_take_refused_by_a_publication_leaves_its_status_to_the_next_take() {
     }
 }
 
-/// A final status that the cell takes behind a later incarnation's status is not superseded: two takes give both, in
-/// the slots' order. A successor of both supersedes it.
+/// A final status that the cell takes behind a later incarnation's status is not superseded, also where that status
+/// superseded one ahead of it: two takes give both, in the slots' order. A successor of both supersedes it. The
+/// incarnation's whole value orders the three: they are one process's by its id, and the low half of each value is
+/// below that of the one ahead.
 #[test]
 fn a_final_status_published_behind_a_later_incarnation_s_status_waits_behind_it() {
-    let [_, late] = starting_and_final(7);
-    let [starting, _] = starting_and_final(8);
-    let [successor, _] = starting_and_final(9);
+    let of = |status: Status, at: u64| Status {
+        incarnation: Incarnation::new((at << 32) + 9 - at).unwrap(),
+        ..status
+    };
+    let [starting, last] = starting_and_final(7);
+    let (late, starting, successor) = (of(last, 1), of(starting, 2), of(starting, 3));
     let cell = StatusCell::default();
-    assert!(cell.publish(starting) && cell.publish(late));
+    assert!(cell.publish(late) && cell.publish(starting) && cell.publish(late));
     assert_eq!([cell.take(), cell.take()], [Some(starting), Some(late)]);
     assert!(cell.publish(starting) && cell.publish(late) && cell.publish(successor));
     assert_eq!((cell.take(), cell.waiting()), (Some(successor), false));

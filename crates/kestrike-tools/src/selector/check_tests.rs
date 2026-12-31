@@ -8895,7 +8895,9 @@ fn a_file_of_host_that_defines_its_own_unit_test_is_a_problem() {
     append_to(&host.join("exit_tests.rs"), KEEPER);
     assert_eq!(
         rule(&scratch, super::host_cited),
-        ["the modules of host that define their own unit_test! are ['exit_tests.rs'], not []"]
+        [
+            "the modules of host that define their own unit_test! are ['exit_tests.rs', 'link_model.rs'], not ['link_model.rs']"
+        ]
     );
 }
 
