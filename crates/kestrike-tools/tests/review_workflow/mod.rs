@@ -2788,10 +2788,10 @@ fn runbook_references_resolve_but_for_the_readmes_placeholders() {
     );
 }
 
-/// `user_pages` returns the pages that `README.md` sends a user to and that no other case of the
-/// reference check reads: `README.md` itself, `SECURITY.md` and each entry named `*.md` directly under
-/// `docs/`, sorted by path, without `docs/DECISIONS.md`, whose entries name files that later changes
-/// removed.
+/// `user_pages` returns `README.md`, `SECURITY.md` and each entry named `*.md` directly under `docs/`,
+/// whether `README.md` links to it or not, sorted by path. It leaves out `docs/DECISIONS.md`, whose
+/// entries name files that later changes removed. Its caller is the one case that holds these pages to
+/// the reference check.
 ///
 /// # Panics
 ///

@@ -1,4 +1,4 @@
-# 2026-12-31. The reference check holds the pages a user is sent to
+# 2026-12-31. The reference check holds `README.md`, `SECURITY.md` and each page directly under `docs/` except `docs/DECISIONS.md`
 
 The review-workflow cases hold the references in the prose of
 `REVIEW.md`, `AGENTS.md`, the pages under `docs/agents/` and the pages
