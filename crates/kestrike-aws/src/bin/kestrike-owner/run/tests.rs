@@ -3829,6 +3829,52 @@ fn a_kept_process_s_line_and_a_run_s_end_each_name_the_panic_the_process_kept() 
     child::run_through(alone, KEPT_CASE, Duration::from_secs(60), panicking);
 }
 
+/// The case whose child parks an owner over a standard error that is a full pipe nobody reads.
+const PARKED_CASE: &str = "run::tests::a_parked_owner_writes_its_custody_line_while_its_standard_error_is_a_full_pipe_nobody_reads";
+/// How long [`parked_unread`] waits for the custody line. The line needs the start of one thread and one
+/// write that an empty pipe takes whole, and the bound ends inside the child's deadline, so a line that
+/// does not come fails the child at its own assertion.
+const CUSTODY_BOUND: Duration = Duration::from_secs(20);
+
+/// An owner that parks in a child whose standard error is a pipe that is full and that nobody reads, and
+/// whose standard output is a pipe the child reads: the parked owner is a thread of the child that `hold`
+/// parks for good, and a second thread reads standard output's first line, for which the child waits
+/// [`CUSTODY_BOUND`]. The full pipe's reading end stays open, so a write to it waits and is not refused.
+/// The child's own streams stand again ahead of the assertion, whose failure then prints.
+fn parked_unread() {
+    let (_unread, full) = io::pipe().expect("a pipe");
+    filled(&full);
+    let (shown, showing) = io::pipe().expect("a pipe");
+    let (reading, read) = std::sync::mpsc::channel();
+    let recorded = {
+        let _full = swapped(full.as_fd(), io::stderr().as_fd());
+        let _shown = swapped(showing.as_fd(), io::stdout().as_fd());
+        std::thread::spawn(|| -> () { Unproven::Parks.hold("a stop stayed unproven") });
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = io::BufReader::new(shown).read_line(&mut line);
+            let _ = reading.send(line);
+        });
+        read.recv_timeout(CUSTODY_BOUND)
+    };
+    let line = "custody kestrike-owner: run: a stop stayed unproven; the process keeps its custody: the \
+                host's IOMMU contains its devices, so end the process\n";
+    assert_eq!(
+        recorded.as_deref(),
+        Ok(line),
+        "the custody line on standard output within {CUSTODY_BOUND:?}"
+    );
+}
+
+/// A parked owner's custody line reaches its standard output whatever becomes of its standard error
+/// ([`parked_unread`]): the supervisor pipes that line into its record, by which a parked child is told
+/// from one that serves. A `hold` that writes its line on standard error first waits in that write for a
+/// reader that never comes and writes no custody line, so the bound passes with none read.
+#[test]
+fn a_parked_owner_writes_its_custody_line_while_its_standard_error_is_a_full_pipe_nobody_reads() {
+    child::run_through(alone, PARKED_CASE, Duration::from_secs(60), parked_unread);
+}
+
 /// A sink of standard error that raises the process's stop request at its first write, as a SIGTERM that
 /// lands while the run's end drains its last line, and keeps what it is given.
 struct Raising(Kept, bool);

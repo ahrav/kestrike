@@ -64,10 +64,14 @@ impl Unproven {
         let head = format!("kestrike-owner: run: {why}{panicked}");
         let Self::Ends(lines) = self else {
             let line = format!("{head}; {KEPT}");
-            let _ = writeln!(std::io::stderr().lock(), "{line}");
+            // The custody line goes to standard output first, so it does not wait on standard error, which
+            // can be a full pipe that nobody reads and whose write then never returns. A write that either
+            // stream refuses stops neither the other write nor the park. A standard output that takes no
+            // byte holds the line on standard error back the same way.
             let _ = std::io::stdout()
                 .lock()
                 .write_all(format!("{CUSTODY}{line}\n").as_bytes());
+            let _ = writeln!(std::io::stderr().lock(), "{line}");
             loop {
                 std::thread::park();
             }
