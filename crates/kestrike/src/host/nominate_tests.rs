@@ -1493,9 +1493,9 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
 /// incarnation 2: the nomination ends by name ahead of its first write. Where host C's attach is recorded
 /// behind the nomination's first read of the volume's record, D's entry is the volume's third and its key
 /// holds incarnation 3 where D's assignment signs 2: the nomination writes its attach record, ends by name
-/// at the first read of the wait for the pair and waits for nothing, and D's own record refuses that key
-/// ([`enroll`]). A nomination that read no incarnation waits in both rows for an enrollment that the
-/// standby's own record refuses in every period.
+/// at the first read of the wait for the pair and waits for nothing; the row holds the incarnation of
+/// D's entry, 3, and that the volume's record shows no enrollment of D. A nomination that read no
+/// incarnation goes on to a wait in each row, which the fixture fails.
 /// The entry's incarnation stands above the assignment's in both rows. In a third the assignment signs 3,
 /// below which the second attach entry's incarnation, 2, stands: the nomination ends by name ahead of its
 /// first write there too, and one that refused an entry above its assignment's incarnation alone goes on
@@ -1767,7 +1767,7 @@ fn owner_polls(store: &Shared) -> Verdict {
 /// point; one whose writes made the owner ask for its retirement fails at that point; and one that wrote
 /// in another order fails the order.
 #[test]
-fn the_writes_beside_an_owner_at_serving_are_the_same_and_it_withdraws_with_no_request() {
+fn an_owner_at_serving_polls_on_until_its_entry_s_end_and_then_withdraws_with_no_request() {
     let store = served();
     assert_eq!(
         owner_polls(&store),
