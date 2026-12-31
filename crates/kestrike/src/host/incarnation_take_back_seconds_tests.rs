@@ -389,6 +389,10 @@ fn nominated(read: &[Second]) -> Option<u64> {
 /// `RB-blocker.md`). So a hold of A turns its host's bit beside the named standby, B's agent nominates, and once A is
 /// fenced B takes the shard over: a second takeover within two minutes of the first.
 ///
+/// The decision of 2026-12-27 in `docs/DECISIONS.md` that opens "One fault of a shard makes one automatic move" reads
+/// otherwise for this road; the case asserts what the code does today, and B's name is an input that stands for a
+/// loop which was started again.
+///
 /// What the helper lays on the seconds is an input and no reading: C's last turn, each start of A, the designation of
 /// B, and the fence of A. The mark of that fence starts B's takeover by itself, with no nomination
 /// (`Takeover::at_mark`). So the helper counts the fence from the first nomination of B's agent and lays none where
