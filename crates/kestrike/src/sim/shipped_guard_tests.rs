@@ -124,7 +124,7 @@ fn every_build_compiles_each_named_shipped_call() {
 
 #[test]
 fn a_named_call_back_under_the_attribute_fails_its_row() {
-    let statements = [
+    let statements: [(&str, &str); CALLS.len()] = [
         (
             "let started = device.start();",
             "failover/restart.rs Restart::run: every test build leaves out \
