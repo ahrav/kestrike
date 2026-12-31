@@ -46,8 +46,8 @@
   (`crates/kestrike-reconciler/kestrike-reconciler.service`, [the reconciler guide](../../agents/reconciler.md#exit-codes)).
 - A restart of the loop delays a takeover and loses none: in 576 runs of the fleet, one lost host was taken over
   behind every restart of the loop. A run keeps each takeover's fence in its own memory, and the fence marks
-  the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default
-  `detach_settle_us` of 300 s and `tick_us` of 10 s. A restart starts every fence in flight again, at 620 s
+  the lost owner's entry two settle periods and two ticks behind its detach, 620 s at the default `detach_settle_us` of 300 s and `tick_us` of
+  10 s; over a listing that already omits the owner's instance it requests none, and the mark stands behind two settled listings. A restart starts every fence in flight again, at 620 s
   from the new run's first survey, so one restart makes a takeover up to 695 s later: those 620 s and the
   unit's `RestartSec` of 75 s. A run can mark an owner 620 s behind the survey that reads the owner's detach,
   the sample that has to stand ahead of the fence, so a service whose every run ends inside about 620 s marks no

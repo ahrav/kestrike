@@ -1095,7 +1095,7 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   withdrawn and polling (`withdrawn` in `host/serve.rs`).
 - **Timeout:** `{takeover_wait}`: the fence's mark, ahead of which no takeover writes, stands two settle
   periods and two ticks behind the loop's detach at the earliest, 620 s at the default configuration.
-  `shard-blocked` tickets after three reports of class `blocked`. A firing of
+  Where the volume's listing already omits the instance the loop requests no detach, and no call starts that count: read the recorded mark and the listing, as [step T2](#step-t2-stop-the-stalled-owner-process) states. `shard-blocked` tickets after three reports of class `blocked`. A firing of
   the row ends at a status that counts no blocked shard, and it fires again only once 30 consecutive statuses
   have counted none (`again` of the row in `failover/report/alarms.json`): a count that returns sooner
   resumes the ended firing and raises no second ticket. The row reads the zone's count, so another shard that
@@ -1238,6 +1238,7 @@ successor observation or a planned exit closed the flip first. It ends at its ne
 - **Timeout:** `{takeover_wait}`: where a standby takes the shard over, the fence's mark, ahead of which no takeover
   writes, stands two settle periods and two ticks behind the loop's detach at the earliest, 620 s at the default
   configuration.
+  Where the volume's listing already omits the instance the loop requests no detach, and no call starts that count: read the recorded mark and the listing, as [step T2](#step-t2-stop-the-stalled-owner-process) states.
 - **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The restart refuses:
   return to step 2 and take its check through step 3. `entries.withdrawal` reads `planned`: follow
   [RB-handoff](RB-handoff.md#step-3-watch-the-exit). `entries.ended` reads `stopped`: read the shard record.
@@ -3735,7 +3736,7 @@ record the entry and escalate to `{escalation_owner}` with it.
   successor serves, the shard serves nothing, and no constant bounds that time. The grace, the standby's finding and
   the loop's detach come first. The loop's mark, ahead of which no takeover writes, stands 620 s behind that detach at
   the earliest at the default configuration, and later where a listing still holds the attachment or cannot be read.
-  The successor's start follows
+  Where the volume's whole listing already omits the instance, the loop requests no detach (`ZoneLoop::detach`), so no call starts that count, and the mark needs its two settled listings all the same: read the volume record for the host's mark, a `Detach` with no instance behind its ended entry, and the volume's listing. The successor's start follows
   ([when a host or a volume is lost](../../sizing.md#when-a-host-or-a-volume-is-lost)). The takeover needs the
   supervisor held for the grace: a supervisor that runs the next incarnation sooner ends the silence, the bit stays
   true, and the new incarnation
@@ -5415,6 +5416,7 @@ standby that suspects itself reads `SelfSuspect` ahead of this blocker
   owner once the mark of every displaced host stands.
 - **Timeout:** `{takeover_wait}`: the fence's mark, ahead of which no takeover writes, stands two settle
   periods and two ticks behind the loop's detach at the earliest, 620 s at the default configuration.
+  Where the volume's listing already omits the instance the loop requests no detach, and no call starts that count: read the recorded mark and the listing, as [step T2](#step-t2-stop-the-stalled-owner-process) states.
 - **Deviation:** the row reads `Unobserved`, or it reads another blocker or none on a document whose `complete.store`,
   `complete.instances` or `complete.reports` reads false: the document does not judge the premise, and the page does
   not ring a second time when the row returns. Keep this step open, take the unread source by its own ticket, and read
