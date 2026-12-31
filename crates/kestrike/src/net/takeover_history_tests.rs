@@ -6364,7 +6364,11 @@ fn an_invalidation_acknowledged_during_a_warm_load_is_followed_by_no_hit() {
     let taken = taken.expect("premise: C's takeover");
     let (unopened, hits, removed, behind) =
         serve_rounds(&mut world, taken, Source::Named, round, live);
-    let acknowledged = |n: &&u8| answers.iter().any(|round| round[usize::from(**n) - 1].is_ok());
+    let acknowledged = |n: &&u8| {
+        answers
+            .iter()
+            .any(|round| round[usize::from(**n) - 1].is_ok())
+    };
     let undone: Vec<&u8> = hits.iter().filter(acknowledged).collect();
     assert!(
         undone.is_empty(),
