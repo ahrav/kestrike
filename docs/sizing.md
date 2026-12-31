@@ -3598,12 +3598,12 @@ In a larger one, while the journal has no more blocks below its capacity than
 those and 5, the flush interval alone seals no open block that holds
 INVALIDATEs alone. 32 full blocks take at least 1,728 INVALIDATEs. On `nvme`
 they take at least 5,056 where the running session stored each object, and at
-least 3,840 where an earlier one did, as behind a restart or a roll. Plan a
-mix of the two with 3,840.
+least 3,840 where an earlier one did, as behind a restart or a roll.
 On `nvme` and `hdd` a device whose atomic unit is below 4,096 bytes gets a tag
 in each sector of a block behind the first, so 32 full blocks take fewer: at
 least 1,664 on `hdd`, and on `nvme` at least 4,928, or 3,712 where an earlier
-session stored each object
+session stored each object. Plan a mix of the two sessions with the count of
+the earlier one
 (`storage::recovery::suffix_invalidate_room_tests::the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each`).
 A block that is sealed before it is full takes fewer. A checkpoint pass and a
 planned exit seal the open block, and so does the flush interval once the block

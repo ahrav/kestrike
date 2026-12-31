@@ -3753,10 +3753,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          larger one, while the journal has no more blocks below its capacity than those and {span}, the flush interval \
          alone seals no open block that holds INVALIDATEs alone. {kept} full blocks take at least {long} INVALIDATEs. On \
          `nvme` they take at least {short} where the running session stored each object, and at least {earlier} where an \
-         earlier one did, as behind a restart or a roll. Plan a mix of the two with {earlier}. On `nvme` and `hdd` a \
+         earlier one did, as behind a restart or a roll. On `nvme` and `hdd` a \
          device whose atomic unit is below 4,096 bytes gets a tag in each sector of a block behind the first, so {kept} \
          full blocks take fewer: at least {tagged_long} on `hdd`, and on `nvme` at least {tagged_short}, or \
-         {tagged_earlier} where an earlier session stored each object \
+         {tagged_earlier} where an earlier session stored each object. Plan a mix of the two sessions with the count of \
+         the earlier one \
          (`storage::recovery::suffix_invalidate_room_tests::the_kept_blocks_take_54_invalidates_each_and_158_or_120_in_the_short_form_and_a_replay_reads_each`).",
     ));
     let oldest_ns = row.limits.oldest_ns;
