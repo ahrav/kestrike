@@ -9,7 +9,7 @@ use super::super::super::publication_tests::{drain as serve, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
-use super::super::super::recovery::checkpoint::Checkpoint;
+use super::super::super::recovery::checkpoint::{Checkpoint, Chunk, SlotLoad};
 use super::super::super::recovery::checkpoint_tests::{payload_of, unit_with};
 use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{placed_body, remove as removal, sealed_bodies};
@@ -20,7 +20,9 @@ use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
     Device, TestVolume, arena_with, attach_over, block_write, fenced, prefix_layout,
 };
-use super::super::super::{IO_UNIT, MaintainDue, MetadataOutcome, ReserveError, Storage};
+use super::super::super::{
+    IO_UNIT, MaintainDue, MetadataOutcome, OpenReason, ReserveError, Storage,
+};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with;
 use super::WarmSource;
@@ -30,8 +32,8 @@ use super::read_tests::{
 };
 use super::sim_tests::SUFFIX_LIMITS;
 use super::tests::{
-    decoded, handed, live, many_with, read_or_miss, relaunch_in, replayed, served, settle, tick,
-    two_shards_with, units, written_in,
+    DESTINATIONS, decoded, handed, live, many_with, printed, read_or_miss, relaunch_in, replayed,
+    served, settle, tick, two_shards_with, units, written_in,
 };
 use crate::failover::records::Suffix;
 
@@ -118,7 +120,7 @@ fn open_tail(storage: &Storage<TestPlatform>) -> Result<TailPlace, ReserveError>
     storage.open_tail_unit(1, &mut None, &mut WorkBudget::new(1 << 16))
 }
 
-fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
+pub(super) fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
     let own = Suffix {
         session: volume.authority.session().get(),
         start: 0,
@@ -476,6 +478,122 @@ fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
 }
 
 #[test]
+fn a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them()
+ {
+    let lacks = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
+    refused_and_opened(lacks, 4_097);
+    let without_a_figure = || prefixed_storage_with(|volume| volume.tails_short = Some(0));
+    refused_and_opened(without_a_figure, 0);
+}
+
+fn refused_and_opened(short: fn() -> Storage<TestPlatform>, lacks_bytes: u64) {
+    let (store, mut entries, _) = written_in(sharing, 3);
+    let plants = plant(&mut entries, &[(1, 5), (2, 5)]);
+    reopen(
+        short,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            settle(volume, control);
+            let refused = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+            assert_eq!(volume.metadata_outcome(), refused);
+            assert_eq!(volume.recovery_report().warm.installed, 0);
+            assert!(!volume.recovery.warm_droppable(), "the checkpoint is kept");
+            assert_eq!(
+                volume.open_reason(),
+                OpenReason::SharedPages { lacks_bytes }
+            );
+            let budget = &mut WorkBudget::new(1 << 16);
+            assert!(storage.reserve(Some(0), Some(40), budget).is_err());
+        },
+    );
+    reopen(
+        sharing,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.installed, warm.omitted_places), (3, 0));
+        },
+    );
+    let (store, entries, _) = written_in(sharing, 3);
+    reopen(
+        short,
+        &store,
+        (&entries, &[]),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            assert_eq!(
+                volume.recovery_report().warm.installed,
+                3,
+                "no object has a row"
+            );
+            assert_eq!(served(storage, volume, control, 3)[4..], [3; 40]);
+        },
+    );
+}
+
+#[test]
+fn a_shortage_of_the_tables_keeps_the_checkpoint_beside_an_object_past_the_largest_in_one_piece_and_in_two()
+ {
+    use crate::host::fallback::{Account, Held, Verdict, decide};
+    let short = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
+    let (store, mut entries, _) = written_in(sharing, 2);
+    let long = ExtentLocator::new(4, 5).unwrap();
+    entry_of(&mut entries, 2).extents = vec![long.bits()];
+    let ended = |make: fn() -> Storage<TestPlatform>, entries: &[CaptureEntry], pieces: usize| {
+        let load = |storage: &Storage<TestPlatform>, _| {
+            let mut shards = vec![Vec::new(); DESTINATIONS];
+            let held = printed(storage, entries);
+            for (shard, held) in shards.iter_mut().zip(held.chunks(held.len() / pieces)) {
+                shard.push(Chunk::holding(held));
+            }
+            SlotLoad::handed(shards)
+        };
+        relaunch_in(make, &store, &[], load, |_, volume, control| {
+            settle(volume, control);
+            let (outcome, warm) = (volume.metadata_outcome(), volume.recovery_record().warm);
+            let verdict = decide(&Account {
+                outcome,
+                cause: warm.cause,
+                unread_units: warm.unread_units,
+                failed_read: warm.failed_reads.any,
+                unread_blocks: warm.suffix_missed,
+                authority: crate::failover::serving::State::Recovering,
+                identity: true,
+                covered: true,
+                cold_root: true,
+                spent: false,
+            });
+            (outcome, volume.open_reason(), verdict)
+        })
+    };
+    let refused = |refusal| MetadataOutcome::Unloadable(refusal);
+    let alone = ended(short, &entries, 1);
+    assert_eq!(
+        (alone.0, alone.2),
+        (refused(LoadRefusal::Unrestorable), Verdict::Drop),
+        "premise: with no row on a shared page the long object's refusal alone may drop the checkpoint"
+    );
+    plant(&mut entries, &[(1, 5)]);
+    for reversed in [false, true] {
+        for pieces in [1, 2] {
+            assert_eq!(
+                ended(short, &entries, pieces),
+                (
+                    refused(LoadRefusal::Memory),
+                    OpenReason::SharedPages { lacks_bytes: 4_097 },
+                    Verdict::Hold(Held::Cause)
+                ),
+                "{pieces} pieces, reversed: {reversed}"
+            );
+        }
+        entries.reverse();
+    }
+}
+
+#[test]
 fn a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish() {
     let apart = || prefixed_storage_with(|_| {});
     type Make = fn() -> Storage<TestPlatform>;
@@ -573,6 +691,7 @@ mod sealed {
         a_tail_unit_holds_as_many_restored_members_as_a_page_has_rows,
         a_member_that_the_load_read_and_did_not_install_marks_its_unit,
         a_load_counts_each_member_by_the_unit_its_row_or_its_record_names,
+        a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them,
         a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish,
         a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them,
     }

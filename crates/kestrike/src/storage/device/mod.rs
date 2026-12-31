@@ -204,12 +204,10 @@ pub use identify::{
 pub(crate) use packet::{MEMPOOL_FLAGS, object_overhead};
 pub use packet::{PRIVATE, PacketLayout, RECEIVE_DATA, RECEIVE_PRIVATE};
 pub(crate) use pool::PoolAnchor;
-#[cfg(test)]
-pub(crate) use pool::Pools;
 pub use pool::{
     Buffer, BufferPoolReport, HoldError, NicHold, PoolExhausted, RxPosted, SourceRange, SpanError,
 };
-pub(crate) use pool::{Pool, Postings};
+pub(crate) use pool::{Pool, Pools, Postings};
 pub use profile::{
     AtomicsRefusal, Boundary, DeriveRefusal, PersistenceProfile, ProfileKind, ProfileRefusal,
     UnitSource, completion_is_durable,
@@ -227,12 +225,14 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+#[cfg(test)]
+pub(crate) use shape::STALLED_JOINS_UNDER;
 pub(crate) use shape::ShapeHeld;
 pub use shape::{
     AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
     ReportShare, Rest, SMALL_EXTENT, ShapeMember, ShapeRefusal, Shaped,
 };
-pub(crate) use shape::{Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
+pub(crate) use shape::{FewWrites, Follows, KindFacts, PUTS_MOST, WALK_SLOTS_MOST};
 #[cfg(any(test, kestrike_lab))]
 pub use spdk::BoundClaim;
 #[cfg(test)]

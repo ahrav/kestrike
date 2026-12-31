@@ -646,12 +646,14 @@ fn a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park() {
             let parks = if arm == Asked::WhileAStopWaits { 2 } else { 1 };
             let reached = Arc::new(AtomicU8::new(0));
             let at_a_park = {
+                let arrived = Arc::new(AtomicU8::new(0));
                 let (reached, case) = (Arc::clone(&reached), std::thread::current());
                 move || {
-                    // The arm's last park is reached: the refusal ends here, ahead of the hook's own drop and of the case's reads.
-                    if reached.fetch_add(1, Ordering::SeqCst) + 1 == parks {
+                    // The final park hook restores allocation before it drops and before `reached` lets the case begin reads that allocate.
+                    if arrived.fetch_add(1, Ordering::SeqCst) + 1 == parks {
                         refuse_every(false);
                     }
+                    reached.fetch_add(1, Ordering::SeqCst);
                     case.unpark();
                 }
             };

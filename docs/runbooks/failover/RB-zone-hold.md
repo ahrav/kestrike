@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 42 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -86,8 +86,12 @@ one shard on them
 
 The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
 for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
-stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts, and at
-three unhealthy owner hosts no standby takes over. With the hold kept 400 seconds behind the first restart it stood on one host in
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. Once
+three hosts report themselves unhealthy, no standby nominates an owner on such a report any more: that would take a
+second kind of observer, and this build has one kind. So the shard of an owner on such a host is taken over only where
+the owner bears the mark of a fence that began ahead of that. An owner that falls silent is outside that rule: a standby
+that gathers its quorum still nominates it, and its shard is taken over under the hold.
+With the hold kept 400 seconds behind the first restart it stood on one host in
 each of six simulated zones of 8 to 24 hosts, the shards that it took out were taken over, and a `Rollback` brought
 every host back
 (`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).
