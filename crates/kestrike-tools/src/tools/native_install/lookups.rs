@@ -5,7 +5,11 @@
 //! of the pinned DPDK's configuration that the host of each install record answers with "found",
 //! rows H1 to H3 of the script's head comment. One probe stands for each operand:
 //!
-//! - a HEADER: the compiler preprocesses `#include <HEADER>`, as Meson's `cc.has_header` does;
+//! - a HEADER: the compiler preprocesses the text of Meson's `cc.has_header`, which asks
+//!   `__has_include("HEADER")` where the compiler defines that operator and includes
+//!   `<HEADER>` where it does not. With the operator the probe tells whether the header is
+//!   present and reads none of its contents, so a header that is found counts as held whatever
+//!   its own text does, as the configuration counts it;
 //! - a LIBRARY: the compiler links a program of no statement with `-lLIBRARY` into FILE, as
 //!   `cc.find_library` does;
 //! - a PACKAGE: `pkg-config --exists PACKAGE`.
@@ -51,6 +55,22 @@ const LIBRARIES: &str = "--libraries";
 const PACKAGES: &str = "--packages";
 /// The program a link probe compiles.
 const PROGRAM: &[u8] = b"int main(void) { return 0; }\n";
+
+/// The text of the probe of `header`, as Meson's `cc.has_header` writes it for a header of no
+/// prefix: a presence test where the compiler defines `__has_include`, and the header's
+/// inclusion where it does not.
+fn presence(header: &[u8]) -> Vec<u8> {
+    [
+        b"#ifdef __has_include\n #if !__has_include(\"".as_slice(),
+        header,
+        b"\")\n  #error \"Header '",
+        header,
+        b"' could not be found\"\n #endif\n#else\n #include <",
+        header,
+        b">\n#endif\n",
+    ]
+    .concat()
+}
 
 /// The words of the variable `name` of `environ`, parted at spaces, tabs and line feeds.
 fn parted(environ: &Environ, name: &str) -> Vec<OsString> {
@@ -104,8 +124,10 @@ pub(crate) fn lacking(
     let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
     let mut lacking = Vec::new();
     for header in headers {
-        let text = [b"#include <", header.as_bytes(), b">\n"].concat();
-        if !compiled(&[&words(&["-E", "-x", "c", "-"])], &text) {
+        if !compiled(
+            &[&words(&["-E", "-x", "c", "-"])],
+            &presence(header.as_bytes()),
+        ) {
             lacking.push(format!("the header {}", header.to_string_lossy()));
         }
     }
@@ -128,8 +150,8 @@ pub(crate) fn lacking(
 }
 
 /// Whether a probe can carry each of `headers` and `packages` as it was given. A header's name
-/// stands in the probe's text up to the first `>`, `"` or line feed it holds, so one with such
-/// a byte asks for another file, and `pkg-config` takes a word that opens with `-` as an option
+/// stands in the probe's text between quotes and between `<` and `>` on one line, so one that
+/// holds `>`, `"` or a line feed asks for another file, and `pkg-config` takes a word that opens with `-` as an option
 /// and answers for no package.
 fn carried(headers: &[OsString], packages: &[OsString]) -> bool {
     let ends = |byte: &u8| matches!(byte, b'>' | b'"' | b'\n');

@@ -2021,11 +2021,11 @@ fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_cl
 }
 
 /// A stand-in `cc` that answers the probes of the build host's lookups itself: a preprocessing
-/// of `#include <NAME>` from standard input exits 1 for each NAME of `headers` and 0 for every
-/// other, and a link that names `-lnuma` exits 0 where `library` holds and 1 where it does not.
-/// Each probe first writes the file `side-output` into the directory it starts in, as a
-/// compiler writes an output that its words name by a relative path. Every other start goes to
-/// `cc`, the host's compiler.
+/// from standard input of a text that names `<NAME>` exits 1 for each NAME of `headers` and 0
+/// for every other, and a link that names `-lnuma` exits 0 where `library` holds and 1 where it
+/// does not. Each probe first writes the file `side-output` into the directory it starts in, as
+/// a compiler writes an output that its words name by a relative path. Every other start goes
+/// to `cc`, the host's compiler.
 fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
     let patterns: Vec<String> = headers.iter().map(|name| format!("*'<{name}>'*")).collect();
     let refused = match patterns.is_empty() {

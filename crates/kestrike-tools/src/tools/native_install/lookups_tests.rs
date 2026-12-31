@@ -51,9 +51,18 @@ fn asked(environ: &Environ, file: &Path) -> Vec<String> {
     )
 }
 
+/// The text of a header's probe, written out by hand as Meson 0.63's `has_header` sends it for
+/// a header of no prefix.
+fn presence(name: &str) -> String {
+    format!(
+        "#ifdef __has_include\n #if !__has_include(\"{name}\")\n  #error \"Header '{name}' could \
+         not be found\"\n #endif\n#else\n #include <{name}>\n#endif"
+    )
+}
+
 /// Each probe is one start with the words and the text of its kind, in the operands' order: a
-/// header is preprocessed from `#include <NAME>`, the library is linked into FILE from a program
-/// of no statement, and the package is asked of `pkg-config --exists`. No probe takes a word of
+/// header is preprocessed from the presence test of `cc.has_header`, the library is linked into
+/// FILE from a program of no statement, and the package is asked of `pkg-config --exists`. No probe takes a word of
 /// `CFLAGS` or of `LDFLAGS`, which the case sets. The lines are written out by hand. A word
 /// that handed either variable to a probe, linked without the program's text or asked
 /// `pkg-config` ahead of the compiler writes other lines.
@@ -71,11 +80,14 @@ fn each_probe_starts_with_the_words_and_the_text_of_its_kind_in_the_operands_ord
     ];
     assert_eq!(asked(&environ(&bin, &log, &flags), &file), [""; 0]);
     let expected = format!(
-        "cc -E -x c - <#include <numaif.h>\n\
-         cc -E -x c - <#include <execinfo.h>\n\
-         cc -E -x c - <#include <linux/userfaultfd.h>\n\
+        "cc -E -x c - <{}\n\
+         cc -E -x c - <{}\n\
+         cc -E -x c - <{}\n\
          cc -x c -o {} - -lnuma <int main(void) {{ return 0; }}\n\
          pkg-config --exists openssl\n",
+        presence("numaif.h"),
+        presence("execinfo.h"),
+        presence("linux/userfaultfd.h"),
         file.display()
     );
     assert_eq!(fs::read_to_string(&log).unwrap(), expected);
@@ -163,8 +175,8 @@ fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_o
     let named = environ(&bin, &log, &[("CC", "own-cc --sysroot=/s")]);
     assert_eq!(asked(&named, &file), [""; 0]);
     let started = fs::read_to_string(&log).unwrap();
-    let first = "own-cc --sysroot=/s -E -x c - <#include <numaif.h>\n";
-    assert!(started.starts_with(first), "{started}");
+    let first = format!("own-cc --sysroot=/s -E -x c - <{}\n", presence("numaif.h"));
+    assert!(started.starts_with(&first), "{started}");
     let compiler = [
         "the header numaif.h",
         "the header execinfo.h",
@@ -203,7 +215,46 @@ fn a_header_s_bytes_reach_the_compiler_as_given_and_the_printed_name_is_the_loss
         &[],
     );
     assert_eq!(lacking, ["the header a\u{fffd}b.h"]);
-    assert_eq!(fs::read(&log).unwrap(), b"#include <a\xffb.h>\n");
+    let text = fs::read(&log).unwrap();
+    for form in [&b"(\"a\xffb.h\")"[..], b"'a\xffb.h'", b"<a\xffb.h>"] {
+        let held = text.windows(form.len()).any(|window| window == form);
+        assert!(held, "{:?}", String::from_utf8_lossy(&text));
+    }
+    assert!(
+        !text
+            .windows(3)
+            .any(|window| window == "\u{fffd}".as_bytes())
+    );
+}
+
+/// A header's probe tells whether the header is present and reads none of its contents, as
+/// `cc.has_header` does with a compiler that defines `__has_include`: the host's compiler finds
+/// a header whose one line is an `#error` and counts it as held, and it lacks a header of no
+/// file. The directory stands among the words of `CC`. A word that preprocessed an inclusion of
+/// the header lacks the first one as well, where the configuration writes its line.
+#[test]
+fn a_header_that_is_found_is_held_whatever_its_text_does_and_one_of_no_file_is_lacked() {
+    let scratch = Scratch::new("lookups-presence");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    let include = scratch.0.join("include");
+    fs::create_dir(&include).unwrap();
+    fs::write(
+        include.join("stops.h"),
+        "#error this header stops a compile\n",
+    )
+    .unwrap();
+    let compiler = format!("cc -I{}", include.display());
+    let environ = environ(&bin, &log, &[("CC", compiler.as_str())]);
+    let headers = names(&["stops.h", "of-no-file.h"]);
+    let lacking = lacking(
+        &environ,
+        OsStr::new("/nonexistent/probe"),
+        &headers,
+        &[],
+        &[],
+    );
+    assert_eq!(lacking, ["the header of-no-file.h"]);
 }
 
 /// The operands part at `--libraries` and at `--packages` behind it; a call without either is

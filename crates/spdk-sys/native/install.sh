@@ -244,10 +244,11 @@
 # so a build on a host that lacks one would end at `record`, behind the whole
 # build, on other headers than a record holds.
 #
-#   H1  A header of HOST_HEADERS. The compiler preprocesses `#include <NAME>`,
-#       as Meson's `cc.has_header` does: numaif.h (RTE_HAS_LIBNUMA, with the
-#       library of H2), execinfo.h (RTE_BACKTRACE) and linux/userfaultfd.h
-#       (RTE_LIBRTE_VHOST_POSTCOPY).
+#   H1  A header of HOST_HEADERS. The compiler preprocesses the presence test
+#       of Meson's `cc.has_header`, `__has_include("NAME")`, or includes
+#       <NAME> where it defines no such operator: numaif.h (RTE_HAS_LIBNUMA,
+#       with the library of H2), execinfo.h (RTE_BACKTRACE) and
+#       linux/userfaultfd.h (RTE_LIBRTE_VHOST_POSTCOPY).
 #   H2  A library of HOST_LIBRARIES. The compiler links a program of no
 #       statement with `-lNAME`, as `cc.find_library` does: numa
 #       (RTE_HAS_LIBNUMA, and through it RTE_EAL_NUMA_AWARE_HUGEPAGES and
