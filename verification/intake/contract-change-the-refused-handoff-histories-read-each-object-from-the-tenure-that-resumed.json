@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-the-refused-handoff-histories-read-each-object-from-the-tenure-that-resumed",
+  "kind": "contract-change",
+  "changed": "Three records change in the readings of their main arm: planned-handoff-to-a-target-of-one-pool-slot-fewer-resumes-ahead-of-the-withdrawal, planned-handoff-to-a-target-of-equal-slots-and-a-larger-reserve-resumes-ahead-of-the-withdrawal and planned-handoff-to-a-target-of-the-owners-other-limits-and-a-smaller-largest-object-resumes-ahead-of-the-withdrawal. Each invariant gains one reading: the tenure that resumed answered the GET of each object the owner holds with its exact bytes before it stopped, eight, four and five objects. Before this row each history read those bytes from the owner's restart alone, which shows what the device and the record hold and leaves open what the owner that went on answers; the restart's reading stays. Each invariant narrows one reading, since the tenure now serves on behind the resume and its own duties can certify its suffix in that time: the store holds the shard record the request was sealed for, whole, at the end of the turn that resumed the tenure, and at the tenure's end it holds that record with no member but its ancestry changed. Each transition states the GETs sent to the tenure that resumed. No other word of the three invariants changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-to-a-target-of-equal-slots-and-a-larger-reserve-resumes-ahead-of-the-withdrawal",
+    "reason": "The invariant of each of the three records states the reading in the clause that begins \"behind that judge, the tenure that resumed answered\", and the record's test asserts it: assert_resumed of host::duties::transfer_tests::target_tests holds the answers that the driver harness collected behind the resume (GETS_ON and the served_on member of Requested in host::duties::transfer_tests), one GET of each held key in key order, to the seeded cycles' judge (host::duties::step_tests::judged). Read once on the tree of this row, on one host: under a resume that leaves the owner's admission lost for the cause target (a change of Owner::resume that is not committed), the three cases fail at that reading with each GET ended OwnerUnavailable, and the three cases as they stood before this row pass."
+  }
+}

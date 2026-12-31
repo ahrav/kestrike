@@ -423,6 +423,7 @@ fn pre_boundary_renewal(latched: bool) -> PreBoundary {
 #[derive(Debug, PartialEq, Eq)]
 struct Replayed {
     answer: Result<State, ReadinessError>,
+    asked: Vec<State>,
     readiness: State,
     latched: bool,
 }
@@ -506,14 +507,21 @@ fn format(volume: &mut TestVolume<'_, '_>, control: &SimControl) -> Formatted {
 }
 
 fn cold_replay(step: Step, latched: bool) -> Replayed {
-    let (arena, storage) = (plain_arena(), plain_storage(2));
+    let (arena, storage) = (plain_arena(), Rc::new(plain_storage(2)));
     let (mut volume, control) = replaying(&storage, &arena, step);
     if latched {
         control.set_gone();
     }
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let (word, read) = (Rc::clone(&storage), Rc::clone(&asked));
+    control.at_loss_query(Some(Rc::new(move || {
+        read.borrow_mut().push(word.readiness.state());
+    })));
     let answer = replay(&mut volume, &storage, step);
+    control.at_loss_query(None);
     Replayed {
         answer,
+        asked: asked.take(),
         readiness: volume.readiness(),
         latched: volume.lost,
     }
@@ -745,14 +753,20 @@ fn a_window_or_readiness_grant_behind_a_latched_loss_is_refused() {
             ("3 begin_replay", Step::Begin),
             ("4 complete_replay", Step::Complete),
         ] {
+            let asked = match step {
+                Step::Begin => vec![State::Loaded],
+                Step::Complete => vec![State::Replaying],
+            };
             let expected = match latched {
                 false => Replayed {
                     answer: Ok(State::Live),
+                    asked,
                     readiness: State::Live,
                     latched,
                 },
                 true => Replayed {
                     answer: Err(ReadinessError::Ended(State::Withheld)),
+                    asked,
                     readiness: State::Withheld,
                     latched,
                 },
@@ -895,9 +909,6 @@ struct Boundary {
     released: Result<bool, ReceiveError>,
 }
 
-/// A one-command budget submits the first extent's final payload segment and leaves its header staged. With the
-/// pool gate held, the retry returns `Lost` if accepting the staged header latches loss; otherwise, the gate blocks
-/// the next extent and the retry returns `TableFull`.
 fn extent_boundary(latched: bool) -> (Boundary, usize) {
     use super::super::geometry::EXTENT_PAYLOAD;
     use super::super::sequence_write_tests::{payload, reserve, storage as sequence_storage};
@@ -950,7 +961,7 @@ fn a_fill_behind_a_latched_loss_takes_the_bytes_through_the_latched_segment_alon
                 false => Err(ReceiveError::TableFull),
                 true => Err(ReceiveError::Lost),
             },
-            accepted: 1,
+            accepted: if latched { 1 } else { 2 },
             received: end as u64,
             released: match latched {
                 false => Ok(true),
@@ -1250,6 +1261,11 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
             storage_closed: machine == serving::State::Withdrawn,
             ..bootstrapping(machine, readiness, 1)
         };
+        let stopped = || Gate {
+            phase_ended: true,
+            storage_closed: true,
+            ..bootstrapping(serving::State::Withdrawn, State::Withheld, 1)
+        };
         let not_holder = || Gate {
             outcome: MetadataOutcome::Unfenced(GateRefusal::NotHolder),
             ..refused_gate()
@@ -1259,7 +1275,7 @@ fn a_gate_or_a_publication_behind_a_latched_loss_is_refused() {
                 "7 gate",
                 restart_gate(own(), latched),
                 admitted(),
-                unformatted(serving::State::Withdrawn, State::Withheld),
+                stopped(),
             ),
             (
                 "7 gate judged by its own Report",

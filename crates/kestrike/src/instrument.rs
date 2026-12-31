@@ -4,8 +4,10 @@
 //! `alloc`, `alloc_zeroed` and `realloc` as allocations and `dealloc` as
 //! frees, on the calling thread, with the bytes each call requests. The
 //! crate's tests install it as the global allocator. A test build with debug
-//! assertions on also compiles a one-shot refusal: a thread arms it, and its
-//! next `alloc`, `alloc_zeroed` or `realloc` returns null. A test build with
+//! assertions on also compiles two refusals. One is one-shot: a thread arms
+//! it, and its next `alloc`, `alloc_zeroed` or `realloc` returns null. The
+//! other covers the process: while a case holds it set, each such call of
+//! every thread returns null. A test build with
 //! debug assertions off forwards every call to the system allocator.
 //!
 //! Per-thread counters prevent concurrent tests from affecting one another.
@@ -171,10 +173,29 @@ pub(crate) fn refusals() -> usize {
 #[cfg(debug_assertions)]
 fn refused() -> bool {
     let fired = REFUSE_NEXT.with(|armed| armed.replace(false));
+    let fired = fired || REFUSE_EVERY.load(std::sync::atomic::Ordering::SeqCst);
     if fired {
         REFUSALS.with(|count| count.set(count.get() + 1));
     }
     fired
+}
+
+/// Whether every thread's allocations are refused ([`refuse_every`]).
+#[cfg(test)]
+#[cfg(debug_assertions)]
+static REFUSE_EVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets or lifts the refusal of every allocation of the process: while it
+/// stands, each `alloc`, `alloc_zeroed` and `realloc` of every thread
+/// through [`CountingAlloc`] returns null, and a free goes through as
+/// ever. An infallible allocation that meets the refusal aborts the
+/// process, so a case sets it in a child process of its own, around a path
+/// on which no thread may allocate, and lifts it ahead of its own next
+/// allocation.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn refuse_every(refused: bool) {
+    REFUSE_EVERY.store(refused, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -182,12 +203,14 @@ fn refused() -> bool {
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 // SAFETY: every method forwards its exact arguments to `System` and returns
-// its result unchanged, with one exception in a test build with debug
+// its result unchanged, with two exceptions in a test build with debug
 // assertions on: after `refuse_next` arms a refusal, the thread's next call
 // to `alloc`, `alloc_zeroed` or `realloc` returns null before reaching
-// `System`. Null is the `GlobalAlloc` contract's report of a failed
+// `System`, and while `refuse_every` holds its refusal set, each such call
+// of every thread does. Null is the `GlobalAlloc` contract's report of a failed
 // allocation, and a `realloc` that returns null leaves its block valid. The
-// counter and refusal updates touch only thread-local `Cell`s and never
+// counter and refusal updates touch only thread-local `Cell`s and one
+// atomic flag and never
 // allocate.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {

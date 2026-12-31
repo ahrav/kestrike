@@ -18,11 +18,22 @@ pub struct Service {
     pub body_cap: usize,
 }
 
+impl Service {
+    pub fn within(self, deadline_us: u64) -> Option<Self> {
+        let deadline = Duration::from_micros(deadline_us).min(self.deadline);
+        (deadline > ASK).then_some(Self { deadline, ..self })
+    }
+}
+
 pub const DYNAMODB: Service = Service {
     name: "dynamodb",
     deadline: Duration::from_secs(1),
     body_cap: 1024 * 1024,
 };
+
+pub const ASK: Duration = Duration::from_millis(250);
+
+const _: () = assert!(ASK.as_micros() < DYNAMODB.deadline.as_micros());
 
 pub const EC2: Service = Service {
     name: "ec2",
@@ -63,6 +74,10 @@ impl Config {
                 region: region.to_owned(),
                 host: format!("{}.{region}.amazonaws.com", service.name),
             })
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
     }
 
     #[cfg(test)]

@@ -58,6 +58,60 @@ mod untested {
 mod lost;
 ";
 
+/// The search for a regression test reads each file as the compiler does or takes no test from it.
+/// The interpreter line of a file hides no inner `cfg` below it, and a mark that the lexer reads as a
+/// blank hides none. A cooked `path` with an escape leads to no file: the compiler builds
+/// `named.rs`, and the search takes neither the file of the written spelling nor the module's
+/// default one. The root's own macro takes the bare `include!` and drops its input, so `bare.rs`
+/// declares nothing. A live test below a plain interpreter line is found.
+#[test]
+fn a_test_that_no_build_of_its_crate_holds_is_no_regression_test() {
+    let scratch = Scratch::new("regression-forms");
+    let test = "#[test]\nfn t() {}\n";
+    let root = "macro_rules! include {\n    ($($t:tt)*) => {};\n}\nmod lined;\nmod marked;\n#[path = \"n\\x61med.rs\"]\nmod m;\ninclude!(\"bare.rs\");\nmod plain;\n";
+    let lined = format!("#!/bin/tool \"\n#![cfg(any())] // \"\n{test}");
+    let marked = format!("#!\u{200e}[cfg(any())]\n{test}");
+    let plain = format!("#!/bin/tool\n{test}");
+    let files = [
+        ("lib.rs", root),
+        ("lined.rs", &lined),
+        ("marked.rs", &marked),
+        ("named.rs", test),
+        ("n\\x61med.rs", test),
+        ("m.rs", test),
+        ("bare.rs", "mod beside;\n"),
+        ("beside.rs", test),
+        ("plain.rs", &plain),
+    ];
+    let files = files.map(|(name, text)| (format!("crates/demo/src/{name}"), text));
+    let files = files.each_ref().map(|(name, text)| (name.as_str(), *text));
+    written(&scratch.0, &files);
+    let crate_dir = scratch.0.canonicalize().unwrap().join("crates/demo");
+    let mut regressions = Regressions::new(&scratch.0);
+    let mut found = |file: &str, module: &str| {
+        let target = Target {
+            file: crate_dir.join("src").join(file),
+            crate_dir: crate_dir.clone(),
+            roots: vec![crate_dir.join("src/lib.rs")],
+        };
+        let test = Value::String(Text::from(format!("{module}::t")));
+        regressions
+            .regression_gap(&target, &test)
+            .unwrap()
+            .is_none()
+    };
+    for (file, module) in [
+        ("lined.rs", "lined"),
+        ("marked.rs", "marked"),
+        ("n\\x61med.rs", "m"),
+        ("m.rs", "m"),
+        ("beside.rs", "beside"),
+    ] {
+        assert!(!found(file, module), "{file}");
+    }
+    assert!(found("plain.rs", "plain"));
+}
+
 #[test]
 fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
     let scratch = Scratch::new("regression-gaps");
@@ -146,6 +200,25 @@ fn each_way_an_id_names_no_test_of_its_file_has_its_sentence() {
     ];
     for (test, sentence) in sentences {
         assert_eq!(gap(root, test).as_deref(), Some(sentence));
+    }
+    let (longest, longer) = ("a".repeat(200), "a".repeat(201));
+    let two_byte = format!("a{}", "\u{e9}".repeat(199));
+    for test in [
+        format!("absent::{longest}"),
+        format!("{longest}::held"),
+        format!("absent::{two_byte}"),
+    ] {
+        let undeclared =
+            format!("fix.regression 'crates/demo/src/lib.rs' declares no #[test] fn '{test}'");
+        assert_eq!(gap(root, id(&test)), Some(undeclared));
+    }
+    for test in [
+        format!("absent::{longer}"),
+        format!("{longer}::held"),
+        format!("absent::{longer}::held"),
+    ] {
+        let refused = format!("fix.regression test '{test}' is no test ID");
+        assert_eq!(gap(root, id(&test)), Some(refused));
     }
     let lost = gap(root, id("lost::held")).unwrap();
     let head = "fix.regression test 'lost::held' cannot be resolved: ";

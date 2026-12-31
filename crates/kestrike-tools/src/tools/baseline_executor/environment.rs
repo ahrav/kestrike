@@ -1,10 +1,12 @@
-//! What the tool refuses of its caller's environment and what its children start with.
+//! What the tool refuses of its caller's environment and what its children start with. The tool
+//! `start-form-overlays` builds its children's environment by [`children`] as well and makes the
+//! refusals of [`refused`] and [`supported`] ahead of its first row.
 //!
 //! A child of the tool, Git, Cargo with the compiler it starts, `cp` and the built executable alike,
-//! starts with the variables of [`children`] and no other: `PATH`, `HOME` and `TMPDIR` of the caller,
+//! starts with exactly the environment [`children`] returns: the variables of [`KEPT`], the
+//! caller's `TMPDIR` (or `/tmp` if unset or empty),
 //! and `LANG`, `GIT_NO_REPLACE_OBJECTS`, `GIT_OPTIONAL_LOCKS` and the variables of [`GIT_APART`] as
-//! the tool sets them. The build adds [`TICK`]. So no variable of the caller's reaches a build but
-//! those three, whatever [`refused`] names. The tool refuses a Git older than 2.32 ([`supported`]),
+//! the tool sets them. The build adds [`TICK`]. The tool refuses a Git older than 2.32 ([`supported`]),
 //! the first release that reads each of those settings, ahead of its first read of the repository,
 //! so every Git child it starts behind that check reads them: it reads no configuration and no
 //! attributes file of the system's or under the caller's home and no excludes file under that
@@ -23,7 +25,13 @@ use crate::environ::{Environ, get};
 use crate::git::git;
 
 /// The variables a child takes from the caller's environment, each where the caller holds it.
-const KEPT: [&str; 2] = ["PATH", "HOME"];
+const KEPT: [&str; 5] = [
+    "PATH",
+    "HOME",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "SPDK_PKG_CONFIG_PATH",
+];
 
 /// The variables that keep a Git child apart from each file outside the checkout that sets its
 /// configuration or its attributes: the system's configuration, the configuration under the
@@ -119,10 +127,10 @@ const BUILD_FAMILIES: [(&str, &str); 4] = [
     ("CARGO_TARGET_", "_RUNNER"),
 ];
 
-/// `children` returns the environment each child of the tool starts with: `PATH` and `HOME` where
-/// `caller` holds them, `TMPDIR` as `caller` holds it or `/tmp` where it holds none or an empty one,
+/// Each child inherits the set entries from [`KEPT`] and the caller's nonempty `TMPDIR`, with
+/// `/tmp` when the caller's `TMPDIR` is empty or unset. `children` sets
 /// `LANG=C.UTF-8`, `GIT_NO_REPLACE_OBJECTS=1`, [`UNLOCKED`] and the variables of [`GIT_APART`].
-pub(super) fn children(caller: &Environ) -> Environ {
+pub(crate) fn children(caller: &Environ) -> Environ {
     let mut environ: Environ = KEPT
         .iter()
         .filter_map(|name| Some((OsString::from(name), get(caller, name)?.clone())))
@@ -156,7 +164,7 @@ fn is_build_variable(name: &str) -> bool {
 ///
 /// `the environment holds NAME` for such a variable, and `git's local variables cannot be listed`
 /// where Git does not start, fails or lists no name.
-pub(super) fn refused(caller: &Environ, children: &Environ) -> Result<(), String> {
+pub(crate) fn refused(caller: &Environ, children: &Environ) -> Result<(), String> {
     let held = |name: &str| format!("the environment holds {name}");
     let build = caller
         .iter()
@@ -200,7 +208,7 @@ fn release(printed: &str) -> Option<(u32, u32)> {
 /// `git's version cannot be read` where Git does not start, fails, or prints another text than
 /// `git version` with a release's two numbers, and `git MAJOR.MINOR is older than 2.32, the first
 /// release that reads every setting the tool keeps its Git children apart by` for an older release.
-pub(super) fn supported(children: &Environ) -> Result<(), String> {
+pub(crate) fn supported(children: &Environ) -> Result<(), String> {
     let unread = || "git's version cannot be read".to_owned();
     let printed = git(children, &["version"]).map_err(|_| unread())?;
     let (major, minor) = release(&printed).ok_or_else(unread)?;

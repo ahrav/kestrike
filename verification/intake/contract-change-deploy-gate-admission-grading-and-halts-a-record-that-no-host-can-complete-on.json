@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-a-record-that-no-host-can-complete-on",
+  "kind": "contract-change",
+  "changed": "One clause is added to deploy-gate-admission-grading-and-halts: a shard whose stored record names a checkpoint that the layout of its active volume's record cannot hold, or a page cap below the empty coverage page, holds its owner's host. A restart of that host and a transfer of any shard it owns are refused NoStandby at an admission, a retry and a delivery, under a Start and a Rollback and whatever the standby reads, with no halt latched; a shard whose volume record the tick did not read is refused Store. Before it the gate read the standby alone, admitted such a restart, and the shard stayed without an owner until a person rewrote the record, since the restart and the standby's takeover both refuse it. A record past the write range of the reconciler's own build is refused nothing by the clause: the format checks judge that range by each host's build, so an older reconciler admits the restart that carries the wider range onto such a shard's host. No status, label, pair or schema changes. Cases, of failover::rollout::tests::rules: a_restart_is_held_no_standby_while_a_record_of_its_host_cannot_be_completed_on, a_transfer_is_refused_no_standby_while_a_record_of_its_owner_cannot_be_completed_on, a_retry_is_held_no_standby_while_its_record_cannot_be_completed_on, an_admitted_restart_is_withheld_once_its_record_cannot_be_completed_on and an_unread_record_holds_store_and_a_rollback_holds_as_a_start_does; of failover::zone_loop::tests::deploy: a_handoff_is_refused_no_standby_until_a_host_can_complete_on_the_shard_record, an_admitted_transfer_s_copy_waits_while_no_host_can_complete_on_the_shard_record and a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_lsn.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "That record holds each admission check of the deploy gate and the refusals that hold a host, and the change adds one of them."
+  }
+}

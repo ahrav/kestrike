@@ -8,20 +8,21 @@ use crate::storage::FillFailure;
 
 use super::adapters::{FRAGMENT, upload};
 use super::datagram::PeerId;
-use super::fetch::Outcome;
+use super::fetch::{FetchConfig, Outcome};
 use super::frame::{Kind, Status};
 use super::link::Faults;
 use super::owner::OwnerConfig;
-use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, key, payload};
 use super::parked::{End, FollowConfig, PLANT, Plant, failure_status};
 use super::put::fill_failure;
-use super::put_tests::{Scene, request, scene, scene_with};
+use super::put_tests::{Scene, request};
 use super::requests::RequestId;
 use super::upload::UploadOutcome;
 
 mod answers;
 mod ladder;
 mod reads;
+mod seats;
 
 /// The key every test uploads.
 pub(super) const NAME: u8 = 6;
@@ -29,6 +30,30 @@ pub(super) const NAME: u8 = 6;
 /// Fill records of the one shard under the scenes that hold a lookup work
 /// against the join's scan of the whole fill table.
 const TABLE: usize = 256;
+
+/// A session holds up to four requests at once: the scene's own GET, an
+/// upload and the GETs parked behind it.
+pub(super) fn scene(put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
+    scene_with(FOUR_SLOTS, put, body);
+}
+
+/// [`scene`] under `config`, an owner of eight request slots.
+pub(super) use super::put_tests::scene_four_slots as scene_with;
+
+/// The length of a fetch ladder under `fetch`, in microseconds: the waits
+/// ahead of each of its `attempts` resends and the wait behind the last,
+/// `retry_us × Σ(i = 0..attempts) 2^min(i, 3)`.
+pub(super) fn ladder_us(fetch: &FetchConfig) -> u64 {
+    (0..=fetch.attempts)
+        .map(|resend| fetch.retry_us << resend.min(3))
+        .sum()
+}
+
+/// The capped retry wait of a fetch ladder under `fetch`, in microseconds:
+/// the wait from its fourth resend on, `retry_us × 2^3`.
+pub(super) fn capped_us(fetch: &FetchConfig) -> u64 {
+    fetch.retry_us << 3
+}
 
 fn fragment(object: &[u8], index: u32) -> &[u8] {
     let start = index as usize * FRAGMENT;
@@ -54,8 +79,17 @@ pub(super) fn drive(scene: &mut Scene<'_, '_>, turns: u64) {
 /// owner's READY holds back, so the fill stays open until the second
 /// fragment arrives.
 pub(super) fn open_upload(scene: &mut Scene<'_, '_>) -> (RequestId, Vec<u8>) {
+    open_upload_for(scene, 30_000_000)
+}
+
+/// [`open_upload`] with the upload's own wait at `wait_us`. Where the
+/// upload has not published by then, the owner ends its fill `TimedOut` at
+/// the deadline which that wait gives it there, and the uploader reads
+/// `Failed(TimedOut)` once the owner's PUT ERROR has arrived; at its own
+/// deadline alone a handed upload reads `Unknown`.
+pub(super) fn open_upload_for(scene: &mut Scene<'_, '_>, wait_us: u64) -> (RequestId, Vec<u8>) {
     let object = payload(2 * FRAGMENT, 61);
-    let id = upload(scene, NAME, &object, 30_000_000);
+    let id = upload(scene, NAME, &object, wait_us);
     let supplied = (0..400).any(|_| {
         let taken = scene.clients[0].supply(id, 0, fragment(&object, 0)).is_ok();
         if !taken {
@@ -76,10 +110,7 @@ fn finish_upload(scene: &mut Scene<'_, '_>, id: RequestId, object: &[u8]) {
 
 /// Client `reader`'s GET of [`NAME`] waiting at most `wait_us`.
 fn get(scene: &mut Scene<'_, '_>, reader: usize, wait_us: u64) -> RequestId {
-    let now = scene.turn * 100;
-    scene.clients[reader]
-        .get(key(NAME), 0, 1 << 20, now, wait_us)
-        .unwrap()
+    get_of(scene, reader, NAME, wait_us)
 }
 
 /// Drives until client `reader`'s GET `id` decides, collecting its bytes.
@@ -188,7 +219,7 @@ fn the_largest_wake_allowance_parks_and_wakes_a_get() {
             wake: u32::MAX,
             ..OWNER.follow
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
@@ -205,7 +236,8 @@ fn the_largest_wake_allowance_parks_and_wakes_a_get() {
 
 /// The first follower's own deadline ends it `TimedOut` while the producer
 /// uploads on, and the second follower then reads the published version.
-fn first_times_out_second_reads() {
+#[test]
+fn the_first_follower_times_out_and_the_second_reads() {
     scene(&PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let first = get(&mut scene, 1, 3_000);
@@ -233,36 +265,56 @@ fn first_times_out_second_reads() {
     });
 }
 
-#[test]
-fn the_first_follower_times_out_and_the_second_reads() {
-    first_times_out_second_reads();
-}
-
 /// The planted owner aborts the producer when the first follower detaches,
 /// which the producer-independence check rejects.
 #[test]
 #[should_panic(expected = "the producer outlives its first follower")]
 fn negative_control_a_first_detach_that_aborts_the_producer_fails() {
     PLANT.with(|plant| plant.set(Plant::DetachAborts));
-    first_times_out_second_reads();
+    the_first_follower_times_out_and_the_second_reads();
+}
+
+/// `turns` turns, with the frames the owner sent toward client 1 taken off
+/// the link behind each: the ERROR frames among them that name `request`,
+/// each with the scene's count of the turn it left in and its status.
+fn errors_in(scene: &mut Scene<'_, '_>, request: u64, turns: u64) -> Vec<(u64, u16)> {
+    let mut errors = Vec::new();
+    for _ in 0..turns {
+        let turn = scene.turn;
+        drive(scene, 1);
+        errors.extend(
+            (scene.sent(1).iter())
+                .filter(|frame| frame.kind == Kind::Error && frame.request == request)
+                .map(|frame| (turn, frame.status)),
+        );
+    }
+    errors
 }
 
 /// A duplicate GET naming a longer wait leaves the parked request's deadline
-/// where it was: the request ends `TimedOut` at its first deadline.
-fn a_duplicate_tightens_only() {
+/// where it was: the request ends `TimedOut` at its first deadline. The
+/// first frame names 3 ms, thirty turns, so the request's one ERROR leaves
+/// in the thirtieth turn behind the one that took that frame, and none
+/// leaves ahead of it; the scene's pacer holds a token for it throughout.
+/// The ended request's follower detaches within five turns of the ERROR's
+/// turn: the case reads the parked count there, ahead of the rest of its
+/// window.
+#[test]
+fn a_duplicate_only_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
         let (_put, _object) = open_upload(&mut scene);
         let at = request(2, 1);
         let mut short = scene.get(1, at, NAME);
         short.remaining_ms = 3;
         scene.inject(1, &short);
-        drive(&mut scene, 5);
+        let due = scene.turn + 30;
+        let mut errors = errors_in(&mut scene, at, 5);
         assert_eq!(parked(&scene), 1);
         let deadline = scene.owner.parked_view().deadlines;
         let mut long = scene.get(1, at, NAME);
         long.remaining_ms = 60_000;
         scene.inject(1, &long);
-        drive(&mut scene, 1);
+        errors.extend(errors_in(&mut scene, at, 1));
         if !super::parked::planted(Plant::DuplicateExtends) {
             assert_eq!(
                 scene.owner.parked_view().deadlines,
@@ -270,34 +322,37 @@ fn a_duplicate_tightens_only() {
                 "the deadline held"
             );
         }
-        let mut ended = None;
-        for turn in 0..60 {
-            drive(&mut scene, 1);
-            if scene
-                .sent(1)
-                .iter()
-                .any(|frame| frame.kind == Kind::Error && frame.request == at)
-            {
-                ended = Some(turn);
-                break;
-            }
+        let to_detach = due + 6 - scene.turn;
+        errors.extend(errors_in(&mut scene, at, to_detach));
+        if !errors.is_empty() {
+            assert_eq!(
+                parked(&scene),
+                0,
+                "the ended request's follower detached within five turns of the ERROR's turn"
+            );
         }
+        errors.extend(errors_in(&mut scene, at, 60 - to_detach));
         assert!(
-            ended.is_some(),
+            !errors.is_empty(),
             "the duplicate left the first deadline in place"
+        );
+        assert_eq!(
+            errors,
+            [(due, Status::TimedOut as u16)],
+            "the request's one ERROR, with its turn and its status: timed out, in the turn of the first frame's deadline"
         );
         drive(&mut scene, 5);
         assert_eq!(parked(&scene), 0);
     });
 }
 
-#[test]
-fn a_duplicate_only_tightens_the_parked_deadline() {
-    a_duplicate_tightens_only();
-}
-
 /// A duplicate naming a shorter wait moves the parked request's deadline
-/// earlier: the request ends `TimedOut` at the duplicate's deadline.
+/// earlier: the request ends `TimedOut` at the duplicate's deadline. The
+/// duplicate names 3 ms, thirty turns, so the request's one ERROR leaves in
+/// the thirtieth turn behind the one that took the duplicate, and none
+/// leaves ahead of it. The ended request's follower detaches within five
+/// turns of the ERROR's turn: the case reads the parked count there, ahead
+/// of the rest of its window.
 #[test]
 fn a_shorter_duplicate_tightens_the_parked_deadline() {
     scene(&PRINCIPALS, |mut scene| {
@@ -306,19 +361,24 @@ fn a_shorter_duplicate_tightens_the_parked_deadline() {
         let mut long = scene.get(1, at, NAME);
         long.remaining_ms = 60_000;
         scene.inject(1, &long);
-        drive(&mut scene, 5);
+        let mut errors = errors_in(&mut scene, at, 5);
         assert_eq!(parked(&scene), 1);
         let mut short = scene.get(1, at, NAME);
         short.remaining_ms = 3;
         scene.inject(1, &short);
-        let ended = (0..60).any(|_| {
-            drive(&mut scene, 1);
-            scene
-                .sent(1)
-                .iter()
-                .any(|frame| frame.kind == Kind::Error && frame.request == at)
-        });
-        assert!(ended, "the duplicate's shorter wait ended the request");
+        let due = scene.turn + 30;
+        errors.extend(errors_in(&mut scene, at, 36));
+        assert_eq!(
+            (errors.as_slice(), parked(&scene)),
+            (&[(due, Status::TimedOut as u16)][..], 0),
+            "the request's ERROR left in the turn of the duplicate's deadline, and its follower detached within five turns of that turn"
+        );
+        errors.extend(errors_in(&mut scene, at, 24));
+        assert_eq!(
+            errors,
+            [(due, Status::TimedOut as u16)],
+            "the duplicate's shorter wait ended the request: its one ERROR, with its turn and its status, timed out in the turn of the duplicate's deadline"
+        );
         drive(&mut scene, 5);
         assert_eq!(parked(&scene), 0);
         assert_eq!(scene.owner.report().parked.detached, 1);
@@ -337,7 +397,7 @@ fn negative_control_a_parked_slot_released_before_its_detach_fails_the_census() 
             wake: 1,
             ..OWNER.follow
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let (_put, _object) = open_upload(&mut scene);
@@ -359,7 +419,7 @@ fn negative_control_a_parked_slot_released_before_its_detach_fails_the_census() 
 #[should_panic(expected = "the duplicate left the first deadline in place")]
 fn negative_control_a_duplicate_that_extends_the_wait_fails() {
     PLANT.with(|plant| plant.set(Plant::DuplicateExtends));
-    a_duplicate_tightens_only();
+    a_duplicate_only_tightens_the_parked_deadline();
 }
 
 /// Each follower cap, once full, refuses a further joining GET
@@ -381,7 +441,10 @@ fn each_follower_cap_refuses_request_pressure_at_saturation() {
         },
     ];
     for (at, follow) in caps.into_iter().enumerate() {
-        let config = OwnerConfig { follow, ..OWNER };
+        let config = OwnerConfig {
+            follow,
+            ..FOUR_SLOTS
+        };
         scene_with(config, &PRINCIPALS, |mut scene| {
             let (put, object) = open_upload(&mut scene);
             let first = get(&mut scene, 1, 30_000_000);
@@ -418,6 +481,7 @@ fn each_follower_cap_refuses_request_pressure_at_saturation() {
             let mut expected = [0; 3];
             expected[at] = if at == 2 { 2 } else { 1 };
             assert_eq!(counted, expected, "cap {at}");
+            assert_eq!(report.refused(), expected.iter().sum::<u64>(), "cap {at}");
             assert_eq!(
                 report.work_exhausted, 0,
                 "cap {at}: a cap refused, no budget"
@@ -606,7 +670,7 @@ fn a_retired_session_detaches_its_followers_and_a_stale_get_changes_nothing() {
 fn joins_off_answer_a_missing_get_at_once() {
     let config = OwnerConfig {
         follow: FollowConfig::OFF,
-        ..OWNER
+        ..FOUR_SLOTS
     };
     scene_with(config, &PRINCIPALS, |mut scene| {
         let (_put, _object) = open_upload(&mut scene);
@@ -686,6 +750,8 @@ fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
         let (outcome, _) = collect(&mut scene, 1, short);
         assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
         assert_eq!(scene.owner.report().parked.work_exhausted, 1);
+        // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
+        assert!(scene.clients[1].retire(short), "a decided GET retires");
         scene.owner.set_lookup_work(LEAST);
         let id = get(&mut scene, 1, 30_000_000);
         drive(&mut scene, 10);
@@ -763,6 +829,8 @@ fn each_join_that_ends_on_an_admitted_lookup_work_is_counted() {
                 "the join of GET {counted} met no follower cap"
             );
             assert_eq!(report.work_exhausted, counted, "each join that ran out");
+            // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
+            assert!(scene.clients[1].retire(id), "a decided GET retires");
         }
     });
 }
@@ -793,7 +861,7 @@ fn a_poisoned_shard_leaves_a_missing_get_at_the_lookups_miss() {
 /// device untouched so the drain holds.
 #[test]
 fn a_parked_get_admits_inside_the_get_reserve_while_puts_saturate_their_caps() {
-    scene(&PRINCIPALS, |mut scene| {
+    super::put_tests::scene(&PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let other = payload(2 * FRAGMENT, 63);
         let (at, serial) = super::put_tests::ready_upload(&mut scene, &other);
@@ -809,16 +877,18 @@ fn a_parked_get_admits_inside_the_get_reserve_while_puts_saturate_their_caps() {
         assert_eq!(occupancy.live, OWNER.put.puts, "the global PUT cap is full");
         assert_eq!(occupancy.peers, [1, 1], "each peer's PUT cap is full");
         assert_eq!(scene.owner.census().draining, 1, "peer 1's PUT drains");
-        let over = scene.frame(1, Kind::PutBegin, request(2, 1), 7, |_| {});
+        // The cancelled PUT's wire slot is free for a later generation while its record drains.
+        let over_at = request(1, 2);
+        let over = scene.frame(1, Kind::PutBegin, over_at, 7, |_| {});
         scene.inject(1, &over);
-        let get_at = request(3, 1);
+        let get_at = request(0, 2);
         let header = scene.get(1, get_at, NAME);
         scene.inject(1, &header);
         scene.polls(2);
         let refused: Vec<_> = scene
             .replies(1)
             .iter()
-            .filter(|reply| reply.request == request(2, 1))
+            .filter(|reply| reply.request == over_at)
             .filter_map(super::put_tests::error)
             .collect();
         assert!(refused.contains(&Status::RequestPressure), "{refused:?}");
@@ -970,8 +1040,16 @@ fn caps_history(parked_readers: bool, plant: bool) -> [usize; 4] {
         ..OWNER
     };
     let mut counted = None;
-    scene_with(config, &PRINCIPALS, |mut scene| {
+    super::put_tests::scene_with(config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
+        drive(&mut scene, 40);
+        for peer in 0..2 {
+            let template = scene.template_id(peer);
+            assert!(
+                scene.clients[peer].retire(template),
+                "premise: the scene's own GET ended"
+            );
+        }
         let open = |scene: &mut Scene<'_, '_>| {
             [
                 (1, get(scene, 1, 30_000_000)),
@@ -1173,18 +1251,15 @@ fn an_ended_request_owes_a_visit_to_its_entry_alone() {
 fn a_departure_owes_visits_to_its_fills_followers_alone() {
     const LOCAL: u8 = 7;
     let config = OwnerConfig {
-        request_slots: 8,
-        peer_requests: 4,
         follow: FollowConfig {
             followers: 6,
             fill_followers: 4,
             peer_followers: 4,
             wake: 1,
         },
-        ..OWNER
+        ..FOUR_SLOTS
     };
-    let storage = crate::storage::owner_fixture::storage_windowed(4, 8);
-    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+    scene_with(config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
         let local = crate::storage::owner_fixture::reserve(scene.storage, &key(LOCAL), 0, FRAGMENT)
             .expect("a local fill");
@@ -1454,4 +1529,149 @@ fn a_due_check_runs_while_visits_stay_owed() {
         );
     }
     drop(fills);
+}
+
+#[test]
+fn a_parked_get_that_leaves_its_fill_returns_the_fill_record_to_the_next_begin() {
+    use crate::storage::CacheVersion;
+    let records = OWNER.put.puts as usize;
+    let storage = crate::storage::owner_fixture::storage_filling(4, records);
+    super::put_tests::scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let (put, object) = open_upload(&mut scene);
+        drive(&mut scene, 40);
+        for peer in 0..2 {
+            let template = scene.template_id(peer);
+            assert!(
+                scene.clients[peer].retire(template),
+                "premise: the scene's own GET ended"
+            );
+        }
+        let id = get(&mut scene, 1, 30_000_000);
+        drive(&mut scene, 10);
+        assert_eq!(parked(&scene), 1, "the GET parked");
+        let now = scene.turn * 100;
+        let held = scene.clients[1].put(key(NAME + 1), CacheVersion(0), now, 30_000_000);
+        let held = held.expect("peer 1's BEGIN leaves");
+        drive(&mut scene, 10);
+        let live = scene.owner.put_occupancy().live;
+        assert_eq!(live, OWNER.put.puts, "each fill record is held");
+        finish_upload(&mut scene, put, &object);
+        for _ in 0..2_000 {
+            if scene.owner.report().parked.woke == 1 {
+                break;
+            }
+            drive(&mut scene, 1);
+        }
+        assert_eq!(scene.owner.report().parked.woke, 1, "the parked GET woke");
+        assert_eq!(uploaded(&mut scene, put), Some(UploadOutcome::Published));
+        let next = payload(FRAGMENT, 62);
+        let now = scene.turn * 100;
+        let again = scene.clients[0].put(key(NAME + 2), CacheVersion(0), now, 30_000_000);
+        let again = again.expect("peer 0's next BEGIN leaves");
+        let (mut prepared, mut end) = (false, None);
+        for _ in 0..2_000 {
+            drive(&mut scene, 1);
+            if prepared {
+                let _ = scene.clients[0].supply(again, 0, &next);
+            } else {
+                let length = next.len() as u32;
+                prepared = scene.clients[0].prepare(again, 0, length, 60_000).is_ok();
+            }
+            end = scene.clients[0].put_outcome(again);
+            if end.is_some() {
+                break;
+            }
+        }
+        assert_eq!(end, Some(UploadOutcome::Published));
+        assert_eq!(scene.clients[1].put_outcome(held), None);
+        let (outcome, bytes) = collect(&mut scene, 1, id);
+        assert_eq!((outcome, bytes), (Some(Outcome::Complete), object));
+    });
+}
+
+fn one_parked(
+    storage: &crate::storage::Storage<crate::storage::owner_fixture::TestPlatform>,
+) -> (
+    super::parked::Parked<'_, crate::storage::owner_fixture::TestPlatform>,
+    usize,
+) {
+    use super::parked::{Entry, Parked};
+    let follow = FollowConfig {
+        followers: 8,
+        fill_followers: 8,
+        peer_followers: 8,
+        wake: 4,
+    };
+    let mut parked = Parked::new(follow, 8, 1);
+    let follower = storage
+        .join_fill(
+            &key(10),
+            8,
+            4,
+            &mut crate::storage::WorkBudget::new(1 << 12),
+        )
+        .expect("a follower");
+    let request = RequestId::from_wire(request(3, 1));
+    let entry = Entry {
+        request,
+        peer: PeerId(0),
+        follower,
+    };
+    parked.park(entry, |_| true);
+    parked.check_tracking().unwrap();
+    (parked, usize::from(request.slot()))
+}
+
+#[test]
+fn a_parked_entry_is_owed_one_visit_from_its_join() {
+    use crate::storage::owner_fixture::{reserve, storage_filling};
+    let storage = storage_filling(8, 1);
+    let fill = reserve(&storage, &key(10), 0, FRAGMENT).expect("a local fill");
+    let (mut parked, slot) = one_parked(&storage);
+    assert_eq!(parked.view().owed, 1, "the join owes its entry one visit");
+    parked.begin_pass(0, Ok(()));
+    assert_eq!(
+        parked.check(),
+        None,
+        "premise: a pass checks no fill whose departure the owner sees"
+    );
+    parked.begin_visits();
+    assert_eq!(
+        (parked.visit(), parked.visit()),
+        (Some(slot), None),
+        "the first pass visits the entry once"
+    );
+    drop(parked.take(slot));
+    drop(fill);
+}
+
+#[test]
+fn taking_an_entry_settles_the_visit_it_is_owed() {
+    use crate::storage::owner_fixture::{reserve, storage_filling};
+    let storage = storage_filling(8, 1);
+    let fill = reserve(&storage, &key(10), 0, FRAGMENT).expect("a local fill");
+    let (mut parked, slot) = one_parked(&storage);
+    let follower = &parked.entry(slot).follower;
+    let followed = (follower.shard(), follower.serial());
+    parked.begin_pass(0, Ok(()));
+    parked.begin_visits();
+    assert_eq!(
+        parked.visit(),
+        Some(slot),
+        "premise: the pass visits the entry"
+    );
+    parked.departed(followed);
+    assert_eq!(
+        parked.view().owed,
+        1,
+        "premise: the fill's departure owes the entry a visit again"
+    );
+    drop(parked.take(slot));
+    parked.check_tracking().unwrap();
+    assert_eq!(
+        (parked.view().owed, parked.has_work(1, Ok(()))),
+        (0, false),
+        "the take settles the owed visit, and the empty table rests"
+    );
+    drop(fill);
 }

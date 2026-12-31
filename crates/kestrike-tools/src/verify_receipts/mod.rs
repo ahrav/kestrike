@@ -141,7 +141,7 @@ pub use contract::{
 pub use controls::{control_gaps, control_runs};
 #[cfg(target_os = "linux")]
 pub use credit::{
-    CheckerAnswers, Lane, Refused, UnheldGap, Workspace, blocked_lines, credit, credited_modules,
+    CasesGap, CheckerAnswers, Lane, Refused, Workspace, blocked_lines, credit, credited_modules,
 };
 #[cfg(target_os = "linux")]
 pub use domains::{Domain, LaneKey, lane_domains};
@@ -151,7 +151,6 @@ pub use envelope::{
     Enveloped, basis_gaps, console_gaps, envelope_gaps, enveloped_fields, guest_gaps, lineage_gaps,
     namespace_ids, qualification_gaps, required_controls,
 };
-#[cfg(target_os = "linux")]
 pub(crate) use evidence::open_named;
 pub use fault::Fault;
 pub use fuzz::fuzz_completion;
@@ -176,6 +175,7 @@ pub(crate) use receipt::COMMIT_RECORD;
 #[cfg(target_os = "linux")]
 pub use receipt::{LaneRun, build_receipt, ci_of, declared_lanes, selection_args};
 pub use records::unlisted;
+#[cfg(target_os = "linux")]
 pub(crate) use register::{
     DESCRIPTORS, Unreopened, on_procfs, open_at, open_followed, reopened, reopened_within,
 };
@@ -198,7 +198,9 @@ pub use shared::{
 pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
 #[cfg(target_os = "linux")]
 pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
-pub use unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated, stands_once};
+pub use unheld::{
+    LANE_SCRIPT, MOUNT_CASE, case_lines, listed_cases, passed_once, repeated, stands_once,
+};
 pub use views::{Views, rust_views};
 pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};

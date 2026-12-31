@@ -9,6 +9,17 @@ use super::{CEILING, LEVEL, below, ceiling};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn copy_below_a_repository(repository: &Scratch) -> std::path::PathBuf {
+    use crate::measurement_frame::tracked_tree::{commit, tracked_tree};
+    let copy = repository.0.join("copy");
+    fs::create_dir_all(copy.join("scripts")).expect("the copy is made");
+    fs::write(copy.join("tracked"), "a file of the copy\n").expect("the file is written");
+    tracked_tree(&repository.0);
+    commit(&repository.0, "the repository above the copy");
+    copy
+}
+
 fn holding(value: &str) -> Environ {
     vec![(OsString::from(CEILING), OsString::from(value))]
 }

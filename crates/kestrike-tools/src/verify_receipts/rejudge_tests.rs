@@ -344,3 +344,125 @@ fn a_catalog_record_of_another_shape_is_the_lane_s_refusal_ahead_of_every_judge(
         ["unbound-lane: no judge in this checkout derives the credit of job 'barriers'"]
     );
 }
+
+/// Judges whose answer named by `at` first reads `wide` with the verifier's JSON reader, and
+/// who answer every call well behind that read: no malformed record, the receipt `DERIVED`
+/// with its report, and no refusal of credit.
+struct Reading<'a> {
+    wide: &'a Path,
+    at: &'static str,
+}
+
+impl Reading<'_> {
+    fn read(&self, answer: &str) -> Result<(), Crash> {
+        if self.at == answer {
+            crate::verify_receipts::shared::read_json(self.wide)?;
+        }
+        Ok(())
+    }
+}
+
+impl LaneJudges for Reading<'_> {
+    fn malformed_records(&self) -> Result<Vec<Refused>, Fault> {
+        self.read("records")?;
+        Ok(Vec::new())
+    }
+
+    fn derive(
+        &self,
+        _: &Checker,
+        _: Option<&Text>,
+        _: &Path,
+        _: &Text,
+        _: &Run,
+    ) -> Result<(Value, bool), Crash> {
+        self.read("derive")?;
+        Ok((json::parse(DERIVED).unwrap(), true))
+    }
+
+    fn credit(
+        &self,
+        _: &Value,
+        _: &Text,
+        _: Option<&Text>,
+        _: &Text,
+        _: &Path,
+    ) -> Result<Vec<Refused>, Fault> {
+        self.read("credit")?;
+        Ok(Vec::new())
+    }
+}
+
+/// A refused reservation in a lane's second judgment is that judgment's fault and no refusal
+/// of the lane, wherever it falls: in the read of the catalog's records, in the judge's
+/// derivation, in the credit, and in the receipt the library builds from the lane's evidence.
+/// Each of the first three is a judge's read of a valid file of 16,384 numbers under the
+/// thread's limit, which refuses the reader the one reservation that takes the array past
+/// 4,096 values, room for one more value; the fourth is the library's own read of such a
+/// `report.json`. The judgment returns the read's crash, which names the file and the
+/// reservation, and with the limit lifted the same lane is judged and refused nothing. A
+/// judgment that folds every fault into the lane's refusal answers `unbound-input`, `the
+/// lane's evidence cannot be judged again`, for each row.
+#[test]
+fn a_refused_reservation_in_the_second_judgment_is_its_fault_and_no_refusal_of_the_lane() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    let scratch = Scratch::new("rejudge-no-room");
+    for name in COMMITTED {
+        let path = scratch.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "committed\n").unwrap();
+    }
+    let evidence = scratch.0.join("evidence");
+    fs::create_dir(&evidence).unwrap();
+    let document = format!(r#"{{"samples": {}}}"#, wide("0", "0"));
+    let room = no_room(&document);
+    let inventory = json::parse(INVENTORY).unwrap();
+    let [revision, run, attempt] = ["r1", "77", "2"].map(Text::from);
+    let expected = Expectation {
+        top: &scratch.0,
+        inventory: &inventory,
+        revision: &revision,
+        run: &run,
+        attempt: &attempt,
+    };
+    let again = |judges: &dyn LaneJudges, saved: &str| {
+        let Value::Object(saved) = json::parse(saved).unwrap() else {
+            panic!("no receipt");
+        };
+        let answered = recredit(judges, &expected, &saved, &evidence);
+        answered
+            .map(|refusals| refusals.len())
+            .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+    };
+
+    let wide_file = scratch.0.join("wide.json");
+    fs::write(&wide_file, &document).unwrap();
+    let fault = format!("Crash: unreadable {}: {room}", wide_file.display());
+    for at in ["records", "derive", "credit"] {
+        let judges = Reading {
+            wide: &wide_file,
+            at,
+        };
+        let under = refusals(|| limited(ROOM, || again(&judges, SAVED)));
+        assert_eq!(under, (Err((fault.clone(), true)), 1), "{at}");
+        assert_eq!(again(&judges, SAVED), Ok(0), "{at}");
+    }
+
+    // The library builds the receipt of a qualified lane and reads its report itself.
+    let built = r#"{"job": "isa-x86-64", "module": null}"#;
+    let report = evidence.join("report.json");
+    fs::write(&report, &document).unwrap();
+    let fault = format!("Crash: unreadable {}: {room}", report.display());
+    let judges = Reading {
+        wide: &wide_file,
+        at: "none",
+    };
+    let under = refusals(|| limited(ROOM, || again(&judges, built)));
+    assert_eq!(under, (Err((fault, true)), 1));
+    assert!(
+        again(&judges, built).is_ok(),
+        "the lane is judged with room"
+    );
+}

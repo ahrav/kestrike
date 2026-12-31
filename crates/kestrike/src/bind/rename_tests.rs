@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io;
 use std::net::Ipv4Addr;
+use std::os::fd::BorrowedFd;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -21,8 +22,8 @@ use super::binder::{BindError, Binder, mappings_path};
 use super::binder_tests::{bind_eni, new_binder};
 use super::eni::NetState;
 use super::fake_links;
-use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, release};
-use super::host::{Kernel, Started, run_once_finished};
+use super::fixture::{FakeKernel, FakeMetadata, Fixture, make_fifo, one_answer, release};
+use super::host::{Census, Kernel, Started, run_once_finished};
 
 /// What batch commands set on the device, whatever its name was.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -159,10 +160,23 @@ impl Kernel for Reuse<'_> {
         Ok(run_once_finished(self, program, args, stdout))
     }
 
+    /// This kernel answers each listing itself, in [`run`](Self::run), from
+    /// its own devices and the fake kernel's one scripted table, which
+    /// nothing writes between two answers, so one answer is whole: a
+    /// settled listing run is its plain listing run, held to `census`.
+    fn start_settled_listing<'k>(
+        &'k self,
+        program: &str,
+        args: &[&str],
+        census: Option<Box<Census<'k>>>,
+    ) -> io::Result<Box<dyn Started + 'k>> {
+        Ok(one_answer(self.start_listing(program, args, None)?, census))
+    }
+
     fn run(&self, program: &str, args: &[&str], input: &str) -> io::Result<String> {
         match (program, args) {
             ("ip", ["-batch", "-"]) => self.batch(input),
-            ("ip", ["-json", "-details", "link", "show"]) => {
+            ("ip", ["-json", "link", "show"]) => {
                 let listing = self.inner.run(program, args, input)?;
                 let names = self.names.borrow();
                 let (Some(other), Some(altname)) = (names.1.as_deref(), self.altname) else {
@@ -178,6 +192,17 @@ impl Kernel for Reuse<'_> {
             }
             _ => self.inner.run(program, args, input),
         }
+    }
+
+    /// No process is started here, so no program holds the file: the run is [`run`](Self::run)'s.
+    fn run_holding(
+        &self,
+        program: &str,
+        args: &[&str],
+        input: &str,
+        _: BorrowedFd<'_>,
+    ) -> io::Result<String> {
+        self.run(program, args, input)
     }
 
     fn solicit(&self, netdev: &str, hop: Ipv4Addr) -> io::Result<()> {

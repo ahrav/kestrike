@@ -7,6 +7,7 @@ use super::gate::tick;
 use super::rules::handoff;
 use super::*;
 use crate::failover::report::Restart;
+use crate::failover::sim::on_threads;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -98,9 +99,11 @@ fn wave(id: u64, color: Color, rollback: bool) -> Command {
         Command::Start {
             release,
             authorization,
+            order,
         } if rollback => Command::Rollback {
             release,
             authorization,
+            order,
         },
         command => command,
     }
@@ -261,9 +264,9 @@ impl Run {
                 self.world.inputs.store_alarm = false;
                 alarmed
             }
-            Resume => self.ticked(vec![Command::Resume]).map(drop),
+            Resume => self.ticked(vec![resumption()]).map(drop),
             Abandon => self.ticked(vec![abandon]).map(drop),
-            AbandonAndResume => self.ticked(vec![abandon, Command::Resume]).map(drop),
+            AbandonAndResume => self.ticked(vec![abandon, resumption()]).map(drop),
             Rollback => self.ticked(vec![wave(9, B, true)]).map(drop),
             ReopenKeeping => self.reopen(true, false),
             ReopenDropping => self.reopen(false, false),
@@ -285,7 +288,9 @@ impl Run {
         let flying = self.gate.unreleased().next().is_some();
         let stated = before == Some(Reason::Takeover);
         let engaged = !stated && (flying || self.judge.wave_held || ended);
-        let resumed = commands.contains(&Command::Resume);
+        let resumed = commands
+            .iter()
+            .any(|command| matches!(command, Command::Resume { .. }));
         let abandons = |command: &Command| matches!(command, Command::Abandon { .. });
         let abandoned = commands.iter().any(abandons);
         let outcome = tick(&mut self.gate, &mut self.world, commands.clone());
@@ -465,9 +470,17 @@ impl Run {
         if !unreleased.is_empty() {
             self.ticked(unreleased)?;
         }
+        let abandoned: Vec<Action> = self.gate.abandoned().copied().collect();
+        for action in &abandoned {
+            let cancel = crate::failover::rollout::cancel_identity(action.id);
+            resumed_in_place(&mut self.world, action, cancel);
+        }
+        if !abandoned.is_empty() {
+            self.ticked(Vec::new())?;
+        }
         for _ in 0..2 {
             if self.gate.halt().is_some() {
-                self.ticked(vec![Command::Resume])?;
+                self.ticked(vec![resumption()])?;
             }
         }
         if let Some(reason) = self.gate.halt() {
@@ -541,17 +554,22 @@ fn drawn(seed: u64, length: usize) -> Result<(), String> {
 
 #[test]
 fn every_generated_history_of_one_handoff_meets_the_judge_s_four_questions() {
-    let mut found = Vec::new();
-    let mut count = walk(&Run::sent(), 4, &mut found);
-    for root in ROOTS {
-        let mut run = Run::sent();
+    let walks = on_threads(1 + ROOTS.len(), |at| {
+        let (mut run, mut found) = (Run::sent(), Vec::new());
+        let (root, depth) = match at {
+            0 => (&[][..], 4),
+            _ => (ROOTS[at - 1], 3),
+        };
         for &step in root {
             assert!(run.enabled(step), "{step:?} of {root:?}");
             (run.step(step)).unwrap_or_else(|error| panic!("{error}, behind {:?}", run.trail));
         }
-        count += walk(&run, 3, &mut found);
-    }
-    found.extend((0..20_000).filter_map(|seed| drawn(seed, 12).err()));
+        (walk(&run, depth, &mut found), found)
+    });
+    let (counts, found): (Vec<usize>, Vec<_>) = walks.into_iter().unzip();
+    let (count, mut found) = (counts.iter().sum::<usize>(), found.concat());
+    let ends = on_threads(20_000, |seed| drawn(seed as u64, 12).err());
+    found.extend(ends.into_iter().flatten());
     found.sort_by_key(|line| line.len());
     assert!(
         found.is_empty(),

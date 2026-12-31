@@ -331,7 +331,7 @@ impl Lending {
             return false;
         }
         if self.bound && before[0] >= SHARE && after[0] > before[0] {
-            fail(world, Obligation::Progress, RULE);
+            fail(world, Obligation::Progress, rule!(RULE));
             return false;
         }
         self.bound = !world.scene.owner.put_lends()
@@ -579,7 +579,7 @@ fn borrower_published(world: &mut Mixed<'_, '_, '_>, _: u64) -> u64 {
         return fail(
             world,
             Obligation::History,
-            "the upload's result was other than published",
+            rule!("the upload's result was other than published"),
         );
     }
     mark(world, BORROWER_PUBLISHED)

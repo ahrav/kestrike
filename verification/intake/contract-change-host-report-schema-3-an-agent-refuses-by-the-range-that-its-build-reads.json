@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-an-agent-refuses-by-the-range-that-its-build-reads",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers said that an agent one link version behind its owner takes no status of it. A build reads link versions 10 to 17 one release ahead of the build that writes version 17, so an agent of that build, one version behind its owner, refuses none for its version. The sentence now names the agent whose build does not read the version that its owner writes. No code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The listed case an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role_with_no_producer writes the version one past the end of the build's own range (READS.1 + 1) into a status and holds the refusal, the entry left out, the role with no producer and the unhealthy heartbeat, beside a status of the build's own version, which seals."
+  }
+}

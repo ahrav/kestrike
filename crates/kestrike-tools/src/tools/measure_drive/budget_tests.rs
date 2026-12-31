@@ -28,7 +28,7 @@ fn runs(case: &Case, mut rig: Rig, budget: u64) -> (Rig, File, Result<(), Stop>)
 
 /// The count of turns `rig` took from `begin_us` on.
 fn turns_from(rig: &Rig, begin_us: u64) -> usize {
-    let turns = rig.turn_ends.iter();
+    let turns = rig.turn_ends().iter();
     turns.filter(|end_us| **end_us > begin_us).count()
 }
 
@@ -71,7 +71,7 @@ fn a_saturation_stops_ahead_of_the_request_behind_its_budget_and_closes_at_exact
             (saturation.rows.len() as u64, saturation.end_us),
             (budget, None)
         );
-        let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
+        let admitted = rig.gets().iter().filter(|(at_us, _)| *at_us >= begin_us);
         assert_eq!(admitted.count() as u64, budget);
         let turns = budget.div_ceil(CONCURRENCY as u64) as usize;
         assert_eq!(turns_from(&rig, begin_us), turns, "budget {budget}");
@@ -79,7 +79,7 @@ fn a_saturation_stops_ahead_of_the_request_behind_its_budget_and_closes_at_exact
     let (rig, file, ended) = runs(&case, Rig::default(), whole);
     assert!(ended.is_ok(), "{ended:?}");
     assert_eq!(file.lines, clean.lines);
-    assert_eq!(rig.gets, unbounded.gets);
+    assert_eq!(rig.gets(), unbounded.gets());
     // The client answers every call of the saturation's first two turns `busy`: each of the
     // two turns offers the phase's first GET once, and the run still admits 256 requests,
     // two turns later.
@@ -89,9 +89,9 @@ fn a_saturation_stops_ahead_of_the_request_behind_its_budget_and_closes_at_exact
     assert!(matches!(ended, Err(Stop::Budget(256))), "{ended:?}");
     let first = case.saturation[0].key;
     let offers = [0, TURN_US].map(|turn_us| (begin_us + turn_us, Call::Get, first));
-    assert_eq!(rig.busy, offers);
+    assert_eq!(rig.busy(), offers);
     let saturation = file.span("saturation");
     assert_eq!((saturation.rows.len(), saturation.end_us), (256, None));
-    let admitted = rig.gets.iter().filter(|(at_us, _)| *at_us >= begin_us);
+    let admitted = rig.gets().iter().filter(|(at_us, _)| *at_us >= begin_us);
     assert_eq!((admitted.count(), turns_from(&rig, begin_us)), (256, 88));
 }

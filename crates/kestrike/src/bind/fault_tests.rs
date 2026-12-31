@@ -945,7 +945,7 @@ impl Bound {
 /// approve.
 fn release_refused_before_restore() {
     let bound = Bound::new();
-    let held = OwnerLock::acquire(&bound.fixture.state_dir()).unwrap();
+    let held = super::fixture::acquired_once_free(&bound.fixture.state_dir()).unwrap();
     assert!(matches!(bound.binder.release(&[]), Err(BindError::Lock(_))));
     bound.unchanged();
     drop(held);
@@ -1247,9 +1247,7 @@ fn rollback_restore_failed() {
     );
 }
 
-/// After a successful rollback of moved devices, a failed record removal
-/// leaves the original error; with nothing moved, the removal's error
-/// outranks the refusal. A refused unlink keeps the record, and a directory
+/// A refused unlink keeps the record, and a directory
 /// failure after the unlink leaves it removed. The publication's own
 /// directory open or sync passes, so the scripted errno falls on the
 /// removal's.
@@ -1270,9 +1268,22 @@ fn rollback_discard_failed() {
             |_| {},
             || bind_eni(&binder, Some(VOLUME), &metadata),
         );
+        let Err(BindError::Step {
+            step: "mappings",
+            error: Some(error),
+            ..
+        }) = result
+        else {
+            panic!("a failed removal behind a restored move answers at mappings: {result:?}");
+        };
+        let text = error.to_string();
+        let removal = io::Error::from_raw_os_error(code).to_string();
         assert!(
-            matches!(result, Err(BindError::Step { step: "unbind", .. })),
-            "the original error outranks the removal's: {result:?}"
+            text.starts_with(&removal)
+                && text.contains("in the removal of the bind's record behind: unbind failed")
+                && !text.contains("device now"),
+            "the answer holds the removal's failure and the refusal behind it, and no device state \
+             read ahead of the restore: {text}"
         );
         assert!(reached.contains(&(at, Some(Scripted::Errno(code)))));
         assert!(drivers_restored(&fixture.host));
@@ -1346,7 +1357,7 @@ fn exclusion_live_owner() {
     drop(held);
 
     let bound = Bound::new();
-    let held = OwnerLock::acquire(&bound.fixture.state_dir()).unwrap();
+    let held = super::fixture::acquired_once_free(&bound.fixture.state_dir()).unwrap();
     assert!(matches!(bound.binder.release(&[]), Err(BindError::Lock(_))));
     bound.unchanged();
     assert!(bound.binder.kernel.group_opens.borrow().is_empty());

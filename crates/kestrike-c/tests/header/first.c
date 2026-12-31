@@ -20,7 +20,10 @@
  * KESTRIKE_START_STAGE_* number. Behind each of those numbers the program
  * ends, as behind every other refusal that the start returns: the header's
  * table reads "may end" behind each. The table reads "stays alive" behind
- * a start or a stop that panicked, and there the program keeps itself
+ * a start that returned KESTRIKE_START_CONTAINED, behind a stop whose
+ * report names the start's stages, which returned on a containment's
+ * notice, and behind a start or a stop that returned KESTRIKE_PANICKED,
+ * for a caught panic, and there the program keeps itself
  * alive, with no line written, as it does behind a stop that the library
  * refused, which stopped nothing. Behind KESTRIKE_OK it goes on through
  * the calls below.
@@ -141,7 +144,7 @@ int main(void)
 	client.fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client.fetch_window = 64;
 	/* At least `fetch_window`, at most the receive buffers less `reserve`. */
-	client.fetch_boxes = 256;
+	client.fetch_boxes = 64;
 	client.upload_retry_us = 10000;
 	client.upload_attempts = 5;
 	client.bootstrap_retry_us = 10000;
@@ -151,12 +154,16 @@ int main(void)
 	client.batch = 8;
 
 	/*
-	 * The three members the initializer's record is refused
-	 * KESTRIKE_REFUSED for: the credential and the two enumerations.
+	 * Four of the five members the initializer's record is refused
+	 * KESTRIKE_REFUSED for, the credential and three of the enumerations:
+	 * the fifth, `key_function`, is written beside the slots below. The
+	 * parking supervisor needs no channel, so the four members
+	 * `controller_*` stay as the initializer wrote them.
 	 */
 	config.key = credential;
 	config.page = KESTRIKE_PAGE_2M;
 	config.no_iommu = KESTRIKE_NO_IOMMU_REFUSED;
+	config.supervisor = KESTRIKE_SUPERVISOR_PARKING;
 
 	config.pools = pools;
 	config.pools_count = 3;
@@ -177,8 +184,9 @@ int main(void)
 	config.recovery_us = 30000000;
 	config.teardown_us = 60000000;
 	/*
-	 * At least the entries' buffers and their fixed bytes, which the
-	 * checks at load charge; the stages charge the same budget behind them.
+	 * At least the whole of what the start charges, which the checks at
+	 * load hold against it: the entries' buffers and their fixed bytes,
+	 * and every stage's charge behind them.
 	 */
 	config.engine_bytes = 64 * 1024 * 1024;
 	config.idle_sleep_us = 0;
@@ -226,15 +234,21 @@ int main(void)
 		return 1;
 
 	answer = kestrike_start(&config, &result);
-	/* A panicked start: the process stays alive, with no line written. */
-	if (answer == KESTRIKE_PANICKED)
+	/*
+	 * When kestrike_start returns KESTRIKE_START_CONTAINED, for a start
+	 * the hosted client returned as contained, or KESTRIKE_PANICKED, for
+	 * a caught panic, the process stays alive until external
+	 * confirmation of host or device containment.
+	 */
+	if (answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED)
 		stay_alive();
 	printf("start %" PRId32 " %d\n", answer, KESTRIKE_START_CONFIG_MAPPINGS);
 	/*
 	 * Every refusal that a first start returns lets the process end: one
 	 * ahead of any native step, and a stage's number, which the start
 	 * returns only where its call did not enter the environment's native
-	 * initialization or the network function's bus mastering read off.
+	 * initialization or the network function's bus mastering read off
+	 * with no request of its own pending.
 	 */
 	if (answer != KESTRIKE_OK)
 		return 0;
@@ -251,15 +265,18 @@ int main(void)
 	/*
 	 * A program ends through the stop, in ordinary code, and reads the
 	 * stop's answer ahead of its exit. A stop that did not return
-	 * KESTRIKE_OK wrote no report: a panicked one may have left the
-	 * polling thread ended with no release run, and a refused one stopped
-	 * nothing. The process stays alive behind each, with no line written
-	 * ahead of the hold. A stop that returned KESTRIKE_OK left the network
-	 * function stopped, whatever its report holds, and the process may
-	 * end.
+	 * KESTRIKE_OK wrote no report: KESTRIKE_PANICKED, for a caught panic,
+	 * may have left the polling thread ended
+	 * with no release run, and a refused stop stopped
+	 * nothing. A stop whose report names the start's stages returned on
+	 * a containment's notice and read no release. The process stays
+	 * alive behind each, with no line written
+	 * ahead of the hold. Every other stop that returned KESTRIKE_OK left
+	 * the network function stopped, whatever else its report holds, and
+	 * the process may end.
 	 */
 	answer = kestrike_stop(result.runtime, &report);
-	if (answer != KESTRIKE_OK)
+	if (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)
 		stay_alive();
 	printf("stop-outcome-present %" PRIu32 "\n", report.outcome_present);
 	return failed;

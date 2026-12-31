@@ -3,27 +3,30 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{self as cell, Owner, Var, own_euid, pinned, ruled, told};
-use super::super::cell::exercise::{in_host_time, last_start};
-use super::super::cell::inputs::Reader;
-use super::super::cell::inputs::{Placed, placed};
-use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured, clock_us};
+use super::super::cell::commands::{Owner, Var, once_each, own_euid, pinned, ruled, told};
+use super::super::cell::exercise::last_start;
+use super::super::cell::inputs::{Base, Placed, Reader, placed};
+use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
 use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
-use super::super::cell::units::Systemd;
+use super::super::cell::units::{Systemd, Units};
 use super::commands::{self, Records, usage};
+use super::instant::{self, once};
+use super::instants::{Given, Instant};
 use super::relay::Tap;
+use super::takeover::{self, Form};
 use crate::bind::FreshRecords;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
-use crate::failover::evidence::Pair;
+use crate::failover::evidence::{Pair, Registrant, ReservationType};
 use crate::failover::identity::{Exhid, Incarnation, Key as ReservationKey};
 use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
@@ -35,6 +38,7 @@ use crate::failover::restart::LocalSource;
 use crate::failover::retire::Target;
 use crate::failover::standbys::{Population, Zone};
 use crate::host::incarnation::{Device, Waiting};
+use crate::host::time_namespace::Source;
 use crate::host::{Exit, HostGate, Inputs, Link};
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
@@ -42,7 +46,9 @@ use crate::storage::device::sim::SimDisk;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Key, Store, StoreError, WatermarkLog};
-use crate::storage::{BootClock, BufferArena, ServingClock, SpdkAttachError};
+use crate::storage::{
+    BootClock, BufferArena, ReservationLimits, ServingClock, SpdkAttachError, parse_extended_report,
+};
 
 pub(crate) const FORMER_INSTANCE: &str = "FORMER_INSTANCE";
 pub(crate) const FORMER_SESSION: &str = "FORMER_SESSION";
@@ -66,10 +72,28 @@ pub(crate) const PLAYED: &str = "the harness established the mark this takeover 
                                  again, so the exercise shows nothing of an attach between the two: the \
                                  caller holds every attachment of the volume and lists them once more \
                                  behind this act";
+/// What `zone_loop` states in the place of [`PLAYED`] in the record of a start that takes over on a made mark
+/// ([`Form::made`]). The sentence TAKEOVER-FENCE did not hold in a cycle of these forms: the product's compare-and-swap
+/// and its preempt were issued with no control-plane detach of the predecessor, on a mark that the harness wrote in the
+/// zone loop's place. The made words are a false word of the control plane.
+pub(crate) const MADE: &str = "the harness made the mark this takeover starts from: it played the zone loop's \
+                               record writes through the product's reconciler on an end time and two listings \
+                               that the exercise gave with no detach of the former behind them. The former \
+                               stayed attached and served up to the fence. This cycle shows what the device \
+                               answers to a Preempt-and-Abort of a live registrant's key; it shows nothing of \
+                               the takeover fence and not that the product takes over a live host";
+/// The member that the record of a takeover on a made mark holds and no other record does, and its one value.
+pub(crate) const DETACH: &str = "detach";
+const NO_DETACH: &str = "none";
 pub(crate) const WAITED: &str = "the enrollment ran in a first call of the product's wait and the takeover in a \
                                  second one, as a standby's process that was started again between the two";
 pub(crate) const WRITERS: &str = "one host at a time wrote the store: the former owner's directory was copied \
                                   and no two hosts wrote one store";
+/// What `writers` states in the place of [`WRITERS`] in the record of a start that takes over on a made mark. The former
+/// serves up to the fence and can still publish to its own directory while the second host writes the copy: the sentence
+/// claims one writer of each directory and no order of the two hosts' writes.
+pub(crate) const MADE_WRITERS: &str = "no two hosts wrote one store: the former owner's directory was copied while \
+                                       the former served";
 
 pub(crate) fn host() -> Host {
     Host::new(2).expect("a nonzero host")
@@ -121,28 +145,21 @@ fn listed(text: &str) -> Option<Listed> {
 }
 
 impl Words {
+    const SHORT: [&str; 5] = [
+        FORMER_INSTANCE,
+        FORMER_SESSION,
+        DETACHED_US,
+        LISTINGS[0],
+        LISTINGS[1],
+    ];
+
     pub(crate) fn names() -> Vec<String> {
-        [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ]
-        .map(Reader::name)
-        .to_vec()
+        Self::SHORT.map(Reader::name).to_vec()
     }
 
     pub(crate) fn passed(var: Var<'_>) -> Result<Vec<(String, String)>, String> {
         let reader = Reader(var);
-        let short = [
-            FORMER_INSTANCE,
-            FORMER_SESSION,
-            DETACHED_US,
-            LISTINGS[0],
-            LISTINGS[1],
-        ];
-        (short.iter())
+        (Self::SHORT.iter())
             .map(|short| Ok((Reader::name(short), reader.text(short)?)))
             .collect()
     }
@@ -194,6 +211,7 @@ pub(crate) struct Behind {
 
 pub(crate) struct Taking {
     pub(crate) words: Option<Words>,
+    made: bool,
     wall_us: Rc<dyn Fn() -> Option<u64>>,
     acts: RefCell<Vec<Played>>,
     reports: Rc<RefCell<Vec<Reported>>>,
@@ -222,15 +240,44 @@ fn text_of(dir: &Path, name: &str) -> Result<String, String> {
     }
 }
 
-fn digests(lock: &crate::bind::OwnerLock) -> Result<Digests, String> {
-    let dir = lock.directory().anchored().join(crate::soak::STORE_DIR);
-    let entries = match std::fs::read_dir(&dir) {
+/// `filed` holds one row of a store's listing behind the row of the name `last`: the names rise, and the digest is 64
+/// lowercase hexadecimal digits.
+///
+/// # Errors
+///
+/// The one of the two that the row breaks.
+pub(super) fn filed(last: &str, (name, sha256): (&str, &str)) -> Result<(), String> {
+    if name <= last {
+        return Err("the listed files' names do not rise".to_owned());
+    }
+    let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+    match sha256.len() == 64 && sha256.bytes().all(digit) {
+        true => Ok(()),
+        false => Err("a listed file's sha256 is no 64 lowercase hexadecimal digits".to_owned()),
+    }
+}
+
+/// `digests` lists each file of the store of the state directory `state`, by its name and the SHA-256 of its bytes, in
+/// the order of the names. It opens the store directory once, with no link followed, and reads each file through that
+/// one.
+///
+/// Limit: it reads the directory that stands at the store's name then. The store's client opens that name by itself, and
+/// nothing here holds the two to one directory.
+pub(super) fn digests(state: &Path) -> Result<Digests, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(state.join(crate::soak::STORE_DIR));
+    let entries = dir.and_then(|dir| Ok((std::fs::read_dir(pinned(&dir))?, dir)));
+    let (entries, dir) = match entries {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err("soak store: the state directory holds no store directory".to_owned());
         }
         Err(error) => return Err(format!("the store directory: {:?}", error.kind())),
     };
+    let dir = &pinned(&dir);
     let mut files = Digests::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("the store directory: {:?}", error.kind()))?;
@@ -241,7 +288,7 @@ fn digests(lock: &crate::bind::OwnerLock) -> Result<Digests, String> {
                 "the store directory holds more than {STORE_FILES} files"
             ));
         }
-        let bytes = match state::read_bounded(&dir, &name, state::TEXT_LIMIT) {
+        let bytes = match state::read_bounded(dir, &name, state::TEXT_LIMIT) {
             Ok(Some(bytes)) if bytes.len() <= state::TEXT_LIMIT => bytes,
             Ok(Some(_)) => return Err(format!("the store's {name} passes a record file's size")),
             Ok(None) => return Err(format!("the store's {name} went behind its listing")),
@@ -281,6 +328,10 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
                 "start {before} left an open record and entered no tenure"
             ));
         }
+        // A start with neither record is a try only where no other record of an entered owner stands for it.
+        if let Some(name) = super::hold::left(dir, before)? {
+            return Err(format!("{name} stands with no tenure record of its start"));
+        }
         boot(before)?;
         tries += 1;
     }
@@ -294,6 +345,11 @@ fn followed(dir: &Path, (run, cycle, ordinal): (&str, u64, u64)) -> Result<Behin
         ));
     }
     record.held_to(&open)?;
+    if record.made {
+        return Err(format!(
+            "start {before} took over on a mark that the exercise made, and no restart stands behind one"
+        ));
+    }
     let session = record.session.ok_or("the takeover names no tenure")?;
     Ok(Behind {
         ordinal: before,
@@ -307,6 +363,7 @@ impl Taking {
     pub(crate) fn new(words: Option<Words>, wall_us: Rc<dyn Fn() -> Option<u64>>) -> Self {
         Self {
             words,
+            made: false,
             wall_us,
             acts: RefCell::new(Vec::with_capacity(ACTS.len())),
             reports: Rc::new(RefCell::new(Vec::with_capacity(REPORTS))),
@@ -317,6 +374,13 @@ impl Taking {
             barrier: Cell::new(None),
             unmarked: Cell::new(false),
         }
+    }
+
+    /// `armed` is `self` for a start of the form `given`, whose record states a made mark for the forms that take one.
+    /// The form alone decides it: nothing here tells made words from the provider's readings.
+    pub(crate) fn armed(self, given: Option<Form>) -> Self {
+        let made = given.is_some_and(Form::made);
+        Self { made, ..self }
     }
 
     pub(crate) fn tap(&self) -> Tap {
@@ -336,7 +400,7 @@ impl Taking {
         (dir, start): (&Path, (&str, u64, u64)),
     ) -> Result<(), String> {
         if self.words.is_some() {
-            *self.carried.borrow_mut() = Some(digests(lock)?);
+            *self.carried.borrow_mut() = Some(digests(&lock.directory().anchored())?);
         }
         let bound = (crate::failover::records::VolumeId::new(&binding.volume))
             .zip(InstanceId::new(&binding.instance));
@@ -584,7 +648,7 @@ impl Taking {
         (lock, pair): (&crate::bind::OwnerLock, Pair),
         inputs: &Inputs,
         (client, local): (&mut Client<S, L>, &FreshRecords<'_>),
-        (arena, clock): (&BufferArena<TestPlatform>, &dyn ServingClock),
+        (arena, clock, time): (&BufferArena<TestPlatform>, &dyn ServingClock, &Source<'_>),
     ) -> Result<(), Refusal> {
         let Some(words) = &self.words else {
             return Ok(());
@@ -640,11 +704,16 @@ impl Taking {
             let ticks = crate::storage::os::clock_ticks(libc::CLOCK_BOOTTIME);
             ticks.map_or(u64::MAX, |ticks| ticks / 1_000)
         };
+        let mut plane = crate::failover::fresh::tests::plane_of(&holder);
         let waited = crate::host::incarnation::standby(
-            (&gate, &standby),
-            (&link, crate::host::link::tests::run(std::process::id())),
-            (inputs, &|_| None),
-            (client, local),
+            (&gate, &standby, time),
+            (
+                &link,
+                crate::host::link::tests::run(std::process::id()),
+                &mut crate::host::Settling::new(false),
+            ),
+            (inputs, &|_| None, &mut |_, _, _, _| Ok(())),
+            (client, &mut plane, local),
             Device {
                 connect,
                 arena,
@@ -707,20 +776,59 @@ fn paired(pair: Pair) -> Value {
     json!({"host_id": hex(&pair.exhid.bytes()), "key": pair.key.encode()})
 }
 
-fn rows(bytes: &[u8]) -> Option<Vec<Value>> {
-    let count = usize::from(u16::from_le_bytes([*bytes.get(5)?, *bytes.get(6)?]));
-    let row = |at: usize| {
-        let start = at.checked_mul(64)?.checked_add(64)?;
-        let row = bytes.get(start..start.checked_add(64)?)?;
-        let key = u64::from_le_bytes(row[8..16].try_into().ok()?);
-        Some(json!({
-            "cntlid": u16::from_le_bytes([row[0], row[1]]),
-            "holder": row[2] & 1 == 1,
-            "key": key,
-            "host_id": hex(&row[16..32]),
-        }))
+/// What the bytes of one Report state: the generation, the reservation's type and each registrant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Report {
+    pub(super) generation: u32,
+    #[serde(rename = "type")]
+    pub(super) reservation: u8,
+    pub(super) rows: Vec<Row>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Row {
+    pub(super) cntlid: u16,
+    pub(super) holder: bool,
+    pub(super) key: u64,
+    pub(super) host_id: String,
+}
+
+impl Report {
+    /// `None` for bytes that end ahead of the header's 64 or of a declared registrant.
+    pub(super) fn of(bytes: &[u8]) -> Option<Self> {
+        let header: &[u8; 64] = bytes.first_chunk()?;
+        let count = usize::from(u16::from_le_bytes([header[5], header[6]]));
+        let row = |at: usize| {
+            let start = at.checked_mul(64)?.checked_add(64)?;
+            let row = bytes.get(start..start.checked_add(64)?)?;
+            Some(Row {
+                cntlid: u16::from_le_bytes([row[0], row[1]]),
+                holder: row[2] & 1 == 1,
+                key: u64::from_le_bytes(row[8..16].try_into().ok()?),
+                host_id: hex(&row[16..32]),
+            })
+        };
+        Some(Self {
+            generation: u32::from_le_bytes(*header.first_chunk()?),
+            reservation: header[4],
+            rows: (0..count).map(row).collect::<Option<_>>()?,
+        })
+    }
+}
+
+fn rows(bytes: &[u8]) -> Option<Vec<Row>> {
+    Report::of(bytes).map(|report| report.rows)
+}
+
+fn exclusive(bytes: &[u8], limits: ReservationLimits) -> bool {
+    let row = Registrant {
+        cntlid: 0,
+        pair: pair(),
+        holder: false,
     };
-    (0..count).map(row).collect()
+    let mut parsed = vec![row; limits.registrants() as usize];
+    parse_extended_report(bytes, limits, 0, &mut parsed)
+        .is_ok_and(|report| report.rtype == ReservationType::ExclusiveAccess)
 }
 
 pub(crate) struct Stated<'s> {
@@ -804,20 +912,37 @@ impl Taking {
         value["settle_us"] = SETTLE_US.into();
         value["listings"] = listings.into();
         value["acts"] = acts.into();
-        value["zone_loop"] = PLAYED.into();
+        value["zone_loop"] = mark_of(self.made).into();
+        if self.made {
+            value[DETACH] = NO_DETACH.into();
+        }
         value["waits"] = WAITED.into();
-        value["writers"] = WRITERS.into();
+        value["writers"] = writers_of(self.made).into();
         format!("{value}\n")
     }
+}
+
+/// The sentence of a takeover's record on where its mark came from.
+fn mark_of(made: bool) -> &'static str {
+    if made { MADE } else { PLAYED }
+}
+
+/// The sentence of a takeover's record on who wrote the store, which goes with the sentence of [`mark_of`].
+fn writers_of(made: bool) -> &'static str {
+    if made { MADE_WRITERS } else { WRITERS }
 }
 
 pub(crate) fn record_name(ordinal: u64) -> String {
     format!("cell-successor.{ordinal}")
 }
 
+/// `made` is whether a takeover's record states that the exercise made its mark. The reader takes it only as one whole
+/// pairing: the member [`DETACH`] with its one value beside [`MADE`] and [`MADE_WRITERS`], or no such member beside
+/// [`PLAYED`] and [`WRITERS`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Record {
     pub(crate) takeover: bool,
+    pub(crate) made: bool,
     pub(crate) run: String,
     pub(crate) cycle: u64,
     pub(crate) ordinal: u64,
@@ -909,6 +1034,8 @@ impl Record {
             true => &TAKEOVER[..],
             false => &RESTARTED[..],
         });
+        let made = takeover && value.get(DETACH).is_some();
+        names.extend(made.then_some(DETACH));
         let object = members(&value, &names, "the record")?;
         let number =
             |name: &str| (object[name].as_u64()).ok_or_else(|| format!("{name} is no number"));
@@ -933,6 +1060,8 @@ impl Record {
         let mut held = Vec::with_capacity(reports.len());
         let keyed = |row: &Value| Some((row["host_id"].as_str()?.to_owned(), row["key"].as_u64()?));
         let host_id = |tenure: &Value| keyed(&tenure["pair"]);
+        let limits = super::owner::limits()
+            .map_err(|refused| format!("the reservation limits: {}", refused.code))?;
         for report in reports {
             let report = members(report, &["at_us", "bytes", "rows"], "a report")?;
             let bytes = report["bytes"]
@@ -952,14 +1081,16 @@ impl Record {
                 return Err("a report's rows are not what its bytes hold".to_owned());
             }
             let listed = report["rows"].as_array().map_or(&[][..], Vec::as_slice);
-            let holding = (listed.iter().filter(|row| row["holder"] == true)).filter_map(keyed);
-            held.push((listed.len(), holding.collect()));
+            let holds = raw.as_deref().is_some_and(|raw| exclusive(raw, limits));
+            let holding = listed.iter().filter(|row| holds && row["holder"] == true);
+            held.push((listed.len(), holding.filter_map(keyed).collect()));
         }
         if reports.len() > REPORTS {
             return Err(format!("the record holds more than {REPORTS} reports"));
         }
         let mut record = Self {
             takeover,
+            made,
             run: word("run")?,
             cycle: number("cycle")?,
             ordinal: number("ordinal")?,
@@ -1011,24 +1142,20 @@ impl Record {
             let mut last = "";
             for file in files {
                 let file = members(file, &["name", "sha256"], "a carried file")?;
-                let name = file["name"].as_str().filter(|name| *name > last);
-                last = name.ok_or("the carried files' names do not rise")?;
+                let name = file["name"].as_str().unwrap_or_default();
                 let sha256 = file["sha256"].as_str().unwrap_or_default();
-                let digits = sha256
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-                if !digits || sha256.len() != 64 {
-                    return Err(
-                        "a carried file's sha256 is no 64 lowercase hexadecimal digits".to_owned(),
-                    );
-                }
+                filed(last, (name, sha256))?;
+                last = name;
             }
             record.carried = Some(files.len());
         }
+        if made && word(DETACH)? != NO_DETACH {
+            return Err(format!("{DETACH} states another word than {NO_DETACH}"));
+        }
         for (name, sentence) in [
-            ("zone_loop", PLAYED),
+            ("zone_loop", mark_of(made)),
             ("waits", WAITED),
-            ("writers", WRITERS),
+            ("writers", writers_of(made)),
         ] {
             if word(name)? != sentence {
                 return Err(format!("{name} states another sentence"));
@@ -1117,16 +1244,19 @@ impl Record {
             return Err("the record of an accepted open holds no Report".to_owned());
         }
         if !self.takeover {
-            let own = self.holders.first().is_some_and(|(_, holding)| {
-                holding
-                    .iter()
-                    .any(|host| Some(host) == self.hosts.1.as_ref())
+            let held = self.holders.first().map(|(_, holding)| {
+                let own = |host: &Registered| Some(host) == self.hosts.1.as_ref();
+                (holding.iter().any(own), holding.iter().all(own))
             });
-            if !own {
-                return Err(
-                    "the restart's first Report shows the successor's pair holding nothing"
-                        .to_owned(),
-                );
+            let refused = match held {
+                Some((true, true)) => None,
+                Some((true, false)) => Some(
+                    "the restart's first Report shows another pair holding beside the successor's",
+                ),
+                _ => Some("the restart's first Report shows the successor's pair holding nothing"),
+            };
+            if let Some(why) = refused {
+                return Err(why.to_owned());
             }
             let own = (self.behind.as_ref())
                 .and_then(|behind| behind.ordinal.checked_add(behind.tries)?.checked_add(1));
@@ -1182,6 +1312,11 @@ impl Record {
             );
         }
         let one = |host: &Option<Registered>| host.clone().map(|host| vec![host]);
+        if self.hosts.1.is_none() {
+            return Err(
+                "the record of an accepted takeover names no pair of the successor".to_owned(),
+            );
+        }
         let before = self.holders.first().map(|(_, holding)| holding.clone());
         let after = self.holders.get(1).filter(|(rows, _)| *rows == 1);
         let after = after.map(|(_, holding)| holding.clone());
@@ -1190,6 +1325,11 @@ impl Record {
             || after != one(&self.hosts.1)
         {
             return Err("the Reports show another holder than the former owner first and the successor alone last".to_owned());
+        }
+        if self.hosts.0 == self.hosts.1 {
+            return Err(
+                "the record names one pair as the former owner's and the successor's".to_owned(),
+            );
         }
         Ok(())
     }
@@ -1346,13 +1486,63 @@ fn taken(var: Var<'_>, takes: bool) -> Result<Option<Words>, String> {
     }
 }
 
-fn owner_of(var: Var<'_>, takes: bool) -> i32 {
-    let words = match taken(var, takes) {
-        Ok(words) => words,
-        Err(why) => return usage(&why),
+/// `worded` reads the takeover's word at a command of this host, whose successor takes over on a made mark for the forms
+/// that take one ([`Form::made`]). `takes` is whether the command takes the volume over: a restart takes no form. The
+/// word arms a start here as it arms the former's, and the rule on one form a cycle holds it to this host's own starts
+/// alone: this directory holds no record of the former's form.
+///
+/// # Errors
+///
+/// The variable with the word, for each other pairing of the two, and [`unjoined`]'s refusal.
+pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> {
+    let form = match Form::read(var)? {
+        None => return Ok(None),
+        Some(form) if takes && form.made() => return unjoined(var, form).map(|()| Some(form)),
+        Some(form) => form,
     };
-    let taking = Taking::new(words, Rc::new(wall_us));
-    commands::owner_taking(var, &commands::ebs, Some(&taking))
+    let rule = match takes {
+        true => "the successor of this form is the former's own host",
+        false => "the second host's restart takes no form of a takeover",
+    };
+    Err(Reader::refused(takeover::TAKEOVER, form.word(), rule))
+}
+
+/// `unjoined` refuses a held instant beside `form` at a command of the second host. A takeover from a former that ended
+/// at such an instant is an exercise that no command here runs: a start that took both words would hold a tenure of its
+/// own, and its record would state a former that served up to the fence. The crash's reader takes the instant's word or
+/// the point's under either arm, and the writes record's reader takes a state of the write path under the event arm
+/// alone, so a word that arms no hold passes.
+///
+/// # Errors
+///
+/// The takeover's variable with the form, and the refusal of an instant's word or an arm's that does not read.
+pub(super) fn unjoined(var: Var<'_>, form: Form) -> Result<(), String> {
+    let crash = Given::read(&instant::crash_words(var)).map_err(|why| instant::beside(&why))?;
+    let held = crash.instant.is_some_and(Instant::held) || instant::named(var)?.is_some();
+    let rule = "the second host's takeover stands beside no held instant";
+    match held {
+        true => Err(Reader::refused(takeover::TAKEOVER, form.word(), rule)),
+        false => Ok(()),
+    }
+}
+
+/// `taking_of` is what the owner's command takes the volume over with, or restarts with: the takeover's five words where
+/// it `takes`, and the mark that its form gives ([`worded`]).
+///
+/// # Errors
+///
+/// As [`worded`], and ahead of a start's own words; and the name of a word of the five that does not read.
+pub(super) fn taking_of(var: Var<'_>, takes: bool) -> Result<Taking, String> {
+    let form = worded(var, takes)?;
+    Ok(Taking::new(taken(var, takes)?, Rc::new(wall_us)).armed(form))
+}
+
+fn owner_of(var: Var<'_>, takes: bool) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
+    match taking_of(var, takes) {
+        Ok(taking) => commands::owner_taking(var, &commands::ebs, Some(&taking)),
+        Err(why) => usage(&why),
+    }
 }
 
 pub(super) fn owner_command(var: Var<'_>) -> i32 {
@@ -1363,13 +1553,19 @@ pub(super) fn restart_owner_command(var: Var<'_>) -> i32 {
     owner_of(var, false)
 }
 
-pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
+/// `recorded_as` reads the record that the start behind the ordinal `before` left, beside its open record. `takes` is
+/// whether that start takes the volume over, and `given` its form: the record states a made mark where that form takes
+/// one, and the played mark elsewhere.
+pub(super) fn recorded_as(dir: &Path, (takes, given): (bool, Option<Form>), before: u64) -> i32 {
     let checked = commands::launched_start(dir, before).and_then(|ordinal| {
         let record = Record::parse(&text_of(dir, &record_name(ordinal))?)?;
         let open = Opening::parse(&text_of(dir, &format!("cell-open.{ordinal}"))?);
         let open = open.ok_or("the open record does not parse")?;
         if record.takeover != takes {
             return Err("the record is of another start than this command's".to_owned());
+        }
+        if record.made != given.is_some_and(Form::made) {
+            return Err("the record states another mark than the start's word gives".to_owned());
         }
         if record.ordinal != ordinal {
             return Err("the record states another start".to_owned());
@@ -1397,10 +1593,31 @@ pub(crate) fn recorded(dir: &Path, takes: bool, before: u64) -> i32 {
 }
 
 fn start_of(var: Var<'_>, takes: bool) -> i32 {
-    let read = taken(var, takes).and_then(|words| match words {
-        Some(_) => Words::passed(var),
-        None => Ok(Vec::new()),
-    });
+    commands::hosted(var, |var, caller, launch| {
+        let units = |base: &Base| Systemd::new(base.limit_s);
+        start_over(var, takes, caller, units, launch)
+    })
+}
+
+pub(super) fn start_over<U: Units>(
+    var: Var<'_>,
+    takes: bool,
+    caller: (u32, (u32, &CellHost)),
+    units: impl FnOnce(&Base) -> U,
+    launch: commands::Launch<'_, U>,
+) -> i32 {
+    let var: Var<'_> = &once(var, Reader::name(takeover::TAKEOVER));
+    let form = match worded(var, takes) {
+        Ok(form) => form,
+        Err(why) => return usage(&why),
+    };
+    let read = match takes {
+        true => {
+            let words: Var<'_> = &once_each(var, Words::names());
+            Words::read(words).and_then(|_| Words::passed(words))
+        }
+        false => Ok(Vec::new()),
+    };
     let passed = match read {
         Ok(passed) => passed,
         Err(why) => return usage(&why),
@@ -1409,24 +1626,15 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
         true => OWNER_CASE,
         false => RESTART_CASE,
     };
-    let var: Var<'_> = &super::instant::once(var, Reader::name("BYTES"));
-    let micros = |clock| crate::storage::os::clock_ticks(clock).map(|ticks| ticks / 1_000);
-    let clocks = (
-        clock_us(),
-        micros(libc::CLOCK_BOOTTIME),
-        micros(libc::CLOCK_REALTIME),
-    );
-    let host_time = in_host_time(Path::new("/proc")).unwrap_or(false);
-    let host = CellHost::system();
     commands::start_under(
         var,
-        (0, (own_euid(), &host)),
-        |base| Systemd::new(base.limit_s),
+        caller,
+        units,
         |exercise, held, manifest, units, binder, workload_sha256| {
             let binder = Succeeding {
                 inner: binder,
                 case,
-                passed: passed.clone(),
+                passed,
             };
             let before = match last_start(&pinned(held)) {
                 Ok(before) => before,
@@ -1434,17 +1642,8 @@ fn start_of(var: Var<'_>, takes: bool) -> i32 {
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            let launched = cell::launched(
-                var,
-                held,
-                &binder,
-                (exercise, manifest, workload_sha256),
-                units,
-                (clocks, host_time),
-                (0, &host),
-            );
-            match launched {
-                0 => recorded(&pinned(held), takes, before),
+            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
+                0 => recorded_as(&pinned(held), (takes, form), before),
                 exit => exit,
             }
         },

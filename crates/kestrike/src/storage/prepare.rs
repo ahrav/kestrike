@@ -31,9 +31,9 @@
 //! lookups before it. The two bucket lines hold the control word, link and
 //! all fourteen pairs. Last, the lookahead reads position `i + PEEK`'s base
 //! bucket, hinted `STAGE - PEEK` lookups earlier, for the pair that carries
-//! the key's tag, and issues read hints for the three lines a hit loads for
-//! the slot that pair names: the slot's record, record generation and
-//! cache version lines. Those misses overlap the `PEEK` lookups before
+//! the key's tag, and issues read hints for the four lines a hit loads for
+//! the slot that pair names: the slot's record, record generation, cache
+//! version and insertion step lines. Those misses overlap the `PEEK` lookups before
 //! position `i + PEEK`. The base bucket's lowest pair of the tag names a candidate slot, inside the key's placement window or outside it: another key's slot where a lower pair shares the tag or the key's own pair stands in an overflow bucket. The guarded lookup decides the result. An
 //! absent key whose summary excludes its tag therefore costs the lookahead
 //! one summary line, beside the two bucket hints of a position that `hint_head` covers.
@@ -91,7 +91,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::budget::WorkBudget;
-use super::lease::{ExtentLease, ReadRight};
+#[cfg(test)]
+use super::lease::ExtentLease;
+use super::lease::ReadRight;
 use super::lookup::{GUARD_STEPS, LookupError};
 use super::os::Platform;
 use super::owner::{IndexOwner, Pool, Storage};
@@ -194,6 +196,7 @@ impl<'s, P: Platform> Registration<'s, P> {
     /// # Errors
     ///
     /// [`LookupError`], as [`lookup`](Self::lookup) returns it.
+    #[cfg(test)]
     #[inline(always)]
     pub(super) fn lookup_prepared(
         &mut self,
@@ -299,6 +302,7 @@ impl<'s, P: Platform> Preparation<'s, P> {
     /// Resets, then starts a window of `keys` whose first key has ordinal
     /// `base`: derives the routes of the first [`DEPTH`] keys and stages the
     /// first [`STAGE`]. Nothing is charged.
+    #[cfg(test)]
     pub(crate) fn prime(&mut self, keys: &[Key], base: usize) {
         self.derive_ahead(keys, base);
         self.stage_first();

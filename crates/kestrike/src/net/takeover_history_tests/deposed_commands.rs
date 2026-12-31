@@ -16,7 +16,8 @@
 //!    reads every object.
 //! 2. The reconciler's fresh-host steps name D standby. C's production serving duties are built as the
 //!    `alarm_histories` tenure's are ([`capturing_duties`]), over a store client that records its requests, with a
-//!    view period longer than the window and a capture policy whose time ceiling falls inside it. C turns until its
+//!    view period longer than the window and a capture policy whose time ceiling falls inside it. Each turn of C
+//!    marks a publication due once the ceiling is due ([`owe_when_due`]). C turns until its
 //!    journal is open; the open's one view followed the designation. The record's version, the named slot's bytes
 //!    and the bytes of C's recorded suffix are noted.
 //! 3. D's takeover runs over a device that runs the window before it forwards the preempt ([`Windowed`]), so the
@@ -53,8 +54,10 @@
 //! executed when the fence landed. The history supplies that end by the harness's Reservation Conflict script
 //! ([`device_round`]), which completes a command the device has not executed with Reservation Conflict once the
 //! takeover's preempt removed the tenure's registration. The parent module documents the script for a command
-//! issued after the preempt, and this history is the one exception to its sentence that a stepped tenure holds no
-//! waiting command at a takeover's preempt. The simulated device draws no line between a write submitted ahead of
+//! issued after the preempt, and this history is an exception to its sentence that a stepped tenure holds no
+//! waiting command at a takeover's preempt. The cut owner's history (`cut_owner`) is another: no oracle judges it
+//! and the ownership monitor never reads its steps, so among the histories that monitor reads this one stays the
+//! only exception. The simulated device draws no line between a write submitted ahead of
 //! the preempt and not yet executed and a write issued behind it: the device counts the write accepted at its
 //! submit, and C takes no turn between the submit and the fence, so its next
 //! `Commands` step follows D's `Fenced` step and the ownership monitor records the held write as accepted after the
@@ -182,10 +185,11 @@ enum Window {
 }
 
 /// A takeover's device that runs `window` before it forwards the preempt to `card`: the window lies behind the
-/// takeover's compare-and-swap, which precedes every device call (CAS-BEFORE-DEVICE), and ahead of the fence.
-struct Windowed<'a> {
-    card: Card,
-    window: &'a mut dyn FnMut(),
+/// takeover's compare-and-swap, which precedes every device call (CAS-BEFORE-DEVICE), and ahead of the fence. A
+/// `window` that fails ends the preempt with that failure, and the card sees no preempt.
+pub(super) struct Windowed<'a> {
+    pub(super) card: Card,
+    pub(super) window: &'a mut dyn FnMut() -> Result<(), Failed>,
 }
 
 impl Device for Windowed<'_> {
@@ -210,7 +214,7 @@ impl Device for Windowed<'_> {
     }
 
     fn preempt(&mut self, preempt: LineagePreempt) -> Result<(), Failed> {
-        (self.window)();
+        (self.window)()?;
         Device::preempt(&mut self.card, preempt)
     }
 }
@@ -258,13 +262,17 @@ impl Store for Dropping {
     fn namespace(&self) -> Namespace {
         self.store.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
 }
 
 /// `host`'s takeover of the record as it stands, as [`World::takeover`] runs it, with `window` run between the
 /// takeover's compare-and-swap and its preempt. Its store drops the suffix of the session `dropped` from the
 /// takeover's write, where one is given ([`Dropping`]). The takeover must succeed; its tenure's `Fenced` step is
 /// emitted.
-fn takeover_around(
+pub(super) fn takeover_around(
     world: &mut World,
     (host, dropped): (Host, Option<u64>),
     mut window: impl FnMut(&mut World),
@@ -279,7 +287,10 @@ fn takeover_around(
     let mut client =
         StoreClient::open(store, MemLog::default()).expect("the takeover's store client");
     let taken = {
-        let mut window = || window(world);
+        let mut window = || {
+            window(world);
+            Ok(())
+        };
         let mut device = Windowed {
             card,
             window: &mut window,
@@ -289,6 +300,27 @@ fn takeover_around(
     let taken = taken.expect("the takeover around the window");
     world.fence(&taken);
     taken
+}
+
+/// The held write of a history whose window ends on one: `c`, with no command at its device, receives a fill of
+/// object `n` at the next cache version, whose one write is submitted and stays unexecuted at the device. Returns
+/// that fill. The caller turns `c` no more ahead of the preempt.
+pub(super) fn hold_a_write<'w>(c: &mut Serving<'w>, n: u8) -> WritableFill<'w, 'w, TestPlatform> {
+    c.idle_device();
+    let (metadata, body) = (METADATA as usize, BODY as usize);
+    let (key, next) = (object_key(n), CacheVersion(1));
+    let reserved = crate::storage::owner_fixture::reserve_at(c.storage, &key, next, metadata, body);
+    let mut fill = reserved.expect("a reserved fill of the held write's key");
+    let payload = content(n, SECOND);
+    let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
+    let taken = c.owner.receive_fill(&mut fill, &payload, &mut budget);
+    assert!(
+        matches!(taken, Ok(taken) if taken == payload.len()),
+        "the fill takes its bytes: {taken:?}"
+    );
+    let waiting = (c.control.pending(), c.control.ready(Stage::Execute).len());
+    assert_eq!(waiting, (1, 1), "the fill's one write waits unexecuted");
+    fill
 }
 
 /// The bytes of the units of checkpoint slot `slot` on the world's media.
@@ -394,7 +426,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         let periods = Periods::new(&world.bounds, view_us, view_us, (1, ROUND_US));
         // `policy_bounded` builds the policy at time zero of the turn clock, so its ceiling is a time on that clock.
         let ceiling_ns = (c.time() + ceiling * ROUND_US) * 1_000;
-        let duties = capturing_duties(
+        let mut duties = capturing_duties(
             c,
             c_host(),
             client.expect("the duties' store client"),
@@ -403,12 +435,15 @@ impl<'a, 'w> Capturing<'a, 'w> {
                 policy_bounded(ceiling_ns, 1 << 12),
             ),
         );
+        duties.period_only = true;
         Self { c, duties, sent }
     }
 
-    /// One round of C, then the turn of its duties.
+    /// When C reaches the capture policy's time ceiling, [`owe_when_due`] marks publication due before
+    /// `duties.turn` runs.
     fn turn(&mut self) {
         let now = self.c.step();
+        owe_when_due(&mut self.duties, now);
         let exit = self.duties.turn(&mut self.c.owner, now);
         assert_eq!(exit, None, "C's duties keep the tenure serving");
     }
@@ -494,24 +529,7 @@ impl<'a, 'w> Capturing<'a, 'w> {
         for _ in 0..drawn.between {
             self.turn();
         }
-        self.c.idle_device();
-        let (metadata, body) = (METADATA as usize, BODY as usize);
-        let storage = self.c.storage;
-        let next = CacheVersion(1);
-        let reserved =
-            crate::storage::owner_fixture::reserve_at(storage, &key, next, metadata, body);
-        let mut fill = reserved.expect("a reserved fill of the invalidated key");
-        let payload = content(drawn.object, SECOND);
-        let mut budget = WorkBudget::with_io(0, usize::MAX, usize::MAX);
-        let taken = (self.c.owner).receive_fill(&mut fill, &payload, &mut budget);
-        assert!(
-            matches!(taken, Ok(taken) if taken == payload.len()),
-            "the fill takes its bytes: {taken:?}"
-        );
-        let device = &self.c.control;
-        let waiting = (device.pending(), device.ready(Stage::Execute).len());
-        assert_eq!(waiting, (1, 1), "the fill's one write waits unexecuted");
-        fill
+        hold_a_write(self.c, drawn.object)
     }
 
     /// Step 4: C's rounds behind D's fence, without its duties, from the count `submitted` of commands its device
@@ -673,6 +691,7 @@ struct Ran {
 /// first block where the window holds C's commands, that D's warm load omitted no entry, and that D's device
 /// reads no unit of a checkpoint slot but those of the named checkpoint.
 fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
+    let _owing = Owing::set();
     let mut world = World::new(OBJECTS, false);
     let seeded = world.a.named;
     let served = serve_taken(&mut world, c_host(), |world, c, _| {

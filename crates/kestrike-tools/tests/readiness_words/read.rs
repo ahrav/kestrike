@@ -5,11 +5,11 @@
 //! a zero `count`, a single-mark `order`, or a `nonempty` other than `true`.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::Path;
 
 use kestrike_tools::json::{self, Object, Value};
-use kestrike_tools::verify_receipts::SOURCE_BYTES;
+use kestrike_tools::verify_receipts::bounded_read;
 use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
 
 use super::cuts::{Cut, Step};
@@ -89,6 +89,11 @@ pub(super) fn read_table(root: &Path, path: &Path, shown: &str) -> Result<Table,
     read_text(shown, &text)
 }
 
+/// The largest file [`read_file`] takes, in bytes. Rows name the obligation catalog as their document,
+/// and the library's tests hold the committed catalog under the same figure: `padded` of
+/// `src/hit_gate/test_support.rs` panics where the catalog reaches `UNFIT_LIMIT`.
+const FILE_BYTES: u64 = 16 << 20;
+
 pub(super) fn read_file(root: &Path, path: &Path) -> Result<String, String> {
     let refused = |error| format!("no regular file: {}", io::Error::from(error));
     let root = open(
@@ -113,20 +118,7 @@ pub(super) fn read_file(root: &Path, path: &Path) -> Result<String, String> {
     if !status.is_file() {
         return Err("no regular file".to_owned());
     }
-    bounded(file, SOURCE_BYTES)
-}
-
-/// `bounded` uses the first byte beyond `limit` to distinguish an oversized source from one exactly
-/// `limit` bytes long.
-pub(super) fn bounded(source: impl Read, limit: u64) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    source
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("the read fails: {error}"))?;
-    if bytes.len() as u64 > limit {
-        return Err(format!("the file exceeds {limit} bytes"));
-    }
+    let bytes = bounded_read(file, FILE_BYTES).map_err(|unread| unread.to_string())?;
     String::from_utf8(bytes).map_err(|_| "no UTF-8".to_owned())
 }
 

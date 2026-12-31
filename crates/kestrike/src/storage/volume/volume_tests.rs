@@ -421,7 +421,18 @@ pub(super) fn record_at(
     session: u64,
     seed: u64,
 ) -> Record {
-    let layout = RecordConfig { chunk_len: CHUNK }
+    record_chunked(CHUNK, start_unit, metadata_len, body_len, session, seed)
+}
+
+pub(super) fn record_chunked(
+    chunk_len: u32,
+    start_unit: u64,
+    metadata_len: u32,
+    body_len: u32,
+    session: u64,
+    seed: u64,
+) -> Record {
+    let layout = RecordConfig { chunk_len }
         .validate()
         .expect("valid")
         .layout(metadata_len, body_len);
@@ -722,19 +733,27 @@ fn s2_a_hit_read_delivers_verified_chunks_then_complete() {
     assert_eq!(arena.report(PoolKind::ReadResponse).free, 4);
 }
 
-/// A read's end is its locator's record end rounded up to the device block, within the extent: a 512-byte device reads to the record's last sector, a 4 KiB device to the record's last unit, and a locator without a tail reads the whole extent.
 #[test]
 fn a_read_s_end_rounds_the_record_end_to_the_device_block() {
     const UNIT: u64 = IO_UNIT as u64;
     let extent = ExtentLocator::new(7, 3).unwrap();
     let ended = extent.ending_at(2 * UNIT + 700);
-    assert_eq!(super::attach::read_end(ended, 512), 2 * UNIT + 1024);
-    assert_eq!(super::attach::read_end(ended, 4096), 3 * UNIT);
-    assert_eq!(super::attach::read_end(extent, 512), 3 * UNIT);
-    assert_eq!(
-        super::attach::read_end(extent.ending_at(3 * UNIT), 512),
-        3 * UNIT
-    );
+    for whole_unit in [false, true] {
+        assert_eq!(
+            super::attach::read_end(ended, 512, whole_unit),
+            2 * UNIT + 1024
+        );
+        assert_eq!(super::attach::read_end(ended, 4096, whole_unit), 3 * UNIT);
+        assert_eq!(super::attach::read_end(extent, 512, whole_unit), 3 * UNIT);
+        assert_eq!(
+            super::attach::read_end(extent.ending_at(3 * UNIT), 512, whole_unit),
+            3 * UNIT
+        );
+    }
+    let one = ExtentLocator::new(7, 1).unwrap().ending_at(1_116);
+    let ends = [(512, false), (512, true), (4_096, false)]
+        .map(|(block, whole_unit)| super::attach::read_end(one, block, whole_unit));
+    assert_eq!(ends, [1_536, UNIT, UNIT]);
 }
 
 /// A read ends at its record's last sector: a record whose bytes end inside its last unit moves its bytes rounded up to the device's 512-byte block and delivers every payload byte, and a locator whose tail falls short of the header's lengths ends the read with a length mismatch before any payload byte.
@@ -1154,6 +1173,11 @@ fn failed_and_short_reads_expose_nothing() {
         nothing_follows(&mut volume, &control);
         let report = volume.report();
         assert_eq!(report.reads_failed, 1);
+        assert_eq!(
+            (report.read_errors, report.write_errors),
+            (1, 0),
+            "{fault:?}"
+        );
         assert_eq!(report.short, u64::from(expected == ReadStatus::Short));
     }
 }
@@ -2418,7 +2442,13 @@ fn write_faults_fail_the_set_and_never_count_as_complete() {
         assert!(progress.failed, "{fault:?}");
         assert_eq!(progress.completed_units, 0, "{fault:?}");
         assert!(!progress.is_ready(), "{fault:?}");
-        assert_eq!(volume.report().writes_failed, 1);
+        let report = volume.report();
+        assert_eq!(report.writes_failed, 1);
+        assert_eq!(
+            (report.write_errors, report.read_errors),
+            (1, 0),
+            "{fault:?}"
+        );
     }
 }
 
@@ -2878,8 +2908,12 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
         buffer.bytes_mut()[..len].copy_from_slice(&record.bytes[offset..offset + len]);
         let written = write(&mut volume, set, buffer, (offset / IO_UNIT) as u32)
             .map_err(|(_, refusal)| refusal);
-        let expected = (record.bytes.len() - offset).min(12288) as u32;
-        assert_eq!(written, Ok(expected));
+        let expected = (record.bytes.len() - offset).min(CHUNK as usize) as u32;
+        assert_eq!(
+            written,
+            Ok(expected),
+            "one window of a read command fits the 12,288 bytes"
+        );
         offset += expected as usize;
         turn_until(|| {
             turn(&mut volume, &control, 8, &mut out);
@@ -2891,7 +2925,7 @@ fn commands_stay_within_a_max_transfer_below_the_buffer_length() {
     let delivered = drive(&mut volume, &control, op);
     assert_eq!(delivered.status, ReadStatus::Complete);
     assert_eq!(delivered.bytes, record.payload);
-    assert_eq!(delivered.ranges.len(), 4, "one chunk per 12 KiB command");
+    assert_eq!(delivered.ranges.len(), 4, "one chunk per read command");
 }
 
 /// Writes `buffer` on `set`, whose object's slot is `slot`, while the volume has no write room, and
@@ -3140,7 +3174,14 @@ fn a_staged_metadata_command_takes_its_slot_back_at_a_write_terminal() {
         step(&mut volume, &control, &mut out);
         volume.take_unit()
     });
-    assert_eq!(done, Some(UnitDone::Read { slot: 0, unit: 0 }));
+    assert_eq!(
+        done,
+        Some(UnitDone::Read {
+            slot: 0,
+            unit: 0,
+            count: 1
+        })
+    );
     assert_eq!(
         volume.write_room(),
         2,

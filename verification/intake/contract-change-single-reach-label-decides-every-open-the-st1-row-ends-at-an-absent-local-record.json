@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-single-reach-label-decides-every-open-the-st1-row-ends-at-an-absent-local-record",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant and the test list of the obligation record single-reach-label-decides-every-open in verification/obligations.json. The clause said that the soak's attach (attach_mapped) ends Authority(Record) with no native call and no write where the local record of the nvme row is absent. It now names both rows that the soak's rule accepts: the nvme row on 1d0f:cd01 and the hdd row on 1d0f:8061, an st1 volume. The case that holds the clause runs over both rows and is renamed for them. No other clause, no rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-label-decides-every-open",
+    "reason": "The soak's rule accepts two rows, and the clause and its case stated the end at an absent local record for one of them. storage::device::spdk::attach_tests::the_soak_s_attach_of_an_nvme_or_st1_row_with_no_local_record_ends_ahead_of_the_connect_and_writes_none removes the local record of each row's state directory, holds the device lock, runs attach_mapped on the scripted native device and reads Authority(Record), no native call and no local record written, for each row. The case holds the device lock, so a soak attach that looks for no local record, or looks for it behind the device lock, ends at that lock: the case tells it by the typed error, and the native call log is empty at either end. No device ran."
+  }
+}

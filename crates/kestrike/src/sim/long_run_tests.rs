@@ -96,17 +96,13 @@ pub(crate) const LIVE_UPLOADS: &str = "live_uploads";
 /// 24,476 bytes, so that length.
 pub(crate) const SOURCE_BYTES: &str = "source_bytes";
 /// Bytes one link direction held copied in flight at once. A depth
-/// ceiling in datagram headers: the long scenario holds five copied
-/// headers of 192 bytes, so six.
+/// ceiling in datagram headers: the long scenario holds four copied
+/// headers of 192 bytes, so five.
 pub(crate) const COPY_BYTES: &str = "copy_bytes";
 /// Transmit references one link retained at once, queued or awaiting
-/// return. A depth ceiling: the long scenario retains eight, so nine.
+/// return. A depth ceiling: the long scenario retains six, so seven.
 pub(crate) const TX_SLOTS: &str = "tx_slots";
-/// Rule-chain captures one link kept in one run. A depth ceiling: the
-/// long scenario keeps 66, so 67; the rule manifest refuses past 4,096.
 pub(crate) const CAPTURES: &str = "captures";
-/// Audit records one link kept in one run. A depth ceiling: the long
-/// scenario keeps 59, so 60; the rule manifest refuses past 65,536.
 pub(crate) const AUDIT_RECORDS: &str = "audit_records";
 /// Contents the observation registry held. Structural: the resident
 /// object and the one key each scenario uploads or publishes locally, so
@@ -417,7 +413,7 @@ mod tests {
     /// midpoint and held through the recovery.
     #[test]
     fn a_leaked_lease_fails_the_short_gate_by_name() {
-        let gate = Gate::parse(MANIFEST).unwrap().with(CHURN_ACTIONS, 2_000);
+        let gate = Gate::parse(MANIFEST).unwrap().with(CHURN_ACTIONS, 4_000);
         let unreturned = "unreturned_credits reached";
         let clean = run(&gate, Plants::default());
         assert!(clean.is_ok(), "{clean:?}");

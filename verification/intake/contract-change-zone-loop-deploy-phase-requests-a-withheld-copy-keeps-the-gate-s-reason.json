@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-deploy-phase-requests-a-withheld-copy-keeps-the-gate-s-reason",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of zone-loop-deploy-phase-requests in verification/obligations.json states what a tick reads while the delivery's own check withholds a first copy. It read \"each such tick reads Verifying with no reason, a pair the sealed status admits, so the tick's status part seals on every tick up to the halt\". It reads \"the delivery's refusal does not overwrite the gate's reason, so each such tick reads the gate's own pair, Verifying with no reason or with the reason the gate itself gives it, as Canary where the wave's color holds another candidate behind the canary, each a pair the sealed status admits, so the tick's status part seals on every tick up to the halt\". The code is unchanged: the deploy phase keeps the pair that Gate::tick returned (ZoneLoop::deploy in crates/kestrike/src/failover/zone_loop/deploy.rs), and published in crates/kestrike/src/failover/rollout/gate/reading.rs admits Canary, HostCap, HandoffCap, Spacing and Busy beside Verifying. The earlier wording held for the fixture of one candidate alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-deploy-phase-requests",
+    "reason": "Its invariant states the reading. The case failover::zone_loop::tests::deploy::a_canary_whose_first_copy_its_host_s_health_withholds_seals_verifying_with_no_reason_up_to_the_halt, already in the record's list, seals each tick's part under one candidate and reads no reason. LIMITS: no case plays a withheld first copy beside a second candidate of the color, so the reading Verifying with Canary is stated from the code: the phase writes no reason of the delivery into the tick's pair, and the gate's pair stands. No model, proof or simulation lane ran for this row."
+  }
+}

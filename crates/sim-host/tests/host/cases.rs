@@ -46,6 +46,18 @@ pub const CASES: &[(&str, fn())] = &[
         run_refuses_a_relative_state_as_a_usage_error,
     ),
     (
+        "a_refused_command_line_prints_its_cause_and_the_help_line_alone",
+        a_refused_command_line_prints_its_cause_and_the_help_line_alone,
+    ),
+    (
+        "help_as_the_only_word_prints_the_usage_on_standard_output",
+        help_as_the_only_word_prints_the_usage_on_standard_output,
+    ),
+    (
+        "help_exits_2_where_standard_output_does_not_take_the_usage",
+        streams::help_exits_2_where_standard_output_does_not_take_the_usage,
+    ),
+    (
         "a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal",
         a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal,
     ),
@@ -234,6 +246,14 @@ pub const CASES: &[(&str, fn())] = &[
         status_exits_by_the_record_and_prints_the_hand_computed_share,
     ),
     (
+        "status_names_the_path_of_a_record_that_does_not_read",
+        status_names_the_path_of_a_record_that_does_not_read,
+    ),
+    (
+        "status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot",
+        status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot,
+    ),
+    (
         "check_reads_only_the_assignment",
         check_reads_only_the_assignment,
     ),
@@ -266,12 +286,16 @@ pub const CASES: &[(&str, fn())] = &[
         a_failed_fetch_publishes_nothing_until_a_fetch_succeeds,
     ),
     (
+        "a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error",
+        a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error,
+    ),
+    (
         "a_directory_at_the_built_binary_is_kept_and_nothing_builds",
         a_directory_at_the_built_binary_is_kept_and_nothing_builds,
     ),
     (
-        "a_skipped_head_is_tried_again_when_main_returns_to_it",
-        a_skipped_head_is_tried_again_when_main_returns_to_it,
+        "a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher",
+        a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher,
     ),
     (
         "a_build_of_three_intervals_keeps_a_running_record_and_ends_on_its_outcome",
@@ -1695,14 +1719,98 @@ fn run_refuses_a_relative_state_as_a_usage_error() {
     let (output, _) = exited(runner);
     assert_eq!(output.status.code(), Some(64), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        error.starts_with("sim-host: --state state must be an absolute path\nusage: sim-host run"),
-        "{error}"
+    assert_eq!(
+        error,
+        "sim-host: --state state must be an absolute path\n\
+         sim-host --help prints the commands and their options\n"
     );
     assert!(
         !case.dir.join("state").exists(),
         "the refusal precedes the state directory"
     );
+}
+
+/// The output of `sim-host` started with `words` alone. The cases give it
+/// words that the command line's reader answers by itself; the metadata
+/// address and the empty `PATH` keep a reader that let one through from
+/// the host's own metadata service and `aws`.
+fn answered(words: &[&str]) -> Output {
+    Command::new(SIM_HOST)
+        .args(words)
+        .env(sim_host::instance::METADATA, "127.0.0.1:1")
+        .env("PATH", "")
+        .stdin(Stdio::null())
+        .output()
+        .expect("sim-host starts")
+}
+
+/// A refused command line prints its cause and the help line and nothing
+/// else: the usage stands behind `--help` alone, so its lines push no
+/// cause off a terminal's screen. An empty value and one of the command's
+/// own flags in a value's place are refused at the same exit: a reader
+/// that took either would leave the line to its command, which answers
+/// at an exit of its own.
+fn a_refused_command_line_prints_its_cause_and_the_help_line_alone() {
+    let refusals: [(&[&str], &str); 9] = [
+        (&[], "no command"),
+        (&["sweep"], "unknown command \"sweep\""),
+        (&["status"], "status needs --state"),
+        (&["status", "--help"], "status takes no \"--help\""),
+        (
+            &["--help", "status"],
+            "--help stands alone, and \"status\" follows it",
+        ),
+        (
+            &["status", "--state", ""],
+            "--state needs a value, and the one given is empty",
+        ),
+        (
+            &["status", "--state", "--state"],
+            "--state needs a value, and --state follows it",
+        ),
+        (
+            &["check", "--bucket", "--system-cores"],
+            "--bucket needs a value, and --system-cores follows it",
+        ),
+        (
+            &["report", "--bucket", "--build"],
+            "--bucket needs a value, and --build follows it",
+        ),
+    ];
+    for (words, cause) in refusals {
+        let output = answered(words);
+        assert_eq!(output.status.code(), Some(64), "{words:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{words:?}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "{words:?}"
+        );
+    }
+}
+
+fn help_as_the_only_word_prints_the_usage_on_standard_output() {
+    for word in ["--help", "-h"] {
+        let output = answered(&[word]);
+        assert_eq!(output.status.code(), Some(0), "{word}: {output:?}");
+        assert!(output.stderr.is_empty(), "{word}: {output:?}");
+        let usage = String::from_utf8(output.stdout).expect("the usage is text");
+        assert!(
+            usage.starts_with("usage: sim-host run --state DIR --bucket NAME "),
+            "{word}: {usage}"
+        );
+        for command in ["check", "status", "retire", "publish", "report", "watch"] {
+            assert!(
+                usage.contains(&format!("\n       sim-host {command} --")),
+                "{word} names {command}: {usage}"
+            );
+        }
+        assert!(
+            usage.contains("\n       sim-host --help\n"),
+            "{word}: {usage}"
+        );
+        assert!(usage.ends_with(".\n"), "{word}: the usage ends whole");
+    }
 }
 
 fn a_wait_on_a_refused_runner_fails_with_its_exit_and_its_refusal() {
@@ -3485,6 +3593,108 @@ fn status_exits_by_the_record_and_prints_the_hand_computed_share() {
     assert_eq!(case.status().0, Some(2));
 }
 
+/// Where no record reads, the report's `error` names the path `status`
+/// looked at. A `--state` at which nothing stands, as at a mistyped path,
+/// reads as a state directory that does not exist, and not as the
+/// directory of a runner that wrote no record.
+fn status_names_the_path_of_a_record_that_does_not_read() {
+    let case = Case::new("status-unread");
+    let state = case.state();
+    let record = state.join("health.json");
+    let (state_text, record_text) = (state.display(), record.display());
+    let unread = || {
+        let (code, report) = case.status();
+        assert_eq!(code, Some(2), "{report:#}");
+        assert_eq!(report["verdict"], "unknown", "{report:#}");
+        assert_eq!(
+            report.as_object().map(serde_json::Map::len),
+            Some(2),
+            "the report holds its error and its verdict alone: {report:#}"
+        );
+        report["error"].as_str().expect("an error text").to_owned()
+    };
+    assert_eq!(
+        unread(),
+        format!("no health record: the state directory {state_text} does not exist")
+    );
+    fs::create_dir_all(&state).expect("the state directory");
+    assert_eq!(
+        unread(),
+        format!("no health record: {record_text} does not exist")
+    );
+    fs::write(&record, "").expect("a record of no bytes");
+    assert_eq!(unread(), format!("{record_text} is not a JSON object"));
+    fs::write(&record, "{").expect("a record cut short");
+    let cut = unread();
+    assert!(
+        cut.starts_with(&format!("{record_text} does not parse: ")),
+        "{cut}"
+    );
+    fs::remove_file(&record).expect("the record leaves");
+    fs::create_dir(&record).expect("a directory at the record's name");
+    assert_eq!(unread(), format!("{record_text} is not a regular file"));
+    fs::remove_dir_all(&state).expect("the state directory leaves");
+    fs::write(&state, "").expect("a file at the state directory's name");
+    let through_a_file = unread();
+    assert!(
+        through_a_file.starts_with(&format!("{record_text}: "))
+            && through_a_file.ends_with("(os error 20)"),
+        "the kernel's refusal of a path through a file carries the path: {through_a_file}"
+    );
+}
+
+/// An empty `--state` names no directory: `status` started in a state
+/// directory refuses the line and prints no record, where a reader that
+/// takes the empty word judges the record of the directory it stands in.
+/// A directory whose name is the command's own flag is refused as a value
+/// by that name and read behind `./`, the form that passes such a path.
+fn status_refuses_an_empty_state_and_takes_a_path_named_as_a_flag_behind_a_dot() {
+    let case = Case::new("status-empty-state");
+    let here = case.dir.join("here");
+    let named = here.join("--state");
+    fs::create_dir_all(&named).expect("a directory named as the flag");
+    for (dir, stint) in [(&here, 3), (&named, 7)] {
+        let record = json!({
+            "format": 1, "written": sim_host::host::now_s(), "stint_seconds": 3600,
+            "phase": "sweeping", "alarm": false, "confirmation": "idle", "stint": stint,
+            "stint_cpu_usec": 648_000_000_000u64, "stint_capacity_usec": 691_200_000_000u64,
+        });
+        fs::write(dir.join("health.json"), record.to_string()).expect("a health record");
+    }
+    let status = |state: &str| {
+        case.command(&["status", "--state", state])
+            .current_dir(&here)
+            .output()
+            .expect("status runs")
+    };
+    for (state, stint) in [(".", 3), ("./--state", 7)] {
+        let output = status(state);
+        assert_eq!(output.status.code(), Some(0), "--state {state}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("a report");
+        assert_eq!(report["stint"], stint, "--state {state}: {report:#}");
+    }
+    for (state, cause) in [
+        ("", "--state needs a value, and the one given is empty"),
+        ("--state", "--state needs a value, and --state follows it"),
+    ] {
+        let output = status(state);
+        assert_eq!(
+            output.status.code(),
+            Some(64),
+            "--state {state:?}: {output:?}"
+        );
+        assert!(
+            output.stdout.is_empty(),
+            "--state {state:?} prints no record: {output:?}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("sim-host: {cause}\nsim-host --help prints the commands and their options\n"),
+            "--state {state:?}"
+        );
+    }
+}
+
 fn check_reads_only_the_assignment() {
     let case = Case::new("check-assignment");
     let document = json!({
@@ -3638,9 +3848,21 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     let git = calls(&case, "git");
     assert_eq!(
         git[0]["args"],
-        json!(["fetch", "--quiet", "origin", "main"])
+        json!([
+            "fetch",
+            "--no-tags",
+            "origin",
+            "refs/heads/verified:refs/remotes/origin/verified"
+        ])
     );
-    assert_eq!(git[1]["args"], json!(["rev-parse", "origin/main"]));
+    assert_eq!(
+        git[1]["args"],
+        json!([
+            "rev-parse",
+            "--verify",
+            "refs/remotes/origin/verified^{commit}"
+        ])
+    );
     assert_eq!(
         calls(&case, "cargo")[0]["args"],
         json!([
@@ -3960,17 +4182,27 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
     );
 }
 
-/// A fetch that fails leaves `origin/main` at the head it fetched last, and
-/// the publisher builds and stores nothing until a later fetch succeeds.
+/// A failed fetch can leave a stale tracking ref. The publisher builds
+/// and stores nothing until a later fetch succeeds.
 fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
-    let case = Case::new("publish-fetch");
+    failed_fetch("publish-fetch", "remote", "unable to access the remote");
+}
+
+fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
+    failed_fetch(
+        "publish-lock",
+        "lock",
+        "cannot lock ref 'refs/remotes/origin/verified'",
+    );
+}
+
+fn failed_fetch(name: &str, failure: &str, reason: &str) {
+    let case = Case::new(name);
     let (stale, remote) = ("8".repeat(40), "9".repeat(40));
-    // `origin/main` names an unpublished head, and the remote has moved on;
-    // a publisher that went on after a failed fetch would build the stale
-    // head.
-    fs::write(case.dir.join("git.fetched"), &stale).expect("a stale origin/main");
+    // The stale head has no stored build. Resolving it would start Cargo.
+    fs::write(case.dir.join("git.fetched"), &stale).expect("a stale origin/verified");
     fs::write(case.dir.join("git.head"), &remote).expect("the remote head");
-    fs::write(case.dir.join("git.fetch.fail"), "").expect("a failing fetch");
+    fs::write(case.dir.join("git.fetch.fail"), failure).expect("a failing fetch");
     let publisher = publish(&case);
     case.wait_for("two failed fetches", |case| {
         case.events("git", "fetch-failed").len() >= 2
@@ -4004,7 +4236,7 @@ fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     assert!(
         failed["reason"]
             .as_str()
-            .is_some_and(|reason| reason.contains("unable to access the remote")),
+            .is_some_and(|text| text.contains(reason)),
         "{failed:#}"
     );
     fs::remove_file(case.dir.join("git.fetch.fail")).expect("a working fetch");
@@ -4013,7 +4245,7 @@ fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
     assert!(case.object(&format!("commits/{stale}.json")).is_none());
     assert_eq!(calls(&case, "cargo").len(), 1);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unable to access the remote"), "{stderr}");
+    assert!(stderr.contains(reason), "{stderr}");
 }
 
 /// The publisher removes the built binary's path as one file before it
@@ -4045,7 +4277,7 @@ fn a_directory_at_the_built_binary_is_kept_and_nothing_builds() {
     assert!(case.object(&format!("commits/{head}.json")).is_none());
 }
 
-fn a_skipped_head_is_tried_again_when_main_returns_to_it() {
+fn a_rewind_fails_until_the_operator_repairs_the_ref_and_restarts_the_publisher() {
     let case = Case::new("publish-return");
     let heads = ["1".repeat(40), "2".repeat(40)];
     fs::write(case.dir.join("git.head"), &heads[0]).expect("the head");
@@ -4060,7 +4292,38 @@ fn a_skipped_head_is_tried_again_when_main_returns_to_it() {
     fs::write(case.dir.join("git.head"), &heads[1]).expect("the next head");
     case.wait_for("the second head", |case| published(case, &heads[1]));
     assert!(case.object(&format!("commits/{}.json", heads[0])).is_none());
-    fs::write(case.dir.join("git.head"), &heads[0]).expect("the first head again");
+    fs::write(
+        case.dir.join("git.rewind"),
+        format!("{} {}", heads[1], heads[0]),
+    )
+    .expect("the fetch that would move the tracking ref back");
+    let next = case.dir.join("next-head");
+    fs::write(&next, &heads[0]).expect("the first head again");
+    fs::rename(next, case.dir.join("git.head")).expect("the remote moves back");
+    case.wait_for("two refused rewinds", |case| {
+        case.events("git", "rewind-refused").len() >= 2
+    });
+    let failed = publisher_records(&case)
+        .into_iter()
+        .find(|(_, record)| record["outcome"] == "failed")
+        .expect("the first refused fetch")
+        .1;
+    assert!(
+        failed["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("non-fast-forward")),
+        "{failed:#}"
+    );
+    stop(publisher);
+    let tracking = case.dir.join("git.fetched");
+    assert_eq!(
+        fs::read_to_string(&tracking).expect("tracking ref"),
+        heads[1]
+    );
+    assert!(published(&case, &heads[1]));
+    assert!(case.object(&format!("commits/{}.json", heads[0])).is_none());
+    fs::write(tracking, &heads[0]).expect("the operator restores the checked tracking ref");
+    let publisher = publish(&case);
     case.wait_for("the first head", |case| published(case, &heads[0]));
     stop(publisher);
 }

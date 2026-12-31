@@ -32,13 +32,13 @@
   {
     "id": "replacement-issued",
     "earlier_ticks": null,
-    "names": "no shard: the count is the zone's, and naming the counted shards takes each shard's receipt from the store",
-    "first_act": "decision table of RB-route-recovery: record the count with the document's tick, then read each shard's receipt twice, `create_settle_us` apart"
+    "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Issued\")` for a receipt that no hold keeps, and naming every counted shard takes each listed shard's receipt and shard record from the store",
+    "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick and `.status_schema`, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
   },
   {
     "id": "replacement-exhausted",
     "earlier_ticks": null,
-    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`",
+    "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does: the tick decided no loss of the shard's lost volume, or left the shard's record unread",
     "first_act": "decision table of RB-route-recovery: read the shard row's state, then RB-correlated-hold step X1 (an exhausted generation)"
   },
   {
@@ -60,6 +60,12 @@
     "first_act": "RB-volume-unnamed step 1: find the stranded volume"
   },
   {
+    "id": "volume-unjudged",
+    "earlier_ticks": null,
+    "names": "no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out",
+    "first_act": "decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row"
+  },
+  {
     "id": "report-forged",
     "earlier_ticks": null,
     "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Tag)`, until its closing line for that host",
@@ -70,6 +76,12 @@
     "earlier_ticks": null,
     "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Schema { found: <s> })`, until its closing line for that host",
     "first_act": "decision table of RB-route-deploy: read the count and the gate, then record an observation during a wave that changes the report schema; outside such a wave, name the host from the journal's line first, and follow the runbook's escalation for the return of a host outside the format set, which is marked TBD - BLOCKS EXECUTION"
+  },
+  {
+    "id": "report-label",
+    "earlier_ticks": null,
+    "names": "none: the document prints the count and no host. The unit's journal names the host the loop asked, `report of host <h>: refused (Flag)`, until its closing line for that host",
+    "first_act": "decision table of RB-route-deploy: read the count, the silent hosts and the gate, name the host from the journal's line, and follow the runbook's escalation for the return of a host whose build seals a label outside its schema's tables, which is marked TBD - BLOCKS EXECUTION"
   },
   {
     "id": "stale-serving",
@@ -99,7 +111,7 @@
     "id": "store-unread",
     "earlier_ticks": "status line: `blockers=StoreUnavailable:<n>`",
     "names": "`.shards[] | select(.blocker == \"StoreUnavailable\") | {shard, source, error, ticks}`",
-    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads"
+    "first_act": "decision table of RB-route-store: read the shard rows with source Store, then a record that does not decode, or RB-store-degraded for failed reads; a `Replacing` row prints no source and names a listed disk whose record did not read: step L1 of RB-correlated-hold"
   },
   {
     "id": "sources-unread",
@@ -168,6 +180,12 @@
     "first_act": "RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status"
   },
   {
+    "id": "surveys-late",
+    "earlier_ticks": null,
+    "names": "the zone; `.part.surveys_late` is the run's length at the document's tick, and the document prints no shard for it",
+    "first_act": "RB-control-plane, a late status: read the unit's state and `.part.surveys_late`, then the overrun line of each counted tick for the source that took the time"
+  },
+  {
     "id": "budget-attempts",
     "earlier_ticks": null,
     "names": "none: the gauge names no shard",
@@ -208,6 +226,12 @@
     "earlier_ticks": null,
     "names": "the zone's deploy gate: `.gate.state` and `.gate.reason`",
     "first_act": "decision table of RB-route-deploy: read gate, then RB-wave step 5 (a halted wave)"
+  },
+  {
+    "id": "wave-held",
+    "earlier_ticks": null,
+    "names": "the zone's deploy gate: `.gate.state`, `.gate.reason` and `.gate.hold_alarm`",
+    "first_act": "decision table of RB-route-deploy: read gate, then RB-wave step 4 (a held wave)"
   },
   {
     "id": "fresh-held-zone-host",
@@ -256,6 +280,12 @@
     "earlier_ticks": null,
     "names": "`.shards[] | select(.blocker == \"StandbySilent\") | .shard`",
     "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose blocker reads StandbySilent, each shard record's standby and active volume, then the last report of that standby's host; an observation"
+  },
+  {
+    "id": "moved-unserved",
+    "earlier_ticks": null,
+    "names": "`.shards[] | select(.moved != null) | {shard, moved, blocker, class}`",
+    "first_act": "decision table of RB-route-standby-capacity: read the shard rows whose moved is an object, each row's blocker and class, then the shard record and the report of the owner's host; the owner's entry goes to RB-blocker"
   },
   {
     "id": "owner-lost-unfenced",

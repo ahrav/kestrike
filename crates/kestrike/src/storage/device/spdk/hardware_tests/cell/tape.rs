@@ -211,6 +211,13 @@ impl Tape {
         Self::sections(text.as_bytes(), None)
     }
 
+    #[cfg(test)]
+    pub(crate) fn loaded_at(mut self, version: u64) -> Self {
+        let load = self.load.iter_mut();
+        load.for_each(|row| row.request.version = version);
+        self
+    }
+
     /// `read` refuses a tape whose load, open and saturation sections declare other counts than `rows[0]`, `rows[1]` and `rows[2]`.
     pub(crate) fn read(lines: impl BufRead, rows: [u64; 3]) -> Result<Self, String> {
         Self::sections(lines, Some(rows))

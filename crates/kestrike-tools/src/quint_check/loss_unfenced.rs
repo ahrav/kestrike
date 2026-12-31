@@ -62,7 +62,7 @@ fn step(p: u32, requests: usize) -> Vec<String> {
 }
 
 fn sealed() -> Vec<String> {
-    [lost(), step(1, 3)].concat()
+    [lost(), step(1, 4)].concat()
 }
 
 fn listed() -> Vec<String> {
@@ -77,6 +77,7 @@ struct Root {
     name: &'static str,
     prefix: Vec<String>,
     free: usize,
+    moves: &'static str,
     stand: &'static str,
 }
 
@@ -91,7 +92,32 @@ fn roots() -> Vec<Root> {
         name,
         prefix,
         free,
+        moves: FREE,
         stand,
+    };
+    let spared = Root {
+        moves: "spared",
+        ..root(
+            "spared",
+            lost(),
+            14,
+            concat!(
+                "record.g == 2 and replaced and ownerLost and ex.marks == Set() and ",
+                idle!()
+            ),
+        )
+    };
+    let holding = Root {
+        moves: "holding",
+        ..root(
+            "holding",
+            lost(),
+            14,
+            concat!(
+                "record.g == 2 and replaced and ownerLost and ex.marks == Set() and ",
+                idle!()
+            ),
+        )
     };
     vec![
         root(
@@ -132,7 +158,7 @@ fn roots() -> Vec<Root> {
         ),
         root(
             "raced",
-            [lost(), owner(2, 6), step(1, 2)].concat(),
+            [lost(), owner(2, 6), step(1, 3)].concat(),
             14,
             r#"own(2).pc == "fence" and loop(1).pc == "seal" and own(2).pver == loop(1).pver"#,
         ),
@@ -172,6 +198,26 @@ fn roots() -> Vec<Root> {
             12,
             r#"LOOPS.forall(p => loop(p).pc == "flip") and record.g == 2"#,
         ),
+        spared,
+        holding,
+        root(
+            "lossy",
+            [lost(), vec!["lossLoseActive".into()]].concat(),
+            12,
+            concat!(
+                "record.g == 2 and replaced and ownerLost and activeLost and ",
+                idle!()
+            ),
+        ),
+        root(
+            "dying",
+            [lost(), owner(2, 6), vec!["lossLoseActive".into()]].concat(),
+            14,
+            concat!(
+                r#"own(2).pc == "fence" and ex.activated.contains(2) and activeLost and "#,
+                idle!()
+            ),
+        ),
     ]
 }
 
@@ -190,13 +236,32 @@ const WITNESSES: &[(&str, &str)] = &[
     ("witnessBumpBehindFlip", "sealed"),
     ("witnessReturnBehindDetach", "sealed"),
     ("witnessSuccessorServes", "exited"),
+    ("witnessSealedRespared", "spared"),
+    ("witnessOwnerReturnsUnderMove", "spared"),
+    ("witnessHoldStopsSeal", "holding"),
+    ("witnessSealStopsHold", "holding"),
+    ("witnessExitEnded", "dying"),
 ];
 
-const SEALS: &str = r#"else on(p, {...l, pc: "seal", pver: ex.page.ver, pent: ex.page.entries})"#;
+const SEALS: &str = concat!(
+    "else stepped(if (marked(\"barred\")) {...ex, marks: ex.marks.union(Set(\"blind\"))} else ex,\n",
+    "        p, {...l, pc: \"back\", pver: ex.page.ver, pent: ex.page.entries}, \"\")"
+);
+const SPARE: &str =
+    "      else if (marked(\"bare\")) rest(p, \"spare\")\n      else if (marked(\"barred\"))";
+const LOSS_ROAD: &str = concat!(
+    "      else if (activeLost) on(p, {...l, pc: \"detach\"})\n",
+    "      else if (marked(\"bare\")) rest(p, \"spare\")\n      else if (marked(\"barred\"))"
+);
 const SKIPS_SEAL: (&str, &str) = (SEALS, r#"else on(p, {...l, pc: "detach"})"#);
 const FENCED: &str = concat!(
-    "      if (fencedAt(ex.page.fence, l.gen)) rest(p, \"fenced\")\n",
+    "      if (fencedAt(ex.page.fence, l.gen) and not(marked(\"ended\"))) rest(p, \"fenced\")\n",
     "      else if (ex.page.fence == sealOver"
+);
+
+const UNLOST: (&str, &str) = (
+    r#"all { activeLost, ownerLost, began(p, "lost") }"#,
+    r#"all { ownerLost, began(p, "lost") }"#,
 );
 
 type Mutant = (
@@ -265,13 +330,90 @@ const MUTANTS: &[Mutant] = &[
             "ex.page.ver == l.pver else true",
         ),
     ),
+    (
+        "step-detaches-unsealed-beside-lost-volume",
+        "detachBehindSeal",
+        "lossy",
+        (SPARE, LOSS_ROAD),
+    ),
+    (
+        "withdrawal-keeps-page-version",
+        "sealBehindBarrier",
+        "spared",
+        (
+            "{...drawing, page: {...ex.page, ver: ex.page.ver + 1}, bar: ex.page.ver + 1}",
+            "{...drawing, bar: ex.page.ver + 1}",
+        ),
+    ),
+    (
+        "seal-ignores-move",
+        "sealReadsNoMove",
+        "spared",
+        (
+            concat!(
+                "      else if (marked(\"barred\")) ",
+                "stepped({...ex, marks: ex.marks.union(Set(\"waited\"))}, p, REST, \"attacher\")\n"
+            ),
+            "",
+        ),
+    ),
+    (
+        "seal-ignores-withdrawn-spare",
+        "sealReadsSpare",
+        "spared",
+        (
+            SPARE,
+            concat!(
+                "      else if (marked(\"bare\")) ",
+                "stepped({...ex, marks: ex.marks.union(Set(\"spareless\"))},\n",
+                "        p, {...l, pc: \"back\", pver: ex.page.ver, pent: ex.page.entries}, \"\")\n",
+                "      else if (marked(\"barred\"))"
+            ),
+        ),
+    ),
+    (
+        "seal-writes-no-receipt-back",
+        "SealOrHold",
+        "holding",
+        (
+            concat!(
+                "      else stepped(remarked(written(l.pc == \"end\"), Set(), \"\"), p,\n",
+                "        {...l, pc: if (l.pc == \"end\") \"detach\" else \"seal\"}, \"\")"
+            ),
+            "      else on(p, {...l, pc: if (l.pc == \"end\") \"detach\" else \"seal\"})",
+        ),
+    ),
+    (
+        "hold-writes-no-page-back",
+        "SealOrHold",
+        "holding",
+        (
+            concat!(
+                "stored({...remarked(Set(\"holding\"), Set(), \"hold\"), ",
+                "page: {...ex.page, ver: ex.page.ver + 1}}, \"kept\", 0)"
+            ),
+            "stored(remarked(Set(\"holding\"), Set(), \"hold\"), \"kept\", 0)",
+        ),
+    ),
+    (
+        "end-ignores-volume-loss",
+        "lossEndNeedsLost",
+        "fencing",
+        UNLOST,
+    ),
+    (
+        "end-displaces-served-volume",
+        "ServesOwnVolume",
+        "fencing",
+        UNLOST,
+    ),
 ];
 
 fn whole() -> Vec<String> {
     [
         lost(),
         vec!["ownerRequest(1)".into()],
-        step(1, 4),
+        step(1, 5),
         vec!["leave(2)".into()],
         reps("loopRequest(1)", 4),
         owner(3, 7),
@@ -313,6 +455,26 @@ fn fenced_behind_read() -> Vec<String> {
     .concat()
 }
 
+/// The exit ends as a volume loss between the first owner's page read and its fence: the step of a loop with no
+/// release reads an unfenced page, the first owner's fence lands, and the end, the detach and the flip follow
+/// with no seal. Generation 3's owner then fences and serves with the acknowledged INVALIDATE in its coverage.
+fn loss_road() -> Vec<String> {
+    let step = |requests| reps("loopRequest(1)", requests);
+    [
+        lost(),
+        vec!["ownerRequest(1)".into()],
+        owner(2, 6),
+        vec!["lossLoseActive".into(), "loopBeginLost(1)".into()],
+        step(2),
+        vec!["ownerRequest(2)".into()],
+        step(2),
+        vec!["leave(2)".into()],
+        step(4),
+        owner(3, 7),
+    ]
+    .concat()
+}
+
 fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
     vec![
         (
@@ -332,6 +494,14 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
                 "and ex.ten == {g: 2, e: 1, ck: false} and not(ex.fenced.contains(2))"
             ),
         ),
+        (
+            "loss-unfenced-run-loss-road-behind-a-fence",
+            loss_road(),
+            concat!(
+                "record.g == 3 and marked(\"ended\") and not(marked(\"sealed\")) and own(2).held ",
+                "and own(3).serving and own(3).cov == Set(1) and ex.acked == Set(1)"
+            ),
+        ),
     ]
 }
 
@@ -340,7 +510,7 @@ fn limit(root: &Root) -> usize {
 }
 
 fn rooted(root: &Root, gated: bool) -> String {
-    let len = root.prefix.len();
+    let (len, moves) = (root.prefix.len(), root.moves);
     let bound = limit(root);
     let mut action = String::from("  action rooted = any {\n");
     for (at, step) in root.prefix.iter().enumerate() {
@@ -350,11 +520,14 @@ fn rooted(root: &Root, gated: bool) -> String {
     if gated {
         writeln!(
             action,
-            "    all {{ turn == {len}, {}, {FREE} }},\n    all {{ turn > {len}, turn < {bound}, {FREE} }},",
+            "    all {{ turn == {len}, {}, {moves} }},\n    all {{ turn > {len}, turn < {bound}, {moves} }},",
             root.stand
         )
     } else {
-        writeln!(action, "    all {{ turn >= {len}, turn < {bound}, {FREE} }},")
+        writeln!(
+            action,
+            "    all {{ turn >= {len}, turn < {bound}, {moves} }},"
+        )
     }
     .expect("a String takes every write");
     action.push_str("  }\n");
@@ -433,12 +606,14 @@ pub(super) fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
+/// The inputs of a case: the loss model without its doc comments, the model, and the frame. A case's string
+/// holds both modules, and the loss model's doc comments take about 126,000 of its characters.
 pub(super) fn inputs(
     case: &Case,
     source: &Path,
     read: impl Fn(&Path) -> Result<String, Refusal>,
 ) -> Result<InputTexts, Refusal> {
-    let loss = read(&forms::pure_joined(source, "loss.qnt"))?;
+    let loss = forms::undocumented(&read(&forms::pure_joined(source, "loss.qnt"))?);
     let model = forms::mutate(case, read(&forms::pure_joined(source, MODEL))?)?;
     let f = case.fields();
     let recipe: Vec<&str> = f.recipe.iter().map(String::as_str).collect();

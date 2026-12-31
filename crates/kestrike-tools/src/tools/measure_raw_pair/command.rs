@@ -1,5 +1,6 @@
 //! `measure-raw-pair plan --workload FILE` prints the plan the raw cases run by, and
 //! `measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
+//! [--page-lines first-unit-form] [--purpose pilot]
 //! --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME` checks
 //! the two raw samples files against the tape and against the run's reference, and prints a `MEASURE` line
 //! for each of the kind's seven rows that has a value.
@@ -19,6 +20,11 @@
 //! states them: no line is printed from a writer that linked another patch set than the one its build read.
 //! So is a pair whose two files state two patch sets: both name one commit, and one commit holds one patch
 //! set.
+//! A volume's file of the first unit's form, the form the raw volume case wrote ahead of the member `state`
+//! of a failed page line, gives pilot lines alone: `lines` refuses it, behind both files' reads and with no
+//! line and no record, unless the call states `--purpose pilot`. The file shows the form where a failed
+//! page line holds no `state`, and the call names it with `--page-lines first-unit-form` where every page
+//! read returned.
 //! A header's `commit_patches` is what the writer's build read: the digest of the patch directory of the
 //! checkout the writer was built in, which is the commit's only where that checkout held the commit's
 //! patches. So `lines` takes a reference, a file of one line that names a commit and the digest of that
@@ -63,10 +69,15 @@ pub(super) const PENDING: &str = ".pending";
 
 pub const USAGE: &str = "usage: measure-raw-pair plan --workload FILE
        measure-raw-pair lines --workload FILE --volume FILE --wire FILE --reference FILE [--record FILE]
+                              [--page-lines first-unit-form] [--purpose pilot]
                               --sustained-bits-per-s N --peak-bits-per-s N --share N/D --rule NAME
+On the measurement road this tool stands behind measure-raw and ahead of measure-drive:
+docs/agents/tools.md, section The measurement road.
 plan prints the figures of the workload file that the raw cases of the cache crate's test build run by, one
 line each: object_bytes, metadata_bytes, population_objects, volume_gib, concurrency, steady_s, saturation_s
 and raw_flush, each name and its values separated by single spaces.
+plan and lines refuse a workload file whose sizes.volume_gib is above 95 or whose rates.requests_per_second
+is above 13900, with exit 1.
 lines reads the raw samples file of the volume and of the wire, builds the tape of their seed again from the
 workload file, in memory and whole, about 30 bytes for each row of the tape, since the tape's digest is
 taken of all of it, and refuses a file unless: each of its lines is one value of the form, with its
@@ -299,6 +310,18 @@ from it, and a file that holds failed lines of both forms is refused. No line of
 reading behind which the case asked no further page, so lines holds its looks to what needs no state: it
 refuses a look behind a close reading that returned a page and, from the file's first look on, a later part
 with no look, a look that reads not ended behind one that read ended and a reading that returned a page.
+That form is the first unit's form of a volume's file, and a file of it gives pilot lines alone. lines
+knows the form from the file where a failed page line holds no state, and from the call where every page
+read returned: --page-lines first-unit-form, which an order takes from the build record of the volume
+case, names the volume's file as that form. Beside that word lines refuses, with exit 1, a failed page
+line that holds a state and a file that holds no page line, and another value of the flag is a usage
+fault. For a file of that form lines prints no line and creates no record, with exit 1 and one sentence
+on standard error that names the file, unless the call states --purpose pilot; another value of that flag
+is a usage fault. The refusal stands behind the reads of both files, so a pair that is refused for another
+cause keeps that cause's sentence. With --purpose pilot the lines are those of the file's rows, and the
+word changes nothing of a file that is not of that form. A call without --page-lines first-unit-form
+beside a first unit's file whose every page read returned reads it as a second unit's, also where it
+states --purpose pilot: the form of such a file is the order's to state, and its pilot states both words.
 The wire's file holds no page line.
 Each line of a rate part of the wire's file, its opening line and its closing line, holds one member more
 behind its stamp: counters, an object of client and owner, the allowance counters of the pinger's port and of
@@ -349,9 +372,10 @@ three decimals rounded up; and for each part of the volume, under page_open and 
 readings of the statistics page as the file's page lines state them, the stamps, the sequence number, the
 counters and the bins of one that returned a page and failed with the reason in words of one that gave
 none, which a file that holds no page line states of every reading, and under page_look the case's look
-where the part holds one. For a volume's file whose failed page lines hold no state the record states
-each reading as failed under one reason of the tool's and no look, and names the file under page_lines, as
-stateless, between the volume's header and its parts.
+where the part holds one. For a volume's file of the first unit's form, one whose failed page lines hold
+no state or one that the call names with --page-lines first-unit-form, the record states each reading as
+failed under one reason of the tool's and no look, and names the file under page_lines, as
+first-unit-form, between the volume's header and its parts.
 The record holds the page's readings as the case took them: no difference of two, no
 queue length and no age of a page. For each rate part of the wire the record holds the readings the
 regime's rule reads, the
@@ -389,7 +413,28 @@ and says in words where its rate stands above the cap, which refutes nothing. Th
 line whatever the word or its absence. The record holds no line's low and high as such: the least and the
 greatest of a wire part's ten tenths are the low and the high of a line that the wire's part gives, ahead
 of the cap. It holds none of the counts by record size that the bound on a throughput line reads: a
-line that a bound withholds is named with its counts or its slot times on standard error alone. FILE is
+line that a bound withholds is named with its counts or its slot times on standard error alone.
+Ahead of reference the record states, under paired, one figure over both files for each of the five
+latency rows, which no MEASURE line and no bound reads. The pairing is by the tape's position, and by
+states that rule's word, tape-position: a position is one row of the open section's steady span, the
+open part of either file holds its rows in the tape's order, and row i of the open part of a volume's
+file of a run that wrote nothing, which holds the reads alone, stands at the tape's read i. Under rows
+and its name each row states us, the nearest-rank figure at the row's quantile, in microseconds, over
+the sums of the volume's and the wire's latency at each position that the row counts and that ended ok
+in both files, or null where there is none; paired, the count of those positions; and left_out, the
+count of the row's positions left out, which are each position whose row did not end ok in one file or
+in both and each position that the volume's file does not hold, so fill-latency-p99 states null for a
+run that wrote nothing. A row counts the positions of its operation, and hit-latency-large-p99 those of
+the large object's body size. A held read is no row, stands at no position and enters neither count.
+unpaired is null or, where the volume's open part holds another count of rows than the positions its
+run holds, an object of reason, the word row-count, and the two counts, volume_rows and positions: no
+row is then paired, each row leaves out every position it counts and each figure is null. lines
+refuses a volume's file of another count ahead of the record, so a record that it writes states
+unpaired as null. The reads of a run that wrote nothing ran with no write beside them, so a pair of such
+a run states figures of another run than a pair whose volume's file holds every row, in the hits' rows
+as well: the volume's header names the arm under reads_only, and the figures of the two are never pooled.
+A sum is taken whole, in 128 bits, 16 bytes for each paired position of a row while the row is
+ranked, in a list that can hold up to twice its sums while it grows. FILE is
 synced ahead of the
 lines.
 A workload file is read up to 1 MiB, and one whose open part, requests_per_second times steady_s, holds more
@@ -398,10 +443,15 @@ than 33554432 rows in a section is refused as well: requests_per_second times th
 restart_span_s in its open section, or population_objects in each of its two others. The tool holds the
 tape's text whole where it builds the tape again, and at that count the text of the rows is under 3 GB:
 33554432 rows of at most 28, 34 and 27 bytes in the load, the open and the saturation section, in a buffer
-that grows by doubling. The tool first catches SIGXFSZ, so a write that a soft file size limit stops returns
+that takes that bound of the workload's tape once and does not grow. That buffer, the schedule's lists and
+the lists of the rows' figures take their memory by reservations that can fail, and a run whose
+reservation finds none ends at exit 1 with the sentence of what found no memory; a host that overcommits
+its memory seldom refuses a reservation and ends a process by a kill, which the tool cannot catch. The
+tool first catches SIGXFSZ, so a write that a soft file size limit stops returns
 its error and no signal ends the run: standard error is best effort, and a sentence that it does not take is
 passed over and changes no exit. Exit 0 once the output is written
-whole. Exit 1 for an input refused or unread and for a record that is not created, a path that holds an
+whole. Exit 1 for an input refused or unread, for a reservation that finds no memory and for a record that
+is not created, a path that holds an
 entry among the causes, with standard output empty and no record created. Exit 2 for a usage fault or a
 target other than 64-bit Linux on x86-64 or aarch64, ahead of the arguments, and where SIGXFSZ cannot be
 caught, with one sentence on standard error and ahead of every read. Exit 3 where the duplication of
@@ -418,8 +468,26 @@ pub enum Word {
         reference: PathBuf,
         given: Given,
         record: Option<PathBuf>,
+        stated: Stated,
     },
 }
+
+/// What a call of `lines` states beside its files and its four values: with `--page-lines first-unit-form`
+/// that the volume's file is of the first unit's form, which an order takes from the build record of the
+/// volume case, and with `--purpose pilot` that the run is a pilot. Each is unset where the call leaves its
+/// flag out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stated {
+    pub first_unit: bool,
+    pub pilot: bool,
+}
+
+/// The one word `--page-lines` takes: the rule's word for the form of a volume's file that the raw volume
+/// case wrote ahead of the member `state` of a failed page line.
+const FIRST_UNIT: &str = "first-unit-form";
+
+/// The one word `--purpose` takes.
+const PILOT: &str = "pilot";
 
 /// What the order of a run states of the build its two writers were to come from: a commit and the digest
 /// of that commit's patch set, taken from the commit's objects by the rule the binding crate's build and
@@ -455,15 +523,16 @@ impl Reference {
 }
 
 /// The workload `bytes` hold, where a raw case's file of it would be read: the workload reader takes the bytes,
-/// the open part holds no more rows than a part of a raw samples file may, and no section of the workload's
-/// tape holds more rows than that.
+/// the workload stands within the span's and the rate's ceiling, the open part holds no more rows than a part
+/// of a raw samples file may, and no section of the workload's tape holds more rows than that.
 ///
 /// # Errors
 ///
-/// The workload reader's refusal, the count of an open part above a part's rows and the count of a section of
-/// the tape above them, each as its sentence.
+/// The workload reader's refusal, the member above its ceiling, the count of an open part above a part's rows
+/// and the count of a section of the tape above them, each as its sentence.
 fn admitted(bytes: &[u8]) -> Result<Workload, String> {
     let workload = Workload::read(bytes).map_err(|refusal| refusal.to_string())?;
+    plan::within_ceilings(&workload)?;
     schedule::open_rows(&workload).map_err(|unbuilt| unbuilt.to_string())?;
     Ok(workload)
 }
@@ -545,6 +614,8 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
                 "--peak-bits-per-s",
                 "--share",
                 "--rule",
+                "--page-lines",
+                "--purpose",
             ];
             let [
                 workload,
@@ -556,16 +627,30 @@ pub fn arguments(args: &[OsString]) -> Result<(Word, PathBuf), String> {
                 peak,
                 share,
                 rule,
+                page_lines,
+                purpose,
             ] = input::flags(rest, names)?;
             let (volume, wire) = (path(volume, "--volume")?, path(wire, "--wire")?);
             let reference = path(reference, "--reference")?;
             let workload = path(workload, "--workload")?;
+            let given = given([sustained, peak, share, rule])?;
+            // Each of the two flags takes its one word and is unset where the call leaves it out.
+            let worded = |value: Option<&OsString>, flag: &str, word: &str| match value {
+                None => Ok(false),
+                Some(value) if value.to_str() == Some(word) => Ok(true),
+                Some(_) => Err(format!("{flag} takes the word {word}")),
+            };
+            let stated = Stated {
+                first_unit: worded(page_lines, "--page-lines", FIRST_UNIT)?,
+                pilot: worded(purpose, "--purpose", PILOT)?,
+            };
             let word = Word::Lines {
                 volume,
                 wire,
                 reference,
-                given: given([sustained, peak, share, rule])?,
+                given,
                 record: record.map(PathBuf::from),
+                stated,
             };
             Ok((word, workload))
         }
@@ -611,18 +696,26 @@ fn samples(path: &Path) -> io::Result<File> {
 /// the output under the four values `given`, with the record where `record` asks for it. The output's notes
 /// are the derivation's sentences and, last, the reference, which the record's last member states as well.
 /// Its observations are the arrival's form of the volume's open part and, behind it, the slot time that the
-/// rows of each of the wire's rate parts occupied, which stand in no line and no record.
+/// rows of each of the wire's rate parts occupied, which stand in no line and no record. Where `stated`
+/// names the volume's file as the first unit's form, the reader holds the file to that form. A volume's
+/// file of that form, by its own failed page lines or by the call, gives its output only where `stated`
+/// holds a pilot: the refusal stands behind both files' reads and ahead of the derivation, so a pair that
+/// is refused for another cause keeps that cause's sentence.
 ///
 /// # Errors
 ///
 /// A file that is unread or refused, with its path, two headers of two seeds, of two commits or of two
-/// patch sets, and a pair that names another commit than the reference's or states another patch set.
+/// patch sets, a pair that names another commit than the reference's or states another patch set, a
+/// schedule that is not built, a refused reservation of its room among the causes, a volume's file of the
+/// first unit's form beside a call that states no pilot, with its path, and a list of the rows'
+/// figures that finds no memory, in the derivation, the arrival's form or the record.
 pub fn judged(
     workload: &Workload,
     volume: &Path,
     wire: &Path,
     reference: &Reference,
     given: &Given,
+    stated: Stated,
     record: bool,
 ) -> Result<Output, String> {
     let opened = |which: Which, path: &Path| {
@@ -656,14 +749,18 @@ pub fn judged(
     // patches its writer's checkout held. The reference states the commit's own.
     let Reference { commit, patches } = reference;
     if device.commit() != commit || device.patches() != patches {
-        let (built, stated) = (device.commit(), device.patches());
+        let (built, patched) = (device.commit(), device.patches());
         return Err(format!(
-            "{volume:?} and {wire:?} name the commit {built} and state the patch set {stated}, and the \
+            "{volume:?} and {wire:?} name the commit {built} and state the patch set {patched}, and the \
              reference names the commit {commit} with the patch set {patches}"
         ));
     }
     let schedule = Schedule::of(workload, seed);
     let schedule = schedule.map_err(|unbuilt| format!("the tape of the seed {seed}: {unbuilt}"))?;
+    let device = match stated.first_unit {
+        true => device.named_first_unit(),
+        false => device,
+    };
     let device = device.read(&schedule);
     let device = device.map_err(|refused| format!("{volume:?}: {refused}"))?;
     let transport = transport.read(&schedule);
@@ -671,24 +768,42 @@ pub fn judged(
     // Both files are read: the schedule's rows are dropped ahead of the lists the derivation and the record
     // build.
     drop(schedule);
+    // A record of the first unit's form is refused for a ceiling, a target, a noise reading and a seal, and
+    // the command is told one purpose, a pilot: without it a file of that form gives nothing.
+    if device.first_unit() && !stated.pilot {
+        let shown = match stated.first_unit {
+            true => "the call names the file as the first unit's form",
+            false => "the file's failed page lines hold no state, the first unit's form",
+        };
+        return Err(format!(
+            "{volume:?}: {shown}, and a file of that form gives pilot lines alone: the call states no \
+             --purpose pilot, so no line and no record is made of it"
+        ));
+    }
     let verdict = derive::derive(workload, &device, &transport, given);
+    let verdict = verdict.map_err(|roomless| roomless.to_string())?;
     let mut notes = verdict.notes().to_vec();
     notes.push(format!(
         "reference: the commit {commit} with the patch set {patches}"
     ));
-    let mut observed = arrival::notes(
+    let observed = arrival::notes(
         workload.object_bytes(),
         device.open(),
         device.held_read().is_some(),
         device.open_unread(),
     );
+    let mut observed = observed.map_err(|roomless| roomless.to_string())?;
     observed.extend(derive::occupancy(workload, &transport));
+    let record =
+        record.then(|| record::text(workload, &device, &transport, given, (commit, patches)));
+    let record = record
+        .transpose()
+        .map_err(|roomless| roomless.to_string())?;
     Ok(Output {
         lines: verdict.text(),
         notes,
         observed,
-        record: record
-            .then(|| record::text(workload, &device, &transport, given, (commit, patches))),
+        record,
     })
 }
 
@@ -701,7 +816,8 @@ pub type Written = (String, [Vec<String>; 2], Option<(PathBuf, String)>);
 /// # Errors
 ///
 /// The exit status with its sentence: 2 for a usage fault or another target, 1 for an input unread or refused,
-/// a workload whose open part holds more rows than a part may and a reference of another form among them.
+/// a workload above the span's or the rate's ceiling, one whose open part holds more rows than a part may, a
+/// reference of another form and a reservation that finds no memory among them.
 pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, String)> {
     let (word, path) = input::admit(os, arch, args, arguments).map_err(|reason| (2, reason))?;
     let workload = input::file(&path, FILE_MAX_BYTES).and_then(|bytes| admitted(&bytes));
@@ -714,12 +830,13 @@ pub fn decided(os: &str, arch: &str, args: &[OsString]) -> Result<Written, (u8, 
             reference,
             given,
             record,
+            stated,
         } => {
-            let stated = input::file(&reference, REFERENCE_BYTES);
-            let stated = stated.and_then(|bytes| Reference::read(&bytes));
-            let stated = stated.map_err(|reason| (1, format!("{reference:?}: {reason}")))?;
+            let ordered = input::file(&reference, REFERENCE_BYTES);
+            let ordered = ordered.and_then(|bytes| Reference::read(&bytes));
+            let ordered = ordered.map_err(|reason| (1, format!("{reference:?}: {reason}")))?;
             let asked = record.is_some();
-            let output = judged(&workload, &volume, &wire, &stated, &given, asked);
+            let output = judged(&workload, &volume, &wire, &ordered, &given, stated, asked);
             let output = output.map_err(|reason| (1, reason))?;
             let sentences = [output.notes, output.observed];
             Ok((output.lines, sentences, record.zip(output.record)))

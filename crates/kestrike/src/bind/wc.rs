@@ -30,8 +30,8 @@
 //! prefetchable BAR write-combining.
 
 use std::fmt;
-use std::fs;
-use std::io::{self, Read};
+use std::fs::{self, File};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -59,6 +59,9 @@ const PREFETCH: u64 = 0x2000;
 /// user space.
 const BARS: usize = 6;
 
+/// [`WcManifest::read`] returns `FileTooLarge` for manifest files larger than `MANIFEST_BYTES` (1 MiB).
+pub const MANIFEST_BYTES: u64 = 1 << 20;
+
 /// One approved module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WcModule {
@@ -81,13 +84,15 @@ pub struct WcManifest {
 #[derive(Clone, PartialEq, Eq)]
 pub enum WcError {
     /// A field is missing, repeated, unknown, empty or malformed, or the
-    /// manifest has a non-root owner or grants group or other users write
-    /// permission.
+    /// manifest has a non-root owner, grants group or other users write
+    /// permission, or resides on a file system whose type `local_fs::local`
+    /// rejects. `WcManifest::read` returns `Manifest("file system")` for that rejection.
     Manifest(&'static str),
     /// `step` identifies the manifest file operation that failed.
     ManifestFile {
         step: ManifestStep,
         kind: io::ErrorKind,
+        os_error: Option<i32>,
     },
     /// A manifest `module=` line failed validation.
     ManifestModule(ModuleLine),
@@ -96,8 +101,9 @@ pub enum WcError {
     Kernel(KernelFault),
     /// The configuration assigns `CONFIG_IOMMUFD` or
     /// `CONFIG_VFIO_DEVICE_CDEV`, or omits the backend this host's VFIO mode
-    /// uses; `iommu` when the IOMMU class that selects the mode is
-    /// unreadable.
+    /// uses; `iommu` when the IOMMU class that selects the mode cannot be
+    /// read or stands under a mount, or the mount table cannot be read or
+    /// fails its check.
     Interface(&'static str),
     /// This module's file is unreadable, its digest differs, or it declares no `srcversion` or another one.
     Module(String),
@@ -105,7 +111,7 @@ pub enum WcError {
     Loaded(String),
     /// No prefetchable memory BAR, or the PAT table shows no write-combining mapping covering it.
     Mapping,
-    /// The PAT table is unreadable, the architecture offers no evidence of a mapping's memory type, or the device is not on `vfio-pci`.
+    /// The mount table cannot be read or fails its check, a mount covers the device's `resource` file or the PAT table, the PAT table is unreadable, the architecture offers no evidence of a mapping's memory type, or the device is not on `vfio-pci`.
     Unverifiable,
 }
 
@@ -302,16 +308,19 @@ impl WcManifest {
     /// symbolic link; `Manifest` naming `file system` for a file system type
     /// that `local_fs::local` rejects, `mode` for group or other write
     /// permission, `owner` for an owner other than root; else as
-    /// [`parse`](Self::parse).
+    /// [`parse`](Self::parse). `read` returns `ManifestFile` at the read
+    /// step with the kind `FileTooLarge` for a file larger than
+    /// [`MANIFEST_BYTES`].
     pub fn read(path: &Path) -> Result<Self, WcError> {
         use std::os::fd::AsFd;
         let failed = |step| {
             move |error: io::Error| WcError::ManifestFile {
                 step,
                 kind: error.kind(),
+                os_error: error.raw_os_error(),
             }
         };
-        let mut file = super::held_directory::HeldDirectory::regular_at(path, false)
+        let file = super::held_directory::HeldDirectory::regular_at(path, false)
             .map_err(Self::unopened)?;
         let kind =
             super::binder::file_system_type(file.as_fd()).map_err(failed(ManifestStep::Fstatfs))?;
@@ -325,22 +334,36 @@ impl WcManifest {
         if meta.uid() != 0 {
             return Err(WcError::Manifest("owner"));
         }
-        let mut text = String::new();
-        file.read_to_string(&mut text)
-            .map_err(failed(ManifestStep::Read))?;
-        Self::parse(&text)
+        Self::parse(&Self::text(file)?)
+    }
+
+    pub(super) fn text(file: File) -> Result<String, WcError> {
+        let unread = |kind, os_error| WcError::ManifestFile {
+            step: ManifestStep::Read,
+            kind,
+            os_error,
+        };
+        match Host::fitting(file, MANIFEST_BYTES) {
+            Ok(Some(text)) => Ok(text),
+            Ok(None) => Err(unread(io::ErrorKind::FileTooLarge, None)),
+            Err(error) => Err(unread(error.kind(), error.raw_os_error())),
+        }
     }
 
     pub(super) fn unopened(error: io::Error) -> WcError {
-        let (step, kind) = match super::held_directory::Misplaced::of(&error) {
+        let (step, kind, os_error) = match super::held_directory::Misplaced::of(&error) {
             Some(super::held_directory::Misplaced::Unread(_, read))
                 if read.kind() != io::ErrorKind::Other =>
             {
-                (ManifestStep::Identity, read.kind())
+                (ManifestStep::Identity, read.kind(), read.raw_os_error())
             }
-            _ => (ManifestStep::Open, error.kind()),
+            _ => (ManifestStep::Open, error.kind(), error.raw_os_error()),
         };
-        WcError::ManifestFile { step, kind }
+        WcError::ManifestFile {
+            step,
+            kind,
+            os_error,
+        }
     }
 }
 
@@ -625,13 +648,14 @@ impl Host {
     ///
     /// - `Kernel`: the release is unreadable or differs from the manifest's,
     ///   a mount of the mount table [covers](Self::procfs_covered) the
-    ///   release, which then prints the mount's text, or the mount table is
-    ///   unreadable, or the configuration file is unreadable or its digest
-    ///   differs.
+    ///   release, which then prints the mount's text, or the mount table
+    ///   cannot be read or fails its check, or the configuration file is
+    ///   unreadable or its digest differs.
     /// - `Interface` with the symbol: the configuration assigns
     ///   `CONFIG_IOMMUFD` or `CONFIG_VFIO_DEVICE_CDEV`.
-    /// - `Interface("iommu")`: the IOMMU class that selects the mode is
-    ///   unreadable.
+    /// - `Interface("iommu")`: the IOMMU class that selects the mode cannot
+    ///   be read or stands under a mount, or the mount table cannot be read
+    ///   or fails its check.
     /// - `Interface` with the backend symbol: a guest IOMMU requires
     ///   `CONFIG_VFIO_IOMMU_TYPE1` built in or as a module; operation
     ///   without a guest IOMMU requires `CONFIG_VFIO_NOIOMMU` built in.
@@ -735,9 +759,10 @@ impl Host {
     /// module whose `initstate` cannot be observed, for any cause but its
     /// absence, fails as a loaded one; so does one whose `initstate` is
     /// missing under a mount of another type the mount table lists over it,
-    /// or missing while the mount table cannot be read. An approved module
-    /// whose `srcversion` a mount covers (`Host::sysfs_covered`), or is read
-    /// beside an unreadable mount table, fails as one that reports no
+    /// or missing while the mount table cannot be read or fails its check.
+    /// An approved module whose `srcversion` a mount covers
+    /// (`Host::sysfs_covered`), or is read beside a mount table that cannot
+    /// be read or fails its check, fails as one that reports no
     /// `srcversion`.
     pub fn check_wc_loaded(&self, manifest: &WcManifest) -> Result<(), WcError> {
         let module = |name: &str| self.sys.join("module").join(name);
@@ -746,7 +771,7 @@ impl Host {
         // `initstate` exists for every loaded module, including one with no `srcversion` attribute, so it judges the unapproved VFIO modules.
         // Only its observed absence shows a module unloaded: a stat that fails any other way leaves the module unobserved, and it counts as loaded.
         // A covering mount shows its own directory, not the kernel's, so a missing entry under one observes nothing.
-        // Only the mount table shows such a mount, so a missing entry beside an unreadable table observes nothing either.
+        // Only the mount table shows such a mount, so a missing entry beside a table that cannot be read or fails its check observes nothing either.
         let loaded = |name: &str| {
             let initstate = module(name).join("initstate");
             let Some(mounts) = mounts.as_ref() else {
@@ -757,7 +782,7 @@ impl Host {
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             }
         };
-        // A mount over a module's `srcversion` shows its own text, so the attribute counts only where a readable mount table shows no cover.
+        // A mount over a module's `srcversion` shows its own text, so the attribute counts only where a mount table that reads and passes its check shows no cover.
         let srcversion = |name: &str| {
             let path = module(name).join("srcversion");
             mounts
@@ -793,10 +818,10 @@ impl Host {
     ///
     /// `Mapping` for an unreadable `resource` file, no prefetchable BAR, or no covering write-combining entry;
     /// `Loaded` as [`check_wc_loaded`](Self::check_wc_loaded) on aarch64;
-    /// `Unverifiable` for a device off `vfio-pci`, an unreadable mount
-    /// table, a `resource` file or a PAT table a mount of the mount table
-    /// covers (`Host::shown`), an unreadable PAT table, or an architecture
-    /// with no evidence.
+    /// `Unverifiable` for a device off `vfio-pci`, a mount table that cannot
+    /// be read or fails its check, a `resource` file or a PAT table a mount
+    /// of the mount table covers (`Host::shown`), an unreadable PAT table,
+    /// or an architecture with no evidence.
     pub fn check_wc_mapping(&self, bdf: &str, manifest: &WcManifest) -> Result<(), WcError> {
         self.check_wc_mapping_by(bdf, manifest, MappingEvidence::HOST)
     }

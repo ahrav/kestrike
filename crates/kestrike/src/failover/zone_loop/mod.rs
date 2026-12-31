@@ -25,8 +25,10 @@
 use std::collections::BTreeMap;
 
 use crate::failover::reconcile::Reconciler;
-use crate::failover::records::Host;
-use crate::failover::report::status::{Builder, Class, Clock, Memory as StatusMemory, ZonePart};
+use crate::failover::records::{CodecError, Host};
+use crate::failover::report::status::{
+    Builder, Class, Clock, Memory as StatusMemory, PageReads, ZonePart,
+};
 use crate::failover::report::{Reader, TAG_LEN};
 use crate::failover::zone_loop::config::ZoneBounds;
 use crate::failover::zone_loop::directory::{Directory, ReconcilerProjection};
@@ -36,12 +38,13 @@ use crate::failover::zone_loop::sources::{
     InstanceSource, ReportSource, Unreachable, VolumeSource,
 };
 use crate::net::ownership::Shard;
-use crate::storage::store::{Store, Tally, WatermarkLog};
+use crate::storage::store::{Key, Relost, Store, Tally, WatermarkLog};
 
 pub mod actuate;
 pub mod config;
 pub mod deploy;
 pub mod directory;
+pub mod disks;
 pub mod evidence;
 #[cfg(kani)]
 mod evidence_kani;
@@ -51,10 +54,15 @@ mod reclaim;
 pub mod replace;
 mod silent;
 #[cfg(test)]
-pub(crate) use silent::UNCOUNTED;
+pub(crate) use silent::{UNCOUNTED, UNQUIET, UNWAITED, WAITS_US};
 mod slot;
+#[cfg(test)]
+pub(crate) use slot::UNCOUNTED as MOVES_UNCOUNTED;
+#[cfg(test)]
+pub(crate) use slot::UNSHOWN;
 pub mod sources;
 pub mod status;
+pub(crate) mod succession;
 mod unserved;
 
 /// `ZoneLoop` retains one zone's observations across ticks.
@@ -91,7 +99,12 @@ pub struct ZoneLoop<S, L> {
     /// whose admission fails included.
     ticks: u64,
     counted_us: Option<u64>,
+    /// The shard the next call's shard reads start at while the directory lists it (READ-ROTATION in `observe`).
+    /// `None` in a new loop and behind a call whose store reads read each shard behind its start.
+    read_from: Option<Shard>,
     resends: u32,
+    resent_us: u64,
+    relost: Relost,
     observed_us: Option<u64>,
     /// `ended_us` holds the first end timestamp that `ZoneLoop::ended` accepts for the tick of the last `observe`
     /// call. The next `observe` call consumes the timestamp.
@@ -103,16 +116,22 @@ pub struct ZoneLoop<S, L> {
     clean: reclaim::Clean,
     doubts: reclaim::Doubts,
     confirmed: reclaim::Confirmed,
+    retried: reclaim::Retried,
     /// The loop's last create of each shard's replacement, which spaces its creates.
     creates: replace::Creates,
     called: replace::Called,
-    deferred: std::collections::BTreeSet<Shard>,
+    early: actuate::Early,
     unissued: replace::Unissued,
     hold_barred: replace::HoldBarred,
+    last_bars: replace::LastBars,
     /// The volumes each shard's flips displaced, until their retirements settle.
     displaced: replace::Displaced,
+    swept: Option<disks::Sweep>,
+    omitted: BTreeMap<crate::failover::records::VolumeId, u64>,
+    named: std::collections::BTreeSet<crate::failover::records::VolumeId>,
     barriers: std::collections::BTreeMap<Shard, usize>,
     unread_now: std::collections::BTreeSet<crate::failover::records::VolumeId>,
+    undecoded: Vec<(Key, CodecError)>,
     /// The replacement volumes a listing mismatch rejected, until their retirements settle.
     rejected: replace::Rejected,
     /// The abandons this loop decided, from their write spend until their receipt writes land (ABANDON-OWED in
@@ -137,10 +156,11 @@ pub struct ZoneLoop<S, L> {
     fences: reclaim::Fences,
     unfenced: reclaim::Unfenced,
     abandoned: reclaim::Abandoned,
+    attempts: reclaim::Attempts,
     deposing: reclaim::Deposing,
     nominated: reclaim::Nominated,
     tried: actuate::Tried,
-    page_zero: actuate::PageZero,
+    page_zero: PageReads,
     /// What the status builder keeps across ticks.
     telemetry: StatusMemory,
     /// The store client's tally when the loop took it, which the status's outcome counts start from.
@@ -150,6 +170,7 @@ pub struct ZoneLoop<S, L> {
     /// then reached a loop whose configuration names none, and `ZoneLoop::moving` reads every host as under a move
     /// for the rest of the loop's life.
     unserved: bool,
+    late: actuate::LateRun,
 }
 
 /// One tick's result: the survey, the tick's part of the reconciler status, and the class that part counted for each
@@ -182,7 +203,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             instances,
             ticks: 0,
             counted_us: None,
+            read_from: None,
             resends: observe::RESENDS_A_TICK,
+            resent_us: 0,
+            relost: Relost::default(),
             observed_us: None,
             ended_us: None,
             latest: None,
@@ -195,14 +219,20 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             clean: reclaim::Clean::new(),
             doubts: reclaim::Doubts::default(),
             confirmed: reclaim::Confirmed::new(),
+            retried: reclaim::Retried::new(),
             creates: replace::Creates::new(),
             called: replace::Called::new(),
-            deferred: std::collections::BTreeSet::new(),
+            early: actuate::Early::default(),
             unissued: replace::Unissued::new(),
             hold_barred: replace::HoldBarred::new(),
+            last_bars: replace::LastBars::new(),
             displaced: replace::Displaced::new(),
+            swept: None,
+            omitted: BTreeMap::new(),
+            named: std::collections::BTreeSet::new(),
             barriers: std::collections::BTreeMap::new(),
             unread_now: std::collections::BTreeSet::new(),
+            undecoded: Vec::new(),
             rejected: replace::Rejected::new(),
             owed: replace::Owed::new(),
             stages: replace::Stages::new(),
@@ -214,14 +244,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             fences: reclaim::Fences::new(),
             unfenced: reclaim::Unfenced::new(),
             abandoned: reclaim::Abandoned::new(),
+            attempts: reclaim::Attempts::new(),
             deposing: reclaim::Deposing::new(),
             nominated: reclaim::Nominated::new(),
             tried: actuate::Tried::new(),
-            page_zero: actuate::PageZero::new(),
+            page_zero: PageReads::default(),
             telemetry: StatusMemory::default(),
             opened,
             deploy: None,
             unserved: false,
+            late: actuate::LateRun::default(),
         }
     }
 
@@ -235,6 +267,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         now_us: u64,
     ) -> Tick {
         let survey = self.survey(directory, sources, now_us);
+        let tick_us = self.bounds.config().tick_us;
+        let spent_us = VolumeSource::spent_us(sources);
+        (self.late).surveyed(survey.status().tick, spent_us, tick_us);
         let page_zero = std::mem::take(&mut self.page_zero);
         let (alarm, tally) = self.reconciler.store_state();
         let tally = tally.since(&self.opened);
@@ -278,7 +313,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .and_then(|at| shards[at].records.as_ref().ok()?.as_ref());
             classes.push(builder.shard(row, records, reserved.contains(&row.shard)));
         }
-        let part = builder.finish();
+        let mut part = builder.finish();
+        part.surveys_late = self.late.run();
         Tick {
             survey,
             part,

@@ -11,8 +11,8 @@ use base64::engine::general_purpose::STANDARD;
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Exhid;
 use kestrike::failover::records::{
-    CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace, Reach, Record,
-    RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
+    CodecError, CoveragePage, CreationSource, ERA, EventKind, Host, Layout, Lineage, Namespace,
+    Reach, Record, RecordedPair, ShardRecord, VolumeId, VolumeRecord, VolumeState, attachment_key,
 };
 use kestrike::failover::standbys::Zone;
 use kestrike::net::EntropyError;
@@ -70,6 +70,9 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         nonce: NONCE,
         writes: 0,
         faults: Faults::default(),
+        opened: Instant::now(),
+        asked: None,
+        calls: super::Calls::NONE,
     }
 }
 
@@ -230,7 +233,7 @@ fn every_request_names_the_opened_table() {
 }
 
 #[test]
-fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
+fn open_refuses_an_unusable_table_id_with_one_request() {
     for table_id in [
         "00000000-0000-0000-0000-000000000000",
         "8c2b0d9e6f1a4c3e9b7d2a5e4f6c1d03",
@@ -241,45 +244,131 @@ fn open_refuses_a_failed_call_a_coded_reply_and_an_unusable_table_id() {
     ] {
         let fake = FakeTable::with_id(table_id);
         assert_eq!(
-            Table::open(store_client(fake, "fake", DEADLINE), NAME).err(),
+            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
             Some(OpenError::Reply),
             "{table_id}"
         );
+        assert_eq!(fake.requests().len(), 1, "{table_id}");
+    }
+}
+
+const NOT_FOUND: &str = "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException";
+const INTERNAL: &str = "com.amazon.coral.service#InternalServerError";
+const THROTTLED: &str = "com.amazon.coral.availability#ThrottlingException";
+
+fn lost() -> Plant {
+    Plant::Lose { apply: true }
+}
+
+fn answered(status: u16, body: &str) -> Plant {
+    Plant::Reply {
+        apply: false,
+        status,
+        body: body.to_owned(),
+    }
+}
+
+fn coded(status: u16, code: &str) -> Plant {
+    answered(status, &json!({ "__type": code }).to_string())
+}
+
+#[test]
+fn open_sends_a_second_request_after_a_lost_call_a_5xx_or_a_throttle() {
+    let firsts = [
+        lost(),
+        coded(500, INTERNAL),
+        coded(503, "com.amazonaws.dynamodb.v20120810#ServiceUnavailable"),
+        coded(500, "Bad\nCode"),
+        answered(500, "[]"),
+        answered(503, "<html>Service Unavailable</html>"),
+        coded(400, THROTTLED),
+        coded(
+            400,
+            "com.amazonaws.dynamodb.v20120810#ProvisionedThroughputExceededException",
+        ),
+        coded(400, "com.amazonaws.dynamodb.v20120810#RequestLimitExceeded"),
+    ];
+    for first in firsts {
+        let fake = FakeTable::new();
+        fake.plant(first.clone());
+        let opened = Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME);
+        assert_eq!(
+            opened.map(|table| table.namespace()),
+            Ok(Namespace::new(super::uuid(TABLE_ID).unwrap()).unwrap()),
+            "{first:?}"
+        );
+        let describe = ("DescribeTable".to_owned(), json!({ "TableName": NAME }));
+        assert_eq!(fake.requests(), [describe.clone(), describe], "{first:?}");
+    }
+}
+
+#[test]
+fn open_ends_at_its_first_request_for_a_refusal() {
+    let valid = described(&json!({}));
+    let long = "x".repeat(257);
+    let denied = "com.amazon.coral.service#AccessDeniedException";
+    let refusals = [
+        (coded(400, NOT_FOUND), OpenError::Code(NOT_FOUND.into())),
+        (coded(400, denied), OpenError::Code(denied.into())),
+        (coded(400, "Bad\nCode"), OpenError::Status(400)),
+        (coded(400, &long), OpenError::Status(400)),
+        (
+            answered(400, r#"{"message":"no code"}"#),
+            OpenError::Status(400),
+        ),
+        (answered(307, &valid), OpenError::Status(307)),
+        (answered(201, &valid), OpenError::Status(201)),
+    ];
+    for (first, refusal) in refusals {
+        let fake = FakeTable::new();
+        fake.plant(first.clone());
+        assert_eq!(
+            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
+            Some(refusal),
+            "{first:?}"
+        );
+        assert_eq!(fake.requests().len(), 1, "{first:?}");
+    }
+}
+
+#[test]
+fn an_open_whose_two_calls_fail_returns_the_second_call_s_error() {
+    let ends = [
+        (
+            [lost(), coded(500, INTERNAL)],
+            r#"DescribeTable returned "com.amazon.coral.service#InternalServerError""#,
+        ),
+        (
+            [coded(400, THROTTLED), answered(503, "<html></html>")],
+            "DescribeTable answered HTTP 503 with no code",
+        ),
+        (
+            [answered(503, ""), coded(400, NOT_FOUND)],
+            r#"DescribeTable returned "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException""#,
+        ),
+    ];
+    for (plants, line) in ends {
+        let fake = FakeTable::new();
+        for plant in plants {
+            fake.plant(plant);
+        }
+        fake.plant(lost());
+        let ended = Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME);
+        assert_eq!(
+            ended.err().map(|error| error.to_string()),
+            Some(line.to_owned())
+        );
+        assert_eq!(fake.requests().len(), 2, "{line}");
     }
     let fake = FakeTable::new();
-    fake.plant(Plant::Lose { apply: true });
+    for plant in [coded(500, INTERNAL), lost(), lost()] {
+        fake.plant(plant);
+    }
     assert!(matches!(
         Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME),
         Err(OpenError::Call(fault)) if fault.action == "DescribeTable" && fault.stage == Stage::Exchange
     ));
-    assert_eq!(fake.requests().len(), 1);
-    for status in [400, 500] {
-        fake.plant(Plant::Reply {
-            apply: false,
-            status,
-            body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException"}"#
-                .into(),
-        });
-        assert_eq!(
-            Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
-            Some(OpenError::Code(
-                "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException".into()
-            )),
-            "{status}"
-        );
-        for code in ["Bad\nCode".to_owned(), "x".repeat(257)] {
-            fake.plant(Plant::Reply {
-                apply: false,
-                status,
-                body: json!({ "__type": code }).to_string(),
-            });
-            assert_eq!(
-                Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).err(),
-                Some(OpenError::Reply),
-                "{status} {code:?}"
-            );
-        }
-    }
+    assert_eq!(fake.requests().len(), 2);
     assert_eq!(
         OpenError::Code("Bad\nCode".into()).to_string(),
         r#"DescribeTable returned "Bad\nCode""#
@@ -354,15 +443,39 @@ fn an_open_whose_second_call_ends_at_the_credential_wait_ends_there() {
 }
 
 #[test]
+fn an_open_s_second_call_runs_under_a_deadline_of_its_own() {
+    let ms = Duration::from_millis;
+    let metadata = crate::loopback::slow_metadata([ms(200); 3]);
+    let body = described(&json!({}));
+    let table = serve(move |_| {
+        thread::sleep(ms(600));
+        Answer::Reply(reply("200 OK", body.as_bytes()))
+    });
+    let config = Config::new(service(DEADLINE), "us-east-1")
+        .unwrap()
+        .at(table.host());
+    let role = Role::at(metadata.address);
+    let client = crate::Client::new(config, Https::plain(), role, Manual::at(origin()));
+    let start = Instant::now();
+    let opened = Table::open(client, NAME);
+    let elapsed = start.elapsed();
+    assert!(
+        opened.is_ok(),
+        "{:?} after {elapsed:?}",
+        opened.as_ref().err()
+    );
+    // Credential retrieval takes at least 600 ms, and the table delays its reply by another 600 ms.
+    assert!(elapsed >= ms(1200), "{elapsed:?}");
+    assert_eq!(table.served.requests(), 1);
+    assert_eq!(metadata.served.requests(), 3);
+}
+
+#[test]
 fn open_refuses_an_unusable_reply_or_a_table_keyed_otherwise() {
     let valid = described(&json!({}));
     let tagged =
         json!({ "__type": "x", "Table": serde_json::from_str::<Value>(&valid).unwrap()["Table"] });
     let replies = [
-        (307, valid.clone()),
-        (201, valid.clone()),
-        (500, "[]".to_owned()),
-        (400, r#"{"message":"no code"}"#.to_owned()),
         (200, tagged.to_string()),
         (200, "{}".to_owned()),
         (200, r#"{"Table":{}}"#.to_owned()),
@@ -1034,6 +1147,55 @@ fn items_within_the_size_limit_commit_and_larger_ones_are_rejected() {
     assert_eq!(fake.item(page_key), None);
 }
 
+#[test]
+fn a_shard_whose_page_cap_passes_the_table_s_budget_for_a_page_key_is_refused_with_no_request() {
+    let capped = |pages: u16, cap: u32| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..record()
+    };
+    let rows = [
+        ("the budget of `page#7#1`", capped(2, 409_554), None),
+        ("a byte above it", capped(2, 409_555), Some(409_554)),
+        (
+            "the simulated class's limit",
+            capped(2, 409_600),
+            Some(409_554),
+        ),
+        (
+            "the budget of `page#7#1` beside the key `page#7#10`",
+            capped(11, 409_554),
+            Some(409_553),
+        ),
+        ("the budget of `page#7#10`", capped(11, 409_553), None),
+    ];
+    for (what, record, limit) in rows {
+        let cap = record.page_cap.get();
+        let last = Key::Page(shard(), record.pages.get() - 1);
+        let fake = FakeTable::new();
+        let full = Write::Create(vec![0; usize::try_from(cap).unwrap()]);
+        let held = Dynamo(opened(&fake)).write(&last, &full);
+        assert_eq!(
+            held == Outcome::Committed(Version::FIRST),
+            limit.is_none(),
+            "{what}: the table's answer to a value of {cap} bytes is {held:?}"
+        );
+        let fake = FakeTable::new();
+        let created = over(&fake).create_shard(record);
+        let created = created.map(|read| *read.value());
+        let Some(limit) = limit else {
+            assert_eq!(created, Ok(record), "{what}");
+            continue;
+        };
+        let refusal = CodecError::PageCap {
+            cap: u64::from(cap),
+            limit,
+        };
+        assert_eq!(created, Err(StoreError::Codec(refusal)), "{what}");
+        assert_eq!(fake.requests().len(), 1, "{what}: the open's alone");
+    }
+}
+
 fn put(fake: &FakeTable, body: &Value) -> (u16, Value) {
     send(fake, "PutItem", &body.to_string())
 }
@@ -1241,6 +1403,10 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
                 Dynamo(table).write(&key, &exact),
                 Outcome::Committed(Version::new(5).unwrap())
             ),
+            "put-item-of-a-call" => assert_eq!(
+                Dynamo(table).write_all(&[(key, exact.clone())]),
+                [Outcome::Committed(Version::new(5).unwrap())]
+            ),
             "conditional-check-failed" => assert_eq!(
                 Dynamo(table).write(&key, &exact),
                 Outcome::NotCommitted(Refusal::Condition)
@@ -1253,19 +1419,29 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
                 Dynamo(table).write(&key, &create),
                 Outcome::NotCommitted(Refusal::Denied)
             ),
-            "throttling" | "provisioned-throughput-exceeded" => {
-                let expected = if name == "throttling" {
-                    code("ThrottlingException")
-                } else {
-                    code("ProvisionedThroughputExceededException")
-                };
-                assert_eq!(classify(&expected), Outcome::Unknown, "{name}");
+            "throttling" => {
+                let expected = code("ThrottlingException");
+                let sentence = "a write the store refuses for its request rate is throttled";
+                assert_eq!(classify(&expected), Outcome::Throttled, "{sentence}");
                 assert_eq!(
                     table.write("shard#7", &create),
                     Err(Fault::Error(expected)),
                     "{name}"
                 );
-                assert_eq!(store.write(&key, &create), Outcome::Unknown, "{name}");
+                assert_eq!(store.write(&key, &create), Outcome::Throttled, "{sentence}");
+                assert_eq!(second.sent(), 1, "{name}: one request through the store");
+            }
+            "provisioned-throughput-exceeded" => {
+                let expected = code("ProvisionedThroughputExceededException");
+                let sentence =
+                    "a write the store refuses for its provisioned capacity is throttled";
+                assert_eq!(classify(&expected), Outcome::Throttled, "{sentence}");
+                assert_eq!(
+                    table.write("shard#7", &create),
+                    Err(Fault::Error(expected)),
+                    "{name}"
+                );
+                assert_eq!(store.write(&key, &create), Outcome::Throttled, "{sentence}");
                 assert_eq!(second.sent(), 1, "{name}: one request through the store");
             }
             "internal-server-error" => {
@@ -1320,6 +1496,7 @@ fn each_transcribed_exchange_builds_its_request_and_maps_its_reply() {
             "provisioned-throughput-exceeded",
             "put-item-create",
             "put-item-exact",
+            "put-item-of-a-call",
             "throttling",
             "validation-item-size",
         ])
@@ -1354,6 +1531,7 @@ fn the_fake_table_answers_each_transcribed_request_it_models() {
         match name {
             "get-item" => fake.seed("shard#7", 3, b"record", wid(&response["Item"])),
             "put-item-exact" => fake.seed("shard#7", 4, b"record", wid(&response["Attributes"])),
+            "put-item-of-a-call" => fake.seed("shard#7", 4, b"record", [9; 16]),
             "conditional-check-failed" => fake.seed("shard#7", 5, b"record", [0; 16]),
             "validation-item-size" => fake.set_limit(8),
             _ => {}
@@ -1392,6 +1570,7 @@ fn the_fake_table_answers_each_transcribed_request_it_models() {
             "get-item-absent",
             "put-item-create",
             "put-item-exact",
+            "put-item-of-a-call",
             "validation-item-size",
         ])
     );
@@ -1801,7 +1980,7 @@ fn late_lookup(_: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
 /// The 600 ms sleep makes the 300 ms call deadline expire during the
 /// lookup, before `late_lookup` returns `NotFound`.
 #[test]
-fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_names_the_step() {
+fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_first_fault_names_the_step() {
     let deadline = Duration::from_millis(300);
     let plain_reply = greet(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
     let reset = serve(|_| Answer::Reset(Vec::new()));
@@ -1839,12 +2018,8 @@ fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_name
         let create = Write::Create(Vec::new());
         let written = table.write("shard#7", &create);
         assert_eq!(written, Err(class.clone()), "{named}");
-        let counted = faults.take().unwrap();
-        assert_eq!(counted.count, 2, "{named}");
-        let text = counted.to_string();
-        let head = format!(
-            "store calls that ended before a complete reply: 2; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
-        );
+        let head = format!("Fault {{ action: \"GetItem\", {named}, elapsed: ");
+        let text = format!("{:?}", faults.take().unwrap().first);
         assert!(text.starts_with(&head), "{text}");
         assert_eq!(faults.take(), None, "{named}");
         let keys = ["shard#7".to_owned(), "shard#8".to_owned()];
@@ -1857,14 +2032,12 @@ fn a_call_lost_at_each_step_ahead_of_the_request_reads_unsent_and_the_count_name
             lost,
             "{named}: a call of two writes"
         );
-        let text = faults.take().unwrap().to_string();
-        let head = format!(
-            "store calls that ended before a complete reply: 4; the first: Fault {{ action: \"GetItem\", {named}, elapsed: "
-        );
+        let text = format!("{:?}", faults.take().unwrap().first);
         assert!(
             text.starts_with(&head),
-            "each request of the two calls: {text}"
+            "the first request of the two calls: {text}"
         );
+        assert_eq!(faults.take(), None, "{named}");
     }
 }
 
@@ -1953,6 +2126,9 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             nonce: NONCE,
             writes: 0,
             faults: Faults::default(),
+            opened: Instant::now(),
+            asked: None,
+            calls: super::Calls::NONE,
         };
         (table, sends)
     };
@@ -2076,6 +2252,10 @@ impl<X: Exchange> Exchange for Compared<X> {
     fn namespace(&self) -> Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 /// VOLUME-MEMO over the production table: a volume record that names its shard, stored through the production
@@ -2117,6 +2297,7 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
             key: attachment_key(attach).unwrap(),
         },
         attach,
+        limits: None,
     });
     let mut writer = over(&fake);
     let mut written = writer.create(key, unenrolled.clone()).unwrap();
@@ -2140,13 +2321,26 @@ fn a_volume_record_read_through_the_table_reads_equal_bytes_until_a_write_change
     assert_eq!(reads(3, &unenrolled, written.version()), (2, 1));
     written = writer.replace(&written, enrolled.clone()).unwrap();
     assert_eq!(reads(2, &enrolled, written.version()), (3, 2));
-    written = writer.replace(&written, enrolled.clone()).unwrap();
+    let earlier = written;
+    written = writer.replace(&earlier, enrolled.clone()).unwrap();
     assert_eq!(
         reads(1, &enrolled, written.version()),
         (4, 2),
         "a rewrite of the equal record stores equal bytes at a later version"
     );
     assert_eq!(written.version().get(), 3);
+    assert_eq!(
+        writer.replace(&earlier, enrolled.clone()),
+        Err(StoreError::Refused(Refusal::Condition)),
+        "a write that names the version ahead of the rewrite"
+    );
+    written = writer.replace(&written, enrolled.clone()).unwrap();
+    assert_eq!(written.version().get(), 4);
+    let last = writer.read_volume(record().active).unwrap();
+    assert_eq!(
+        (last.value(), last.version()),
+        (&enrolled, written.version())
+    );
 }
 
 #[test]
@@ -2222,6 +2416,367 @@ fn a_batch_pairs_each_outcome_with_its_own_write() {
     assert_ne!(commits[0].wid, commits[1].wid);
 }
 
+const CHARGED: &str = r#"{"ConsumedCapacity":{"TableName":"kestrike-store","CapacityUnits":1.0}}"#;
+
+#[test]
+fn a_write_asks_for_the_old_item_and_a_write_of_a_call_for_its_capacity() {
+    let fake = FakeTable::new();
+    fake.seed("page#7#1", 4, b"old", [9; 16]);
+    let mut table = opened(&fake);
+    let first = Write::Create(b"new".to_vec());
+    let replace = |expect: u64| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: b"new".to_vec(),
+    };
+    assert_eq!(table.write("page#7#0", &first), Ok(Version::FIRST));
+    assert_eq!(
+        table.write("page#7#1", &replace(4)),
+        Ok(Version::new(5).unwrap())
+    );
+    let second = replace(5);
+    let both = [
+        ("page#7#2".to_owned(), &first),
+        ("page#7#1".to_owned(), &second),
+    ];
+    assert_eq!(
+        table.write_all(&both),
+        [Ok(Version::FIRST), Ok(Version::new(6).unwrap())]
+    );
+    let requests = fake.requests();
+    let sent: Vec<Vec<(&str, &str)>> = requests
+        .iter()
+        .filter(|(action, _)| action == "PutItem")
+        .map(|(_, body)| {
+            let members = body.as_object().unwrap().iter();
+            members
+                .map(|(name, value)| (name.as_str(), value.as_str().unwrap_or("")))
+                .collect()
+        })
+        .collect();
+    let create = |name, value| {
+        vec![
+            ("ConditionExpression", "attribute_not_exists(pk)"),
+            ("Item", ""),
+            (name, value),
+            ("TableName", NAME),
+        ]
+    };
+    let exact = |name, value| {
+        vec![
+            ("ConditionExpression", "ver = :expect"),
+            ("ExpressionAttributeValues", ""),
+            ("Item", ""),
+            (name, value),
+            ("TableName", NAME),
+        ]
+    };
+    assert_eq!(
+        sent,
+        [
+            create("ReturnValues", "ALL_OLD"),
+            exact("ReturnValues", "ALL_OLD"),
+            create("ReturnConsumedCapacity", "TOTAL"),
+            exact("ReturnConsumedCapacity", "TOTAL"),
+        ]
+    );
+}
+
+struct Sized(FakeTable, Arc<Mutex<Vec<usize>>>);
+
+impl Wire for Sized {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let reply = self.0.send(request, deadline)?;
+        self.1.lock().unwrap().push(reply.body.len());
+        Ok(reply)
+    }
+}
+
+#[test]
+fn a_write_of_a_call_receives_no_value_it_replaces_and_a_single_write_the_item() {
+    let fake = FakeTable::new();
+    let keys = ["page#7#0", "page#7#1"];
+    for key in keys {
+        fake.seed(key, 1, &[7; 102_400], [9; 16]);
+    }
+    let sizes = Arc::new(Mutex::new(Vec::new()));
+    let wire = Sized(fake.clone(), Arc::clone(&sizes));
+    let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    sizes.lock().unwrap().clear();
+    let replace = |expect: u64| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: vec![8; 102_400],
+    };
+    let (first, second, third) = (replace(1), replace(2), replace(3));
+    assert_eq!(
+        table.write_all(&[(keys[0].to_owned(), &first)]),
+        [Ok(Version::new(2).unwrap())]
+    );
+    let both = [(keys[0].to_owned(), &second), (keys[1].to_owned(), &first)];
+    assert_eq!(
+        table.write_all(&both),
+        [Ok(Version::new(3).unwrap()), Ok(Version::new(2).unwrap())]
+    );
+    assert_eq!(table.write(keys[0], &third), Ok(Version::new(4).unwrap()));
+    let sizes = sizes.lock().unwrap();
+    assert_eq!(sizes.len(), 4, "one reply for each write");
+    assert!(
+        sizes[..3].iter().all(|size| *size <= 1024),
+        "reply bodies of {sizes:?} bytes to the writes of a call"
+    );
+    assert!(
+        sizes[3] > 102_400,
+        "a reply body of {} bytes to the single write",
+        sizes[3]
+    );
+}
+
+#[test]
+fn a_write_of_a_call_commits_at_the_version_its_request_stores() {
+    let replay = Replay::new(200, CHARGED);
+    let create = Write::Create(Vec::new());
+    let exact = [4, 1, 41, u64::MAX - 1].map(|expect| Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: Vec::new(),
+    });
+    let next = [5, 2, 42, u64::MAX, 1].map(|version| Ok(Version::new(version).unwrap()));
+    let named: Vec<(String, &Write)> = exact
+        .iter()
+        .chain([&create])
+        .enumerate()
+        .map(|(at, write)| (format!("page#7#{at}"), write))
+        .collect();
+    for (write, next) in named.iter().zip(&next) {
+        assert_eq!(
+            table_at(&replay, "fake", DEADLINE).write_all(std::slice::from_ref(write)),
+            std::slice::from_ref(next),
+            "{write:?}"
+        );
+    }
+    assert_eq!(table_at(&replay, "fake", DEADLINE).write_all(&named), next);
+    assert_eq!(replay.sent(), 10, "one request for each write");
+}
+
+#[test]
+fn only_the_capacity_of_its_table_commits_a_write_of_a_call() {
+    let old = json!({ "Attributes": image("ver", &json!({ "N": "4" })) }).to_string();
+    let charged: Value = serde_json::from_str(CHARGED).unwrap();
+    let capacity = |used: Value| json!({ "ConsumedCapacity": used }).to_string();
+    let mut beside = charged.clone();
+    beside["Attributes"] = image("ver", &json!({ "N": "4" }));
+    let mut typed = charged.clone();
+    typed["__type"] = Value::Null;
+    let exact = Write::Exact {
+        expect: Version::new(4).unwrap(),
+        value: Vec::new(),
+    };
+    let create = Write::Create(Vec::new());
+    let refused = [
+        (200, "{}".to_owned()),
+        (200, "{} ".to_owned()),
+        (200, String::new()),
+        (200, old),
+        (
+            200,
+            json!({ "Item": image("ver", &json!({ "N": "4" })) }).to_string(),
+        ),
+        (200, capacity(json!({}))),
+        (200, capacity(Value::Null)),
+        (200, capacity(json!(NAME))),
+        (200, capacity(json!([NAME]))),
+        (200, capacity(json!({ "CapacityUnits": 1.0 }))),
+        (
+            200,
+            capacity(json!({ "TableName": null, "CapacityUnits": 1.0 })),
+        ),
+        (
+            200,
+            capacity(json!({ "TableName": [NAME], "CapacityUnits": 1.0 })),
+        ),
+        (
+            200,
+            capacity(json!({ "TableName": "kestrike-stor", "CapacityUnits": 1.0 })),
+        ),
+        (
+            200,
+            capacity(json!({ "TableName": "kestrike-store2", "CapacityUnits": 1.0 })),
+        ),
+        (200, beside.to_string()),
+        (200, typed.to_string()),
+        (200, format!("{CHARGED}x")),
+        (200, format!("x{CHARGED}")),
+        (200, CHARGED[..CHARGED.len() - 1].to_owned()),
+        (201, CHARGED.to_owned()),
+        (204, CHARGED.to_owned()),
+        (307, CHARGED.to_owned()),
+        (500, CHARGED.to_owned()),
+        (500, format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#)),
+    ];
+    for (status, body) in refused {
+        for write in [&exact, &create] {
+            let replay = Replay::new(status, &body);
+            assert_eq!(
+                table_at(&replay, "fake", DEADLINE).write_all(&[("shard#7".to_owned(), write)]),
+                [Err(Fault::Transport)],
+                "{status} {body} {write:?}"
+            );
+            assert_eq!(replay.sent(), 1, "{status} {body}: one request");
+        }
+    }
+    let larger = capacity(json!({ "TableName": NAME, "CapacityUnits": 41.0 }));
+    for (status, body, expected) in [
+        (200, CHARGED.to_owned(), Ok(5)),
+        (200, format!("{CHARGED} \n"), Ok(5)),
+        (200, larger, Ok(5)),
+        (
+            400,
+            format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#),
+            Err(Fault::Error(CONDITION_FAILED.into())),
+        ),
+    ] {
+        let replay = Replay::new(status, &body);
+        assert_eq!(
+            table_at(&replay, "fake", DEADLINE).write_all(&[("shard#7".to_owned(), &exact)]),
+            [expected.map(|ver| Version::new(ver).unwrap())],
+            "{status} {body}"
+        );
+    }
+}
+
+#[test]
+fn a_page_write_answered_with_the_empty_object_reads_unknown_and_adopts_nothing() {
+    let fake = seeded();
+    let log = Log::default();
+    let mut owner = logged(&fake, &log);
+    let page = Key::Page(shard(), 1);
+    let read = owner.read::<CoveragePage>(page).unwrap();
+    let before = (log.load().unwrap(), fake.item("page#7#1"));
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: "{}".into(),
+    });
+    let next = CoveragePage {
+        fence: 9,
+        ..read.value().clone()
+    };
+    let written = owner.replace_all([(&read, next)]).pop().unwrap();
+    assert_eq!(written.map(drop), Err(StoreError::Unknown));
+    assert_eq!(
+        (log.load().unwrap(), fake.item("page#7#1")),
+        before,
+        "nothing adopted and nothing stored"
+    );
+    let again = owner.read::<CoveragePage>(page).unwrap();
+    assert_eq!(
+        (again.version(), again.value()),
+        (read.version(), read.value()),
+        "the client stays admitted and reads the page as it stood"
+    );
+}
+
+#[test]
+fn a_single_write_applied_against_its_condition_withdraws_its_writer_at_the_reply() {
+    let key = Key::Shard(shard());
+    let fake = seeded();
+    let (mut owner, mut stale) = (over(&fake), over(&fake));
+    let old = stale.read::<ShardRecord>(key).unwrap();
+    let current = owner.read::<ShardRecord>(key).unwrap();
+    owner.bump(&current).unwrap();
+    assert_eq!(fake.item("shard#7").unwrap()["ver"], json!({ "N": "2" }));
+    let commits = fake.commits().len();
+    fake.plant(Plant::Unconditioned);
+    assert_eq!(
+        stale.replace(&old, *old.value()).map(drop),
+        Err(StoreError::Regression(Regression::Value(key)))
+    );
+    assert_eq!(
+        fake.commits().len(),
+        commits + 1,
+        "the table applied the write over version 2 under a condition on version 1"
+    );
+    assert_eq!(
+        stale.read::<ShardRecord>(key).map(drop),
+        Err(StoreError::Withdrawn)
+    );
+}
+
+#[test]
+fn a_page_write_applied_against_its_condition_commits_and_the_owner_s_read_regresses() {
+    let fake = seeded();
+    let page = Key::Page(shard(), 1);
+    let (mut owner, mut stale) = (over(&fake), over(&fake));
+    let old = stale.read::<CoveragePage>(page).unwrap();
+    let fenced = |read: &kestrike::storage::store::Read<CoveragePage>, fence| CoveragePage {
+        fence,
+        ..read.value().clone()
+    };
+    let mut held = owner.read::<CoveragePage>(page).unwrap();
+    for fence in [1, 2] {
+        let next = fenced(&held, fence);
+        held = owner.replace_all([(&held, next)]).pop().unwrap().unwrap();
+    }
+    assert_eq!(held.version(), Version::new(3).unwrap());
+    fake.plant(Plant::Unconditioned);
+    let next = fenced(&old, 9);
+    let written = stale.replace_all([(&old, next)]).pop().unwrap().unwrap();
+    assert_eq!(
+        (old.version(), written.version()),
+        (Version::FIRST, Version::new(2).unwrap()),
+        "the stale writer reads a commit at its condition's successor"
+    );
+    assert_eq!(
+        fake.item("page#7#1").unwrap()["ver"],
+        json!({ "N": "2" }),
+        "the table holds the stale write below the owner's version"
+    );
+    assert!(stale.read::<CoveragePage>(page).is_ok(), "still admitted");
+    assert_eq!(
+        owner.read::<CoveragePage>(page).map(drop),
+        Err(StoreError::Regression(Regression::Value(page)))
+    );
+}
+
+#[test]
+fn a_write_refused_ahead_of_sending_takes_no_reply_of_the_writes_beside_it() {
+    let fake = FakeTable::new();
+    let mut table = opened(&fake);
+    let sent = fake.requests().len();
+    let create = Write::Create(b"new".to_vec());
+    let over_limit = Write::Create(vec![0; ITEM_LIMIT]);
+    let writes = [
+        ("page#7#0".to_owned(), &create),
+        ("page#7#1".to_owned(), &over_limit),
+        ("page#7#2".to_owned(), &create),
+    ];
+    fake.plant(Plant::Reply {
+        apply: true,
+        status: 200,
+        body: CHARGED.into(),
+    });
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 400,
+        body: format!(r#"{{"__type":"{CONDITION_FAILED}"}}"#),
+    });
+    assert_eq!(
+        table.write_all(&writes),
+        [
+            Ok(Version::FIRST),
+            Err(Fault::Error("ValidationException".into())),
+            Err(Fault::Error(CONDITION_FAILED.into())),
+        ]
+    );
+    let keys: Vec<Value> = fake.requests()[sent..]
+        .iter()
+        .map(|(_, body)| body["Item"]["pk"]["S"].clone())
+        .collect();
+    assert_eq!(
+        keys,
+        ["page#7#0", "page#7#2"],
+        "the refused write sends nothing"
+    );
+}
+
 /// A wire that records the size of each `send_all` call it receives.
 struct Groups(FakeTable, Arc<Mutex<Vec<usize>>>);
 
@@ -2236,26 +2791,22 @@ impl Wire for Groups {
     }
 }
 
-/// One `write_all` of twenty creates reaches the wire as a group of sixteen and a group of four, the bound on the
-/// requests the table has out together, and commits each create at the first version. A table that hands the wire
-/// the whole call at once records one group of twenty.
-/// `get_all` sends the 20 keys in batches of 16 and 4 and returns their values in input order.
 #[test]
-fn a_batch_reaches_the_wire_in_groups_of_at_most_sixteen() {
+fn a_batch_reaches_the_wire_in_groups_of_at_most_sixty_four() {
     let fake = FakeTable::new();
     let groups = Arc::new(Mutex::new(Vec::new()));
     let wire = Groups(fake.clone(), Arc::clone(&groups));
     let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
-    let creates: Vec<Write> = (0..20).map(|at| Write::Create(vec![at])).collect();
-    let keys: Vec<String> = (0..20).map(|at| format!("page#7#{at}")).collect();
+    let creates: Vec<Write> = (0..70).map(|at| Write::Create(vec![at])).collect();
+    let keys: Vec<String> = (0..70).map(|at| format!("page#7#{at}")).collect();
     let writes: Vec<(String, &Write)> = keys.iter().cloned().zip(&creates).collect();
     let written = table.write_all(&writes);
-    assert_eq!(written, vec![Ok(Version::FIRST); 20]);
-    assert_eq!(*groups.lock().unwrap(), [16, 4]);
-    assert_eq!(fake.commits().len(), 20);
+    assert_eq!(written, vec![Ok(Version::FIRST); 70]);
+    assert_eq!(*groups.lock().unwrap(), [64, 6]);
+    assert_eq!(fake.commits().len(), 70);
     let sent = fake.requests().len();
     let read = table.get_all(&keys);
-    let stored: Vec<_> = (0..20)
+    let stored: Vec<_> = (0..70)
         .map(|at| {
             Ok(Some(Item {
                 version: Version::FIRST,
@@ -2264,8 +2815,30 @@ fn a_batch_reaches_the_wire_in_groups_of_at_most_sixteen() {
         })
         .collect();
     assert_eq!(read, stored);
-    assert_eq!(*groups.lock().unwrap(), [16, 4, 16, 4]);
-    assert_eq!(fake.requests().len(), sent + 20, "one request for each key");
+    assert_eq!(*groups.lock().unwrap(), [64, 6, 64, 6]);
+    assert_eq!(fake.requests().len(), sent + 70, "one request for each key");
+}
+
+#[test]
+fn the_store_client_of_a_table_reads_seventy_records_of_no_stated_size_in_groups_of_sixteen_and_its_class_states_64_requests_and_6553600_bytes_a_call()
+ {
+    let fake = FakeTable::new();
+    let groups = Arc::new(Mutex::new(Vec::new()));
+    let wire = Groups(fake.clone(), Arc::clone(&groups));
+    let table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    let class = Dynamo(table);
+    assert_eq!((class.at_once(), class.call_bytes()), (64, 6_553_600));
+    let mut client = StoreClient::open(class, Log::default()).unwrap();
+    let created = client.create_shard(ShardRecord {
+        pages: NonZeroU16::new(70).unwrap(),
+        ..record()
+    });
+    assert!(created.is_ok(), "{:?}", created.err());
+    groups.lock().unwrap().clear();
+    let keys: Vec<Key> = (0..70).map(|page| Key::Page(shard(), page)).collect();
+    let read = client.read_all::<CoveragePage>(&keys);
+    assert!(read.iter().all(Result::is_ok), "{read:?}");
+    assert_eq!(*groups.lock().unwrap(), [16, 16, 16, 16, 6]);
 }
 
 struct Unsending(FakeTable);
@@ -2308,4 +2881,476 @@ fn a_write_of_a_call_that_was_not_sent_reads_unsent_beside_the_commits_of_the_ot
     let commits = fake.commits();
     let keys: Vec<&str> = commits.iter().map(|commit| commit.key.as_str()).collect();
     assert_eq!(keys, ["page#7#0", "page#7#2"]);
+}
+
+#[test]
+fn the_store_client_of_a_table_reads_a_clock_that_a_pause_advances_by_its_wait() {
+    let mut client = over(&FakeTable::new());
+    let before = client.pause(0).expect("a table keeps a clock");
+    let after = client.pause(2_000).expect("a table keeps a clock");
+    assert!(after - before >= 2_000, "{before} us and then {after} us");
+}
+
+struct Limits(FakeTable, Arc<Mutex<Vec<Instant>>>);
+
+impl Wire for Limits {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        self.1.lock().unwrap().push(deadline);
+        self.0.send(request, deadline)
+    }
+}
+
+fn limited(deadline: Duration) -> (FakeTable, Arc<Mutex<Vec<Instant>>>, Table<Limits, Manual>) {
+    let fake = FakeTable::new();
+    fake.seed("shard#7", 4, b"old", [9; 16]);
+    let limits = Arc::new(Mutex::new(Vec::new()));
+    let wire = Limits(fake.clone(), Arc::clone(&limits));
+    let table = Table::open(store_client(wire, "fake", deadline), NAME).unwrap();
+    limits.lock().unwrap().clear();
+    (fake, limits, table)
+}
+
+fn step() -> Write {
+    Write::Exact {
+        expect: Version::new(4).unwrap(),
+        value: b"new".to_vec(),
+    }
+}
+
+fn puts(fake: &FakeTable) -> Vec<Value> {
+    let requests = fake.requests();
+    let puts = requests
+        .into_iter()
+        .filter(|(action, _)| action == "PutItem");
+    puts.map(|(_, body)| body).collect()
+}
+
+#[test]
+fn a_short_ask_ends_at_250_ms_and_its_second_ask_takes_the_rest_of_the_second_for_the_same_write() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(Plant::Lose { apply: false });
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Short);
+    let after = Instant::now();
+    assert_eq!(first, (vec![Err(Fault::Transport)], Pace::Silent));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    let slack = Duration::from_millis(1);
+    assert!(
+        before + crate::ASK <= limits[0] && limits[0] <= after + crate::ASK,
+        "the short ask's deadline lies {:?} behind its start",
+        limits[0] - before
+    );
+    assert!(
+        before + DEADLINE <= limits[1] && limits[1] <= after + DEADLINE + slack,
+        "the second ask's deadline lies {:?} behind the first ask's start",
+        limits[1] - before
+    );
+    let sent = puts(&fake);
+    assert_eq!(sent.len(), 2);
+    for member in [
+        "TableName",
+        "ConditionExpression",
+        "ExpressionAttributeValues",
+    ] {
+        assert_eq!(sent[0][member], sent[1][member], "{member}");
+    }
+    for attribute in ["pk", "ver", "val"] {
+        assert_eq!(
+            sent[0]["Item"][attribute], sent[1]["Item"][attribute],
+            "{attribute}"
+        );
+    }
+    assert_ne!(sent[0]["Item"]["wid"], sent[1]["Item"]["wid"]);
+    assert_eq!(fake.commits().len(), 2, "the seeded item and one commit");
+}
+
+/// The modeled store replies at send time + `after` if that time is at or before the deadline; otherwise the request
+/// ends silently. `took` records the modeled duration of each call.
+struct AnswersAfter {
+    table: FakeTable,
+    after: Duration,
+    took: Arc<Mutex<Vec<Duration>>>,
+}
+
+impl Wire for AnswersAfter {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.took.lock().unwrap().push(self.after.min(left));
+        if self.after <= left {
+            return self.table.send(request, deadline);
+        }
+        Err(Lost {
+            at: LostAt::Exchange,
+            step: None,
+            kind: std::io::ErrorKind::TimedOut,
+        })
+    }
+}
+
+#[test]
+fn a_store_that_answers_in_900_ms_passes_a_stated_500_ms_only_where_the_class_keeps_its_own_second()
+{
+    use kestrike::storage::store::{Ask, Pace};
+    let stated = Duration::from_millis(500);
+    let owned = DYNAMODB.within(500_000).expect("a second ask has 250 ms");
+    let called = |deadline: Duration, asks: &[Ask]| {
+        let fake = FakeTable::new();
+        fake.seed("shard#7", 4, b"old", [9; 16]);
+        let took = Arc::new(Mutex::new(Vec::new()));
+        let wire = AnswersAfter {
+            table: fake,
+            after: Duration::from_millis(900),
+            took: Arc::clone(&took),
+        };
+        let mut table = table_at(wire, "fake", deadline);
+        let write = step();
+        let asked = [("shard#7".to_owned(), &write)];
+        let ends: Vec<_> = (asks.iter())
+            .map(|ask| table.write_asked(&asked, *ask))
+            .collect();
+        let took = took.lock().unwrap().clone();
+        (
+            ends,
+            took,
+            kestrike::storage::store::dynamo::Exchange::request_us(&table),
+        )
+    };
+    let (ends, took, states) = called(DYNAMODB.deadline, &[Ask::Full]);
+    assert_eq!(ends[0].0, [Ok(Version::new(5).unwrap())]);
+    assert!(took[0] > stated, "the call passes the 500 ms: {took:?}");
+    assert_eq!(states, Some(1_000_000));
+    let (ends, took, states) = called(owned.deadline, &[Ask::Full]);
+    assert_eq!(ends[0].0, [Err(Fault::Transport)], "unknown");
+    assert!(took[0] <= stated, "{took:?}");
+    assert_eq!(states, Some(500_000));
+    let (ends, took, _) = called(owned.deadline, &[Ask::Short, Ask::Rest]);
+    assert_eq!(
+        ends,
+        [
+            (vec![Err(Fault::Transport)], Pace::Silent),
+            (vec![Err(Fault::Transport)], Pace::Slow)
+        ]
+    );
+    assert!(
+        took[0] <= crate::ASK && took[1] <= stated,
+        "both asks end inside the stated 500 ms of the first one's start: {took:?}"
+    );
+}
+
+#[test]
+fn a_second_ask_with_nothing_left_of_the_deadline_sends_no_request() {
+    use kestrike::storage::store::{Ask, Pace};
+    let short = Duration::from_millis(40);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(Plant::Lose { apply: true });
+    assert_eq!(
+        table.write_asked(&asked, Ask::Short),
+        (vec![Err(Fault::Transport)], Pace::Silent)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert_eq!(
+        table.write_asked(&asked, Ask::Rest),
+        (vec![Err(Fault::Unsent)], Pace::Slow)
+    );
+    assert_eq!(
+        limits.lock().unwrap().len(),
+        1,
+        "one request reached the wire"
+    );
+    assert_eq!(puts(&fake).len(), 1);
+}
+
+fn throttling() -> Plant {
+    Plant::Reply {
+        apply: false,
+        status: 400,
+        body: r#"{"__type":"com.amazonaws.dynamodb.v20120810#ThrottlingException"}"#.to_owned(),
+    }
+}
+
+#[test]
+fn each_ask_behind_a_throttled_ask_ends_at_the_first_ask_s_deadline() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    fake.plant(throttling());
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Full);
+    let after = Instant::now();
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    assert_eq!(first.1, Pace::Slow);
+    thread::sleep(Duration::from_millis(20));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert!(
+        matches!(&second.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(Duration::from_millis(20));
+    let third = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(third.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    let slack = Duration::from_millis(1);
+    for (ask, limit) in limits.iter().enumerate() {
+        assert!(
+            before + DEADLINE <= *limit && *limit <= after + DEADLINE + slack,
+            "ask {ask} ends {:?} behind the first ask's start",
+            *limit - before
+        );
+    }
+    let sent = puts(&fake);
+    assert_eq!(sent.len(), 3);
+    for attribute in ["pk", "ver", "val"] {
+        assert_eq!(sent[0]["Item"][attribute], sent[1]["Item"][attribute]);
+        assert_eq!(sent[0]["Item"][attribute], sent[2]["Item"][attribute]);
+    }
+    assert_eq!(fake.commits().len(), 2, "the seeded item and one commit");
+}
+
+#[test]
+fn an_ask_behind_a_throttled_ask_with_nothing_left_of_the_deadline_sends_no_request() {
+    use kestrike::storage::store::{Ask, Pace};
+    let short = Duration::from_millis(40);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert_eq!(
+        table.write_asked(&asked, Ask::Rest),
+        (vec![Err(Fault::Unsent)], Pace::Slow)
+    );
+    assert_eq!(
+        limits.lock().unwrap().len(),
+        1,
+        "one request reached the wire"
+    );
+    assert_eq!(puts(&fake).len(), 1);
+}
+
+#[test]
+fn a_full_ask_behind_a_throttled_ask_takes_a_deadline_of_its_own() {
+    use kestrike::storage::store::Ask;
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let _ = table.write_asked(&asked, Ask::Full);
+    thread::sleep(Duration::from_millis(30));
+    let before = Instant::now();
+    let second = table.write_asked(&asked, Ask::Full);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    let limits = limits.lock().unwrap().clone();
+    assert!(
+        before + DEADLINE <= limits[1],
+        "the second full ask ends a whole deadline behind its own start"
+    );
+}
+
+#[test]
+fn a_pause_that_would_reach_a_throttled_ask_s_deadline_is_refused_with_no_sleep() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(200);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    let inside = Instant::now();
+    assert!(
+        table.pause(10_000).is_some(),
+        "a pause that ends inside the deadline is taken"
+    );
+    assert!(inside.elapsed() >= Duration::from_millis(10));
+    let refused = Instant::now();
+    assert_eq!(
+        table.pause(400_000),
+        None,
+        "the wrong form sleeps 400 ms, past a deadline of 200 ms"
+    );
+    assert!(refused.elapsed() < Duration::from_millis(100));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    assert_eq!(limits.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pause_shorter_than_the_deadline_is_refused_where_it_would_cross_it() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(200);
+    let (fake, limits, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let first = table.write_asked(&asked, Ask::Full);
+    assert!(
+        matches!(&first.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    assert!(
+        table.pause(120_000).is_some(),
+        "a pause that ends 120 ms behind the first ask's start is taken"
+    );
+    let refused = Instant::now();
+    assert_eq!(
+        table.pause(120_000),
+        None,
+        "the wrong form counts the deadline from the pause's start and sleeps to 240 ms"
+    );
+    assert!(refused.elapsed() < Duration::from_millis(60));
+    let second = table.write_asked(&asked, Ask::Rest);
+    assert_eq!(second.0, [Ok(Version::new(5).unwrap())]);
+    assert_eq!(limits.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pause_behind_a_committed_ask_is_taken_whole_and_a_zero_pause_reads_the_clock() {
+    use kestrike::storage::store::Ask;
+    let short = Duration::from_millis(40);
+    let (fake, _, mut table) = limited(short);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    let committed = table.write_asked(&asked, Ask::Full);
+    assert_eq!(committed.0, [Ok(Version::new(5).unwrap())]);
+    let whole = Instant::now();
+    assert!(
+        table.pause(60_000).is_some(),
+        "the wrong form bounds a pause by the last ask's start whatever its reply"
+    );
+    assert!(whole.elapsed() >= Duration::from_millis(60));
+    let again = [("shard#7".to_owned(), &write)];
+    fake.plant(throttling());
+    let throttled = table.write_asked(&again, Ask::Full);
+    assert!(
+        matches!(&throttled.0[..], [Err(Fault::Error(code))] if classify(code) == Outcome::Throttled)
+    );
+    thread::sleep(short + Duration::from_millis(10));
+    assert!(
+        table.pause(0).is_some(),
+        "a zero pause behind a spent deadline returns the clock"
+    );
+}
+
+#[test]
+fn a_full_ask_takes_the_service_deadline_and_reads_brisk_only_where_it_commits() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let write = step();
+    let asked = [("shard#7".to_owned(), &write)];
+    let before = Instant::now();
+    let first = table.write_asked(&asked, Ask::Full);
+    let after = Instant::now();
+    assert_eq!(first, (vec![Ok(Version::new(5).unwrap())], Pace::Brisk));
+    let limit = limits.lock().unwrap()[0];
+    assert!(before + DEADLINE <= limit && limit <= after + DEADLINE);
+    let refused = table.write_asked(&asked, Ask::Short);
+    assert_eq!(
+        refused,
+        (
+            vec![Err(Fault::Error(CONDITION_FAILED.to_owned()))],
+            Pace::Slow
+        )
+    );
+    fake.plant(Plant::Lose { apply: false });
+    let lost = table.write_asked(&asked, Ask::Full);
+    assert_eq!(
+        lost,
+        (vec![Err(Fault::Transport)], Pace::Slow),
+        "a lost reply outside a short ask is no silence"
+    );
+    assert_eq!(puts(&fake).len(), 3);
+}
+
+#[test]
+fn a_short_ask_beside_page_writes_gives_250_ms_to_the_last_write_alone() {
+    use kestrike::storage::store::{Ask, Pace};
+    let (fake, limits, mut table) = limited(DEADLINE);
+    let (create, write) = (Write::Create(b"page".to_vec()), step());
+    let asked = [
+        ("page#7#0".to_owned(), &create),
+        ("page#7#1".to_owned(), &create),
+        ("shard#7".to_owned(), &write),
+    ];
+    let before = Instant::now();
+    let (written, pace) = table.write_asked(&asked, Ask::Short);
+    let after = Instant::now();
+    assert_eq!(
+        written,
+        [
+            Ok(Version::FIRST),
+            Ok(Version::FIRST),
+            Ok(Version::new(5).unwrap())
+        ]
+    );
+    assert_eq!(pace, Pace::Brisk);
+    let limits = limits.lock().unwrap().clone();
+    assert_eq!(limits.len(), 3);
+    for page in &limits[..2] {
+        assert!(before + DEADLINE <= *page && *page <= after + DEADLINE);
+    }
+    assert!(before + crate::ASK <= limits[2] && limits[2] <= after + crate::ASK);
+    let sent = puts(&fake);
+    assert!(
+        sent.iter()
+            .all(|put| put["ReturnConsumedCapacity"] == "TOTAL"),
+        "the writes of a call ask for their capacity, as `write_all` sends them"
+    );
+}
+
+#[test]
+fn a_table_counts_each_call_over_150_ms_and_keeps_the_longest_of_sixty_minutes() {
+    use kestrike::storage::store::CallTimes;
+    const MINUTE_US: u64 = 60_000_000;
+    let mut calls = super::Calls::NONE;
+    assert_eq!(calls.times(0), CallTimes::default());
+    calls.note(MINUTE_US / 2, 150_000);
+    assert_eq!(
+        calls.times(MINUTE_US / 2).slow,
+        0,
+        "150 ms is not over 150 ms"
+    );
+    calls.note(MINUTE_US / 2, 150_001);
+    calls.note(5 * MINUTE_US + 7, 900_000);
+    calls.note(6 * MINUTE_US, 40_000);
+    let times = |slow, longest_us| CallTimes { slow, longest_us };
+    assert_eq!(calls.times(6 * MINUTE_US), times(2, 900_000));
+    assert_eq!(
+        calls.times(64 * MINUTE_US + MINUTE_US - 1),
+        times(2, 900_000),
+        "the call of minute 5 stands through minute 64"
+    );
+    assert_eq!(
+        calls.times(65 * MINUTE_US),
+        times(2, 40_000),
+        "and is out in minute 65, where the call of minute 6 stands"
+    );
+    calls.note(65 * MINUTE_US + 1, 3_000);
+    assert_eq!(calls.times(66 * MINUTE_US), times(2, 3_000));
+    assert_eq!(calls.times(125 * MINUTE_US), times(2, 0));
+}
+
+#[test]
+fn a_table_times_its_calls_and_a_store_client_over_it_reads_them() {
+    let fake = FakeTable::new();
+    let mut client = over(&fake);
+    let times = client.call_times().expect("a table times its calls");
+    assert_eq!(times.slow, 0);
+    let created = client.create_shard(record());
+    assert!(created.is_ok(), "{:?}", created.err());
+    assert_eq!(client.call_times().map(|times| times.slow), Some(0));
 }

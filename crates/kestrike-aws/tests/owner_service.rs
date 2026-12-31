@@ -11,7 +11,7 @@ mod unit {
     const UNIT: &str = include_str!("../kestrike-owner@.service");
 
     /// The settings the unit holds, each once: its section, its key and its value.
-    const SETTINGS: [(&str, &str, &str); 12] = [
+    const SETTINGS: [(&str, &str, &str); 13] = [
         ("Unit", "StartLimitIntervalSec", "0"),
         ("Service", "Type", "exec"),
         (
@@ -24,7 +24,8 @@ mod unit {
         ("Service", "RestartPreventExitStatus", "2 9"),
         ("Service", "KillMode", "control-group"),
         ("Service", "KillSignal", "SIGTERM"),
-        ("Service", "TimeoutStopSec", "40"),
+        ("Service", "TimeoutStopSec", "150"),
+        ("Service", "OOMPolicy", "continue"),
         ("Service", "LimitMEMLOCK", "infinity"),
         ("Service", "LimitCORE", "1"),
         ("Service", "UMask", "0077"),
@@ -39,14 +40,47 @@ mod unit {
         ("Install", "WantedBy"),
     ];
 
-    /// The drain bound of an owner's teardown in seconds, `PATIENCE_US` of the word `run`, which the unit's
-    /// stop timeout stands above.
-    const TEARDOWN_S: u64 = 30;
+    /// The stop budget uses each stage's bound from its defining source.
+    const TENURE: &str = include_str!("../src/bin/kestrike-owner/run/tenure.rs");
+    const STAGE: &str = include_str!("../src/bin/kestrike-owner/run/stage.rs");
+    const LINES: &str = include_str!("../src/bin/kestrike-owner/run/lines.rs");
+    const SUPERVISE: &str = include_str!("../src/bin/kestrike-owner/supervise.rs");
+    const PLAN: &str = include_str!("../../kestrike/src/host/plan.rs");
 
-    /// The seconds the supervisor's policy states for an incarnation's run behind its last status, and the
-    /// status period: the unit's stop timeout and one period stand inside the first.
-    const RUN_BEHIND_S: u64 = 42;
-    const STATUS_S: u64 = 1;
+    /// Exactly one trimmed line in `source` must match `opens` and `closes` and contain a `u64` between them
+    /// after underscore removal.
+    fn stated(source: &str, opens: &str, closes: &str) -> u64 {
+        let between = |line: &str| {
+            let rest = line.trim().strip_prefix(opens)?;
+            rest.strip_suffix(closes).map(str::to_owned)
+        };
+        let mut found = source.lines().filter_map(between);
+        let (Some(number), None) = (found.next(), found.next()) else {
+            panic!("`{opens}` opens one line of its source");
+        };
+        let number = number.replace('_', "");
+        number.parse().expect("a whole number")
+    }
+
+    fn stages_s() -> u64 {
+        let seconds = "Duration::from_secs(";
+        let teardown_us = stated(TENURE, "const PATIENCE_US: u64 = ", ";");
+        assert_eq!(teardown_us % 1_000_000, 0, "whole seconds");
+        let controller = stated(
+            STAGE,
+            &format!("const PATIENCE: Duration = {seconds}"),
+            ");",
+        );
+        let release = stated(PLAN, &format!("teardown: {seconds}"), "),");
+        let drain = format!("pub(crate) const DRAIN: Duration = {seconds}");
+        let lines = stated(LINES, &drain, ");");
+        let supervisor = stated(
+            SUPERVISE,
+            &format!("const DRAIN: Duration = {seconds}"),
+            ");",
+        );
+        teardown_us / 1_000_000 + controller + release + 2 * lines + supervisor
+    }
 
     /// Each setting of `unit` by its section and key, with every value the key is given. A line is a section
     /// header, a setting, a comment or blank.
@@ -71,12 +105,8 @@ mod unit {
         found
     }
 
-    /// What `unit` holds otherwise than the supervisor's unit does: a listed setting that is absent, given
-    /// twice or given another value, a key that is neither a listed setting's nor one of [`DESCRIPTIVE`], a
-    /// stop timeout at or below the 30 s drain of the owner's teardown, and one that, with a status period,
-    /// passes the policy's bound on a run behind its last status. The whole key set is compared, so a key
-    /// that limits the unit's starts or its run time, changes what a stop sends or gives the unit an
-    /// environment is a finding under whatever name it stands.
+    /// `judged` requires each `SETTINGS` entry exactly once with its listed value, flags every extra key outside
+    /// [`DESCRIPTIVE`], and requires a stop timeout above the combined stop-stage bound.
     fn judged(unit: &str) -> Vec<String> {
         let found = settings(unit);
         let mut findings = Vec::new();
@@ -103,14 +133,10 @@ mod unit {
             _ => None,
         };
         let seconds = stop.and_then(seconds);
-        if !seconds.is_some_and(|seconds| seconds > TEARDOWN_S) {
+        let stages = stages_s();
+        if !seconds.is_some_and(|seconds| seconds > stages) {
             findings.push(format!(
-                "the stop timeout is not above the {TEARDOWN_S} s drain of the owner's teardown"
-            ));
-        }
-        if !seconds.is_some_and(|seconds| seconds + STATUS_S <= RUN_BEHIND_S) {
-            findings.push(format!(
-                "the stop timeout and one status period pass the {RUN_BEHIND_S} s of a run behind its last status"
+                "the stop timeout is not above the {stages} s that the bounds of a stop's stages sum to"
             ));
         }
         findings
@@ -118,14 +144,19 @@ mod unit {
 
     /// The unit holds each of its settings once with the stated value: it starts the supervisor directly,
     /// restarts it after every end but the two statuses that wait for an operator, a second apart and with no
-    /// limit on its starts; a stop sends SIGTERM to the control group and waits above the 30 s drain of the
-    /// owner's teardown and, with one status period, inside the policy's bound on a run behind its last
-    /// status; the memory lock is unlimited and the core limit is 1 byte. It is a template, one instance a
+    /// limit on its starts; a stop sends SIGTERM to the control group, and the 150 s stop timeout exceeds the
+    /// 126 s stage bound; the memory lock is unlimited and the core limit is 1 byte. It is a template, one instance a
     /// volume, whose command line names the instance's configuration file, and it gives its processes no
     /// environment.
     #[test]
     fn the_unit_file_holds_the_supervisor_s_settings_and_no_limit_on_its_starts() {
         assert_eq!(judged(UNIT), Vec::<String>::new());
+        assert_eq!(
+            stages_s(),
+            30 + 30 + 60 + 2 + 2 + 2,
+            "the owner's teardown, the controller's proven stop, the dataplane's release, the owner's two line \
+             handoffs and the supervisor's"
+        );
         let found = settings(UNIT);
         let sections: Vec<&str> = found.keys().map(|(section, _)| section.as_str()).collect();
         assert!(
@@ -141,12 +172,7 @@ mod unit {
         );
     }
 
-    /// Control: a fixture unit that limits its starts, by an interval and a burst, fails the judge on both
-    /// lines, and so does one whose stop timeout stands at the drain of the owner's teardown and one whose stop
-    /// timeout, with a status period, passes the policy's bound. A fixture unit that gains one key the unit
-    /// does not hold fails on that key: a timeout of both the start and the stop, a bound on the run time, and
-    /// a start limit's interval under its older name in the service's section. A judge that refused a list of
-    /// named keys alone would pass each of the three.
+    /// `judged` reports both findings at 126 s because the timeout must strictly exceed the stage bound.
     #[test]
     fn control_a_unit_with_a_start_limit_fails_the_supervisor_s_settings() {
         for added in [
@@ -170,17 +196,27 @@ mod unit {
             "[Unit] holds StartLimitBurst, which the unit leaves out",
         ];
         assert_eq!(judged(&limited), findings);
-        let short = UNIT.replace("TimeoutStopSec=40", "TimeoutStopSec=30");
+        let short = UNIT.replace("TimeoutStopSec=150", "TimeoutStopSec=126");
         let findings = [
-            "[Service] TimeoutStopSec is Some([\"30\"]), where the unit states 40",
-            "the stop timeout is not above the 30 s drain of the owner's teardown",
+            "[Service] TimeoutStopSec is Some([\"126\"]), where the unit states 150",
+            "the stop timeout is not above the 126 s that the bounds of a stop's stages sum to",
         ];
         assert_eq!(judged(&short), findings);
-        let long = UNIT.replace("TimeoutStopSec=40", "TimeoutStopSec=42");
+        let first = UNIT.replace("TimeoutStopSec=150", "TimeoutStopSec=40");
         let findings = [
-            "[Service] TimeoutStopSec is Some([\"42\"]), where the unit states 40",
-            "the stop timeout and one status period pass the 42 s of a run behind its last status",
+            "[Service] TimeoutStopSec is Some([\"40\"]), where the unit states 150",
+            "the stop timeout is not above the 126 s that the bounds of a stop's stages sum to",
         ];
-        assert_eq!(judged(&long), findings);
+        assert_eq!(judged(&first), findings);
+        let stopped = UNIT.replace("OOMPolicy=continue", "OOMPolicy=stop");
+        let finding = "[Service] OOMPolicy is Some([\"stop\"]), where the unit states continue";
+        assert_eq!(judged(&stopped), [finding]);
+        let unstated = UNIT.replace("OOMPolicy=continue\n", "");
+        let finding = "[Service] OOMPolicy is None, where the unit states continue";
+        assert_eq!(judged(&unstated), [finding]);
+        let post = "ExecStopPost=/usr/local/bin/kestrike-owner release --config /etc/kestrike-owner/%i.conf";
+        let removing = UNIT.replace("[Service]\n", &format!("[Service]\n{post}\n"));
+        let finding = "[Service] holds ExecStopPost, which the unit leaves out";
+        assert_eq!(judged(&removing), [finding]);
     }
 }

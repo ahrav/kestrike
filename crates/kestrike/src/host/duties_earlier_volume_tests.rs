@@ -57,6 +57,10 @@ impl Store for Counted {
     fn namespace(&self) -> crate::failover::records::Namespace {
         self.inner.namespace()
     }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
 }
 
 type Staged<'w> = Duties<'w, Counted, MemLog, TestPlatform>;
@@ -94,10 +98,10 @@ fn enroll_b(store: &Shared) {
     let read = client
         .read::<VolumeRecord>(Key::Volume(volume_id()))
         .unwrap();
-    let next = VolumeRecord {
+    let next = crate::storage::warm_sim::stating(VolumeRecord {
         layout: layout(),
         ..with_c_and_b()
-    };
+    });
     client.replace(&read, next).unwrap();
 }
 

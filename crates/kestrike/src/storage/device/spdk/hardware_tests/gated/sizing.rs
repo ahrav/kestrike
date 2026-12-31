@@ -5,14 +5,16 @@
 use std::num::{NonZeroU16, NonZeroU32};
 
 use super::super::cell::ops::SHARDS;
-use super::super::cell::owner::{ENGINE_BUDGET, Shape};
-use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
+use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
+use super::super::cell::shape::Record;
+use crate::bind::{DeviceKind, identities, identity_reach};
+use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, Reach, prefix_floor, slot_units};
 use crate::index::{IndexConfig, Ratio, ShardLimits};
-use crate::storage::checkpoint::SuffixBounds;
+use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::ITEM_LIMIT;
 use crate::storage::{
-    EXTENT_PAYLOAD, IO_UNIT, PlacementConfig, Storage, StorageConfig, ValidatedConfig,
+    AttachShape, EXTENT_PAYLOAD, HostGrant, IO_UNIT, Storage, StorageConfig, ValidatedConfig,
     VolumeWatermarks,
 };
 
@@ -38,8 +40,9 @@ pub(crate) struct Pattern {
 }
 
 impl Pattern {
-    /// `refilling` adds a stream's `refills` to the tenure's fills, so the layout and the storage hold them as
-    /// they hold the pattern's own. `None` where the count passes `u64`.
+    /// `refilling` adds the tenure's `refills` to its fills, a stream's or one round of `reuse` behind `late`,
+    /// so the layout and the storage hold them as they hold the pattern's own. `None` where the count passes
+    /// `u64`.
     pub(crate) fn refilling(self, refills: u64) -> Option<Self> {
         let fills = self.fills.checked_add(refills)?;
         Some(Self { fills, ..self })
@@ -51,7 +54,36 @@ impl Pattern {
 pub(crate) struct Wide<'s> {
     pub(crate) shape: &'s Shape,
     pub(crate) width: u32,
+    /// Under a cut's record, the fills beyond the pattern's that the journal is sized for.
+    pub(crate) cut: Option<u64>,
 }
+
+impl Wide<'_> {
+    /// The tenure's suffix bounds: the gated owner's, and under a cut the plan's for a delta region of its
+    /// size, which admit a PUT's journal room for each of the shape's open writes.
+    pub(crate) fn bounds(&self) -> SuffixBounds {
+        match self.cut {
+            Some(_) => CUT_BOUNDS,
+            None => super::owner::BOUNDS,
+        }
+    }
+}
+
+pub(crate) const CUT_BOUNDS: SuffixBounds = {
+    let kind = DeviceKind::Ebs;
+    let uncertified = AttachShape::suffix_uncertified(kind);
+    SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: AttachShape::suffix_flush_ns(kind),
+            queue_blocks: AttachShape::suffix_queue(kind),
+            uncertified,
+            rest_ns: AttachShape::suffix_rest_ns(kind),
+            ..crate::host::plan::SUFFIX.limits
+        },
+        step: uncertified,
+        margin: uncertified / 2,
+    }
+};
 
 impl std::ops::Deref for Wide<'_> {
     type Target = Shape;
@@ -59,6 +91,26 @@ impl std::ops::Deref for Wide<'_> {
     fn deref(&self) -> &Shape {
         self.shape
     }
+}
+
+pub(crate) fn selected() -> Option<DeviceKind> {
+    let mut rows = identities().map(|(kind, _, pci)| (kind, pci));
+    let single = |&(kind, pci): &(DeviceKind, (u16, u16))| {
+        identity_reach(kind, pci) != Reach::Shared && crate::storage::device::serves_kind(kind, pci)
+    };
+    rows.find(single).map(|(kind, _)| kind)
+}
+
+pub(crate) fn grant() -> HostGrant {
+    selected().map_or(HostGrant::UNSTATED, HostGrant::planned)
+}
+
+pub(crate) fn kinded(shape: Shape) -> Result<Shape, String> {
+    let Some(kind) = selected() else {
+        return Ok(shape);
+    };
+    let record = Record::selected(&kind.to_string(), None)?;
+    Ok(Shape { record, ..shape })
 }
 
 /// # Errors
@@ -82,17 +134,15 @@ pub(crate) fn sized(
         .max(slots);
     if cap > CAPTURE_SLOTS as u64 {
         return Err(format!(
-            "keys: a pool of {cap} slots passes the capture's slot bound of {CAPTURE_SLOTS}"
+            "{}: {} keys need a pool of {cap} slots, which passes the capture's slot bound of {CAPTURE_SLOTS}",
+            super::super::cell::inputs::Reader::name("KEYS"),
+            shape.keys
         ));
     }
     let entries = u32::try_from(cap).map_err(|_| "keys: the entry cap")?;
     let floor = prefix_floor(MIN_SLOTS, cap).ok_or("keys: the prefix floor")?;
     let slot = u32::try_from(slot_units(cap)).map_err(|_| "keys: slot units")?;
-    let margins = (bounds.step.checked_add(bounds.margin))
-        .and_then(|margins| margins.checked_mul(2))
-        .and_then(|margins| margins.checked_add(bounds.limits.uncertified));
-    let delta = (margins.and_then(|margins| records.checked_add(margins)))
-        .ok_or("pattern: the delta blocks")?;
+    let delta = log_bound(records.saturating_add(shape.cut.unwrap_or(0)), bounds)?;
     let units = (floor.checked_add(delta))
         .and_then(|units| units.checked_next_multiple_of(MAX_ROOT_UNIT / IO_UNIT as u64))
         .ok_or("pattern: the prefix")?;
@@ -118,6 +168,19 @@ pub(crate) fn sized(
         pages: NonZeroU16::MIN,
         page_cap,
     })
+}
+
+fn log_bound(records: u64, bounds: &SuffixBounds) -> Result<u64, String> {
+    (bounds.step.checked_add(bounds.margin))
+        .and_then(|margins| margins.checked_mul(2))
+        .and_then(|margins| margins.checked_add(bounds.limits.uncertified))
+        .and_then(|margins| margins.checked_add(records))
+        .ok_or_else(|| "pattern: the delta blocks".to_owned())
+}
+
+pub(crate) fn tenure_log(pattern: Pattern, bounds: &SuffixBounds) -> Result<u64, String> {
+    let records = pattern.fills.checked_add(pattern.invalidations);
+    log_bound(records.ok_or("pattern: the retired records")?, bounds)
 }
 
 /// `carried` accepts a recorded layout when its slot count, slot size, and entry cap match `needed` and its prefix
@@ -164,6 +227,40 @@ pub(crate) fn put_cap(shape: &Wide<'_>) -> u32 {
     (shape.width).max(crate::net::owner_tests::OWNER.put.puts)
 }
 
+/// A selected kind with a bound PUT count supplies the host plan for [`planned_puts`]. Otherwise, [`planned_puts`] applies the standard test owner's minimum to `width`.
+///
+/// # Errors
+///
+/// A host plan below the standard test owner's PUT cap causes an error.
+pub(crate) fn puts_in_flight(width: u32) -> Result<u32, String> {
+    let planned = match selected() {
+        Some(kind) => {
+            let word = kind.to_string();
+            super::super::cell::binding::puts(&word, None)?.map(|puts| (word, puts))
+        }
+        None => None,
+    };
+    let planned = planned.as_ref().map(|(kind, puts)| (kind.as_str(), *puts));
+    planned_puts(width, planned)
+}
+
+/// When `planned` is `None`, `planned_puts` returns the greater of `width` and the standard test owner's PUT cap. When the planned PUT count meets or exceeds the cap, `planned_puts` clamps `width` between the cap and the planned count.
+///
+/// # Errors
+///
+/// The refusal names the kind and both counts when the planned PUTs are below the standard test owner's PUT cap.
+pub(crate) fn planned_puts(width: u32, planned: Option<(&str, u32)>) -> Result<u32, String> {
+    let least = crate::net::owner_tests::OWNER.put.puts;
+    let asked = width.max(least);
+    match planned {
+        None => Ok(asked),
+        Some((kind, puts)) if puts < least => Err(format!(
+            "puts: the host's plan admits {puts} PUTs in flight on the kind {kind}, below the {least} that a gated owner's endpoint holds at the least"
+        )),
+        Some((_, puts)) => Ok(asked.min(puts)),
+    }
+}
+
 pub(crate) fn object_slots(shape: &Wide<'_>) -> Result<u64, String> {
     let (puts, retired) = (u64::from(put_cap(shape)), retired_slots(shape)?);
     (shape.keys.checked_add(puts))
@@ -188,7 +285,7 @@ pub(crate) fn storage(
         ));
     }
     let slots = usize::try_from(layout.entries).map_err(|_| "keys: past usize")?;
-    let mut volume = shape.fixture(payload, layout.units, slots);
+    let mut volume = shape.fixture(payload, layout.units, slots)?;
     let record_units = record_units(shape)?;
     volume.alloc_search_words =
         crate::storage::work_bound((payload / IO_UNIT) as u64, slots, record_units.min(64));
@@ -197,6 +294,8 @@ pub(crate) fn storage(
     volume.read_commands = values.read_commands;
     volume.read_ahead = values.read_ahead;
     volume.metadata_commands = values.metadata_commands;
+    super::super::cell::binding::joined(&mut volume, values.write_join)?;
+    (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
     volume.block_roots = 0;
     let jobs = (crate::storage::checkpoint::WINDOWS + 2) as u32;
     (volume.recovery.jobs, volume.recovery.adopt) = (jobs, jobs);
@@ -256,8 +355,8 @@ pub(crate) fn storage(
     let total = charges.total().ok_or("storage: the engine charge")?;
     (validated.engine_budget().charge(total))
         .map_err(|error| format!("storage: {:?}", crate::storage::InitError::Envelope(error)))?;
-    let placement = PlacementConfig { control_home: 0 };
-    Storage::initialize_indexed(&validated, index, &placement, TestPlatform::heap(4096))
+    let placement = shape.placement();
+    Storage::initialize_indexed(&validated, index, &placement, shape.platform())
         .map_err(|failure| format!("storage: {:?}", failure.error))
 }
 
@@ -305,6 +404,9 @@ fn watermarked(
             low_units,
             min_free_slots: 1,
             retired_units,
+            apart_units: u64::MAX,
+            read_units: 0,
+            spare_rights: 0,
         })
     };
     config.volume.maintenance = marks(bare.placeable_ceiling());

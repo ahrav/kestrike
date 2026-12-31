@@ -90,7 +90,7 @@ fn judge_windowed(world: &mut Mixed<'_, '_, '_>, acks: &[Acked]) -> u64 {
         return fail(
             world,
             Obligation::Resources,
-            "a duplicate fragment created credit",
+            rule!("a duplicate fragment created credit"),
         );
     }
     let window = WINDOW;

@@ -1757,3 +1757,15 @@ fn a_feed_whose_spare_client_nonce_is_zero_is_invalid() {
         Class::Invalid("the feed draws a zero boot nonce, which a start refuses")
     );
 }
+
+#[test]
+fn a_feed_whose_owner_nonce_inverts_to_zero_names_a_run_that_starts_and_passes() {
+    let mut bytes = input(0, 0);
+    let owner = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF];
+    bytes[18..34].copy_from_slice(&owner);
+    let mut probe = Chooser::fed(&sites(), bytes[2..].to_vec());
+    let (_, nonces) = super::super::setup_draws(&mut probe).expect("the feed covers its setup");
+    assert_eq!(nonces[0], owner, "the feed's first nonce draw");
+    let class = classify(&bytes, &SCENARIOS);
+    assert!(matches!(class, Class::Pass { .. }), "{class:?}");
+}

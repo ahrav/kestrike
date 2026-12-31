@@ -3,8 +3,8 @@
 use super::GuardedLoad;
 use super::capture::CaptureEntry;
 use super::checkpoint::{
-    Checkpoint, Counted, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted, key,
-    layout, rows_bound, run, sectored_key, units,
+    Checkpoint, Counted, Reread, SlotDecode, SlotLoad, UNIT_LEN, UnitDamage, Work, encode_counted,
+    key, layout, rows_bound, run, sectored_key, units,
 };
 use super::checkpoint_tests::{
     Fed, SESSION, canonical, checkpoint, damaged, entries as varied, limits, settle, whole,
@@ -321,7 +321,7 @@ pub(crate) fn read(
     fed.finish()
 }
 
-fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
+pub(crate) fn logical(write: BlockWrite, unit: &[u8; UNIT_LEN]) -> Vec<u8> {
     let mut whole = Box::new(*unit);
     if write == BlockWrite::Sealed {
         super::sector::gather(&mut whole);
@@ -527,7 +527,7 @@ type Plant<'a> = (&'a str, &'a dyn Fn(&mut Vec<u8>), u32);
 const INDEX: usize = 8 + 8 + 8 + 8 + 4;
 
 const DATA: [Change; 13] = [
-    ("form 2", |payload| payload[4] = 2),
+    ("form 3", |payload| payload[4] = 3),
     ("form 255", |payload| payload[4] = 255),
     ("mask bit 7", |payload| payload[5] |= 0x80),
     ("byte 6", |payload| payload[6] = 1),
@@ -598,10 +598,34 @@ fn word(payload: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(payload[at..at + 8].try_into().unwrap())
 }
 
-const UNIT_0: [Change; 6] = [
-    ("form 2", |payload| payload[20] = 2),
-    ("a form word above 1", |payload| payload[23] = 1),
-    ("a byte after the form", |payload| payload.push(1)),
+const UNIT_0: [Change; 11] = [
+    ("form 3", |payload| payload[20] = 3),
+    ("a form word above 2", |payload| payload[23] = 1),
+    ("a stated-parts word above 3", |payload| payload.push(4)),
+    ("a byte after a zero key pair word", |payload| {
+        payload.resize(32, 0);
+        payload.push(1);
+    }),
+    ("a byte after the key pair", |payload| {
+        payload.push(1);
+        payload.resize(48, 0);
+        payload.push(1);
+    }),
+    ("a hand's session behind a clear hand bit", |payload| {
+        payload.push(1);
+        payload.resize(56, 0);
+        payload.push(1);
+    }),
+    ("a hand's slot past 32 bits", |payload| {
+        payload.push(2);
+        payload.resize(52, 0);
+        payload.push(1);
+    }),
+    ("a byte after the hand", |payload| {
+        payload.push(3);
+        payload.resize(64, 0);
+        payload.push(1);
+    }),
     ("rows that need more units", |payload| set(payload, 0, 163)),
     ("rows that span fewer units", |payload| {
         set(payload, 0, 41);
@@ -661,6 +685,35 @@ fn a_compact_unit_0_of_another_form_or_counts_out_of_range_loads_the_slot_cold()
             "{write:?}"
         );
         assert!(cold(&load), "{write:?}: {load:?}");
+    }
+}
+
+#[test]
+fn a_compact_slot_whose_unit_0_states_a_key_pair_routes_every_entry_under_that_pair() {
+    use super::key_pair_tests::{hasher_of, routed_by, writer};
+    for write in BOTH {
+        let entries = one_tenure(82, sized);
+        let plan = fixed(write, entries.len(), SHAPE);
+        let [k0, k1] = writer().words();
+        let slot = Slot::of((write, CAPTURE), &entries, &plan, |at, payload| {
+            if at == 0 {
+                payload.extend_from_slice(&1u64.to_le_bytes());
+                payload.extend_from_slice(&k0.to_le_bytes());
+                payload.extend_from_slice(&k1.to_le_bytes());
+            }
+        });
+        let load = slot.load();
+        assert_eq!(load.damage, None, "{write:?}");
+        assert_eq!(
+            (load.pair, load.verdict),
+            (Some(writer()), Ok(())),
+            "{write:?}"
+        );
+        assert_eq!(
+            routed_by(&load, &hasher_of(writer())),
+            canonical(entries),
+            "{write:?}"
+        );
     }
 }
 
@@ -1277,7 +1330,7 @@ fn a_compact_slot_at_its_charge_held_whole_decodes_within_its_charged_bytes() {
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = Fed::in_slot_under(write, (units, slot_units), (READER, CAPTURE), limits);
-    for at in (0..units).rev() {
+    for at in std::iter::once(0).chain((1..units).rev()) {
         fed.land(at, &slot.units[at][..]);
     }
     let load = fed.finish();
@@ -1643,9 +1696,9 @@ fn reads_landed_out_of_order_over_many_destinations_queue_one_set_of_facts_withi
     let live = crate::instrument::live_bytes();
     crate::instrument::reset_peak();
     let mut fed = fed(many);
+    fed.land(0, &[]);
     fed.land(2, &units[1][..]);
     fed.land(1, &units[0][..]);
-    fed.land(0, &[]);
     let load = fed.finish();
     let peak = crate::instrument::peak_bytes().wrapping_sub(live);
     assert!(cold(&load.load()), "the slot of twelve named units");
@@ -1829,8 +1882,8 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
         let wide = (UNIT_LEN as u128) << 64;
         assert_eq!(
             chunk_bytes((8, 8), destinations, wide) as i128,
-            3 * window,
-            "{destinations} destinations: one window of eight named units and a split for each of its two touched reads"
+            4 * window,
+            "{destinations} destinations: two touched windows of eight named units and a split for each"
         );
     }
     use super::checkpoint::split_reads;
@@ -1839,6 +1892,24 @@ fn the_decode_s_estimate_counts_a_second_window_for_each_read_split_reads_counts
             .map(|(units, reads)| split_reads(units, 1000, reads)),
         [0, 1, 8, 3, 0]
     );
+}
+
+#[test]
+fn the_chunk_state_charge_covers_every_window_a_slot_touches_from_any_start() {
+    use super::checkpoint::chunk_bytes;
+    let window = chunk_bytes((1, 1), 1, UNIT_LEN as u128);
+    for per in 1..=64u32 {
+        for units in 1..=4096u32 {
+            let charged = chunk_bytes((units, units), 1, u128::from(per) * UNIT_LEN as u128);
+            let touched = (0..per).map(|start| (start + units).div_ceil(per)).max();
+            let touched = u128::from(touched.unwrap());
+            assert!(
+                charged >= touched * window,
+                "{units} units in windows of {per} touch {touched} and are charged {}",
+                charged / window
+            );
+        }
+    }
 }
 
 #[test]
@@ -2158,6 +2229,13 @@ impl Listed {
         // The load reads a window again where its first read failed a unit's check.
         if fed.decode.take_reread(|_, _| true).is_some() {
             fed.land_unapplied(unit, &slot.units[unit..=unit]);
+        }
+        while let Some(job) = fed.decode.resume() {
+            fed.decode.landed(run(job));
+            if let Some(Reread::Units { first, .. }) = fed.decode.take_reread(|_, _| true) {
+                let first = first as usize;
+                fed.land_unapplied(first, &slot.units[first..=first]);
+            }
         }
         self.landed.insert(unit);
         self.stitch(splits);

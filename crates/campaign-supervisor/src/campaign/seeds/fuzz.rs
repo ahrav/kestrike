@@ -1258,11 +1258,10 @@ fn unstarted(log: &crate::store::Opened, named: &Path, ended: &Ended) -> io::Res
     }))
 }
 
-/// The refusal of a control worker that ended as `ended` and whose
-/// output `log` [`reports_counters`] found no line in. It states how the
-/// worker ended: its status, a bound the run killed its pen at, and an
-/// out-of-memory kill the pen counted.
-fn uncounted(log: &Path, ended: &Ended) -> Error {
+/// How the process of `ended` ended, as a refusal states it: its status,
+/// a bound the run killed its pen at, and an out-of-memory kill the pen
+/// counted.
+fn ended_with(ended: &Ended) -> String {
     let status = ended
         .status
         .map_or("no status".into(), |status| status.to_string());
@@ -1274,11 +1273,37 @@ fn uncounted(log: &Path, ended: &Ended) -> Error {
     } else {
         ""
     };
+    format!("{status}{killed}{memory}")
+}
+
+/// The refusal of a control worker that ended as `ended` and whose
+/// output `log` [`reports_counters`] found no line in. It states how the
+/// worker ended ([`ended_with`]).
+fn uncounted(log: &Path, ended: &Ended) -> Error {
     Error::Rejected(format!(
         "the first {START} bytes of the control worker's output {} hold no `{COUNTERS}` line, \
          which a worker built with libFuzzer's coverage counters prints at its start; the \
-         worker ended with {status}{killed}{memory}",
-        log.display()
+         worker ended with {}",
+        log.display(),
+        ended_with(ended)
+    ))
+}
+
+/// The hold of a process whose output `log` did not open again behind its
+/// end, with the open's error. The process is reaped and its pen is empty
+/// by then, so the hold states how it ended ([`ended_with`]) and whether
+/// the run's stop reached it: no later read recovers either.
+fn unopened(log: &Path, ended: &Ended, error: &crate::store::Unreadable) -> Error {
+    let stopped = if ended.stopped {
+        "; the run's stop reached it"
+    } else {
+        ""
+    };
+    Error::Held(format!(
+        "the output {} did not open again behind its process: {error}; the process ended with \
+         {}{stopped}",
+        log.display(),
+        ended_with(ended)
     ))
 }
 
@@ -1384,8 +1409,8 @@ fn merging(worker: &Worker, root: &Path, memory: u64) -> Result<(), Error> {
 /// # Errors
 ///
 /// [`Error::Held`] for a corpus past [`crate::scan_bound`] files, a failed
-/// listing of the corpus and a root whose key table is full, which keeps
-/// every failure file and run directory.
+/// listing of the corpus and a root that holds a failure past its
+/// [`super::KEYS`] keys, which keeps every failure file and run directory.
 /// When `record.alarm` is set, `opened` returns [`Error::Held`] to
 /// preserve the missed control's evidence in `control/`.
 fn opened<'a>(
@@ -1633,9 +1658,10 @@ impl Session<'_> {
     ///
     /// `waited` returns [`Error::Held`] if output file or gate creation
     /// fails, the pen refuses the gate, the pen cannot be emptied or
-    /// read, or a released gate fails before worker startup
-    /// ([`unstarted`]). The gate failure takes precedence over the stop
-    /// recorded in `stopped`.
+    /// read, the output does not open again behind the process's end
+    /// ([`unopened`], which states that end), or a released gate fails
+    /// before worker startup ([`unstarted`]). The gate failure takes
+    /// precedence over the stop recorded in `stopped`.
     fn waited(
         &self,
         pen: &Arc<Pen>,
@@ -1694,12 +1720,11 @@ impl Session<'_> {
             std::thread::sleep(WAIT);
         };
         pen.empty().map_err(held)?;
-        let output = log.reopened()?;
-        let ended = Ended {
+        let mut ended = Ended {
             status,
             killed,
             out_of_memory: pen.out_of_memory().map_err(held)?,
-            counts: counts(&output),
+            counts: None,
             output: job
                 .log
                 .file_name()
@@ -1707,6 +1732,9 @@ impl Session<'_> {
             stopped,
             filed: None,
         };
+        let reopened = log.reopened();
+        let output = reopened.map_err(|error| unopened(&job.log, &ended, &error))?;
+        ended.counts = counts(&output);
         // An unreleased gate can report the same exit status as a failed
         // gate.
         if !released {
@@ -2204,7 +2232,9 @@ impl Session<'_> {
 /// another cause, a [`merging`] probe that returns
 /// [`crate::archive::Unsuccessful::Failed`], each error of [`opened`] and
 /// [`Session::advance`], a pen or worker that cannot start or be emptied,
-/// a failed read of a pen's out-of-memory count, a failed write or
+/// a failed read of a pen's out-of-memory count, a process's output that
+/// does not open again behind its end, which the hold states beside how
+/// the process ended, a failed write or
 /// listing under the root, and a failed closing verification. A run that
 /// writes its records, whatever the exits of its workers and merge,
 /// stores its closing verification in `run.json`. A control

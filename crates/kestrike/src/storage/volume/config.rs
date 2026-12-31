@@ -28,7 +28,7 @@ pub struct VolumeConfig {
     pub read_commands: u32,
     /// Commands a read may hold outstanding ahead of its current one, at most [`MAX_READ_AHEAD`](super::MAX_READ_AHEAD): a grant made while its current command is outstanding or verifying submits the next command at once, also while the first command's header is still unverified, so a record larger than one command streams up to `1 + read_ahead` commands at a time from its first command on. Zero reads one command at a time.
     pub read_ahead: u8,
-    /// `metadata_commands` sets the metadata share of the command table. Attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth`, and at least `metadata_commands` maintenance buffers of one metadata block or larger. Root probes and RESET writes use one command at a time during attach. WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads. New fill writes may take the metadata slots left free after staged and outstanding metadata commands claim theirs. For each other staged metadata command, `submit` requires an outstanding metadata count below `metadata_commands` and a combined write and outstanding metadata count below the combined write and metadata shares. Submission also requires the metadata step's quota, authority, recovery I/O share, and room in the table and the device queue.
+    /// `metadata_commands` sets the metadata share of the command table. Attach requires `metadata_commands >= 1`, `read_commands + metadata_commands + report_commands < depth`, and at least `metadata_commands` maintenance buffers of one metadata block or larger. Root probes and RESET writes use one command at a time during attach. WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads, and SURVEY-DEPTH there governs a cold bootstrap's survey reads. New fill writes may take the metadata slots left free after staged and outstanding metadata commands claim theirs. For each other staged metadata command, `submit` requires an outstanding metadata count below `metadata_commands` and a combined write and outstanding metadata count below the combined write and metadata shares. Submission also requires the metadata step's quota, authority, recovery I/O share, and room in the table and the device queue.
     pub metadata_commands: u32,
     /// `write_join` bounds the bytes of one joined write command; 0 disables joining. Attach requires a nonzero
     /// value to be a multiple of [`IO_UNIT`](super::super::IO_UNIT) and at most the bytes one write command may
@@ -36,7 +36,12 @@ pub struct VolumeConfig {
     /// A joined command that fails fails the fill of each of its members, so a payload unit whose writes the device
     /// keeps failing costs every fill of each joined command that covers it, for as long as that unit stands.
     pub write_join: u32,
-    /// The retry budget of a RESET root write and of a suffix block: the failed results one such write or block may take and still be written again with the same bytes. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed RESET write is staged again at once and root writes run outside the recovery I/O share, so this count alone bounds the failed writes of one RESET slot, `1 + metadata_retries` of them.
+    pub pages_out: u32,
+    /// The most parts the allocator divides the payload into: with 8, a payload takes the most parts of eight, four and two whose share holds 6 GiB, and a payload under 12 GiB one. Each part's first unit stands at its own step of 2 GiB of device address. A placement of two units or more reads one leaf of the free-run index, up to 16 runs, and takes among its runs that hold the record the run whose part has the fewest records out, then the longest; runs of `2^24 - 1` units and more take turns by part. The host's plan gives 8 for the kind `nvme` and 1 for `ebs` and `hdd`.
+    pub payload_parts: u32,
+    pub best_fit: bool,
+    pub hold_full: bool,
+    /// Each first-format clear command, RESET root write, and suffix block permits up to `metadata_retries` retries with identical bytes after failed results. Its failed result number `metadata_retries + 1` records `MetadataFailed` and closes admission, for every value up to `u32::MAX`; attach requires at least one. A queue that refuses a submit as full spends nothing. While the device stays live, a clear or RESET submit refused for good ends the metadata at once and a suffix block's submit refused for good is one failed result. A submit refused `DeviceLost` or `DeviceGone` marks the volume lost and halts its metadata first: the RESET's outcome stays `Bootstrapping` and the block's count of failed results stays as it was. A checkpoint-unit command runs once with no retry. A failed clear or RESET write is staged again at once, and both run outside the recovery I/O share, so this count alone bounds the failed writes of one clear command or one RESET slot, `1 + metadata_retries` of them.
     pub metadata_retries: u32,
     /// The feed whose coverage positions the storage takes and every root records.
     pub feed: super::super::coverage::FeedContract,
@@ -48,6 +53,13 @@ pub struct VolumeConfig {
     pub nodes: super::super::placement::NodeMask,
     /// Roots of the sequence arena, 32 KiB each, whose blocks hold the extent sequences of promised objects of two or more extents; with zero roots every promise refuses `Blocks`. At most `u32::MAX / 1024`.
     pub block_roots: usize,
+    /// Places of the kept-bytes table; validation requires at most `slot_count`.
+    pub kept_tails: usize,
+    pub kept_bytes: super::super::kept::KeptBytes,
+    pub shared_tails: bool,
+    /// Set where the plan asked for the tables of shared pages and its engine budget has none: the bytes that the
+    /// budget lacks for them, and 0 where a cause other than the budget refused the plan with the tables.
+    pub tails_short: Option<u64>,
     /// Clean reserve `R` in [`IO_UNIT`](super::super::IO_UNIT)s: a claim of `C` charged units requires at least `C + R + U` free units, where `U` is the escrow of units promised to builders, and otherwise refuses `CleanReserve`, so every claim leaves `R` free beside the promised units. Validation requires `R >= 1`, `R + Cmax <= P` for the largest object's charged units `Cmax` and the payload units `P = V - metadata_units`, and with maintenance `R + Cmax <= low_units`.
     pub reserve_units: u64,
     /// Budgeted maintenance's headroom watermarks, or `None` for a storage that runs no maintenance, whose `maintain` refuses `NotConfigured` while admission is open and delegates to the close service after close.
@@ -141,13 +153,13 @@ pub enum GeometryRefusal {
 /// The volume's headroom watermarks for budgeted maintenance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VolumeWatermarks {
-    /// Maintenance uses `low_units` as the headroom target `H`, counting placeable units less escrowed units, clamped at zero, plus in-flight units. Placeable units count each maximal free run's whole charges of `c` units, `c` the units of the largest object's first extent (63 when that object spans several extents), so they are at most the free units and a run shorter than `c` counts zero. Validation requires `reserve_units + record_units <= low_units <= payload_units - (payload_units mod c)`. A read whose units rule is not short therefore has free units less the escrow, plus in-flight units, of at least `low_units`, so at the watermark the claimable units are at least `low_units - reserve_units` less the in-flight units the headroom predicate credits, and while every eviction counted in `in_flight_units` also counts toward `retired_units`, a claim that passes the retired-pressure check sees at most `T - 1` of them, `T` being `retired_units`. An owner admitting `puts > 0` PUTs refuses to start below [`structural_floor`](super::super::ValidatedConfig::structural_floor)`(puts)`, `reserve_units + puts × Cmax + T` with `Cmax` the largest object's charged units, at which a read whose units rule is not short keeps at least `puts × Cmax + 1` units claimable for a claim that passes the retired-pressure check. A deployer sets `low_units = structural_floor(puts) + F`, with `F` the margin that covers the predicate's two raw terms: subtracting the escrow overstates the placeable space its placements leave by at most `c - 1` units per live builder, and the in-flight units overstate the placeable space their returns add by at most `c - 1` units per in-flight victim. Those two bounds hold while the escrow is at most the placeable units; a larger escrow clamps their difference to zero and overstates placeable space by the escrow less the placeable units as well, until returns land. The same raw terms can also understate placeable space, since a placement shorter than `c` can leave the placeable units unchanged and each returned extent that joins two free neighbours can add up to `2 * (c - 1)` units beyond its own; after such a read headroom can evict more than the watermark needs.
+    /// Maintenance seeks an eviction victim while free units plus units from evictions in flight total less than `low_units`.
     ///
-    /// An empty volume maximizes placeable units at `payload_units - (payload_units mod c)`, the [`placeable_ceiling`](super::super::ValidatedConfig::placeable_ceiling). `LowUnitsOutOfRange` caps `low_units` at that ceiling, so an empty volume satisfies the threshold when in-flight evictions are zero.
+    /// An empty volume maximizes placeable units at the [`placeable_ceiling`](super::super::ValidatedConfig::placeable_ceiling): the sum over the payload's parts of `L - (L mod c)` for a part of `L` units, which is `payload_units - (payload_units mod c)` on a payload of one part. `LowUnitsOutOfRange` caps `low_units` at that ceiling, so an empty volume satisfies the threshold when in-flight evictions are zero.
     ///
     /// An eviction whose retirement parks on a busy pool gate counts toward `in_flight_units` before service counts it toward `retired_units`, and in between the claimable units can fall short of the floor's bound. The owner's start check counts its PUTs alone; local fills claim against the same clean reserve, so a deployment that streams them beside PUTs sizes `low_units` from the floor of their sum.
     pub low_units: u64,
-    /// Free object slots (free plus in flight) maintenance keeps: `1 <= min_free_slots < O`.
+    /// Maintenance counts free slots, `Filling` slots, and slots with in-flight evictions toward `min_free_slots`. The floor satisfies `1 <= min_free_slots < O`.
     pub min_free_slots: usize,
     /// The retired charge allowance `T`: units of retired objects not yet
     /// returned at or above which fills refuse with pressure, and within
@@ -156,6 +168,10 @@ pub struct VolumeWatermarks {
     /// At `T = Cmax` a victim of `Cmax` units fills the allowance, and every
     /// fill refuses with pressure while the retired charge remains at `T`.
     pub retired_units: u64,
+    /// The bound `S` on the domain's `apart_units`. `StorageConfig::validate` requires `S >= Cmax`.
+    pub apart_units: u64,
+    pub read_units: u64,
+    pub spare_rights: usize,
 }
 
 /// Work one [`Volume::poll_storage`](super::Volume::poll_storage) call may do; every field is positive, and both bursts are at most the table depth.
@@ -167,6 +183,17 @@ pub struct TickConfig {
     pub terminal_burst: u32,
     /// Bytes of arrived reads one `Volume::poll_storage` call may fold into their running header and chunk checksums.
     pub validate_bytes: usize,
+}
+
+impl TickConfig {
+    pub(crate) fn held_to(self, depth: u16) -> Self {
+        let depth = u32::from(depth);
+        Self {
+            submit_burst: self.submit_burst.min(depth),
+            terminal_burst: self.terminal_burst.min(depth),
+            ..self
+        }
+    }
 }
 
 /// Why attach refused. The driver comes back unchanged, the caller's budget is unchanged, and no table exists.
@@ -186,11 +213,19 @@ pub enum AttachError {
     /// A [`TickConfig`] field is zero.
     ZeroTickField,
     /// The larger burst exceeds the table depth.
-    BurstAboveDepth { burst: u32, depth: u16 },
+    BurstAboveDepth {
+        burst: u32,
+        depth: u16,
+    },
     /// `read_commands` is zero or at least the table depth.
-    ReadCommandsOutOfRange { read_commands: u32, depth: u16 },
+    ReadCommandsOutOfRange {
+        read_commands: u32,
+        depth: u16,
+    },
     /// `read_ahead` exceeds [`MAX_READ_AHEAD`](super::MAX_READ_AHEAD).
-    ReadAheadOutOfRange { read_ahead: u8 },
+    ReadAheadOutOfRange {
+        read_ahead: u8,
+    },
     /// `Disk::attach_facts` returned `None`; attach derives the persistence profile from those facts.
     NoAttachFacts,
     /// The attach facts admit no persistence profile.
@@ -200,7 +235,10 @@ pub enum AttachError {
     /// `metadata_commands` or `metadata_retries` is zero.
     ZeroMetadataField,
     /// The maintenance pool has `buffers` free buffers of `buffer_len` bytes, fewer than `metadata_commands` or each shorter than one metadata block.
-    MaintenanceShort { buffers: u32, buffer_len: u32 },
+    MaintenanceShort {
+        buffers: u32,
+        buffer_len: u32,
+    },
     /// the read, metadata and driver Report shares together reach the table depth, leaving fills no table slot.
     MetadataCommandsOutOfRange {
         read_commands: u32,
@@ -214,27 +252,46 @@ pub enum AttachError {
         contract: super::super::portable::ClockScale,
     },
     /// `chunk_len` does not divide the receive-write buffer length.
-    ChunkLenNotDividingBuffer { chunk_len: u32, buffer_len: u32 },
+    ChunkLenNotDividingBuffer {
+        chunk_len: u32,
+        buffer_len: u32,
+    },
     /// The windows that hold the largest admissible local header and the first payload chunk, `(floor(max_header_bytes / chunk_len) + 1) * chunk_len` bytes, exceed `min(read-response buffer length, max_transfer)`.
-    ReadCommandFit { needed: u64, limit: u64 },
-    /// The receive-write pool holds fewer than `sum(F[s]) + 1` buffers that have not retired: every live fill may hold its first segment's buffer until its last payload byte, and one more buffer lets some fill submit a later segment, so the fills cannot all wait on a pool that serves only this volume.
-    ReceiveBuffersBelowFills { buffers: u32, needed: usize },
+    ReadCommandFit {
+        needed: u64,
+        limit: u64,
+    },
+    ReceiveBuffersBelowFills {
+        buffers: u32,
+        needed: usize,
+    },
     /// The driver's geometry is invalid, the depth is zero, or the depth exceeds the device's queue depth.
     Table(TableError),
     /// The volume's `raw_bytes` exceed the device's validated `capacity`, so the volume's last units would lie past the device's end.
-    VolumeExceedsDevice { raw_bytes: u64, capacity: u64 },
+    VolumeExceedsDevice {
+        raw_bytes: u64,
+        capacity: u64,
+    },
     /// The table and the volume's arrays, with a warm source also its envelope, together exceed the caller's budget.
     Envelope(EngineBudgetExceeded),
     /// Attach returns `WriteJoin` when `write_join % IO_UNIT != 0` or `write_join > write_max`, where `write_max`
     /// is the bytes one write command may carry.
-    WriteJoin { write_join: u32, write_max: u32 },
+    WriteJoin {
+        write_join: u32,
+        write_max: u32,
+    },
     /// This storage already attached a volume; attach succeeds once per storage.
     AlreadyAttached,
     /// A [`RecoveryLimits`](super::helpers::RecoveryLimits) count is zero, `helpers` exceeds `jobs`, the CPU set is empty, a byte bound holds less than one `unit`-byte metadata block's window charge (`unit` input bytes and `24 * unit` output bytes, the helpers' output factor), or the recovery I/O share's owner part holds less than one `unit`-byte metadata block plus one suffix block, or the share has a zero interval, no owner or more than 128 owners; with a warm source, less than one `unit`-byte slot read's charge or one destination guard's bytes, fewer `jobs` than the reader's windows and destinations, or an owner part below one slot read plus one suffix block. `unit` is the length the refusing check compared against: the metadata block length for the helper counts and byte bounds; the larger of the metadata block and a warm source's slot read for the recovery I/O share, its interval and owner count included; the slot read length for a warm source's window, guard and job bounds; and one `IO_UNIT` when the warm plan's estimate overflows, which no recovery limit fixes. Equal lengths identify no single check, so the caller tests every condition listed here against its limits.
-    RecoveryLimits { unit: u32 },
+    RecoveryLimits {
+        unit: u32,
+    },
     /// The warm source's records layout spans `units` and the volume's metadata prefix `metadata_units`, two different
     /// counts; a restored locator names a payload unit after the layout's units.
-    NamedSlot { units: u64, metadata_units: u64 },
+    NamedSlot {
+        units: u64,
+        metadata_units: u64,
+    },
 }
 
 /// The clock contract of [`test_volume`]: smeared UTC, readings up to 4 ms wide, no rate error.
@@ -297,10 +354,18 @@ pub(crate) fn test_volume_on(
         read_ahead: 0,
         metadata_commands: 1,
         write_join: 0,
+        pages_out: 0,
+        payload_parts: 1,
+        best_fit: false,
+        hold_full: false,
         metadata_retries: 2,
         clock: TEST_CLOCK,
         feed: TEST_FEED,
         block_roots: 0,
+        kept_tails: 0,
+        kept_bytes: super::super::kept::KeptBytes::of(128),
+        shared_tails: false,
+        tails_short: None,
         reserve_units: 1,
         record: super::super::record::RecordConfig { chunk_len: 8192 },
         nodes: super::super::placement::NodeMask::from_nodes(&[0]).expect("node zero fits"),

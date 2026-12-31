@@ -1356,7 +1356,8 @@ fn sleeper(path: &str, seconds: u32) -> Value {
 
 #[test]
 fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
-    let bound = Duration::from_secs(1);
+    // One bound holds for every start of the run, so it leaves the starts ahead of the stand-in's five seconds each.
+    let bound = Duration::from_secs(5);
     for (start, program) in [
         ("quint", "{scratch}/quint"),
         ("java", "java"),
@@ -1369,7 +1370,10 @@ fn a_start_past_the_bound_is_killed_and_reaped_and_leaves_no_record() {
         let ran = ran_in(&row, layout, bound);
         let waited = began.elapsed();
         assert_eq!(ran.exit, 1, "{start}");
-        let line = format!("quint-check: {program} did not end within 1 seconds\n");
+        let line = format!(
+            "quint-check: {program} did not end within {} seconds\n",
+            bound.as_secs()
+        );
         assert_eq!(masked(&ran, &ran.stderr), line, "{start}");
         assert!(
             bound <= waited,

@@ -177,12 +177,12 @@ fn a_command_read_ahead_past_the_grant_waits_until_each_ack_grants_its_fragments
     premises(&seen, &data);
     assert_eq!(
         kinds(&seen.first),
-        [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)],
-        "under a grant of 2 the first poll sends START and the first command's two \
+        [(Kind::Data, 0), (Kind::Data, 1)],
+        "under a grant of 2 the first poll sends the first command's two \
          fragments; a DATA frame of fragment 2 or 3 is the command ahead sent past the grant"
     );
     assert_eq!(
-        seen.first[1..],
+        seen.first[..],
         [0, 1].map(|index| fragment(index, &data)),
         "each fragment of the first command carries its bytes while the command ahead waits"
     );
@@ -210,8 +210,8 @@ fn a_command_read_ahead_past_the_grant_waits_until_each_ack_grants_its_fragments
     let (released, again) = &seen.after_ack[2];
     assert_eq!(
         (kinds(released), kinds(again)),
-        (vec![(Kind::Complete, 4)], vec![]),
-        "the ACK of every fragment completes the transfer, and COMPLETE leaves once"
+        (vec![], vec![]),
+        "the ACK of every fragment ends the transfer, and the polls behind it send nothing"
     );
     assert_eq!(
         (seen.retained_at_end, seen.ended),
@@ -230,11 +230,11 @@ fn one_ack_that_grants_both_waiting_fragments_releases_them_in_order() {
     premises(&seen, &data);
     assert_eq!(
         kinds(&seen.first),
-        [(Kind::Start, 0), (Kind::Data, 0), (Kind::Data, 1)],
+        [(Kind::Data, 0), (Kind::Data, 1)],
         "under a grant of 2 the first poll sends nothing of the command ahead"
     );
     assert_eq!(
-        seen.first[1..],
+        seen.first[..],
         [0, 1].map(|index| fragment(index, &data)),
         "each fragment of the first command carries its bytes while the command ahead waits"
     );
@@ -267,7 +267,6 @@ fn the_same_steps_under_a_grant_of_both_commands_send_every_fragment_at_once() {
     assert_eq!(
         kinds(&seen.first),
         [
-            (Kind::Start, 0),
             (Kind::Data, 0),
             (Kind::Data, 1),
             (Kind::Data, 2),
@@ -276,7 +275,7 @@ fn the_same_steps_under_a_grant_of_both_commands_send_every_fragment_at_once() {
         "a grant of 4 reaches the command ahead's fragments"
     );
     assert_eq!(
-        seen.first[1..],
+        seen.first[..],
         [0, 1, 2, 3].map(|index| fragment(index, &data)),
         "each fragment carries its bytes"
     );

@@ -1,7 +1,7 @@
 use super::super::extent::tests::source;
-use super::super::{DISPATCH, Expected, Refused, SessionModel, judge};
+use super::super::{DISPATCH, Depth, Expected, Refused, SessionModel, judge};
 use super::*;
-use crate::json::{Object, Value};
+use crate::json::{Integer, Object, Value};
 use crate::tools::starting_fixtures;
 
 fn model() -> String {
@@ -119,7 +119,7 @@ fn depth_line(depth: &str) -> String {
 }
 
 /// `searched` returns the log of a completed search of depth `depth` that found no violation.
-fn searched(depth: usize) -> String {
+pub(in super::super) fn searched(depth: usize) -> String {
     format!("{SUMMARY}{}{END}", depth_line(&depth.to_string()))
 }
 
@@ -135,17 +135,17 @@ fn traced(states: usize) -> String {
     )
 }
 
-fn case_named<'c>(cases: &'c [Case], name: &str) -> &'c Case {
+pub(in super::super) fn case_named<'c>(cases: &'c [Case], name: &str) -> &'c Case {
     let case = cases.iter().find(|case| case.fields().name == name);
     case.unwrap_or_else(|| panic!("no case {name}"))
 }
 
-fn judged(case: &Case, log: &str, status: u64) -> Result<Object, Refused> {
+pub(in super::super) fn judged(case: &Case, log: &str, status: u64) -> Result<Object, Refused> {
     let status = Value::Integer(Integer::from(status));
     judge(&DISPATCH, case, log, &status, &SessionModel::no_session())
 }
 
-fn sentence(refused: Result<Object, Refused>) -> String {
+pub(in super::super) fn sentence(refused: Result<Object, Refused>) -> String {
     match refused {
         Err(Refused::Mismatch(sentence)) => sentence,
         other => panic!("a mismatch: {other:?}"),

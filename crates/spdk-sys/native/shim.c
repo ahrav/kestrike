@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -67,6 +68,77 @@ uint32_t spdk_sys_nvme_csts_rdy_mask(void)
 _Static_assert(__builtin_types_compatible_p(__typeof__(spdk_pci_device_is_removed),
 					    bool(struct spdk_pci_device *)),
 	       "src/lib.rs declares spdk_pci_device_is_removed as bool(struct spdk_pci_device *)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_nvme_ctrlr_get_flags),
+					    uint64_t(struct spdk_nvme_ctrlr *)),
+	       "src/lib.rs declares spdk_nvme_ctrlr_get_flags as uint64_t(struct spdk_nvme_ctrlr *)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_nvme_ctrlr_get_max_sges),
+					    uint16_t(const struct spdk_nvme_ctrlr *)),
+	       "src/lib.rs declares spdk_nvme_ctrlr_get_max_sges as uint16_t(const struct spdk_nvme_ctrlr *)");
+
+_Static_assert(SPDK_NVME_CTRLR_SGL_SUPPORTED == 1,
+	       "src/lib.rs states SPDK_NVME_CTRLR_SGL_SUPPORTED as 1");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(rte_thread_register), int(void)),
+	       "src/lib.rs declares rte_thread_register as int(void)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(rte_thread_unregister), void(void)),
+	       "src/lib.rs declares rte_thread_unregister as void(void)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_nvme_ctrlr_get_numa_id),
+					    int32_t(struct spdk_nvme_ctrlr *)),
+	       "src/lib.rs declares spdk_nvme_ctrlr_get_numa_id as int32_t(struct spdk_nvme_ctrlr *)");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_zmalloc),
+					    void *(size_t, size_t, uint64_t *, int, uint32_t)),
+	       "src/lib.rs declares spdk_zmalloc with these types");
+
+_Static_assert(__builtin_types_compatible_p(__typeof__(spdk_free), void(void *)),
+	       "src/lib.rs declares spdk_free as void(void *)");
+
+_Static_assert(SPDK_MALLOC_DMA == 1, "src/lib.rs states SPDK_MALLOC_DMA as 1");
+
+int spdk_sys_nvme_ns_writev_whole(struct spdk_nvme_ns *ns, struct spdk_nvme_qpair *qpair, uint64_t lba,
+				  uint32_t lba_count, spdk_nvme_cmd_cb cb_fn, void *cb_arg,
+				  spdk_nvme_req_reset_sgl_cb reset_sgl_fn,
+				  spdk_nvme_req_next_sge_cb next_sge_fn)
+{
+	uint32_t sector = spdk_nvme_ns_get_extended_sector_size(ns);
+	struct spdk_nvme_cmd cmd = {.opc = SPDK_NVME_OPC_WRITE, .nsid = spdk_nvme_ns_get_id(ns)};
+
+	/* The shim returns EINVAL before calling spdk_nvme_ctrlr_cmd_iov_raw_with_md when a zero sector size indicates a removed namespace. */
+	if (sector == 0) {
+		return -EINVAL;
+	}
+	cmd.cdw10 = (uint32_t)lba;
+	cmd.cdw11 = (uint32_t)(lba >> 32);
+	cmd.cdw12 = lba_count - 1;
+	return spdk_nvme_ctrlr_cmd_iov_raw_with_md(spdk_nvme_ns_get_ctrlr(ns), qpair, &cmd,
+						   lba_count * sector, NULL, cb_fn, cb_arg,
+						   reset_sgl_fn, next_sge_fn);
+}
+
+_Static_assert(__builtin_types_compatible_p(
+		       __typeof__(spdk_sys_nvme_ns_writev_whole),
+		       int(struct spdk_nvme_ns *, struct spdk_nvme_qpair *, uint64_t, uint32_t,
+			   spdk_nvme_cmd_cb, void *, void (*)(void *, uint32_t),
+			   int (*)(void *, void **, uint32_t *))),
+	       "src/lib.rs declares spdk_sys_nvme_ns_writev_whole and its two list callbacks with these types");
+
+/* An unresolved weak reference to eal_memalloc_set_page_hold evaluates to null. */
+void eal_memalloc_set_page_hold(int (*hold)(void *addr, size_t len),
+				void (*release)(void *addr, size_t len)) __attribute__((weak));
+
+int spdk_sys_page_hold_set(int (*hold)(void *addr, size_t len),
+			   void (*release)(void *addr, size_t len))
+{
+	if (!eal_memalloc_set_page_hold) {
+		return -ENOSYS;
+	}
+	eal_memalloc_set_page_hold(hold, release);
+	return 0;
+}
 
 #include "layout.inc"
 

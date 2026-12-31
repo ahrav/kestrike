@@ -42,7 +42,8 @@ impl From<ReconcileError> for StepError {
             ReconcileError::Conflict
             | ReconcileError::SingleReach
             | ReconcileError::RowUnlisted
-            | ReconcileError::RowMismatch => Self::Conflict,
+            | ReconcileError::RowMismatch
+            | ReconcileError::VolumeRecorded(_) => Self::Conflict,
             ReconcileError::Stale => Self::Stale,
             ReconcileError::Retry => Self::Retry,
             ReconcileError::Named => Self::Named,
@@ -102,7 +103,7 @@ impl Events {
             ReportError::Writer => Refused::Writer,
             ReportError::Tag => Refused::Tag,
             ReportError::Flag => Refused::Flag,
-            ReportError::Field => Refused::Field,
+            ReportError::Field | ReportError::SecondOwner(_) => Refused::Field,
             ReportError::Duplicate => return,
         };
         count_one(&mut self.refused[at(REFUSED, kind)]);

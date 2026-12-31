@@ -3,17 +3,20 @@ use crate::failover::loss::Phase;
 use crate::failover::reconcile::{Fence, Flip, ReconcileError, Settle, StandbyGate};
 use crate::failover::records::{EventKind, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::Target;
-use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
+use crate::failover::zone_loop::actuate::{Outcome, Reason, Tick, Verdict};
+use crate::failover::zone_loop::observe::ShardView;
+use crate::failover::zone_loop::plan::Survey;
+use crate::failover::zone_loop::reclaim::{Fenced as Stepped, Marks};
 use crate::failover::zone_loop::replace::Replaced;
 use crate::failover::zone_loop::sources::DetachReply;
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::super::actuate::{Cell, Faults, plant_record, plant_stored, shard};
 use super::super::directory::instance;
-use super::super::observe::{S, in_use};
+use super::super::observe::{S, in_use, unvalued};
 use super::super::turns::replace_of;
 use super::super::world::{DetachFault, Event};
 use super::{FLIP_TICKS, Lost, flipped, lost_zone, named, peer, receipt, record_of};
@@ -93,7 +96,7 @@ fn generation_once(cell: &Cell, lost: &Lost) {
 
 fn kept(cell: &mut Cell) -> u64 {
     for _ in 0..FLIP_TICKS {
-        if let Some(at) = cell.zone.fence_kept(shard(1)) {
+        if let Some(at) = cell.zone.fence_kept(shard(1)).flatten() {
             return at;
         }
         turn(cell);
@@ -153,9 +156,13 @@ fn the_fence_detaches_each_bound_instance_and_flips_once_behind_two_settled_list
         last.step.and_then(|step| step.replaced),
         Some(Replaced::Flipped)
     );
-    assert!(last.at >= origin + 2 * SETTLE_US, "{} {origin}", last.at);
     assert!(
-        last.at < origin + 2 * SETTLE_US + TICK_US,
+        last.at >= origin + TICK_US + 2 * SETTLE_US,
+        "{} {origin}",
+        last.at
+    );
+    assert!(
+        last.at < origin + 2 * TICK_US + 2 * SETTLE_US,
         "{} {origin}",
         last.at
     );
@@ -230,8 +237,12 @@ fn an_unreadable_entry_or_a_failed_listing_drops_the_first_listing() {
             Some(Verdict::Wait(Reason::Settling)),
             "{unread:?}"
         );
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(clean.at), "{unread:?}");
-        let turns = turns_to_flip(&mut cell, &lost);
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(None), "{unread:?}");
+        let dating = turn(&mut cell);
+        let dated = Some(Some(dating.at));
+        assert_eq!(cell.zone.fence_kept(shard(1)), dated, "{unread:?}");
+        let mut turns = vec![dating];
+        turns.extend(turns_to_flip(&mut cell, &lost));
         let (last, waits) = turns.split_last().unwrap();
         for waited in waits {
             let expected = match waited.at >= limit {
@@ -240,7 +251,7 @@ fn an_unreadable_entry_or_a_failed_listing_drops_the_first_listing() {
             };
             assert_eq!(verdict(waited), Some(expected), "{unread:?} {}", waited.at);
         }
-        assert_eq!(last.at, clean.at + SETTLE_US, "{unread:?}");
+        assert_eq!(last.at, clean.at + TICK_US + SETTLE_US, "{unread:?}");
         let flip = last.step.and_then(|step| step.replaced);
         assert_eq!(flip, Some(Replaced::Flipped), "{unread:?}");
         generation_once(&cell, &lost);
@@ -310,7 +321,7 @@ fn an_unlisted_answer_between_the_two_clean_listings_restarts_the_flip_s_pair() 
         let turns = turns_to_flip(&mut cell, &lost);
         let flip_at = turns.last().unwrap().at;
         assert!(
-            flip_at >= unread.at + TICK_US + SETTLE_US,
+            flip_at >= unread.at + 2 * TICK_US + SETTLE_US,
             "{unanswered:?}: flip {flip_at}, unread answer {}",
             unread.at
         );
@@ -332,7 +343,7 @@ fn a_whole_listing_that_holds_the_volume_with_no_attachment_keeps_the_first_list
     assert!(row.is_some_and(|row| row.attachments.is_empty()), "{row:?}");
     world.faults.surveys.push_back(rows);
     let standing = turn(&mut cell);
-    assert_eq!(cell.zone.fence_kept(shard(1)), Some(at));
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(Some(at)));
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert_eq!(
@@ -372,7 +383,11 @@ fn an_in_use_listing_with_no_record_the_writing_step_alone_reads_drops_the_first
     assert_eq!(cell.zone.fence_kept(shard(1)), None);
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at > held.at + SETTLE_US, "{flip_at} {}", held.at);
+    assert!(
+        flip_at > held.at + TICK_US + SETTLE_US,
+        "{flip_at} {}",
+        held.at
+    );
     generation_once(&cell, &lost);
 }
 
@@ -411,7 +426,10 @@ fn a_survey_row_in_use_with_no_record_drops_the_first_listing() {
     let cleared = cell.now_us;
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= cleared + SETTLE_US, "{flip_at} {cleared}");
+    assert!(
+        flip_at >= cleared + TICK_US + SETTLE_US,
+        "{flip_at} {cleared}"
+    );
     generation_once(&cell, &lost);
 }
 
@@ -444,7 +462,7 @@ fn a_sighting_in_a_volume_listing_the_source_refuses_drops_the_first_listing() {
         let turns = turns_to_flip(&mut cell, &lost);
         let flip_at = turns.last().unwrap().at;
         assert!(
-            flip_at >= cleared + SETTLE_US,
+            flip_at >= cleared + TICK_US + SETTLE_US,
             "{sighted}: {flip_at} {cleared}"
         );
         generation_once(&cell, &lost);
@@ -504,7 +522,7 @@ fn an_unknown_detach_reply_waits_and_repeats_its_request_after_the_settle_time()
     assert_eq!(repeat.at - first.at, SETTLE_US);
     assert_eq!(repeat.detaches.len(), bound.len());
     let turns = turns_to_flip(&mut cell, &lost);
-    assert!(turns.last().unwrap().at >= repeat.at + TICK_US + 2 * SETTLE_US);
+    assert!(turns.last().unwrap().at >= repeat.at + 2 * TICK_US + 2 * SETTLE_US);
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -522,7 +540,7 @@ fn a_bound_instance_listed_again_drops_the_first_listing_and_is_detached_again()
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= relisted.at + TICK_US + 2 * SETTLE_US,
+        flip_at >= relisted.at + 2 * TICK_US + 2 * SETTLE_US,
         "{flip_at} {at}"
     );
     generation_once(&cell, &lost);
@@ -534,7 +552,7 @@ fn a_restarted_loop_takes_one_tick_after_its_first_survey_as_the_fence_s_last_re
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
-    let unrestarted = first.at + TICK_US + 2 * SETTLE_US;
+    let unrestarted = first.at + 2 * TICK_US + 2 * SETTLE_US;
     while cell.now_us < first.at + SETTLE_US {
         turn(&mut cell);
     }
@@ -543,7 +561,7 @@ fn a_restarted_loop_takes_one_tick_after_its_first_survey_as_the_fence_s_last_re
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= started + TICK_US + 2 * SETTLE_US,
+        flip_at >= started + 2 * TICK_US + 2 * SETTLE_US,
         "{flip_at} {started}"
     );
     assert!(flip_at > unrestarted, "the restart postpones the flip");
@@ -734,7 +752,12 @@ fn a_fence_past_its_bound_alarms_on_ticks_whose_write_and_call_budgets_are_spent
         assert!(!flipped(&cell, &lost), "{}", waited.at);
         assert_eq!(receipt(&cell, 1).unwrap().attempt, 1);
         let kept_now = cell.zone.fence_kept(shard(1));
-        assert_eq!(kept_now, (waited.at < bound).then_some(at), "{}", waited.at);
+        assert_eq!(
+            kept_now,
+            (waited.at < bound).then_some(Some(at)),
+            "{}",
+            waited.at
+        );
     }
     assert_eq!(alarms, 2);
     (cell.bounds, cell.zone.bounds) = (bounds.clone(), bounds);
@@ -863,9 +886,13 @@ fn the_bound_alarms_fence_repeats_one_detach_a_period_and_a_force_detach_flips_b
             waited.at
         );
     }
-    assert!(flip.at >= force + SETTLE_US, "{} {force}", flip.at);
     assert!(
-        flip.at >= last + TICK_US + 2 * SETTLE_US,
+        flip.at >= force + TICK_US + SETTLE_US,
+        "{} {force}",
+        flip.at
+    );
+    assert!(
+        flip.at >= last + 2 * TICK_US + 2 * SETTLE_US,
         "{} {last}",
         flip.at
     );
@@ -917,7 +944,11 @@ fn a_listing_that_fails_from_the_fence_s_first_tick_alarms_fence_at_the_bound_wi
         assert_eq!(verdict(waited), Some(expected), "{}", waited.at);
         assert!(waited.detaches.is_empty(), "{}", waited.at);
     }
-    assert!(flip.at >= sent.at + TICK_US + 2 * SETTLE_US, "{}", flip.at);
+    assert!(
+        flip.at >= sent.at + 2 * TICK_US + 2 * SETTLE_US,
+        "{}",
+        flip.at
+    );
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -947,7 +978,7 @@ fn one_call_a_tick_sends_one_fence_detach_a_tick_and_waits_budget_for_the_other(
     let (flip, waits) = turns.split_last().unwrap();
     assert!(waits.iter().all(|waited| waited.detaches.is_empty()));
     assert!(
-        flip.at >= second.at + TICK_US + 2 * SETTLE_US,
+        flip.at >= second.at + 2 * TICK_US + 2 * SETTLE_US,
         "{} {}",
         flip.at,
         second.at
@@ -1393,7 +1424,11 @@ fn a_binding_the_displaced_record_gains_between_the_two_listings_restarts_the_pa
         Some(Replaced::Flipped)
     );
     assert!(cell.store().0.borrow().flips.is_empty());
-    assert_eq!(cell.zone.fence_kept(shard(1)), Some(refused.at));
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(None));
+    turn(&mut cell);
+    assert!(!flipped(&cell, &lost));
+    let dated = Some(Some(refused.at + TICK_US));
+    assert_eq!(cell.zone.fence_kept(shard(1)), dated);
 }
 
 #[test]
@@ -1406,14 +1441,14 @@ fn a_relisting_another_step_reads_drops_the_first_listing_and_postpones_the_flip
         let relisted = [unread.unwrap_or(owner.as_str()).to_owned()];
         let beside = cell.shard(2).active;
         cell.zone.saw(&mut fresh, beside, &relisted);
-        assert_eq!(cell.zone.fence_kept(shard(1)), Some(at), "{unread:?}");
+        assert_eq!(cell.zone.fence_kept(shard(1)), Some(Some(at)), "{unread:?}");
         cell.zone.saw(&mut fresh, lost.active, &relisted);
         assert_eq!(cell.zone.fence_kept(shard(1)), None, "{unread:?}");
         let seen = cell.now_us;
         assert!(seen > at, "{seen} {at}");
         let turns = turns_to_flip(&mut cell, &lost);
         let flip_at = turns.last().unwrap().at;
-        assert!(flip_at >= seen + SETTLE_US, "{flip_at} {seen}");
+        assert!(flip_at >= seen + TICK_US + SETTLE_US, "{flip_at} {seen}");
         generation_once(&cell, &lost);
     }
 }
@@ -1502,12 +1537,14 @@ fn the_settle_origin_counts_a_detach_of_an_instance_the_directory_binds() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(returned),
+        undated: false,
     };
     zone.detached.insert((lost.active, owner), sent);
     let requested = zone.fence_requested(&witness, 0);
     assert!(requested.is_some_and(|at| at >= returned), "{requested:?}");
     let unreturned = Sent {
         returned_us: None,
+        undated: false,
         ..sent
     };
     zone.detached.insert((lost.active, owner), unreturned);
@@ -1531,6 +1568,7 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
     let sent = Sent {
         at_us: cell.now_us,
         returned_us: Some(cell.now_us + TICK_US),
+        undated: false,
     };
     cell.zone.detached.insert((lost.active, first), sent);
     let mut due = vec![first, second, first];
@@ -1553,7 +1591,12 @@ fn a_fence_gives_an_unsent_instance_its_call_ahead_of_a_repeat() {
         .displacement(&gate, shard(1), target, named, &[], &[])
         .unwrap();
     let again = cell.now_us + SETTLE_US;
-    cell.zone.fence_sent(&witness, first, again);
+    let repeat = Sent {
+        at_us: again,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, first, repeat);
     cell.zone.detached.clear();
     let mut due = vec![first, second];
     cell.zone
@@ -1579,7 +1622,7 @@ fn a_relisting_the_writing_step_alone_reads_sends_its_detach_and_writes_no_flip(
     assert_eq!(cell.zone.fence_kept(shard(1)), None);
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= refused.at + 2 * SETTLE_US, "{flip_at}");
+    assert!(flip_at >= refused.at + TICK_US + 2 * SETTLE_US, "{flip_at}");
     generation_once(&cell, &lost);
 }
 
@@ -1632,7 +1675,12 @@ fn a_fence_detach_drops_reclaim_s_kept_listing_of_its_instance() {
     cell.zone.keep_clean((lost.active, seq), shard(1), owner);
     cell.zone
         .keep_clean((lost.active, seq + 100), shard(1), other);
-    cell.zone.fence_sent(&witness, owner, cell.now_us);
+    let request = crate::failover::zone_loop::reclaim::Sent {
+        at_us: cell.now_us,
+        returned_us: None,
+        undated: false,
+    };
+    cell.zone.fence_sent(&witness, owner, request);
     assert!(!cell.zone.clean.contains_key(&(shard(1), lost.active, seq)));
     assert!(
         cell.zone
@@ -1662,7 +1710,10 @@ fn a_directory_that_omits_the_shard_drops_its_fence() {
     let turns = turns_to_flip(&mut cell, &lost);
     assert!(turns.len() > 1, "the returning shard keeps a new pair");
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= returned + SETTLE_US, "{flip_at} {returned}");
+    assert!(
+        flip_at >= returned + TICK_US + SETTLE_US,
+        "{flip_at} {returned}"
+    );
     generation_once(&cell, &lost);
 }
 
@@ -1945,12 +1996,13 @@ fn a_spare_the_receipt_records_as_created_holds_an_attach_request_of_the_active_
                     generation,
                     ..request
                 },
-                layout: cell.bounds.config().replacement,
+                layout: crate::failover::sim::layout(),
                 attempt: 1,
                 phase: Phase::Created(spare),
                 held: false,
                 released: true,
                 fence: None,
+                cause: crate::failover::loss::Cause::Loss,
                 judged: None,
             };
             let key = Key::Replacement(shard(1));
@@ -2504,7 +2556,7 @@ fn a_fence_s_two_detaches_each_find_a_call(recovers: bool) {
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let others = [1, 2].map(|number| cell.shard(number).active);
@@ -2579,7 +2631,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     use super::super::observe::error;
     use super::super::turns::two_attaches_requesting;
     let (mut cell, before, _) = two_attaches_requesting();
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let owner = instance(before.owner.get());
@@ -2601,6 +2653,31 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
     }
     let (spare, _) = cell.shard(3).spare.expect("a spare named within 20 ticks");
     plant_record(&cell, spare, |held| held.shard = None);
+    refuses_and_keeps_no_call(&mut cell);
+}
+
+#[test]
+fn a_lost_volume_under_another_shard_s_name_keeps_no_call_and_alarms_on_a_spent_tick() {
+    use super::super::observe::error;
+    use super::super::turns::two_attaches_requesting;
+    use crate::failover::zone_loop::plan::Step;
+    for issued in [false, true] {
+        let (mut cell, before, _) = two_attaches_requesting();
+        cell.fixture.world.volume(before.active, error());
+        plant_record(&cell, before.active, |held| held.shard = Some(shard(1)));
+        if issued {
+            let layout = crate::failover::sim::layout();
+            super::issued_at(&mut cell, &before, layout, true);
+        }
+        cell.planned(|step| matches!(step, Step::Replace { .. }));
+        refuses_and_keeps_no_call(&mut cell);
+        let phase = receipt(&cell, 3).map(|held| held.phase);
+        assert_eq!(phase, issued.then_some(Phase::Issued));
+        assert_eq!(cell.fixture.world.provider.calls, 0);
+    }
+}
+
+fn refuses_and_keeps_no_call(cell: &mut Cell) {
     let foreign = Some(Verdict::Alarm(Reason::Step(ReconcileError::ForeignVolume)));
     let others = [1, 2].map(|number| cell.shard(number).active);
     let bounds = cell.bounds.clone();
@@ -2613,7 +2690,7 @@ fn a_named_spare_whose_record_names_no_shard_keeps_no_call_and_alarms_on_a_spent
         let (_, outcomes) = cell.tick();
         let step = replace_of(&outcomes, 3).map(|step| step.verdict);
         assert_eq!(step, foreign, "spent {spent}");
-        let requests = attach_requests(&cell, from);
+        let requests = attach_requests(cell, from);
         let to_others = requests
             .iter()
             .filter(|(volume, _)| others.contains(volume));
@@ -2638,7 +2715,7 @@ fn a_named_spare_whose_host_stands_under_a_move_leaves_both_calls_to_two_attach_
     use crate::failover::rollout::{Bounds, MoveId};
     let (mut cell, before, _) = two_attaches_requesting();
     let others = [1, 2].map(|number| cell.shard(number).active);
-    let layout = cell.bounds.config().replacement;
+    let layout = crate::failover::sim::layout();
     super::open_with(&mut cell, &before, layout, true);
     cell.fixture.world.volume(before.active, error());
     let owner = instance(before.owner.get());
@@ -2743,12 +2820,15 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
         .next()
         .expect("the loop keeps an attach request of a displaced entry");
     (requested.last_us, requested.returned_us) = (sent - TICK_US, None);
-    let at = kept(&mut cell);
+    let at = keeping(&mut cell);
     assert!(at >= sent + SETTLE_US, "{at} {sent}");
     assert!(at < sent + SETTLE_US + TICK_US, "{at} {sent}");
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= sent + 2 * SETTLE_US, "{flip_at} {sent}");
+    assert!(
+        flip_at >= sent + TICK_US + 2 * SETTLE_US,
+        "{flip_at} {sent}"
+    );
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -2793,13 +2873,16 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     let made = cell.now_us;
     let origin = returned.max(made + 2 * TICK_US);
     let from = cell.fixture.world.events().len();
-    let at = kept(&mut cell);
+    let at = keeping(&mut cell);
     assert!(at >= returned + SETTLE_US, "{at} {returned}");
     assert!(at >= origin + SETTLE_US, "{at} {origin}");
     assert!(at < origin + SETTLE_US + TICK_US, "{at} {origin}");
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= returned + 2 * SETTLE_US, "{flip_at} {returned}");
+    assert!(
+        flip_at >= returned + TICK_US + 2 * SETTLE_US,
+        "{flip_at} {returned}"
+    );
     let events = cell.fixture.world.events();
     let detached = |event: &Event| matches!(event, Event::Detach(..));
     assert!(
@@ -3077,10 +3160,11 @@ fn late_round(cell: &mut Cell, at: u64, late: u64) -> bool {
     detached
 }
 
-/// Each fence listing takes its survey's clock reading, whatever the time of the actuation behind it. A survey
-/// one microsecond short of the first listing's boundary, whose actuation runs past it, keeps no listing, and the
-/// next survey keeps it at that survey's time; a survey one microsecond short of the second listing's boundary,
-/// whose actuation runs past it, writes no flip, and the next survey flips.
+/// Each fence listing takes a survey's clock reading, whatever the time of the actuation behind it: the second
+/// listing its own survey's, and the first the reading of the survey that follows it. A survey one microsecond
+/// short of the first listing's boundary, whose actuation runs past it, keeps no listing, and the next survey's
+/// step keeps it with no time; the survey behind that one gives it its own reading. A survey one microsecond short
+/// of the settle time behind that reading, whose actuation runs past it, writes no flip, and the next survey flips.
 #[test]
 fn a_fence_listing_takes_its_survey_s_clock_reading_under_a_later_actuation() {
     let Fenced { mut cell, lost, .. } = fenced_zone();
@@ -3107,10 +3191,14 @@ fn a_fence_listing_takes_its_survey_s_clock_reading_under_a_later_actuation() {
     );
     at = short + TICK_US;
     late_round(&mut cell, at, late);
-    let first = cell.zone.fence_kept(shard(1));
-    assert_eq!(first, Some(at), "the first listing's survey");
+    let kept = cell.zone.fence_kept(shard(1));
+    assert_eq!(kept, Some(None), "the first listing, with no time");
     at += TICK_US;
-    let boundary = first.unwrap() + SETTLE_US;
+    late_round(&mut cell, at, late);
+    let first = cell.zone.fence_kept(shard(1));
+    assert_eq!(first, Some(Some(at)), "the survey behind the first listing");
+    at += TICK_US;
+    let boundary = first.flatten().unwrap() + SETTLE_US;
     while at + TICK_US < boundary {
         late_round(&mut cell, at, late);
         assert!(!flipped(&cell, &lost), "{at}");
@@ -3168,7 +3256,11 @@ fn a_fence_whose_detach_the_call_budget_refuses_from_its_first_tick_alarms_fence
         };
         assert_eq!(verdict(waited), Some(expected), "{}", waited.at);
     }
-    assert!(flip.at >= sent.at + TICK_US + 2 * SETTLE_US, "{}", flip.at);
+    assert!(
+        flip.at >= sent.at + 2 * TICK_US + 2 * SETTLE_US,
+        "{}",
+        flip.at
+    );
     generation_once(&cell, &lost);
     cell.clean();
 }
@@ -3357,7 +3449,7 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
     let witness = peer(&cell).displacement(&gate, shard(1), target, named, &peers, &[]);
     let witness = witness.unwrap();
     let owner = instance(lost.owner.get()).as_str().to_owned();
-    let (waiting, timed) = (BTreeSet::new(), BTreeSet::new());
+    let (waiting, timed, picks) = (BTreeSet::new(), BTreeSet::new(), BTreeMap::new());
     let tick = |fresh: BTreeMap<VolumeId, Vec<Vec<String>>>| Tick {
         view,
         ordered: view.shards.iter().collect(),
@@ -3369,8 +3461,11 @@ fn a_sighting_another_step_of_the_tick_read_holds_the_fence_at_listed() {
         named: BTreeSet::new(),
         settling: BTreeSet::new(),
         fenced: BTreeSet::new(),
+        marks: BTreeSet::new(),
         silent: &waiting,
+        taking: &waiting,
         failed: &timed,
+        picks: &picks,
     };
     let mut clean = tick(BTreeMap::new());
     let waited = cell
@@ -3522,7 +3617,7 @@ fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_fli
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
     assert!(listed(&cell, lost.active).is_empty());
-    let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unread = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
     cell.fixture.world.volume(lost.active, unread);
     let from = cell.fixture.world.events().len();
     let turns = turns_to_flip(&mut cell, &lost);
@@ -3542,7 +3637,10 @@ fn a_displaced_volume_whose_status_lists_insufficient_data_behind_its_detach_fli
         assert!(turn.detaches.is_empty(), "{}", turn.at);
     }
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= first.at + TICK_US + 2 * SETTLE_US, "{flip_at}");
+    assert!(
+        flip_at >= first.at + 2 * TICK_US + 2 * SETTLE_US,
+        "{flip_at}"
+    );
     assert!(flip_at < first.at + TICK_US + 3 * SETTLE_US, "{flip_at}");
     assert_eq!(attaches_since(&cell, from, lost.active), 0);
     generation_once(&cell, &lost);
@@ -3556,7 +3654,7 @@ fn a_lost_spare_behind_the_loop_s_own_detach_waits_under_fence_with_no_loss_read
     let Fenced { mut cell, lost, .. } = fenced_zone();
     let first = turn(&mut cell);
     assert!(!first.detaches.is_empty());
-    let unread = condition(ListedVolumeState::Error, VolumeStatus::InsufficientData);
+    let unread = condition(ListedVolumeState::Available, VolumeStatus::InsufficientData);
     cell.fixture.world.volume(lost.active, unread);
     let spare = cell.shard(1).spare.expect("a named spare").0;
     cell.fixture.world.volume(spare, error());
@@ -3654,7 +3752,7 @@ fn kept_loss_evidence_ends_with_its_owner_and_stands_across_a_write_back_of_the_
         let Fenced { mut cell, lost, .. } = fenced_zone();
         let first = turn(&mut cell);
         assert!(!first.detaches.is_empty(), "{change}");
-        cell.fixture.world.volume(lost.active, in_use());
+        cell.fixture.world.volume(lost.active, unvalued());
         let mut other = super::super::actuate::owner(cell.store());
         let read = other.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
         match change {
@@ -3780,7 +3878,7 @@ fn a_mark_whose_streak_is_short_of_the_loss_run_is_no_kept_loss_evidence() {
         assert!(!first.detaches.is_empty(), "{short}");
         let held = receipt(&cell, 1).unwrap();
         assert_eq!(held.fence, Some(mark), "{short}: the first mark stands");
-        cell.fixture.world.volume(lost.active, in_use());
+        cell.fixture.world.volume(lost.active, unvalued());
         if !short {
             turns_to_flip(&mut cell, &lost);
             generation_once(&cell, &lost);
@@ -3901,7 +3999,7 @@ fn a_survey_that_lists_the_displaced_volume_in_use_with_no_attachment_record_is_
     );
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
-    assert!(flip_at >= at + TICK_US + SETTLE_US, "{flip_at} {at}");
+    assert!(flip_at >= at + 2 * TICK_US + SETTLE_US, "{flip_at} {at}");
     generation_once(&cell, &lost);
 }
 
@@ -4011,7 +4109,7 @@ fn a_version_moved_ahead_of_the_step_s_read_takes_its_origin_from_the_next_surve
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= next + TICK_US + 2 * SETTLE_US,
+        flip_at >= next + 2 * TICK_US + 2 * SETTLE_US,
         "{flip_at} {next}"
     );
 }
@@ -4035,13 +4133,14 @@ fn with_the_mark_s_writer_held_the_fence_stores_a_receipt_of_format_one() {
 /// read answered `answer`: the scene of `fenced_zone` up to the survey that keeps the fence's first listing in
 /// `fenced_zone`'s own run, where shard 1's record gains an ended entry of a host with no role, whose instance no
 /// listing shows, so the call's `ReleaseAttach` of that host reads the volume ahead of the `Replace` step. Returns
-/// the cell, the survey time of that call, that call's release outcome and the time of the flip.
+/// the survey time of that call, the verdicts of that call's release and of its `Replace` step, what the fence
+/// keeps behind that call and ahead of the next survey, and the time of the flip.
 fn fenced_behind_release(
     answer: Result<Vec<String>, crate::failover::attachments::Unlisted>,
-) -> (Cell, u64, Option<Outcome>, u64) {
+) -> (u64, [Option<Verdict>; 2], Option<Option<u64>>, u64) {
     let first = {
         let Fenced { mut cell, .. } = fenced_zone();
-        kept(&mut cell)
+        keeping(&mut cell)
     };
     let Fenced { mut cell, lost, .. } = fenced_zone();
     while cell.now_us < first {
@@ -4075,30 +4174,354 @@ fn fenced_behind_release(
     let release = outcomes.iter().find(|outcome| {
         matches!(outcome.step, crate::failover::zone_loop::plan::Step::ReleaseAttach { host, .. } if host == released)
     });
+    let verdicts = [
+        release.map(|outcome| outcome.verdict),
+        replace_of(&outcomes, 1).map(|outcome| outcome.verdict),
+    ];
+    let kept = cell.zone.fence_kept(shard(1));
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     generation_once(&cell, &lost);
-    (cell, at, release.copied(), flip_at)
+    (at, verdicts, kept, flip_at)
 }
 
 /// FLIP-FENCE: a fence step behind an unread answer for the displaced volume earlier in the same call waits
 /// `Unlisted` and keeps no first listing, though its own listing and the survey's row read clean, so the flip follows
 /// two clean listings a settle time apart behind that answer. In the control the earlier step's answer reads clean,
-/// the fence keeps its first listing at that call and the flip follows a settle time later.
+/// the fence's step waits `Settling` and keeps its first listing at that call, with no time; the next survey dates
+/// it and the flip follows a settle time behind that survey.
 #[test]
 fn a_fence_step_behind_an_unread_answer_earlier_in_the_call_keeps_no_first_listing() {
     let unlisted = Err(crate::failover::attachments::Unlisted);
-    let (_, at, release, flip_at) = fenced_behind_release(unlisted);
-    let release = release.map(|outcome| outcome.verdict);
-    assert_eq!(release, Some(Verdict::Wait(Reason::Unlisted)));
+    let (at, verdicts, kept, flip_at) = fenced_behind_release(unlisted);
+    let unread = Some(Verdict::Wait(Reason::Unlisted));
+    assert_eq!(verdicts, [unread, unread], "the release and the fence");
+    assert_eq!(
+        kept, None,
+        "the fence keeps no listing behind the unread answer"
+    );
     assert!(
-        flip_at >= at + TICK_US + SETTLE_US,
+        flip_at >= at + 2 * TICK_US + SETTLE_US,
         "flip {flip_at}, the unread answer at {at}"
     );
-    let (_, at, release, flip_at) = fenced_behind_release(Ok(Vec::new()));
-    assert!(release.is_some());
+    let (at, verdicts, kept, flip_at) = fenced_behind_release(Ok(Vec::new()));
+    assert!(verdicts[0].is_some());
+    let settling = Some(Verdict::Wait(Reason::Settling));
+    assert_eq!(verdicts[1], settling, "control: the fence's step");
+    assert_eq!(kept, Some(None), "control: a first listing with no time");
     assert!(
-        flip_at < at + TICK_US + SETTLE_US,
+        flip_at < at + 2 * TICK_US + SETTLE_US,
         "control: flip {flip_at}, the clean answer at {at}"
     );
+}
+
+/// Runs turns through the one whose step keeps the fence's first clean listing, and returns that turn's survey time.
+fn keeping(cell: &mut Cell) -> u64 {
+    for _ in 0..FLIP_TICKS {
+        let step = turn(cell);
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            return step.at;
+        }
+    }
+    panic!("no first listing within {FLIP_TICKS} ticks");
+}
+
+/// A fence's first clean listing takes the time of the survey that follows it, and the fence settles a settle time
+/// behind that time. The case stands for a first survey whose volume listing comes late behind its clock sample:
+/// the listing's read then lies nearer the next survey's time than its own survey's, so a fence that counted from
+/// the listing's own survey would settle on two reads less than the settle time apart. The step whose survey stands
+/// the settle time behind the listing's own survey still waits, as does the step one microsecond short of the
+/// settle time behind the survey that followed the listing, and the step at that settle time writes the flip.
+#[test]
+fn a_fence_s_first_listing_takes_the_next_survey_s_time_and_the_fence_settles_a_settle_time_behind_it()
+ {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let own = keeping(&mut cell);
+    let dated = cell.now_us;
+    assert_eq!(dated, own + TICK_US);
+    let settling = Some(Verdict::Wait(Reason::Settling));
+    while cell.now_us <= own + SETTLE_US {
+        let waited = turn(&mut cell);
+        let behind = waited.at - own;
+        assert_eq!(
+            verdict(&waited),
+            settling,
+            "{behind} behind the listing's own survey"
+        );
+        assert!(!flipped(&cell, &lost), "{behind}");
+    }
+    cell.now_us = dated + SETTLE_US - 1;
+    let short = turn(&mut cell);
+    assert_eq!(verdict(&short), settling, "one microsecond short");
+    assert!(!flipped(&cell, &lost), "one microsecond short");
+    cell.now_us = dated + SETTLE_US;
+    let settled = turn(&mut cell);
+    let flip = settled.step.and_then(|step| step.replaced);
+    assert_eq!(flip, Some(Replaced::Flipped));
+    generation_once(&cell, &lost);
+    cell.clean();
+}
+
+/// The survey that dates a fence's first listing settles nothing, however late it comes. The loop stands still for a
+/// whole settle time behind the step that kept the listing, so its next survey stands the settle time behind the
+/// listing's own survey and gives the listing its own time. That survey's step waits, and the flip follows a settle
+/// time behind it and not one microsecond sooner.
+#[test]
+fn the_survey_that_dates_a_fence_s_first_listing_settles_nothing_however_late_it_comes() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let own = keeping(&mut cell);
+    let dated = own + SETTLE_US;
+    cell.now_us = dated;
+    let dating = turn(&mut cell);
+    assert_eq!(verdict(&dating), Some(Verdict::Wait(Reason::Settling)));
+    assert!(!flipped(&cell, &lost), "the dating survey");
+    while cell.now_us < dated + SETTLE_US {
+        let waited = turn(&mut cell);
+        assert!(!flipped(&cell, &lost), "{}", waited.at - dated);
+    }
+    cell.now_us = dated + SETTLE_US - 1;
+    turn(&mut cell);
+    assert!(!flipped(&cell, &lost), "one microsecond short");
+    cell.now_us = dated + SETTLE_US;
+    let settled = turn(&mut cell);
+    let flip = settled.step.and_then(|step| step.replaced);
+    assert_eq!(flip, Some(Replaced::Flipped));
+    generation_once(&cell, &lost);
+}
+
+/// A survey with no actuation behind it dates a fence's first listing: the listing takes its time at the start of
+/// the survey that follows it, and not at the next step that reaches the fence. The flip follows a settle time
+/// behind that survey and not one microsecond sooner.
+#[test]
+fn a_survey_with_no_fence_step_behind_it_dates_a_fence_s_first_listing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    keeping(&mut cell);
+    let dated = cell.now_us;
+    drop(cell.survey());
+    cell.now_us += TICK_US;
+    let settling = Some(Verdict::Wait(Reason::Settling));
+    while cell.now_us < dated + SETTLE_US {
+        let waited = turn(&mut cell);
+        let behind = waited.at - dated;
+        assert_eq!(verdict(&waited), settling, "{behind} behind the survey");
+        assert!(!flipped(&cell, &lost), "{behind}");
+    }
+    cell.now_us = dated + SETTLE_US - 1;
+    let short = turn(&mut cell);
+    assert_eq!(verdict(&short), settling, "one microsecond short");
+    assert!(!flipped(&cell, &lost), "one microsecond short");
+    cell.now_us = dated + SETTLE_US;
+    let settled = turn(&mut cell);
+    let flip = settled.step.and_then(|step| step.replaced);
+    assert_eq!(flip, Some(Replaced::Flipped));
+    generation_once(&cell, &lost);
+    cell.clean();
+}
+
+/// What drops a fence's first listing in a row of
+/// `each_drop_of_a_fence_s_first_listing_drops_one_that_has_no_time`.
+#[derive(Debug, Clone, Copy)]
+enum Dropped {
+    /// Another step of the keeping call lists the volume with this entry, the owner's instance for `None`
+    /// (`ZoneLoop::saw`).
+    Seen(Option<&'static str>),
+    /// Another step of the keeping call reads the volume unlisted (`ZoneLoop::unread`).
+    Unread,
+    /// A whole survey listing shows the owner's instance on the volume (`ZoneLoop::forget_sighted`).
+    Row,
+    /// A whole survey listing omits the volume (`ZoneLoop::forget_sighted`, LISTED-VOLUME).
+    Omitted,
+    /// The rows that a refused listing read show the owner's instance (`ZoneLoop::forget_seen`).
+    Refused,
+    /// A survey reads no whole listing (`ZoneLoop::none_listed`).
+    Unlisted,
+    /// A detach request of the fence (`ZoneLoop::fence_sent`).
+    Sent,
+    /// The fence's renewal behind a barrier (`ZoneLoop::fence_barred`).
+    Barred,
+    /// A second fence step of the keeping call, whose attaching host a report disowns.
+    Contradicted,
+    /// A second fence step of the keeping call, whose fresh read fails over a sighting of the owner's instance.
+    Failed,
+    /// The next survey's listing shows the owner's instance.
+    Sighting,
+    /// The next survey's listing fails.
+    Survey,
+}
+
+/// Runs rounds through the one whose step keeps the fence's first clean listing, and returns that round's survey.
+fn keeping_survey(cell: &mut Cell) -> Survey {
+    for _ in 0..FLIP_TICKS {
+        let (survey, _) = cell.tick();
+        if cell.zone.fence_kept(shard(1)).is_some() {
+            return survey;
+        }
+    }
+    panic!("no first listing within {FLIP_TICKS} ticks");
+}
+
+/// A second fence step of the call that `survey` planned, at the survey's time, over a tick that holds `sighted`
+/// as an earlier step's listing of the displaced volume. The loop's own plan holds one fence step a call, so
+/// this is how an arm of `ZoneLoop::fence` meets a first listing that has no time yet.
+fn second_step(cell: &mut Cell, survey: &Survey, disowned: bool, sighted: Option<&str>) -> Stepped {
+    let view = survey.observation().zone.as_ref().expect("a whole view");
+    let mut ordered: Vec<&ShardView> = view.shards.iter().collect();
+    ordered.sort_by_key(|held| held.shard);
+    let (_, started_us, surveyed_us) = cell.zone.survey.times().expect("a survey");
+    let witness = cell.zone.fence_witness(shard(1), None);
+    let witness = witness.expect("the fence's witness");
+    let mut fresh = BTreeMap::new();
+    if let Some(id) = sighted {
+        fresh.insert(witness.volume(), vec![vec![id.to_owned()]]);
+    }
+    let mut tick = Tick {
+        view,
+        ordered,
+        now_us: surveyed_us,
+        surveyed_us,
+        started_us,
+        ended: BTreeSet::new(),
+        fresh,
+        named: BTreeSet::new(),
+        settling: BTreeSet::new(),
+        fenced: BTreeSet::new(),
+        marks: Marks::new(),
+        silent: survey.silent(),
+        taking: survey.taking(),
+        failed: survey.failed(),
+        picks: &survey.plan().picks,
+    };
+    (cell.zone).fence(&mut tick, &witness, disowned, &mut cell.fixture.world)
+}
+
+/// A fence's first listing has no time from the step that keeps it to the start of the next survey, which gives it
+/// that survey's time. Whatever drops a first listing drops one that has no time yet: a sighting or an unread answer
+/// of another step of the keeping call, each rule of a survey's listing, a detach request, the fence's renewal
+/// behind a barrier, and a fence step that reads a contradicted witness or a failed fresh read. The survey's rules
+/// and the fence's arms are called behind the keeping step, since in the loop's own order the next survey's start
+/// dates the listing ahead of them. Behind each drop the fence holds no listing, and the flip follows a first
+/// listing kept behind the drop, so no sooner than a tick and a settle time behind the next survey. The last two
+/// rows run the next survey itself: its start dates the listing, and its listing then drops it.
+#[test]
+fn each_drop_of_a_fence_s_first_listing_drops_one_that_has_no_time() {
+    let Fenced { mut cell, .. } = fenced_zone();
+    let own = keeping(&mut cell);
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(None), "no time yet");
+    drop(cell.survey());
+    let dated = Some(Some(own + TICK_US));
+    assert_eq!(cell.zone.fence_kept(shard(1)), dated, "the next survey");
+    let drops = [
+        Dropped::Seen(None),
+        Dropped::Seen(Some("")),
+        Dropped::Seen(Some("i-0BAD")),
+        Dropped::Unread,
+        Dropped::Row,
+        Dropped::Omitted,
+        Dropped::Refused,
+        Dropped::Unlisted,
+        Dropped::Sent,
+        Dropped::Barred,
+        Dropped::Contradicted,
+        Dropped::Failed,
+        Dropped::Sighting,
+        Dropped::Survey,
+    ];
+    for dropped in drops {
+        let Fenced { mut cell, lost, .. } = fenced_zone();
+        let survey = keeping_survey(&mut cell);
+        let kept = cell.zone.fence_kept(shard(1));
+        assert_eq!(kept, Some(None), "{dropped:?}: no time yet");
+        let owner = instance(lost.owner.get());
+        let shown = [owner.as_str().to_owned()];
+        let witness = cell.zone.fence_witness(shard(1), None);
+        let witness = witness.expect("the fence's witness");
+        match dropped {
+            Dropped::Seen(entry) => {
+                let seen = [entry.unwrap_or(owner.as_str()).to_owned()];
+                cell.zone.saw(&mut BTreeMap::new(), lost.active, &seen);
+            }
+            Dropped::Unread => cell.zone.unread(lost.active),
+            Dropped::Row => {
+                let mut rows = cell.fixture.world.volumes.clone();
+                let row = rows.iter_mut().find(|row| row.volume == lost.active);
+                row.unwrap().attachments = shown.to_vec();
+                cell.zone.forget_sighted(&rows);
+            }
+            Dropped::Omitted => {
+                let rows = cell.fixture.world.omitting(lost.active);
+                cell.zone.forget_sighted(&rows);
+            }
+            Dropped::Refused => {
+                let rows = [(lost.active, &shown[..])];
+                cell.zone.forget_seen(rows.into_iter());
+            }
+            Dropped::Unlisted => cell.zone.none_listed(),
+            Dropped::Sent => {
+                let sent = crate::failover::zone_loop::reclaim::Sent {
+                    at_us: cell.now_us,
+                    returned_us: None,
+                    undated: false,
+                };
+                cell.zone.fence_sent(&witness, owner, sent);
+            }
+            Dropped::Barred => cell.zone.fence_barred(&witness),
+            Dropped::Contradicted => {
+                let stepped = second_step(&mut cell, &survey, true, None);
+                assert!(
+                    matches!(stepped, Stepped::Contradicted { sighted: false }),
+                    "{stepped:?}"
+                );
+            }
+            Dropped::Failed => {
+                cell.fixture.world.faults.unlisted.insert(lost.active);
+                let stepped = second_step(&mut cell, &survey, false, Some(owner.as_str()));
+                assert!(matches!(stepped, Stepped::Listed { .. }), "{stepped:?}");
+                cell.fixture.world.faults.unlisted.clear();
+            }
+            Dropped::Sighting => {
+                cell.fixture.world.attach(lost.active, owner);
+                turn(&mut cell);
+            }
+            Dropped::Survey => {
+                cell.fixture.world.faults.volumes = true;
+                turn(&mut cell);
+                cell.fixture.world.faults.volumes = false;
+            }
+        }
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "{dropped:?}");
+        let resumed = cell.now_us;
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(
+            flip_at >= resumed + TICK_US + SETTLE_US,
+            "{dropped:?}: flip {flip_at}, the next survey {resumed}"
+        );
+        generation_once(&cell, &lost);
+    }
+}
+
+/// A kept first listing with no time settles nothing. A second fence step of the keeping call reads both listings
+/// clean, at a survey time more than a settle time above zero, so a step that read the missing time as a time
+/// would settle. It stops settling instead and leaves the listing kept with no time, and no flip is written. The
+/// loop's own plan holds one fence step a call and the next survey's start dates the listing ahead of the next
+/// step, so the step is called directly, as the rows of the drops' case call it.
+#[test]
+fn a_clean_fence_step_over_a_first_listing_that_has_no_time_settles_nothing() {
+    let Fenced { mut cell, lost, .. } = fenced_zone();
+    let survey = keeping_survey(&mut cell);
+    let (_, _, surveyed_us) = cell.zone.survey.times().expect("a survey");
+    assert!(
+        surveyed_us > SETTLE_US,
+        "the keeping survey at {surveyed_us}"
+    );
+    assert_eq!(cell.zone.fence_kept(shard(1)), Some(None), "no time yet");
+    let stepped = second_step(&mut cell, &survey, false, None);
+    let settling = Verdict::Wait(Reason::Settling);
+    assert!(
+        matches!(stepped, Stepped::Stop(verdict) if verdict == settling),
+        "{stepped:?}"
+    );
+    let kept = cell.zone.fence_kept(shard(1));
+    assert_eq!(kept, Some(None), "still kept, still with no time");
+    assert!(!flipped(&cell, &lost));
 }

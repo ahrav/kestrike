@@ -99,6 +99,8 @@ impl Lane {
             let text = json::line(&Value::Object(value.clone()));
             fs::write(self.evidence().join(name), text).unwrap();
         }
+        fs::write(self.evidence().join("commit.txt"), "r1\n").unwrap();
+        fs::write(self.evidence().join("end.txt"), "0\n").unwrap();
     }
 
     /// The derived receipt and the codes of its refusals at the revision `r1`.
@@ -163,12 +165,35 @@ fn an_honest_lane_derives_a_completed_receipt_of_its_passing_sites() {
         &no_gap,
     )
     .unwrap();
-    assert_eq!(refusals.len(), 1);
-    assert_eq!(refusals[0].code, "unbound-revision");
+    let reasons: Vec<String> = refusals
+        .iter()
+        .map(|refused| format!("{}: {}", refused.code, json::line(&refused.reason)))
+        .collect();
     assert_eq!(
-        json::line(&refusals[0].reason),
-        r#""the scan's revision 'r1', expected r2""#
+        reasons,
+        [
+            r#"unbound-revision: "the scan's revision 'r1', expected r2""#,
+            r#"unbound-revision: "the lane run is held to no commit it ran on: its commit.txt holds \"r1\\n\", and the judged commit is r2""#,
+        ]
     );
+    fs::remove_file(lane.evidence().join("commit.txt")).unwrap();
+    assert_eq!(lane.judged(None).1, ["unbound-revision"]);
+}
+
+#[test]
+fn a_credited_report_stands_only_beside_its_lane_s_end_of_0_and_no_failure() {
+    let lane = Lane::new();
+    let end = lane.evidence().join("end.txt");
+    let failure = lane.evidence().join("failure.txt");
+    let codes = || lane.judged(None).1;
+    assert_eq!(codes(), [] as [&str; 0]);
+    fs::write(&failure, "the barrier scan exited 120; see report.json\n").unwrap();
+    assert_eq!(codes(), ["tool-failure"], "a failed lane");
+    fs::remove_file(&failure).unwrap();
+    fs::write(&end, "120\n").unwrap();
+    assert_eq!(codes(), ["tool-failure"], "an end other than 0");
+    fs::remove_file(&end).unwrap();
+    assert_eq!(codes(), ["tool-failure"], "a lane that was killed");
 }
 
 #[test]
@@ -579,4 +604,88 @@ fn a_report_that_is_no_object_and_a_failed_callers_start_are_faults() {
             .starts_with("Crash: unreadable declaration "),
         "{fault}"
     );
+}
+
+/// A valid list of gaps whose parse finds no room is a crash of the read, which names the
+/// start and the reservation, and no run that printed another document. The stand-in prints
+/// one array of 16,384 texts. Under the thread's limit the reader is refused the one
+/// reservation that takes the array past 4,096 values, room for one more value, and with the
+/// limit lifted the same output is the list. The control is an output that is no JSON ahead
+/// of its wide array, which is the crash of a run that printed no list under the limit, on no
+/// refused request, and without it. A reader on the parser that takes no refusal ends the
+/// test executable at the refused reservation, through the allocation error handler. The
+/// crash carries the mark of a refused reservation (`Crash::found_no_room`) and the
+/// control's carries none; a start that builds its crash with no mark fails.
+#[test]
+fn a_list_of_gaps_whose_parse_finds_no_room_is_a_crash_of_the_read_and_no_other_list() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::starts_tests::stand_in;
+    use crate::verify_receipts::test_support::{ROOM, WIDE, no_room, wide};
+
+    let scratch = Scratch::new("barrier-gaps-no-room");
+    let starts = stand_in(&scratch, "cat \"$0.printed\"\n");
+    let printed = scratch.0.join("supervisor.printed");
+    let evidence = scratch.0.join("evidence");
+    let names = [Text::from("a::caller")];
+    let gaps = |first: &str| wide(first, r#""a""#);
+    let read = || {
+        let gaps = super::callers_gaps(&starts, &evidence, &names);
+        gaps.map(|gaps| gaps.len())
+            .map_err(|crash| (crash.to_string(), crash.found_no_room()))
+    };
+
+    fs::write(&printed, gaps(r#""a""#)).unwrap();
+    let fault = format!(
+        "scan-tag-compare callers-gaps --evidence={} -- a::caller printed an output whose read \
+         found no room: {}",
+        evidence.display(),
+        no_room(&gaps(r#""a""#))
+    );
+    assert_eq!(refusals(|| limited(ROOM, read)), (Err((fault, true)), 1));
+    assert_eq!(read(), Ok(WIDE));
+
+    fs::write(&printed, gaps("NaN")).unwrap();
+    let blamed = "scan-tag-compare callers-gaps printed no list of gaps".to_owned();
+    let blamed = Err((blamed, false));
+    assert_eq!(refusals(|| limited(ROOM, read)), (blamed.clone(), 0));
+    assert_eq!(read(), blamed);
+}
+
+/// An extents record or a build identity whose read finds no room is the fault of that read,
+/// and no record the lane fails to hold. Each record stands as the honest lane wrote it with
+/// one member more, an array of 16,384 numbers. Under the thread's limit the reader is
+/// refused the one reservation that takes the array past 4,096 values, room for one more
+/// value, and the receipt ends with the crash that names the file and that reservation. With
+/// the limit lifted the same record is read and the receipt is derived. A receipt that takes
+/// every crash of the read as a record it cannot read is derived under the limit, with the
+/// refusal `unbound-input` for the extents record and `identity` for the build identity.
+#[test]
+fn a_record_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_record_the_lane_lacks() {
+    use crate::heap::{limited, refusals};
+    use crate::verify_receipts::test_support::{ROOM, no_room, wide};
+
+    for name in ["extents.json", "identity.json"] {
+        let lane = Lane::new();
+        let path = lane.evidence().join(name);
+        let honest = fs::read_to_string(&path).unwrap();
+        let widened = honest.replacen('{', &format!(r#"{{"samples": {}, "#, wide("0", "0")), 1);
+        fs::write(&path, &widened).unwrap();
+        let receipt = || {
+            let derived = barrier_receipt(&lane.scratch.0, &lane.evidence(), &no_gap);
+            derived
+                .map(|(_, refusals)| refusals.len())
+                .map_err(|fault| (fault.to_string(), fault.found_no_room()))
+        };
+        let fault = format!(
+            "Crash: unreadable {}: {}",
+            path.display(),
+            no_room(&widened)
+        );
+        let under = refusals(|| limited(ROOM, receipt));
+        assert_eq!(under, (Err((fault, true)), 1), "{name}");
+        assert!(
+            receipt().is_ok(),
+            "{name}: with room the receipt is derived"
+        );
+    }
 }

@@ -114,8 +114,8 @@ fn check_premises(frames: &[Staged], kinds: &[Kind], pieces: [usize; 3]) {
     let data = object();
     assert_eq!(
         kinds,
-        [Kind::Start, Kind::Data, Kind::Data, Kind::Data],
-        "premise: one poll staged START and the three fragments"
+        [Kind::Data, Kind::Data, Kind::Data],
+        "premise: one poll staged the three fragments"
     );
     for (at, frame) in frames.iter().enumerate() {
         assert_eq!(

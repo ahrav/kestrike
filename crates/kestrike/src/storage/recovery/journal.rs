@@ -4,7 +4,7 @@
 //!
 //! A position word holds [`NO_RECORD`] for a retired slot that waits on no block, the position of the suffix block a retired resident waits for, or a parked retirement's epoch marker ([`PARKED_EPOCH`]) until the service hold that retires the slot or converts the park ends that registration; a retirement that loses the capture mutex leaves the marker for a later pass. Every marker lies above every position [`reusable`](super::reusable) admits while admission is open, so a slot whose word holds one stays held.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
 use super::super::coverage::release;
 use super::super::device::BlockWrite;
@@ -45,8 +45,12 @@ pub(crate) struct JournalWords {
     pub(crate) applied: AtomicU64,
     /// Set once the open volume's metadata halts; service then counts no retired slot as awaiting.
     pub(crate) halted: AtomicBool,
+    /// `returned` records that room came back to the pool.
+    pub(crate) returned: AtomicBool,
     /// Set by the claim of the words' one publication ([`JournalWords::claim`]) and never cleared.
     claimed: AtomicBool,
+    /// `strayed` stays true after the first metadata-area write whose terminal result differs from `Written`.
+    strayed: AtomicBool,
     /// The block-write verdict word: `ATOMIC` and `SEALED` encode the `BlockWrite` variants, and readers read every other value, zero included, as `None`.
     block_write: std::sync::atomic::AtomicU8,
     /// The shard of the attached authority; zero reads as absent.
@@ -57,6 +61,46 @@ pub(crate) struct JournalWords {
     layout_units: AtomicU64,
     /// That layout's slot count `K`, slot units `S` and entry cap `N_max`.
     layout_shape: [std::sync::atomic::AtomicU32; 3],
+    /// The suffix log's [`room_stamp`](super::suffix::SuffixLog::room_stamp), stored by `Pool::suffix_wake`.
+    pub(crate) room: std::sync::atomic::AtomicU16,
+}
+
+/// The words of the return rule, read without the gate. They stand in the pool outside every mapping, so the
+/// control mapping keeps its size, and they start all zero.
+#[derive(Debug, Default)]
+pub(crate) struct ReturnWords {
+    /// One past the LSN of the highest recorded removal whose slot service returned, raised with `fetch_max`.
+    pub(crate) freed: AtomicU64,
+    /// The certified end of the tenure's suffix that the store acknowledged, raised with `fetch_max` and release
+    /// from each adopted record. Service loads it with acquire and returns no slot whose removal's block lies at
+    /// or above it while admission is open.
+    pub(crate) certain: AtomicU64,
+    /// Whether the storage asks the store for a certified end. Service sets and clears it under the pool gate, and a
+    /// claim refused for room sets it there while a slot is retired.
+    pub(crate) asks: AtomicBool,
+    /// `presses` is true when the request reported by `asks` serves a claim.
+    pub(crate) presses: AtomicBool,
+    /// Whether a retired slot awaits its return: a retirement sets it under the pool gate, and service clears it
+    /// there once no slot is retired.
+    pub(crate) awaited: AtomicBool,
+    /// `fills` records whether an owner fill waits for room.
+    pub(crate) fills: AtomicBool,
+    /// The calls of slot service in a row whose walk of the retired set covered no position. Service reads and writes
+    /// it under the pool gate.
+    pub(crate) unwalked: AtomicU8,
+    /// The evicted slots that left the order with their block certified and wait on a reader in grace, and a block at
+    /// or below that of each, which means nothing at a count of zero. Service writes both under the pool gate.
+    pub(crate) behind: AtomicU64,
+    pub(crate) behind_from: AtomicU64,
+}
+
+impl ReturnWords {
+    /// The block at or above which a removal's slot can still be on its way back though the certified end passed it, or
+    /// `None` where no evicted slot waits on a reader alone.
+    pub(crate) fn held_from(&self) -> Option<u64> {
+        let held = self.behind.load(Ordering::Relaxed) != 0;
+        held.then(|| self.behind_from.load(Ordering::Relaxed))
+    }
 }
 
 const ATOMIC: u8 = 1;
@@ -96,6 +140,14 @@ impl JournalWords {
     #[cfg(test)]
     pub(crate) fn set_block_write(&self, write: BlockWrite) {
         self.store_block_write(write);
+    }
+
+    pub(crate) fn stray(&self) {
+        self.strayed.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn strayed(&self) -> bool {
+        self.strayed.load(Ordering::Relaxed)
     }
 
     pub(crate) fn block_write(&self) -> Option<BlockWrite> {
@@ -178,6 +230,13 @@ impl JournalWords {
             bound.units == units && bound.check_floor().is_ok() && delta_blocks(&bound) > 0
         };
         self.block_write().is_some() && !self.bound().is_some_and(opens)
+    }
+
+    /// The bound layout reserves its trailing `delta_blocks` units for delta blocks.
+    pub(crate) fn delta_region(&self, units: u64) -> Option<std::ops::Range<u64>> {
+        let bound = self.bound().filter(|bound| bound.units == units)?;
+        let blocks = delta_blocks(&bound);
+        (blocks > 0).then(|| units - blocks..units)
     }
 }
 

@@ -2,7 +2,9 @@
 //! judged with the running kernel's `kcmp` over this process's own threads;
 //! its reading of a process table that several reader threads share; and
 //! its passes over one table, timed by the pass's own opens of a ring's
-//! `fdinfo`, where a listener of system calls holds the reader.
+//! `fdinfo`, where a listener of system calls holds the reader; and its
+//! reads of a ring's open record, which a listener fails or interrupts in
+//! the kernel's place.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,6 +20,7 @@ use super::fixture::{
     Fixture, RELEASE, Slots, TRACER, held_at_opens, hold_ring, listened_behind_opens, ring_info,
     ring_info_listing,
 };
+use super::host::CHUNK;
 use super::identity::{IdentityError, ring_label};
 use super::reading_label_tests::printed;
 use super::rings::{Kernel, registered_files};
@@ -1007,6 +1010,105 @@ fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
             assert_eq!(
                 printed(ring_label(Unanswered::Passes)),
                 "kestrike-bind: identity: unverifiable what=rings-passes"
+            );
+        },
+    );
+}
+
+/// Runs `body` under the listener of [`listened_behind_opens`], which
+/// answers reads of a piece of `record`, a ring's record by its path as
+/// the kernel shows it, with an interrupt in the kernel's place, as a
+/// host's system call policy can: from the record's first read on,
+/// `ahead` reads in a row are interrupted and the next one runs. `at` runs
+/// ahead of each interrupt's answer, with the count of reads interrupted
+/// up to it. Returns `body`'s value and the count of reads interrupted.
+fn interrupted_at_its_reads<T: Send>(
+    record: &Path,
+    ahead: usize,
+    mut at: impl FnMut(usize),
+    body: impl FnOnce() -> T + Send,
+) -> (T, usize) {
+    let (mut reads, mut interrupted) = (0, 0);
+    let value = listened_behind_opens(body, |call, open| {
+        if call != libc::SYS_read || open != record {
+            return None;
+        }
+        reads += 1;
+        (reads % (ahead + 1) != 0).then(|| {
+            interrupted += 1;
+            at(interrupted);
+            libc::EINTR
+        })
+    });
+    (value, interrupted)
+}
+
+/// A read of a ring's record that the host interrupts is made again, and
+/// the eighth interrupt in a row, with no byte read between them, is the
+/// read's error: a policy that answers each read with an interrupt would
+/// otherwise hold the reading for as long as it answers so. While the
+/// ring's task stands the reading refuses as unread, under the rings'
+/// unread label, and reads the ring no further: the listener here
+/// interrupts the first eight reads of the record and would let the ninth
+/// run, and it answers eight. Controls: seven interrupts ahead of each
+/// read that runs, of a record longer than one piece and of its end, cost
+/// the reading nothing, since a read that returns bytes sets the count
+/// back; and where the task has vanished by the eighth interrupt, here as
+/// the listener removes its directory ahead of that answer, the interrupt
+/// reaches the reading as a missing record, as every failed read under a
+/// vanished task does, and the reading, which has read no byte of the
+/// record by then, answers without the ring.
+#[test]
+fn a_ring_s_record_interrupted_at_eight_reads_in_a_row_refuses_as_unread() {
+    exact_child::run(
+        "bind::rings_tests::a_ring_s_record_interrupted_at_eight_reads_in_a_row_refuses_as_unread",
+        CHILD_DEADLINE,
+        || {
+            let fixture = Fixture::new(4096);
+            hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+            let record = fs::canonicalize(fixture.host.proc.join("4242/fdinfo/5")).unwrap();
+            let reading = || (fixture.host).registered_through(|name| name == "nvme1n1", false);
+            let read = Ok(vec!["nvme1n1".to_owned()]);
+            assert_eq!(
+                interrupted_at_its_reads(&record, 8, |_| {}, reading),
+                (Err(Unanswered::Unread), 8),
+                "the reading and the reads interrupted, eight interrupts in a row"
+            );
+            assert_eq!(
+                printed(ring_label(Unanswered::Unread)),
+                "kestrike-bind: identity: unverifiable what=rings-unread"
+            );
+
+            let mut files = vec!["/srv/files/registered"; 1024];
+            files.push("/dev/nvme1n1");
+            let long = ring_info(&files);
+            assert!(
+                long.len() > CHUNK,
+                "premise: the record, {} bytes, is longer than one piece of the read",
+                long.len()
+            );
+            fixture.file("proc/4242/fdinfo/5", &long);
+            let (answer, interrupts) = interrupted_at_its_reads(&record, 7, |_| {}, reading);
+            assert_eq!(
+                answer, read,
+                "control: seven interrupts ahead of each read that runs"
+            );
+            assert!(
+                interrupts >= 3 * 7 && interrupts % 7 == 0,
+                "premise: seven interrupts stood ahead of each read of the record's two pieces \
+                 and of its end, {interrupts} in all"
+            );
+
+            let process = fixture.host.proc.join("4242");
+            let vanish = |interrupts| {
+                if interrupts == 8 {
+                    fs::remove_dir_all(&process).unwrap();
+                }
+            };
+            assert_eq!(
+                interrupted_at_its_reads(&record, 8, vanish, reading),
+                (Ok(Vec::new()), 8),
+                "control: the task vanished by the eighth interrupt"
             );
         },
     );

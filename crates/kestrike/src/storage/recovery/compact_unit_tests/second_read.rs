@@ -33,7 +33,7 @@ fn decode_of(slot: &Slot) -> SlotDecode {
 fn land(decode: &mut SlotDecode, first: usize, units: &[Unit]) {
     let bytes = units.iter().flat_map(|unit| unit.iter().copied()).collect();
     let job = decode.window(first as u32, units.len() as u32, bytes);
-    settle(decode, Some(job));
+    settle(decode, job);
 }
 
 fn land_twice(decode: &mut SlotDecode, at: usize, first: &[Unit], second: &[Unit]) {
@@ -166,6 +166,7 @@ fn held_by(load: &SlotLoad) -> bool {
         outcome: MetadataOutcome::Unloadable(refusal),
         cause: load.cause,
         unread_units: damage.unread.len() as u32,
+        failed_read: false,
         unread_blocks: 0,
         authority: State::Serving,
         identity: true,
@@ -426,7 +427,7 @@ fn copied(decode: &mut SlotDecode, first: usize, units: &[Unit]) -> Work {
     units
         .iter()
         .for_each(|unit| copy.extend_from_slice(&unit[..]));
-    decode.window(first as u32, units.len() as u32, copy)
+    (decode.window(first as u32, units.len() as u32, copy)).expect("unit 0 settled the routing")
 }
 
 #[test]

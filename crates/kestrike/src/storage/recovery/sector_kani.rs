@@ -131,9 +131,9 @@ mod verification {
     #[kani::proof]
     #[kani::unwind(17)]
     fn the_stamp_predicate_admits_a_unit_exactly_when_its_later_sectors_name_the_identity() {
-        let bytes: [u8; UNIT] = kani::any();
+        let bytes: [u8; LONGEST] = kani::any();
         let id = identity();
-        let admitted = stamped(&bytes, id);
+        let admitted = stamped(&bytes[..UNIT], id);
         let foreign = (1..SECTORS)
             .filter(|&sector| !names(&bytes, sector, id))
             .count();
@@ -143,6 +143,10 @@ mod verification {
         assert!(
             admitted == tagged(&bytes, id),
             "stamped admits a unit exactly when its later sectors name the identity"
+        );
+        assert!(
+            !stamped(&bytes[..UNIT + 1], id) && !stamped(&bytes, id),
+            "stamped refuses a slice longer than a unit"
         );
     }
 
@@ -237,6 +241,43 @@ mod verification {
 
     fn in_tag(at: usize) -> bool {
         (1..SECTORS).any(|sector| (sector * SECTOR..sector * SECTOR + TAG).contains(&at))
+    }
+
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn the_stamp_writes_the_identity_into_the_seven_tags_and_keeps_every_other_byte() {
+        let before: [u8; UNIT] = kani::any();
+        let id = identity();
+        let mut unit = before;
+        stamp(&mut unit, id);
+        let at: usize = kani::any();
+        kani::assume(at < UNIT);
+        kani::cover!(at == 0);
+        kani::cover!(at == SECTOR + TAG);
+        kani::cover!(at == UNIT - 1);
+        kani::cover!(in_tag(at) && unit[at] != before[at]);
+        assert!(
+            in_tag(at) || unit[at] == before[at],
+            "stamp keeps every byte outside the seven tags"
+        );
+        assert!(
+            tagged(&unit, id),
+            "stamp writes the identity's two words into each tag"
+        );
+    }
+
+    #[kani::proof]
+    #[kani::unwind(8)]
+    fn a_planted_stamp_over_sector_0_changes_a_byte_outside_the_tags() {
+        let before: [u8; UNIT] = kani::any();
+        let id = identity();
+        let mut unit = before;
+        stamp(&mut unit, id);
+        write_word(&mut unit, 0..1, 0, id.session);
+        write_word(&mut unit, 0..1, 8, id.sequence);
+        let at: usize = kani::any();
+        kani::assume(at < UNIT);
+        kani::cover!(!in_tag(at) && unit[at] != before[at] && tagged(&unit, id));
     }
 
     #[kani::proof]

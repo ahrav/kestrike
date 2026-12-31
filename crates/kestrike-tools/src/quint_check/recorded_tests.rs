@@ -104,12 +104,72 @@ pub(super) fn blobs(document: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 pub(super) fn other_blob(file: &Path, id: &str) -> Option<String> {
-    let found = blob_id::<sha1::Sha1>(&super::sweep_tests::path_bytes(file).unwrap());
+    let bytes = super::sweep_tests::path_bytes(file).unwrap();
+    let found = blob_id::<sha1::Sha1>(&bytes[..super::forms::opening_end(&bytes)]);
     (found != id).then_some(found)
 }
 
 pub(super) fn noticed(line: &str) {
     eprintln!("{line}");
+}
+
+/// `BEHIND` lists `(family, model)` pairs whose recorded model text differs from the checkout's.
+const BEHIND: &[(&str, &str)] = &[
+    ("identity", "identity.qnt"),
+    ("tenure", "tenure.qnt"),
+    ("saturation", "saturation.qnt"),
+    ("join", "saturation.qnt"),
+    ("settle", "settle.qnt"),
+    ("window", "window.qnt"),
+    ("suffix", "suffix.qnt"),
+    ("join", "suffix.qnt"),
+    ("prefix", "prefix.qnt"),
+    ("join", "prefix.qnt"),
+];
+
+/// `stands` requires [`BEHIND`] to name the recording exactly while its model differs from the checkout's.
+pub(super) fn stands(family: &str, model: &str, same: bool) -> Result<(), String> {
+    named_behind(BEHIND, family, model, same)
+}
+
+fn named_behind(
+    behind: &[(&str, &str)],
+    family: &str,
+    model: &str,
+    same: bool,
+) -> Result<(), String> {
+    match (same, behind.contains(&(family, model))) {
+        (true, false) | (false, true) => Ok(()),
+        (false, false) => Err(format!(
+            "{family}: the recording was taken over another text of {model}: take its rows again, or \
+             name it in BEHIND"
+        )),
+        (true, true) => Err(format!(
+            "{family}: BEHIND names the recording, and {model} is the text it was taken over"
+        )),
+    }
+}
+
+#[test]
+fn a_recording_over_another_text_of_its_model_stands_only_where_it_is_named() {
+    let behind = [("join", "coverage.qnt")];
+    let judged = |family, model, same| named_behind(&behind, family, model, same);
+    assert_eq!(judged("join", "coverage.qnt", false), Ok(()));
+    assert_eq!(judged("join", "capture.qnt", true), Ok(()));
+    for (family, model) in [("join", "capture.qnt"), ("coverage", "coverage.qnt")] {
+        let refusal = format!(
+            "{family}: the recording was taken over another text of {model}: take its rows again, or \
+             name it in BEHIND"
+        );
+        assert_eq!(judged(family, model, false), Err(refusal));
+    }
+    assert_eq!(
+        judged("join", "coverage.qnt", true),
+        Err(
+            "join: BEHIND names the recording, and coverage.qnt is the text it was taken over"
+                .to_owned()
+        )
+    );
 }
 
 /// A directed reach twin runs a recipe of N actions and expects a violation of the invariant its `extra`
@@ -954,6 +1014,7 @@ pub(super) fn family(document: &str, name: &str) -> Result<Compared, String> {
     if let Some(notice) = &compared.notice {
         println!("{notice}");
     }
+    stands(name, &format!("{name}.qnt"), compared.same)?;
     Ok(compared)
 }
 
@@ -1531,8 +1592,8 @@ fn a_run_table_family_s_recording_holds_in_a_tree_without_its_module() {
         ("saturation", include_str!("saturation_recorded.json"), 26),
         ("settle", include_str!("settle_recorded.json"), 37),
         ("watchdog", include_str!("watchdog_recorded.json"), 24),
-        ("watermark", include_str!("watermark_recorded.json"), 133),
-        ("window", include_str!("window_recorded.json"), 63),
+        ("watermark", include_str!("watermark_recorded.json"), 146),
+        ("window", include_str!("window_recorded.json"), 96),
     ];
     let named = documents.iter().map(|(name, ..)| *name);
     let born = names_tests::born();
@@ -1669,12 +1730,17 @@ fn a_replay_named_for_the_detect_witnesses_requires_committed_traces_in_every_re
                 name,
                 "binder"
                     | "capture"
+                    | "coverage"
                     | "creation"
                     | "detect"
+                    | "displaced"
                     | "keyops"
                     | "loss"
+                    | "prefix"
+                    | "preserve"
                     | "route"
                     | "standbys"
+                    | "suffix"
                     | "tenure"
             ),
             "{name}"
@@ -1782,7 +1848,7 @@ fn each_new_familys_constants_hold_its_declared_defaults_in_order_and_a_setting_
         ("report", &[("BOUND", "7")]),
         ("saturation", &[("BOUND", "8"), ("INIT", "init")]),
         ("watermark", &[("BOUND", "9")]),
-        ("window", &[("BOUND", "14")]),
+        ("window", &[("BOUND", "16")]),
     ];
     let owned = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
         pairs

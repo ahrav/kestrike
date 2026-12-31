@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-sharded-index-holds-each-enabled-shard-at-the-room-of-its-slots",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant and one of the transition of planned-handoff-to-a-target-of-one-pool-slot-fewer-clears-the-record-and-leaves-the-target-cold in verification/obligations.json, which state the visible limits of the owner's and of the target's index shards, after the index's validation began to hold each of two or more enabled shards at the limit that the slot count and the shard count give: the owner's storage of 64 slots and the target's of 63 hold two shards of 61 keys each, where they held 32 and 32 keys against 32 and 31.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's property is as it was: a planned handoff to a target of one pool slot fewer clears the record and leaves the target cold. The moved sentences name the limits of the fixture's two storages, which now follow from their slot counts under the rule of crates/kestrike/src/index/geometry.rs, whose cases stand in index::geometry::tests. The eight objects still route fewer keys to each shard than its limit, and the case host::duties::transfer_tests::target_tests::a_handoff_to_a_target_of_one_pool_slot_fewer_clears_the_record_and_leaves_the_target_cold holds the same installed counts, readings and judge."
+  }
+}

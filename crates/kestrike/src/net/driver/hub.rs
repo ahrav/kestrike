@@ -157,9 +157,26 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         }
     }
 
+    /// Datagrams the transport handed over so far.
+    pub(in crate::net) fn received(&self) -> u64 {
+        self.transport.rx_drawn()
+    }
+
     /// Datagrams dropped at the receive as of no configured endpoint.
     pub(in crate::net) fn strangers(&self) -> u64 {
         self.filing.strangers
+    }
+
+    /// Takes `hub` apart and gives its transport back. The caller holds the hub's last share: a port of a driver lives only inside the engine client it was built into, one a client, since a build whose client is refused takes that client's port back, drops it and makes no driver; and the driver's close hands `hub` over once each client is gone with the port its own close returned.
+    ///
+    /// # Panics
+    ///
+    /// Where a port of `hub` still stands, which a driver that closed each of its clients cannot leave.
+    pub(in crate::net) fn into_transport(hub: Rc<RefCell<Self>>) -> D {
+        let Some(hub) = Rc::into_inner(hub) else {
+            unreachable!("a port of the hub outlived its client")
+        };
+        hub.into_inner().transport
     }
 
     /// The leases filed and not taken.
@@ -224,10 +241,18 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
 
     /// Sends `batch` to this endpoint: the client names its owner peer 0, and the transport is handed each datagram under the endpoint's own index. For an endpoint behind the first, one call takes at most [`SEND_CHUNK`] datagrams, the prefix the send contract lets a transport take, which is every datagram the engine client hands one call.
     fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
+        self.send_counted(batch, &[])
+    }
+
+    fn send_counted(
+        &mut self,
+        batch: &[Outgoing<'_, 'm>],
+        resends: &[u8],
+    ) -> Result<usize, DatagramError> {
         let mut hub = self.hub.borrow_mut();
         // The first endpoint is the transport's peer 0 as it is its client's.
         if self.endpoint == OWNER || batch.is_empty() {
-            return hub.transport.send(batch);
+            return hub.transport.send_counted(batch, resends);
         }
         let chunk = &batch[..batch.len().min(SEND_CHUNK)];
         let mut named = [chunk[0]; SEND_CHUNK];
@@ -237,7 +262,8 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
                 ..*datagram
             };
         }
-        hub.transport.send(&named[..chunk.len()])
+        let resends = &resends[..resends.len().min(chunk.len())];
+        hub.transport.send_counted(&named[..chunk.len()], resends)
     }
 }
 

@@ -2,7 +2,9 @@
 //! refuses it, without a wait, and a thread of its own that writes each taken line to the descriptor.
 //!
 //! An incarnation offers its open line, its recovery line and its clock line to writers its caller passes, on
-//! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A
+//! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A port
+//! offers the lines of its driver's reset log the same way, on the thread that polls it, to the writer lent to
+//! it by the bring-up that attached it. A
 //! descriptor of the process is no such writer: a full pipe holds a blocking write, and a write at the file
 //! size limit, to a closed pipe or, under the terminal's `TOSTOP`, to the terminal from a background job is
 //! answered with a signal whose default action ends or stops the process with its custody held. [`Handoff`] is
@@ -28,11 +30,11 @@
 //!   one for each descriptor it writes lines to, and none for each line.
 
 use std::io::{self, Write};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
 
@@ -109,7 +111,26 @@ pub struct Handoff {
     line_bytes: usize,
     drain: Option<JoinHandle<()>>,
     /// Disconnects when the drain thread's loop has ended.
-    ended: Receiver<()>,
+    ended: Mutex<Receiver<()>>,
+}
+
+#[derive(Clone)]
+pub struct Drained(Arc<Counts>);
+
+impl Drained {
+    pub fn within(&self, bound: Duration) -> bool {
+        let began = Instant::now();
+        loop {
+            let tally = self.0.tally();
+            if tally.written + tally.failed >= tally.taken {
+                return true;
+            }
+            if began.elapsed() >= bound {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 impl Handoff {
@@ -182,13 +203,17 @@ impl Handoff {
             counts,
             line_bytes,
             drain: Some(drain),
-            ended,
+            ended: Mutex::new(ended),
         })
     }
 
     /// The counts as they stand.
     pub fn tally(&self) -> Tally {
         self.counts.tally()
+    }
+
+    pub fn drained(&self) -> Drained {
+        Drained(Arc::clone(&self.counts))
     }
 
     /// Takes `line` whole or refuses it, and counts it either way.
@@ -235,7 +260,8 @@ impl Handoff {
         let Some(drain) = self.drain.take() else {
             return;
         };
-        match self.ended.recv_timeout(bound) {
+        let ended = self.ended.get_mut().unwrap_or_else(PoisonError::into_inner);
+        match ended.recv_timeout(bound) {
             // The loop ended and the thread is at its exit: the join waits for that exit alone.
             Err(RecvTimeoutError::Disconnected) => forget_payload(drain.join()),
             // The thread sends nothing on this channel, so every other answer is the bound's.
@@ -346,4 +372,4 @@ pub fn ignore_write_signals() -> io::Result<()> {
 
 #[cfg(test)]
 #[path = "handoff_tests.rs"]
-mod tests;
+pub(super) mod tests;

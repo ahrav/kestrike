@@ -81,6 +81,7 @@ use crate::failover::records::{
     VolumeRecord, VolumeState,
 };
 use crate::failover::sim::{host, layout};
+use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Refusal, Store, StoreError, Version, Write,
@@ -88,6 +89,15 @@ use crate::storage::store::{
 use crate::storage::store_tests::{OWNER, SPARE, record, shard as sid};
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/creation.qnt");
+/// The model's `step`, whose five choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet p = PROCS.oneOf()
+    nondet op = OPS.oneOf()
+    nondet arg = ARGS.oneOf()
+    nondet fault = FAULTS.oneOf()
+    nondet page = PAGES.oneOf()
+    any {begin(p, op, arg), request(p), unknown(p, fault), release, fence(page)}
+  }";
 const STATE: &str = "creationCase::creation::st";
 /// The traces the `creation_fixtures` tool writes: ten directed recipes, then sixteen seeded runs of twenty-four
 /// steps of the model's `step`. Each seeded run's name consists of `step_` followed by its hexadecimal seed.
@@ -222,7 +232,7 @@ pub(super) fn provisioning(volume: VolumeId, layout: Layout) -> VolumeRecord {
         fence: 0,
         pairs: Vec::new(),
         events: Vec::new(),
-        shard: None,
+        shard: Some(sid()),
     }
 }
 
@@ -422,11 +432,11 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String, String, Str
                     match op.as_str() {
                         "attach" if driver == Driver::EndsAtBegin => "recorded".into(),
                         "createShard" => {
-                            outcome(reconciler.create_shard(creation(arg)), "ok", |read| {
+                            outcome(reconciler.create_shard_witnessed(creation(arg)), "ok", |read| {
                                 *read.value() == creation(arg)
                             })
                         }
-                        "provision" => outcome(reconciler.provision(volume, asked), "ok", |read| {
+                        "provision" => outcome(reconciler.provision(sid(), volume, asked, crate::failover::records::Reach::Shared), "ok", |read| {
                             *read.value() == provisioning(volume, layout())
                         }),
                         "attach" => outcome(
@@ -631,8 +641,8 @@ fn fixture(name: &str) -> &'static str {
 /// every state. Together the traces reach `init` and every event `act` the five actions of the model's `step`
 /// record, `request` as `read` and `write` and `unknown` as `commit`, `lost` and `hold`, and their `read` and
 /// `write` steps
-/// end each of the three operations with every result the model's `request` gives it. The model's `step` line is
-/// pinned, so a model whose `step` chooses among other actions fails here.
+/// end each of the three operations with every result the model's `request` gives it. The model's text holds the
+/// `step` that the traces are held to, so a model whose `step` chooses among other actions fails here.
 #[test]
 fn committed_creation_traces_replay_and_reach_every_step_choice() {
     let mut reached = BTreeSet::new();
@@ -641,11 +651,9 @@ fn committed_creation_traces_replay_and_reach_every_step_choice() {
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}")),
         );
     }
-    assert!(
-        std::str::from_utf8(MODEL).unwrap().contains(
-            "    any {begin(p, op, arg), request(p), unknown(p, fault), release, fence(page)}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
+    assert_eq!(
+        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
+        Ok(())
     );
     let actions: BTreeSet<&str> = reached.iter().map(|(act, ..)| act.as_str()).collect();
     assert_eq!(
@@ -698,6 +706,13 @@ fn generated_creation_traces_replay() {
         "core replay: traces={} actions={actions} agreement=all",
         FIXTURES.len()
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_creation_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// Each wrong driver breaks one fact of the store the model stands for, and the replay refuses it at the first

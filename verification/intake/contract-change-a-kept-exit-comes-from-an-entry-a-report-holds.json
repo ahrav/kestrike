@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-kept-exit-comes-from-an-entry-a-report-holds",
+  "kind": "contract-change",
+  "changed": "One record of verification/obligations.json changes. host-report-schema-3-bounds-labels-and-readers: the host agent keeps an exit only from a status whose own entry encodes under the status's phase and exit label, where it kept one from every status whose entry was its own; a status whose entry the codec refuses leaves a kept exit as it stands, where its exit replaced or ended that one; and the record states the sync that ends a kept exit by both parts of the compared tenure, a later generation or the exit's generation more than one attempt above its tenure, where it named the attempts alone, which the code never compared alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "Its invariant states which status gives the agent an exit and which sync ends a kept one. host::agent::tests::an_entry_the_agent_seals_under_no_status_neither_keeps_replaces_nor_ends_an_exit hands the agent a status whose own entry names a witness beside no retention account, and one whose entry carries a hold's recovery under the phase held and encodes under no phase, each with an exit of another operation; it reads the entry left out of the report and counted refused, no ended exit in the successor's report, and a valid exit kept ahead of that status still carried. With Agent::leave as it stood, the successor's report carried the exit of the entry with the witness; with a check of the entry under no phase, it carried the exit of the entry with the hold's recovery. host::agent::tests::a_kept_exit_stays_behind_a_refused_seal_until_a_sealed_report_carried_it has the writer refuse a due seal over a host gauge above its limit while the successor's entry carries the exit, syncs a record two attempts on with the retry and reads the exit in the retry's report and in none behind it; with the mark set whatever the writer answered, the retry's report carried none. Each planted form was run once and restored."
+  }
+}

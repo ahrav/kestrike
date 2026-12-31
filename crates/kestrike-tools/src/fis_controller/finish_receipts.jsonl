@@ -16,21 +16,73 @@
 {"receipt": "{\"hardware\": {\"credited\": {}, \"cases\": {\"a\": 1}}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [null]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [7]}]}}", "kind": "unreadable", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": \"test result: FAILED. 0 passed\"}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": {\"test result: FAILED. 0 passed\": 1}}]}}", "kind": "uncredited", "failed": true, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": \"test result: FAILED. 0 passed\"}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": {\"test result: FAILED. 0 passed\": 1}}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"ok\", \"test result: FAILED. 0 passed\"]}]}}", "kind": "uncredited", "failed": true, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\", 7]}]}}", "kind": "uncredited", "failed": true, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, null]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": 5}]}}", "kind": "unreadable", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": null, \"exit\": -6}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": null, \"exit\": -6}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6}, null]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 0}, {\"exit\": -9}, {\"exit\": -6}]}}", "kind": "uncredited", "failed": false, "died": -9}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6.0}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": true}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": \"-6\"}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -99999999999999999999999}]}}", "kind": "uncredited", "failed": false, "died": -99999999999999999999999}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6.0}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": true}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": \"-6\"}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -99999999999999999999999}]}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\" test result: FAILED. 0 passed\"]}]}}", "kind": "uncredited", "failed": false, "died": null}
-{"receipt": "{\"hardware\": {\"credited\": true}, \"hardware\": {\"credited\": false}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true}, \"hardware\": {\"credited\": false}}", "kind": "unreadable", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": NaN}}", "kind": "credited", "failed": false, "died": null}
 {"receipt": " {\"hardware\": {\"credited\": true}} ", "kind": "credited", "failed": false, "died": null}
 {"receipt": "{\"hardware\": {\"credited\": true}} x", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": {\"kind\": \"exit\", \"status\": 101}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": {\"kind\": \"exit\", \"status\": -6}}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 101, \"end\": {\"kind\": \"exit\"}}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": null, \"end\": {\"kind\": \"exit\", \"status\": null}}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": null}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"end\": {\"kind\": \"exit\", \"status\": 0}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"summary\": {\"x\": 1}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"exit\": -6, \"end\": {\"status\": 101}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -64}]}}", "kind": "uncredited", "failed": false, "died": -64}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -65}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"unrecorded\": \"no room\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": {}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 256}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 255}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"end\": {\"kind\": \"exit\"}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"end\": null}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"start\": {\"kind\": \"start\"}}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 0, \"end\": null, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": \"x\"}, {\"summary\": [\"test result: FAILED. 0 passed\"]}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"summary\": \"x\"}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 0.0}, {\"summary\": [\"test result: FAILED. 0 passed\"]}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"exit\": 256}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"end\": {\"kind\": \"exit\"}}, {\"summary\": [\"test result: FAILED. 0 passed\"]}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"summary\": [\"test result: FAILED. 0 passed\"]}, {\"end\": {\"kind\": \"exit\"}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true, \"cases\": [{\"exit\": 0, \"end\": {\"kind\": \"exit\", \"status\": 0}, \"summary\": [\"test result: ok. 1 passed\"]}]}}", "kind": "credited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true, \"cases\": [{\"exit\": 0, \"end\": {\"kind\": \"exit\", \"status\": 101}, \"summary\": [\"test result: ok. 1 passed\"]}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true, \"cases\": [{\"exit\": -65, \"summary\": [\"test result: ok. 1 passed\"]}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true, \"cases\": [{\"exit\": 0, \"summary\": \"test result: ok. 1 passed\"}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true, \"cases\": [{\"exit\": 256, \"summary\": [\"test result: ok. 1 passed\"]}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": {\"status\": 101, \"status\": -6}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"end\": {\"status\": -6, \"status\": 101}}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": 0, \"exit\": -6}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"exit\": -6, \"exit\": 0}]}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": true, \"credited\": true}}", "kind": "unreadable", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"unrecorded\": \"no room\"}}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": null, \"end\": null, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"end\": null, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -6, \"killed\": {\"unrecorded\": \"no room\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -6, \"killed\": null, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -6}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"unrecorded\": \"no room\"}, \"summary\": [\"test result: FAILED. 0 passed\"]}]}}", "kind": "uncredited", "failed": true, "died": null}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": \"killed\", \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"ended\": -9}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"unrecorded\": \"no room\", \"ended\": -9}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"ended\": null}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e2\", \"profile\": \"p\", \"role\": \"owner\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e1\", \"profile\": \"q\", \"role\": \"owner\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": \"e1\", \"profile\": \"p\", \"role\": \"owner-b\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"episode\": 1, \"profile\": \"p\", \"role\": \"owner\", \"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"kind\": \"killed\", \"case\": \"case\", \"episode\": 1, \"profile\": \"p\", \"role\": \"owner\"}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}
+{"receipt": "{\"hardware\": {\"credited\": false, \"cases\": [{\"id\": \"case\", \"exit\": -9, \"killed\": {\"ended\": -9}, \"summary\": []}]}}", "kind": "uncredited", "failed": false, "died": -9}

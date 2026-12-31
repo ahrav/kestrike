@@ -312,7 +312,16 @@ fn uncovered(receipt: &Object, domain: &Domain) -> Option<Text> {
 /// `aggregate` returns a `ValueError` fault for an expected revision, run or attempt that is
 /// false by Python's truth, a `Crash` fault for a `lanes` that is a symbolic link, a system
 /// fault where `lanes` cannot be listed, the crash of [`identity_gap`] and the fault of
-/// `blocks`.
+/// `blocks`. It returns the crash of an artifact's read, and the fault of [`rejudged`] for a
+/// lane's second judgment, where that crash is one of [`Crash::found_no_room`]: a refused
+/// reservation, a child's or this process's over a child's document, ends the aggregate, and
+/// is neither an artifact left unread nor a lane refused under `unbound-input`.
+///
+/// An advisory lane keeps its own entry: behind an artifact of a selected lane of
+/// [`ADVISORY_JOBS`], which [`artifact_prefix`] tells by the artifact's name, and behind that
+/// lane's second judgment, such a crash is taken as every other crash is. The artifact is left
+/// unread in the crash's words or the lane reads `unbound-input`, and the aggregate goes on,
+/// since the lane's entry never makes the aggregate incomplete.
 pub fn aggregate(
     lanes: &Path,
     event: &str,
@@ -358,7 +367,11 @@ pub fn aggregate(
         };
         let what = text!("reading ", name);
         let reading = Reading { selected, judge };
+        let advisory = domains.keys().any(|(job, module)| {
+            advisory_job(job) && name.starts_with(&artifact_prefix(job, module.as_ref()))
+        });
         let read = match children.read(&evidence, reading, share.limit) {
+            Err(crash) if crash.found_no_room() && !advisory => return Err(crash.into()),
             _ if share.passed(children) => Artifact::unmarked(late(&what, share.allowed)),
             Ok(document) => Artifact::of(&what, document),
             Err(crash) => Artifact::unmarked(crash.sentence().clone()),
@@ -441,6 +454,7 @@ pub fn aggregate(
         };
         let entries = found.get(key).map_or(&[][..], Vec::as_slice);
         let domain = domains.get(key);
+        let advisory = domain.is_some() && advisory_job(job);
         let reason = match (domain, entries) {
             (None, []) => {
                 let Some((artifact, refusal)) = barred else {
@@ -465,12 +479,7 @@ pub fn aggregate(
                 " event does not select"
             )),
             (Some(_), []) => {
-                let prefix = if *job == "loom" {
-                    let module = module.clone().unwrap_or_else(|| Text::from("None"));
-                    text!("evidence-loom-", module, "-")
-                } else {
-                    text!("evidence-", job, "-")
-                };
+                let prefix = artifact_prefix(job, module.as_ref());
                 let unsafe_tree = refused.iter().find(|(name, _)| name.starts_with(&prefix));
                 let held = unread.iter().find(|name| name.starts_with(&prefix));
                 Some(match (unsafe_tree, held) {
@@ -501,7 +510,7 @@ pub fn aggregate(
                     let codes = match codes {
                         Some(codes) if codes.is_empty() && !scanned => unbound(),
                         Some(codes) => codes.clone(),
-                        None => rejudged(children, ends, receipt, evidence),
+                        None => rejudged(children, ends, receipt, evidence, advisory)?,
                     };
                     if codes.is_empty() {
                         uncovered(receipt, domain)
@@ -527,8 +536,6 @@ pub fn aggregate(
             }),
             _ => None,
         };
-        let advisory =
-            domain.is_some() && job.to_str().is_some_and(|job| ADVISORY_JOBS.contains(&job));
         verdict.complete &= reason.is_none() || advisory;
         verdict.lanes.push(Entry {
             lane,
@@ -565,26 +572,54 @@ fn unbound() -> Vec<Text> {
     vec![Text::from("unbound-input")]
 }
 
+/// `advisory_job` holds for a job of [`ADVISORY_JOBS`], whose lane is advisory where the
+/// event selects it.
+fn advisory_job(job: &Text) -> bool {
+    job.to_str().is_some_and(|job| ADVISORY_JOBS.contains(&job))
+}
+
+/// `artifact_prefix` is what the name of an artifact of the lane `job` and `module` opens
+/// with: `evidence-loom-<module>-` for a Loom lane and `evidence-<job>-` for every other. It
+/// is how the aggregate tells whose an artifact is that gave no receipt.
+fn artifact_prefix(job: &Text, module: Option<&Text>) -> Text {
+    if *job == "loom" {
+        let module = module.cloned().unwrap_or_else(|| Text::from("None"));
+        text!("evidence-loom-", module, "-")
+    } else {
+        text!("evidence-", job, "-")
+    }
+}
+
 /// `rejudged` returns the codes of the refusals the lane's second judgment gives, from a child
 /// bounded by the aggregate's time left. A judgment that returns no list of refusals, and one
 /// reached with no time left, gives the lane's own `unbound-input`.
+///
+/// # Errors
+///
+/// `rejudged` returns the fault of a judgment whose crash is one of
+/// [`Crash::found_no_room`], whenever the child ended: a refused reservation, the child's or
+/// this process's over the child's document, says nothing of the lane's evidence, so it is no
+/// refusal of the lane. For an `advisory` lane it returns no such fault: the judgment gave no
+/// list of refusals, as for every other crash.
 fn rejudged(
     children: &mut dyn Children,
     ends: Duration,
     receipt: &Object,
     evidence: &Path,
-) -> Vec<Text> {
+    advisory: bool,
+) -> Result<Vec<Text>, Fault> {
     let Some(share) = Share::of(children, ends) else {
-        return unbound();
+        return Ok(unbound());
     };
-    let judged = children.judge(receipt, evidence, share.limit);
+    let judged = match children.judge(receipt, evidence, share.limit) {
+        Err(crash) if crash.found_no_room() && !advisory => return Err(crash.into()),
+        judged => judged,
+    };
     if share.passed(children) {
-        return unbound();
+        return Ok(unbound());
     }
-    judged
-        .ok()
-        .and_then(|refusals| codes_of(&refusals))
-        .unwrap_or_else(unbound)
+    let codes = judged.ok().and_then(|refusals| codes_of(&refusals));
+    Ok(codes.unwrap_or_else(unbound))
 }
 
 /// What the `aggregate` command reports for a [`Verdict`].

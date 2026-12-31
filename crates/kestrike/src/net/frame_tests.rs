@@ -1,13 +1,16 @@
 //! Codec checks against frames assembled byte by byte at the specification's offsets, with a bitwise crc32c independent of the crate's.
 
 use crate::storage::Crc32c;
+use crate::storage::record::mechanisms;
 
 use super::datagram::HEADER_LEN;
 use super::frame::{
-    AUTHENTICATED_LEN, Direction, Field, FrameError, Header, Kind, Status, canonical, checked,
-    encode, encode_with_body_crc, mac_input_for, parse, seal,
+    AUTHENTICATED_LEN, Direction, FLAGS_AT, Field, FrameError, Header, InRun, Kind, Leader,
+    PUT_AHEAD, Status, canonical, checked, encode, encode_with_body_crc, following_put_data,
+    mac_input_for, parse, seal,
 };
 
+use super::frame_reference::VERSION;
 pub(super) use super::frame_reference::bitwise_crc32c;
 
 /// One frame's fields by name, written at literal offsets.
@@ -34,6 +37,9 @@ pub(super) struct Raw {
     pub(super) key: [u8; 32],
     pub(super) epoch: u64,
     pub(super) tag: [u8; 16],
+    pub(super) flags: u8,
+    pub(super) put_ahead: u16,
+    pub(super) cut_ahead: u16,
     pub(super) payload: Vec<u8>,
 }
 
@@ -41,7 +47,7 @@ impl Raw {
     /// A GET of key `0x07..` from a live session.
     pub(super) fn get() -> Self {
         Self {
-            version: 4,
+            version: VERSION,
             kind: 5,
             principal: 0x0102_0304,
             key_epoch: 9,
@@ -62,6 +68,9 @@ impl Raw {
             key: [0x07; 32],
             epoch: 3,
             tag: [0x5A; 16],
+            flags: 0,
+            put_ahead: 0,
+            cut_ahead: 0,
             payload: Vec::new(),
         }
     }
@@ -97,7 +106,7 @@ impl Raw {
         }
     }
 
-    fn data(metadata: u32, body: u32, index: u32) -> Self {
+    pub(super) fn data(metadata: u32, body: u32, index: u32) -> Self {
         let total = u64::from(metadata) + u64::from(body);
         let start = u64::from(index) * 8192;
         let len = (total - start).min(8192) as usize;
@@ -152,7 +161,9 @@ impl Raw {
         out[0..8].copy_from_slice(b"IMGNET01");
         out[8..10].copy_from_slice(&self.version.to_be_bytes());
         out[10] = self.kind;
+        out[11] = self.flags;
         out[12..14].copy_from_slice(&192u16.to_be_bytes());
+        out[14..16].copy_from_slice(&self.cut_ahead.to_be_bytes());
         out[16..20].copy_from_slice(&self.principal.to_be_bytes());
         out[20..24].copy_from_slice(&self.key_epoch.to_be_bytes());
         out[24..40].copy_from_slice(&self.owner);
@@ -169,6 +180,7 @@ impl Raw {
         out[112..116].copy_from_slice(&(self.payload.len() as u32).to_be_bytes());
         out[116..120].copy_from_slice(&self.grant.to_be_bytes());
         out[120..122].copy_from_slice(&self.status.to_be_bytes());
+        out[122..124].copy_from_slice(&self.put_ahead.to_be_bytes());
         out[124..128].copy_from_slice(&self.remaining.to_be_bytes());
         out[128..160].copy_from_slice(&self.key);
         out[164..168].copy_from_slice(&bitwise_crc32c(&self.payload).to_be_bytes());
@@ -176,6 +188,14 @@ impl Raw {
         out[176..192].copy_from_slice(&self.tag);
         let crc = bitwise_crc32c(&out[..176]);
         out[160..164].copy_from_slice(&crc.to_be_bytes());
+        if self.kind == Kind::PutData as u8 {
+            out.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+            // The fragment at payload offset zero of an upload of two fragments or more carries its pad: the high 16 bits of its offset field, where they are below 8,192.
+            let (short, start) = (self.offset >> 48, self.offset << 16);
+            if start == 0 && self.count >= 2 && short < 8192 {
+                out.resize(out.len() + short as usize, 0);
+            }
+        }
         out.extend_from_slice(&self.payload);
         out
     }
@@ -328,8 +348,9 @@ pub(super) fn goldens() -> Vec<(&'static str, Raw)> {
     gap.index = 0;
     gap.grant = 7;
     gap.offset = 0b10;
-    let mut complete = Raw::manifest(9, 10, 20_000);
-    complete.index = complete.count;
+    let mut last_ack = Raw::manifest(8, 10, 20_000);
+    last_ack.index = 3;
+    last_ack.grant = 7;
     let mut error = Raw::get();
     error.kind = 10;
     error.status = 1;
@@ -340,8 +361,6 @@ pub(super) fn goldens() -> Vec<(&'static str, Raw)> {
     let mut cancel = error.clone();
     cancel.kind = 11;
     cancel.status = 18;
-    let mut empty_complete = Raw::manifest(9, 0, 0);
-    empty_complete.index = 0;
     let mut zero_key = Raw::get();
     zero_key.key = [0; 32];
     let mut prepare = Raw::put(14, 10, 20_000);
@@ -350,6 +369,17 @@ pub(super) fn goldens() -> Vec<(&'static str, Raw)> {
     empty_prepare.remaining = 1;
     let mut put_ready = Raw::put(15, 10, 20_000);
     put_ready.grant = 3;
+    let mut ready_ahead = ready.clone();
+    ready_ahead.put_ahead = 4;
+    let mut ready_cut = ready.clone();
+    ready_cut.cut_ahead = 4 << 13 | 112;
+    let mut prepare_ahead = prepare.clone();
+    (prepare_ahead.flags, prepare_ahead.allocation) = (PUT_AHEAD, 0);
+    (prepare_ahead.grant, prepare_ahead.offset) = (3, 120);
+    let mut put_ready_ahead = put_ready.clone();
+    put_ready_ahead.flags = PUT_AHEAD;
+    let mut put_data_unnamed = Raw::put_data(10, 20_000, 2);
+    (put_data_unnamed.flags, put_data_unnamed.allocation) = (PUT_AHEAD, 0);
     let mut put_ack = Raw::put(17, 10, 20_000);
     put_ack.offset = 0b10;
     put_ack.grant = 3;
@@ -363,15 +393,14 @@ pub(super) fn goldens() -> Vec<(&'static str, Raw)> {
         ("ready", ready),
         ("get", Raw::get()),
         ("get zero key", zero_key),
-        ("start", Raw::manifest(6, 10, 20_000)),
-        ("start empty", Raw::manifest(6, 0, 0)),
         ("data first", Raw::data(10, 20_000, 0)),
         ("data final", Raw::data(10, 20_000, 2)),
         ("data exact", Raw::data(0, 16_384, 1)),
+        ("data empty", Raw::data(0, 0, 0)),
         ("ack", ack),
         ("ack holding fragment 2", gap),
-        ("complete", complete),
-        ("complete empty", empty_complete),
+        ("ack final", last_ack),
+        ("ack empty", Raw::manifest(8, 0, 0)),
         ("error", error),
         ("cancel", cancel),
         ("put begin", Raw::put_begin()),
@@ -383,6 +412,11 @@ pub(super) fn goldens() -> Vec<(&'static str, Raw)> {
         ("put data first", Raw::put_data(10, 20_000, 0)),
         ("put data final", Raw::put_data(10, 20_000, 2)),
         ("put data exact", Raw::put_data(0, 16_384, 1)),
+        ("ready put ahead", ready_ahead),
+        ("ready cut ahead", ready_cut),
+        ("put prepare ahead", prepare_ahead),
+        ("put ready ahead", put_ready_ahead),
+        ("put data unnamed", put_data_unnamed),
         ("put ack", put_ack),
         ("put ack final", final_put_ack),
         ("put result", Raw::put(18, 10, 20_000)),
@@ -391,6 +425,11 @@ pub(super) fn goldens() -> Vec<(&'static str, Raw)> {
         ("put error before authority", Raw::put_status(19, 25, 0)),
         ("put cancel", Raw::put_status(20, 18, 0)),
     ]
+}
+
+fn golden(name: &str) -> Raw {
+    let found = goldens().into_iter().find(|(golden, _)| *golden == name);
+    found.unwrap_or_else(|| panic!("no golden {name}")).1
 }
 
 /// The bitwise crc32c meets the standard check value, and the crate's crc agrees with it.
@@ -459,6 +498,11 @@ fn golden_frames_parse_to_their_fields_and_reencode_identically() {
                 raw.epoch,
                 raw.tag
             ),
+            "{name}"
+        );
+        assert_eq!(
+            (header.flags, header.put_ahead, header.cut_ahead),
+            (raw.flags, raw.put_ahead, raw.cut_ahead),
             "{name}"
         );
         assert_eq!(frame.check_body(crc()), Ok(&raw.payload[..]), "{name}");
@@ -543,7 +587,8 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         (raw.edited(|b| b[9] = 1), FrameError::Version { found: 1 }),
         (raw.edited(|b| b[9] = 2), FrameError::Version { found: 2 }),
         (raw.edited(|b| b[9] = 3), FrameError::Version { found: 3 }),
-        (raw.edited(|b| b[9] = 5), FrameError::Version { found: 5 }),
+        (raw.edited(|b| b[9] = 4), FrameError::Version { found: 4 }),
+        (raw.edited(|b| b[9] = 6), FrameError::Version { found: 6 }),
         (
             raw.edited(|b| {
                 b[9] = 2;
@@ -553,10 +598,12 @@ fn fixed_field_faults_fail_in_the_processing_order() {
         ),
         (
             raw.edited(|b| b[8] = 1),
-            FrameError::Version { found: 0x0104 },
+            FrameError::Version { found: 0x0105 },
         ),
         (raw.edited(|b| b[10] = 0), FrameError::Kind { found: 0 }),
         (raw.edited(|b| b[10] = 30), FrameError::Kind { found: 30 }),
+        (raw.edited(|b| b[10] = 6), FrameError::Kind { found: 6 }),
+        (raw.edited(|b| b[10] = 9), FrameError::Kind { found: 9 }),
         (
             raw.edited(|b| b[10] = 0xFF),
             FrameError::Kind { found: 0xFF },
@@ -754,11 +801,19 @@ fn every_constrained_field_of_every_kind_is_checked() {
     let mut with_body = get.clone();
     with_body.payload = vec![1];
     fails(&with_body.bytes(), Kind::Get, Field::DatagramLen);
-    for (code, kind) in [(6u8, Kind::Start), (9, Kind::Complete), (8, Kind::Ack)] {
+    for code in [6u8, 9] {
         let mut raw = Raw::manifest(code, 10, 20_000);
         if code == 9 {
-            raw.index = raw.count;
+            raw.index = 3;
         }
+        assert_eq!(
+            parse(crc(), &raw.bytes(), false).err(),
+            Some(FrameError::Kind { found: code }),
+            "kind {code} over a manifest"
+        );
+    }
+    {
+        let (kind, raw) = (Kind::Ack, Raw::manifest(8, 10, 20_000));
         fails(
             &raw.edited(|b| b[80..88].copy_from_slice(&20_011u64.to_be_bytes())),
             kind,
@@ -769,38 +824,23 @@ fn every_constrained_field_of_every_kind_is_checked() {
             kind,
             Field::Count,
         );
-        if code == 8 {
-            // Bit 2 of the mask names fragment 3, the count.
-            fails(
-                &raw.edited(|b| b[104..112].copy_from_slice(&4u64.to_be_bytes())),
-                kind,
-                Field::Offset,
-            );
-            let held = raw.edited(|b| b[104..112].copy_from_slice(&3u64.to_be_bytes()));
-            assert!(parse(crc(), &held, false).is_ok(), "fragments 1 and 2 held");
-            let mut final_ack = raw.clone();
-            final_ack.index = raw.count;
-            fails(&set(&final_ack, 104, 8), kind, Field::Offset);
-        } else {
-            fails(&set(&raw, 104, 8), kind, Field::Offset);
-        }
+        // Bit 2 of the mask names fragment 3, the count.
+        fails(
+            &raw.edited(|b| b[104..112].copy_from_slice(&4u64.to_be_bytes())),
+            kind,
+            Field::Offset,
+        );
+        let held = raw.edited(|b| b[104..112].copy_from_slice(&3u64.to_be_bytes()));
+        assert!(parse(crc(), &held, false).is_ok(), "fragments 1 and 2 held");
+        let mut final_ack = raw.clone();
+        final_ack.index = raw.count;
+        fails(&set(&final_ack, 104, 8), kind, Field::Offset);
         fails(&set(&raw, 124, 4), kind, Field::Remaining);
         fails(&set(&raw, 120, 2), kind, Field::Status);
         let mut body = raw.clone();
         body.payload = vec![0];
         fails(&body.bytes(), kind, Field::DatagramLen);
-        if code != 8 {
-            fails(&set(&raw, 116, 4), kind, Field::Grant);
-        }
     }
-    fails(
-        &set(&Raw::manifest(6, 10, 20_000), 96, 4),
-        Kind::Start,
-        Field::Index,
-    );
-    let mut early = Raw::manifest(9, 10, 20_000);
-    early.index = 2;
-    fails(&early.bytes(), Kind::Complete, Field::Index);
     let mut past = Raw::manifest(8, 10, 20_000);
     past.index = 4;
     fails(&past.bytes(), Kind::Ack, Field::Index);
@@ -810,13 +850,13 @@ fn every_constrained_field_of_every_kind_is_checked() {
         (11, Kind::Cancel, 1),
         (11, Kind::Cancel, 0),
     ] {
-        let mut raw = goldens()[15].1.clone();
+        let mut raw = golden("error");
         raw.kind = code;
         raw.status = status;
         fails(&raw.bytes(), kind, Field::Status);
     }
     for (code, kind) in [(10u8, Kind::Error), (11, Kind::Cancel)] {
-        let mut raw = goldens()[15].1.clone();
+        let mut raw = golden("error");
         raw.kind = code;
         raw.status = 17;
         assert!(parse(crc(), &raw.bytes(), false).is_ok());
@@ -840,10 +880,10 @@ fn every_constrained_field_of_every_kind_is_checked() {
 #[test]
 fn a_frame_with_two_faults_reports_the_first_in_order() {
     let set = |bytes: &mut Vec<u8>, at: usize| bytes[at] = 1;
-    let mut error = goldens()[15].1.clone();
+    let mut error = golden("error");
     error.metadata = 1;
     error.grant = 1;
-    let mut cancel = goldens()[16].1.clone();
+    let mut cancel = golden("cancel");
     cancel.status = 1;
     cancel.grant = 1;
     let cases: Vec<(Vec<u8>, Kind, Field)> = vec![
@@ -870,26 +910,6 @@ fn a_frame_with_two_faults_reports_the_first_in_order() {
             }),
             Kind::Get,
             Field::Allocation,
-        ),
-        (
-            Raw::manifest(6, 10, 20_000).edited(|b| {
-                set(b, 111);
-                set(b, 99);
-            }),
-            Kind::Start,
-            Field::Offset,
-        ),
-        (
-            {
-                let mut complete = Raw::manifest(9, 10, 20_000);
-                complete.index = complete.count;
-                complete.edited(|b| {
-                    set(b, 127);
-                    set(b, 119);
-                })
-            },
-            Kind::Complete,
-            Field::Remaining,
         ),
         (
             Raw::manifest(8, 10, 20_000).edited(|b| {
@@ -955,7 +975,6 @@ fn a_frame_with_two_faults_reports_the_first_in_order() {
     }
 }
 
-/// DATA fragments: index below the count; a wrong offset fails on the first and last fragments, including `u64::MAX`; 8192 bytes except an exact final remainder; and a count overflow.
 #[test]
 fn data_fragments_match_their_manifest() {
     let first = Raw::data(10, 20_000, 0);
@@ -990,11 +1009,33 @@ fn data_fragments_match_their_manifest() {
     empty.total = 0;
     empty.count = 0;
     empty.payload.clear();
-    fails(&empty.bytes(), Kind::Data, Field::Index);
-    let mut huge = Raw::manifest(6, u32::MAX, u32::MAX);
+    let admitted = parse(crc(), &empty.bytes(), false)
+        .expect("the empty object's one DATA frame")
+        .header();
+    assert_eq!(
+        (
+            admitted.kind,
+            admitted.index,
+            admitted.count,
+            admitted.total,
+            admitted.datagram_len
+        ),
+        (Kind::Data, 0, 0, 0, 0)
+    );
+    let mut second = empty.clone();
+    second.index = 1;
+    second.offset = 8192;
+    fails(&second.bytes(), Kind::Data, Field::Index);
+    let mut filled = empty.clone();
+    filled.payload.push(0);
+    fails(&filled.bytes(), Kind::Data, Field::DatagramLen);
+    let mut offset = empty.clone();
+    offset.offset = 1;
+    fails(&offset.bytes(), Kind::Data, Field::Offset);
+    let mut huge = Raw::manifest(8, u32::MAX, u32::MAX);
     huge.count = u32::MAX;
-    fails(&huge.bytes(), Kind::Start, Field::Count);
-    let mut largest = Raw::manifest(6, u32::MAX, u32::MAX);
+    fails(&huge.bytes(), Kind::Ack, Field::Count);
+    let mut largest = Raw::manifest(8, u32::MAX, u32::MAX);
     largest.count = (2 * u64::from(u32::MAX)).div_ceil(8192) as u32;
     assert!(parse(crc(), &largest.bytes(), false).is_ok());
     for grant in [1u32, 9] {
@@ -1115,7 +1156,7 @@ fn the_mac_input_is_the_domain_block_the_header_and_the_control_body() {
     );
     let mut put_header = [0u8; HEADER_LEN];
     put_header.copy_from_slice(&put[..HEADER_LEN]);
-    let (first, second) = put[HEADER_LEN..].split_at(1000);
+    let (first, second) = put[HEADER_LEN + 16..].split_at(1000);
     assert!(
         mac_input_for(&put_header, [first, second], 7, Direction::ClientToOwner).is_none(),
         "an encoded PUT DATA header's input needs its session's data key"
@@ -1173,20 +1214,19 @@ fn parse_and_encode_allocate_nothing() {
     assert_eq!(crate::instrument::allocations(), allocations);
 }
 
-/// Status codes round-trip, only 1 through 28 name a status, and only 1 through 23 are GET's.
+/// Status codes round-trip, only 1 through 30 name a status, and only 1 through 23 are GET's.
 #[test]
-fn statuses_cover_one_through_twenty_eight() {
+fn statuses_cover_one_through_thirty() {
     assert_eq!(Status::from_wire(0), None);
-    assert_eq!(Status::from_wire(29), None);
+    assert_eq!(Status::from_wire(31), None);
     assert_eq!(Status::from_wire(u16::MAX), None);
-    for code in 1..=28u16 {
+    for code in 1..=30u16 {
         let status = Status::from_wire(code).expect("a listed status");
         assert_eq!(status as u16, code);
         assert_eq!(status.is_get(), code <= 23, "{status:?}");
     }
 }
 
-/// The goldens of kinds 1 through 20 parse with their wire numbers, every kind keeps its wire number from 1 through 29, and 0 and 30 through 255 reject as kinds, so the kind set is closed; 12 through 20 are the PUT kinds.
 #[test]
 fn kinds_cover_one_through_twenty_nine() {
     let mut seen = [false; 21];
@@ -1199,17 +1239,23 @@ fn kinds_cover_one_through_twenty_nine() {
         assert_eq!(kind.is_put(), (12..=20).contains(&raw.kind), "{name}");
         seen[usize::from(raw.kind)] = true;
     }
-    assert!(seen[1..].iter().all(|&seen| seen), "a golden of every kind");
+    let golden_of = |kind: usize| seen[kind] != matches!(kind, 6 | 9);
+    assert!(
+        (1..=20).all(golden_of),
+        "a golden of each kind from 1 to 20 other than 6 and 9"
+    );
     let raw = Raw::get();
-    for kind in (0..=255u8).filter(|kind| !(1..=29).contains(kind)) {
+    for kind in (0..=255u8).filter(|kind| !(1..=29).contains(kind) || matches!(kind, 6 | 9)) {
         assert_eq!(
             parse(crc(), &raw.edited(|b| b[10] = kind), false).err(),
             Some(FrameError::Kind { found: kind })
         );
     }
-    for (kind, code) in Kind::ALL.into_iter().zip(1u8..) {
+    let listed = (1..=29u8).filter(|code| !matches!(code, 6 | 9));
+    for (kind, code) in super::frame::tests::listed().into_iter().zip(listed) {
         assert_eq!(kind as u8, code);
     }
+    assert_eq!(super::frame::tests::listed().len(), 27);
 }
 
 /// Each zero-required field of every PUT kind fails when set; every PUT kind after BEGIN fails on a zero serial, except PUT ERROR and PUT CANCEL, which take a zero serial before any authority; BEGIN, whose offset field carries its cache version, fails on a nonzero allocation and a zero authority duration, and PREPARE on a zero time to live.
@@ -1264,7 +1310,6 @@ fn every_constrained_field_of_every_put_kind_is_checked() {
     for (at, len, field) in [
         (96, 4, Field::Index),
         (104, 8, Field::Offset),
-        (116, 4, Field::Grant),
         (120, 2, Field::Status),
     ] {
         fails(&set(&prepare, at, len), Kind::PutPrepare, field);
@@ -1274,15 +1319,37 @@ fn every_constrained_field_of_every_put_kind_is_checked() {
         Kind::PutPrepare,
         Field::Remaining,
     );
+    // PUT PREPARE caps grant at count (3 fragments for 20,010 bytes). As in PUT READY, offset equals 8,192 minus the first fragment's length in bytes.
+    let ahead = |grant: u32, short: u64| {
+        prepare.edited(|b| {
+            b[116..120].copy_from_slice(&grant.to_be_bytes());
+            b[104..112].copy_from_slice(&short.to_be_bytes());
+        })
+    };
+    for (grant, short) in [(1, 0), (3, 0), (1, 1), (3, 4566)] {
+        let bytes = ahead(grant, short);
+        let parsed = parse(crc(), &bytes, false);
+        assert!(parsed.is_ok(), "grant {grant}, short {short}");
+    }
+    fails(&ahead(4, 0), Kind::PutPrepare, Field::Grant);
+    fails(&ahead(0, 1), Kind::PutPrepare, Field::Offset);
+    fails(&ahead(1, 4567), Kind::PutPrepare, Field::Count);
+    fails(&ahead(1, 8192), Kind::PutPrepare, Field::Offset);
     let ready = named("put ready");
     for (at, len, field) in [
         (96, 4, Field::Index),
-        (104, 8, Field::Offset),
         (120, 2, Field::Status),
         (124, 4, Field::Remaining),
     ] {
         fails(&set(&ready, at, len), Kind::PutReady, field);
     }
+    // PUT READY's offset equals 8,192 minus the first fragment's length. For 20,010 bytes, the final two fragments can carry at most 16,384 bytes, so the first must carry at least 3,626. Offset 4,566 meets that bound; 4,567 requires a fourth fragment; 8,192 makes the first fragment empty.
+    let short = |bytes: u64| ready.edited(|b| b[104..112].copy_from_slice(&bytes.to_be_bytes()));
+    for bytes in [1, 4566] {
+        assert!(parse(crc(), &short(bytes), false).is_ok(), "{bytes}");
+    }
+    fails(&short(4567), Kind::PutReady, Field::Count);
+    fails(&short(8192), Kind::PutReady, Field::Offset);
     let result = named("put result");
     for (at, len, field) in [
         (96, 4, Field::Index),
@@ -1373,7 +1440,13 @@ fn put_manifests_and_fragments_match_their_lengths() {
             kind,
             Field::Total,
         );
-        for count in [2u32, 4] {
+        // 20,010 bytes make three fragments under a first fragment of 8,192 bytes and four under one of a single byte. A PUT ACK may carry either count.
+        let counts = if kind == Kind::PutAck {
+            [2u32, 5]
+        } else {
+            [2, 4]
+        };
+        for count in counts {
             fails(
                 &raw.edited(|b| b[100..104].copy_from_slice(&count.to_be_bytes())),
                 kind,
@@ -1381,6 +1454,8 @@ fn put_manifests_and_fragments_match_their_lengths() {
             );
         }
     }
+    let four = named("put ack").edited(|b| b[100..104].copy_from_slice(&4u32.to_be_bytes()));
+    assert!(parse(crc(), &four, false).is_ok(), "a PUT ACK of four");
     let mut largest = Raw::put(14, u32::MAX, u32::MAX);
     largest.remaining = 1;
     assert!(
@@ -1470,7 +1545,6 @@ fn put_grants_and_receipt_masks_stay_within_their_bounds() {
     );
 }
 
-/// Every golden with 1 in its version field fails at the version check, after the magic and header length, and the encoder writes version 4 into every header.
 #[test]
 fn version_one_frames_fail_after_magic_and_header_length() {
     for (name, raw) in goldens() {
@@ -1507,7 +1581,7 @@ fn version_one_frames_fail_after_magic_and_header_length() {
         let header = parse(crc(), &bytes, false).expect("canonical").header();
         let mut out = [0u8; HEADER_LEN];
         encode(crc(), &header, [&raw.payload, &[]], &mut out).expect("canonical");
-        assert_eq!(out[8..10], [0, 4], "{name}");
+        assert_eq!(out[8..10], VERSION.to_be_bytes(), "{name}");
     }
 }
 
@@ -1521,6 +1595,9 @@ fn put_frames_recast_from_a_get_are_canonical() {
         let mut out = [0u8; HEADER_LEN];
         encode(crc(), &header, [&body, &[]], &mut out).unwrap_or_else(|error| panic!("{error:?}"));
         let mut datagram = out.to_vec();
+        if kind == Kind::PutData {
+            datagram.extend_from_slice(&[0; 16]);
+        }
         datagram.extend_from_slice(&body);
         assert_eq!(parse(crc(), &datagram, false).unwrap().header().kind, kind);
     }
@@ -1579,7 +1656,10 @@ fn the_encoder_refuses_noncanonical_put_headers() {
 /// A header carrying `raw`'s fields, its datagram length the payload's.
 pub(super) fn header_of(raw: &Raw) -> Header {
     Header {
-        kind: Kind::ALL[usize::from(raw.kind) - 1],
+        flags: raw.flags,
+        put_ahead: raw.put_ahead,
+        cut_ahead: raw.cut_ahead,
+        kind: Kind::from_wire(raw.kind).expect("a golden's kind"),
         principal: raw.principal,
         key_epoch: raw.key_epoch,
         owner_nonce: raw.owner,
@@ -1603,10 +1683,16 @@ pub(super) fn header_of(raw: &Raw) -> Header {
     }
 }
 
-/// The encoder's combined test of the common kinds changes cost, not results: every golden with one constrained field set on either side of its bounds encodes exactly when its bytes parse, to those bytes, and otherwise fails on the field the parser names.
+/// For each crc32c mechanism the host has and each single-field boundary edit of a golden, `parse` supplies the expected result for both encoders: they reproduce each accepted header byte for byte or report the same field error.
 #[test]
 fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
-    let edits: [fn(&mut Raw, u64); 13] = [
+    for (mechanism, crc) in mechanisms() {
+        encoder_accepts_exactly_the_parsed_headers(mechanism, crc);
+    }
+}
+
+fn encoder_accepts_exactly_the_parsed_headers(mechanism: &str, crc: Crc32c) {
+    let edits: [fn(&mut Raw, u64); 16] = [
         |raw, value| raw.allocation = value,
         |raw, value| raw.total = value,
         |raw, value| raw.metadata = value as u32,
@@ -1620,8 +1706,12 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
         |raw, value| raw.request = value,
         |raw, value| raw.epoch = value,
         |raw, value| raw.owner = [value as u8; 16],
+        |raw, value| raw.flags = value as u8,
+        |raw, value| raw.put_ahead = value as u16,
+        |raw, value| raw.cut_ahead = value as u16,
     ];
     for (name, golden) in goldens() {
+        let name = format!("{mechanism}: {name}");
         let near = [golden.index, golden.count, golden.grant].map(u64::from);
         let values: Vec<u64> = [0, 1, 2, 17, 18, 23, 24, 28, 29, 4096, 4097, 8192, u64::MAX]
             .into_iter()
@@ -1639,8 +1729,8 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
                     raw.payload.split_at(raw.payload.len() / 2)
                 };
                 let mut out = [0u8; HEADER_LEN];
-                let encoded = encode(crc(), &header_of(&raw), [first, second], &mut out);
-                let parsed = parse(crc(), &bytes, false).map(|_| ());
+                let encoded = encode(crc, &header_of(&raw), [first, second], &mut out);
+                let parsed = parse(crc, &bytes, false).map(|_| ());
                 assert_eq!(encoded, parsed, "{name} field {field} = {value:#x}");
                 if encoded.is_ok() {
                     assert_eq!(
@@ -1652,7 +1742,7 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
                 // The zeroed buffers expose a difference in output bytes even when both encoders return the same error.
                 let mut supplied = [0u8; HEADER_LEN];
                 let with_crc = encode_with_body_crc(
-                    crc(),
+                    crc,
                     &header_of(&raw),
                     [first, second],
                     bitwise_crc32c(&raw.payload),
@@ -1668,9 +1758,8 @@ fn the_encoder_accepts_exactly_the_headers_the_parser_accepts() {
     }
 }
 
-/// Every golden frame encodes, with its body split at the start, after one byte, at the middle and at the end, into a header placed at every alignment within a 16-byte line, to the bytes assembled with the bitwise crc, parses from every alignment to its own fields and body, and with the low bit of any one sequence byte flipped parses to a header crc refusal whose computed value is the bitwise crc of the flipped bytes.
-fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
-    let crc = crc();
+/// At offsets 0 to 15 of a 16-byte line, both encoders under `crc` reproduce the golden header assembled with the bitwise crc, and `parse` recovers the golden fields and body. `encode_with_body_crc` receives the body's bitwise crc. Empty payloads and kinds 1 to 4 use the end split; other payloads use splits at 0, 1, half the length and the end. Flipping the low bit of any sequence byte yields a header crc error whose computed crc is the bitwise crc of the modified header bytes.
+fn every_golden_header_encodes_and_parses_as_the_bitwise_crc(mechanism: &str, crc: Crc32c) {
     let goldens = goldens();
     let longest = goldens
         .iter()
@@ -1679,7 +1768,9 @@ fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
         .unwrap();
     let mut line = vec![0u8; 16 + longest];
     for (name, raw) in goldens {
+        let name = format!("{mechanism}: {name}");
         let golden = raw.bytes();
+        let body_crc = bitwise_crc32c(&raw.payload);
         let header = parse(crc, &golden, false)
             .unwrap_or_else(|error| panic!("{name}: {error:?}"))
             .header();
@@ -1699,6 +1790,14 @@ fn every_golden_header_encodes_and_parses_as_the_bitwise_crc() {
                     &out[..],
                     &golden[..HEADER_LEN],
                     "{name} at {at} split {split}"
+                );
+                out.fill(0xA5);
+                encode_with_body_crc(crc, &header, [first, second], body_crc, out)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+                assert_eq!(
+                    &out[..],
+                    &golden[..HEADER_LEN],
+                    "{name} at {at} split {split}, the body crc supplied"
                 );
             }
             let placed = &mut line[at..at + golden.len()];
@@ -1736,7 +1835,7 @@ fn the_lane_fold_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
         "crc-lanes",
         detected!(aarch64: "crc", "aes"),
         || runs(Kernel::CrcLanes),
-        every_golden_header_encodes_and_parses_as_the_bitwise_crc,
+        || every_golden_header_encodes_and_parses_as_the_bitwise_crc("detected", crc()),
     );
 }
 
@@ -1748,8 +1847,48 @@ fn the_chain_join_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
         "crc-chains",
         detected!(x86_64: "sse4.2", "pclmulqdq"),
         || runs(Kernel::CrcChains),
-        every_golden_header_encodes_and_parses_as_the_bitwise_crc,
+        || every_golden_header_encodes_and_parses_as_the_bitwise_crc("detected", crc()),
     );
+}
+
+#[test]
+fn every_mechanism_encodes_and_parses_every_golden_header_as_the_bitwise_crc() {
+    for (mechanism, crc) in mechanisms() {
+        every_golden_header_encodes_and_parses_as_the_bitwise_crc(mechanism, crc);
+    }
+}
+
+/// Each frame of a body's run, written from the run's first, is the golden frame of its own fields: every index of a body of 31 fragments whose last is short, under sequences whose low and high bytes change.
+#[test]
+fn a_frame_written_from_its_run_s_first_is_the_golden_frame_of_its_own_fields() {
+    for (mechanism, crc) in mechanisms() {
+        for (first, sequence) in [(0, 41), (3, 0xFE), (17, 0xFFFF_FFFF_FFF0)] {
+            let golden = |index: u32| Raw {
+                sequence: sequence + u64::from(index - first),
+                tag: [0; 16],
+                ..Raw::data(64, 253_824 - 4_000, index)
+            };
+            let leader = golden(first).bytes();
+            let leader = Leader::of(leader.first_chunk().unwrap());
+            for index in first..31 {
+                let raw = golden(index);
+                let own = InRun {
+                    sequence: raw.sequence,
+                    index,
+                    offset: raw.offset,
+                    datagram_len: raw.payload.len() as u32,
+                    body_crc: bitwise_crc32c(&raw.payload),
+                };
+                let mut out = [0xA5; HEADER_LEN];
+                leader.encode_behind(crc, &own, &mut out);
+                assert_eq!(
+                    out[..],
+                    raw.bytes()[..HEADER_LEN],
+                    "{mechanism}: fragment {index} behind {first}"
+                );
+            }
+        }
+    }
 }
 
 /// The encoded header of `header` as one received datagram.
@@ -1828,4 +1967,181 @@ fn put_begin_version_and_invalidate_kind_vectors() {
         );
         assert_eq!(out, [0x5A; HEADER_LEN], "a refused encode writes nothing");
     }
+}
+
+/// A PUT DATA frame of an upload whose first fragment is 124 bytes shorter than 8,192 carries 124 in the two
+/// high bytes of its offset field and the fragment's payload offset in the six low ones. The 20,010 bytes of
+/// the frame's manifest make three fragments under that first fragment: 8,068, 8,192 and 3,750 bytes at
+/// offsets 0, 8,068 and 16,260. Each parses and is read back with its offset field whole. A frame that
+/// keeps the two high bytes and carries the offset or the length of the cut at 8,192 is refused naming the
+/// offset or the datagram length, one that counts four fragments naming the count, and one whose high bytes
+/// hold 8,192, which leaves the first fragment no byte, naming the offset. A parser that read the six low
+/// bytes alone would take the first frame with a body of 8,192 bytes.
+#[test]
+fn put_data_names_its_first_fragment_in_the_high_bytes_of_its_offset() {
+    let short = 124u64 << 48;
+    let cut = |index: u32, start: u64, len: usize| {
+        let mut raw = Raw::put_data(10, 20_000, index);
+        raw.offset = start | short;
+        raw.payload = vec![0xA5; len];
+        raw
+    };
+    for (index, start, len) in [(0, 0, 8068), (1, 8068, 8192), (2, 16_260, 3750)] {
+        let bytes = cut(index, start, len).bytes();
+        let header = parse(crc(), &bytes, false).expect("canonical").header();
+        assert_eq!(
+            (header.kind, header.index, header.count, header.offset),
+            (Kind::PutData, index, 3, start | short)
+        );
+        assert_eq!(header.datagram_len as usize, len);
+    }
+    fails(&cut(0, 0, 8192).bytes(), Kind::PutData, Field::DatagramLen);
+    fails(&cut(1, 8192, 8192).bytes(), Kind::PutData, Field::Offset);
+    fails(
+        &cut(2, 16_260, 3626).bytes(),
+        Kind::PutData,
+        Field::DatagramLen,
+    );
+    let mut four = cut(1, 8068, 8192);
+    four.count = 4;
+    fails(&four.bytes(), Kind::PutData, Field::Count);
+    let mut empty = cut(0, 0, 8068);
+    empty.offset = 8192 << 48;
+    fails(&empty.bytes(), Kind::PutData, Field::Offset);
+}
+
+#[test]
+fn a_put_data_frame_follows_another_exactly_where_it_parses_and_names_the_same_upload() {
+    let crc = crc();
+    let one = Raw::put_data(10, 40_000, 1).bytes();
+    let before = one.first_chunk().unwrap();
+    let upload = |bytes: &[u8]| {
+        let header = parse(crc, bytes, false).ok()?.header();
+        Some(Header {
+            sequence: 0,
+            index: 0,
+            offset: header.offset >> 48,
+            datagram_len: 0,
+            tag: [0; 16],
+            ..header
+        })
+    };
+    let mut taken = 0;
+    for index in [2, 4] {
+        let sent = Raw::put_data(10, 40_000, index).bytes();
+        let values = |at: usize| [0x00, 0x01, 0x80, 0xFF, sent[at] ^ 0x01, sent[at] ^ 0x10];
+        for (at, value) in (0..HEADER_LEN).flat_map(|at| values(at).map(|value| (at, value))) {
+            let mut bytes = sent.clone();
+            bytes[at] = value;
+            reseal(&mut bytes);
+            let follows = upload(&bytes).filter(|header| Some(*header) == upload(&one));
+            let frame = following_put_data(crc, before, &bytes);
+            assert_eq!(
+                frame.map(|frame| frame.header()),
+                follows
+                    .and(parse(crc, &bytes, false).ok())
+                    .map(|frame| frame.header()),
+                "fragment {index}, byte {at} = {value:#04x}"
+            );
+            taken += usize::from(frame.is_some());
+        }
+        let mut recut = Raw::put_data(10, 40_000, index);
+        recut.offset = (8_000 + 8_192 * u64::from(index - 1)) | (8_192 - 8_000) << 48;
+        let len = (40_010 - (8_000 + 8_192 * (index as usize - 1))).min(8_192);
+        recut.payload.resize(len, 0);
+        let recut = recut.bytes();
+        assert!(
+            parse(crc, &recut, false).is_ok(),
+            "premise: another first fragment"
+        );
+        assert!(following_put_data(crc, before, &recut).is_none());
+        let ahead = [1, index].map(|index| {
+            let mut ahead = Raw::put_data(10, 40_000, index);
+            (ahead.flags, ahead.allocation) = (PUT_AHEAD, 0);
+            ahead.bytes()
+        });
+        let ahead_of = ahead[0].first_chunk().unwrap();
+        assert_eq!(
+            following_put_data(crc, ahead_of, &ahead[1]).map(|frame| frame.header()),
+            parse(crc, &ahead[1], false)
+                .ok()
+                .map(|frame| frame.header()),
+            "both sent ahead"
+        );
+        assert!(following_put_data(crc, before, &ahead[1]).is_none());
+        assert!(following_put_data(crc, ahead_of, &sent).is_none());
+        let mut stale = sent.clone();
+        stale[64] ^= 1;
+        assert!(
+            following_put_data(crc, before, &stale).is_none(),
+            "its header crc is stale"
+        );
+        assert!(following_put_data(crc, before, &sent[..sent.len() - 1]).is_none());
+        assert!(following_put_data(crc, before, &sent[..HEADER_LEN - 1]).is_none());
+    }
+    assert!(
+        taken > 100,
+        "premise: the edits of a fragment's own fields leave it a follower"
+    );
+}
+
+#[test]
+fn the_flag_stands_on_a_prepare_and_a_put_data_frame_exactly_beside_an_empty_allocation() {
+    for (name, kind) in [
+        ("put prepare", Kind::PutPrepare),
+        ("put data final", Kind::PutData),
+    ] {
+        let raw = golden(name);
+        let serial = raw.allocation;
+        assert_ne!(serial, 0, "premise: {name} names a serial");
+        for (flags, allocation, admitted) in [
+            (0, serial, true),
+            (PUT_AHEAD, 0, true),
+            (PUT_AHEAD, serial, false),
+            (0, 0, false),
+        ] {
+            let mut edit = raw.clone();
+            (edit.flags, edit.allocation) = (flags, allocation);
+            let bytes = edit.bytes();
+            if admitted {
+                let header = parse(crc(), &bytes, false).expect(name).header();
+                assert_eq!(
+                    (header.flags, header.allocation),
+                    (flags, allocation),
+                    "{name}"
+                );
+            } else {
+                fails(&bytes, kind, Field::Allocation);
+            }
+        }
+    }
+    let mut ready = golden("put ready");
+    ready.flags = PUT_AHEAD;
+    let bytes = ready.bytes();
+    let header = parse(crc(), &bytes, false).expect("put ready");
+    assert_eq!(header.header().flags, PUT_AHEAD);
+    ready.allocation = 0;
+    fails(&ready.bytes(), Kind::PutReady, Field::Allocation);
+    let mut refused = 0;
+    for (name, mut raw) in goldens() {
+        let flagged = [Kind::PutPrepare, Kind::PutReady, Kind::PutData]
+            .iter()
+            .any(|&kind| kind as u8 == raw.kind);
+        for bit in 0..8 {
+            raw.flags = 1 << bit;
+            if flagged && raw.flags == PUT_AHEAD {
+                continue;
+            }
+            assert_eq!(
+                parse(crc(), &raw.bytes(), false).err(),
+                Some(FrameError::Flags { found: raw.flags }),
+                "{name} bit {bit}"
+            );
+            refused += 1;
+        }
+    }
+    let flagged =
+        [14, 15, 16].map(|kind| goldens().iter().filter(|(_, raw)| raw.kind == kind).count());
+    assert_eq!(flagged, [3, 3, 4], "the goldens of the three kinds");
+    assert_eq!(refused, goldens().len() * 8 - 10);
 }

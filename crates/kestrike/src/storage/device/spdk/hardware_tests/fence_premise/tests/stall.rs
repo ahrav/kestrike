@@ -1,7 +1,8 @@
 //! The standing stall case's order, without a volume. The hardware tree's case that plants a stall ahead of a
 //! stop's proof runs here over the scripted driver, through the one function both call, so an order that one
-//! of them holds is the order of both: the worker of the case's watchdog is reserved ahead of the bind, and
-//! its deadline begins at the stall's entry, behind the lines the stop wrote ahead of it.
+//! of them holds is the order of both: the worker of the case's watchdog is reserved ahead of the bind, a
+//! witness that fails ends the case ahead of the stall, and the deadline begins at the stall's entry, behind
+//! the lines the stop wrote ahead of it.
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, PipeReader, Read, Write};
@@ -33,9 +34,11 @@ const STALL: Duration = Duration::from_millis(100);
 /// The time the stand-in's controller waits for the case's line of its retained unregister before it answers
 /// anyway, so a case that fails ahead of that line ends by its guard's abort and not at its child's deadline.
 const ANSWER: Duration = Duration::from_secs(5);
+/// What a child reports where the stall of its case is entered.
+const STALL_ENTERED: &str = "the stall was entered";
 
 /// The stand-in's bind: a detached environment and a heap arena.
-fn heap() -> (Environment, BufferArena<TestPlatform>) {
+pub(super) fn heap() -> (Environment, BufferArena<TestPlatform>) {
     (
         Environment::detached(),
         arena_on(TestPlatform::heap(4096), 16, 5),
@@ -44,7 +47,7 @@ fn heap() -> (Environment, BufferArena<TestPlatform>) {
 
 /// The stand-in's attach: the scripted driver's table over a ready registration, with two completion polls
 /// that return nothing and a disable whose first register read proves it.
-fn attached<'a>(
+pub(super) fn attached<'a>(
     env: &'a Environment,
     arena: &'a BufferArena<TestPlatform>,
 ) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, Scripted>) {
@@ -52,6 +55,21 @@ fn attached<'a>(
     let (registration, table) = scripted_table(arena, registration, "scripted:stall-stand-in");
     script_disable(0);
     (registration, table)
+}
+
+/// [`attached`], with the eighth submit of the schedule lost behind its return: each submit reads the
+/// controller's failure flag once behind its native call, and the eighth read finds it set. The driver is then
+/// gone with all eight commands accepted, and the witness pick makes no native completion poll.
+pub(super) fn losing<'a>(
+    env: &'a Environment,
+    arena: &'a BufferArena<TestPlatform>,
+) -> (ArenaRegistration<'a>, SpdkTable<'a, 'a, Scripted>) {
+    let attached = attached(env, arena);
+    SCRIPT.with_borrow_mut(|script| {
+        script.failed.extend([false; 7]);
+        script.failed.push_back(true);
+    });
+    attached
 }
 
 /// A stall case whose watchdog cannot start its worker fails with nothing bound and no command dispatched.
@@ -223,4 +241,63 @@ fn the_stall_cases_deadline_begins_at_the_stalls_entry_and_its_request_falls_ins
             rest = &rest[at + line.len()..];
         }
     });
+}
+
+/// A stall case whose witness fails ends by its guard's abort ahead of the stall, with nothing of the stall
+/// begun. A child runs the hardware tree's stall case over the stand-in with the schedule's eighth submit lost
+/// behind its return, so the driver is gone with all eight commands accepted and the witness fails on the loss.
+/// The failed witness writes its line at once and the case unwinds there, under its guard: the child ends by
+/// the guard's abort with the witness's line on its standard error, with no census line, which the case keeps
+/// for the first stop call, and with no report of the stall's entry, where the case's deadline would begin. A
+/// case that went on behind a failed witness would stop the commands, with its census line written, and enter
+/// the stall.
+#[test]
+fn a_stall_case_whose_witness_fails_ends_by_its_guards_abort_ahead_of_the_stall() {
+    use crate::exact_child::{ExactChild, Outcome, entered, is_child, report};
+    let id = format!(
+        "{TESTS}::a_stall_case_whose_witness_fails_ends_by_its_guards_abort_ahead_of_the_stall"
+    );
+    if is_child(&id) {
+        report(&entered(&id));
+        let (_requests, controller) = std::io::pipe().unwrap();
+        let (acks, _acknowledging) = std::io::pipe().unwrap();
+        let supervisor = ControllerSupervisor::new(ENDPOINT, controller, BufReader::new(acks));
+        let supervisor = Arc::new(supervisor.unwrap());
+        stall_escalates(
+            &supervisor,
+            |supervisor| Ok(reserved_for(STALL, supervisor).0),
+            heap,
+            losing,
+            |reserved| {
+                report(STALL_ENTERED);
+                reserved.begin()
+            },
+        );
+        return;
+    }
+    let child = ExactChild::spawn(&id, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + DEADLINE);
+    let Outcome::Crashed {
+        signal,
+        stdout,
+        stderr,
+    } = &outcome
+    else {
+        panic!("a failed witness unwinds under the guard, which aborts: {outcome:?}");
+    };
+    let entry = stdout.iter().any(|line| line.ends_with(&entered(&id)));
+    let witnessed = "outstanding before stop: accepted 8, staged 0, delivered 0";
+    let witnessed = stderr.iter().any(|line| line == witnessed);
+    assert!(
+        *signal == libc::SIGABRT && entry && witnessed,
+        "the child ran the stall case to its witness, which failed and wrote its line: {outcome:?}"
+    );
+    let census = stderr
+        .iter()
+        .any(|line| line.starts_with("census before stall: "));
+    let stalled = stdout.iter().any(|line| line.ends_with(STALL_ENTERED));
+    assert!(
+        !census && !stalled,
+        "the stall case went on behind its failed witness: {outcome:?}"
+    );
 }

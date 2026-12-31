@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-the-distance-and-the-cut",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end gives the ground on which an installable load applied a predecessor suffix's records below the end it certifies and none at or above it. The ground was that a tenure's blocks land in LSN order, so that a hole ahead of a block that passed its checks is damage. The replay now classes a suffix's first hole as damage where a block that passed its identity and crc checks stands R or more LSNs behind it, R the most blocks one write command carries on the device's kind (AttachShape::suffix_run in crates/kestrike/src/storage/device/shape.rs: 64 on hdd, 1 on ebs and nvme), so on hdd an installable load can hold blocks that passed their checks behind its tail hole. The clause now states the second half of the ground: at a hole that ends as the tail the replay cuts the exclusions and the dropped inserts back to their counts at the hole (records in crates/kestrike/src/storage/recovery/delta_replay.rs), so those blocks name no removal and the load holds the prefix up to the hole, which is what it certifies and what a later start reads. On ebs and nvme R is 1 and the clause reads as it did. The reference of misread-uncertified-suffix-block-serves-every-judged-key names the distance in its sentence on the replay's reading of a first hole; its invariant is unchanged.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "That record states which records of a followed suffix a start applies, and the cases an_entry_that_a_block_behind_a_tail_hole_removed_is_named_by_the_next_tenure_s_records_and_stays_out and a_first_hole_is_the_tail_while_no_block_that_passed_its_checks_stands_64_or_more_behind_it of storage::recovery::delta_replay_tests hold the changed clause: without the cut the first fails at its second start."
+  }
+}

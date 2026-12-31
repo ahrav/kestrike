@@ -6,17 +6,22 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::super::super::connect::attach_or_hold;
 use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 #[cfg(test)]
 use super::super::super::native::Native;
-use super::super::{CONFIG, PATIENCE, TICK, Unreachable, address};
-use super::binding::{Host, OwnerLock, Recorded, admitted_volume, attach, private_state_dir};
+use super::super::{CONFIG, PATIENCE, Unreachable, address};
+use super::binding::{
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, posture_refused,
+    private_state_dir, quiet,
+};
+pub(crate) use super::binding::{asked_of, queue_granted as granted, queue_noted as queued};
 use super::cap::Capped;
-use super::measure::{Untenured, marked};
+use super::measure::{Untenured, hugepages_pooled};
 use super::owner::{
-    CellRig, Cpus, Cut, ENGINE_BUDGET, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
+    AdmittedDevice, CellRig, Cpus, Cut, MARKED, RECORDS_REFUSED, Refused, STATE_REFUSED, Shape,
     condemned_at_draw, condemned_at_named_draw, drawn_behind_held_zero, drawn_behind_zero,
-    state_admitted, store_absent, variant,
+    held_device, state_admitted, store_absent, variant,
 };
 use super::phases::{Bench, Runner, Stretch};
 use super::shape::Planner;
@@ -32,7 +37,7 @@ use crate::storage::warm_cycle::Captured;
 use crate::storage::warm_cycle::{Patience, Rig, RigVolume};
 use crate::storage::{
     BufferArena, Disk, EngineBudget, PoolKind, QuiesceStatus, ReadEvent, ReservationLimits,
-    ServingAuthority, Storage, Volume,
+    ServingAuthority, Storage, TickConfig, Volume,
 };
 
 const HUGEPAGES: &str = "/dev/hugepages";
@@ -104,12 +109,12 @@ pub(crate) fn mount_id(file: &std::fs::File) -> std::io::Result<u64> {
     Ok(found.stx_mnt_id)
 }
 
-/// `admitted_device_dir` refuses with `parent` unless `dir` has a file name and an absolute parent whose join with that name exactly matches `dir`. A trailing separator fails this check. The parent must pass [`private_state_dir`] for `owner`. The function refuses a symbolic link with `view <kind>`, using the error kind from `viewed(dir)` or `InvalidData` on success. The caller and process 1 must see matching device numbers, inode numbers, and mount IDs for the mount namespace, root, parent, and `dir`. Paired `NotFound` results match only when the pair permits absence. If `dir` exists, the function refuses an immediate subdirectory with `entry directory` and reports listing or file-type errors as `view <kind>`. Failed checks produce a `device-directory` refusal.
+/// `dir` must exactly match its absolute parent joined with its file name; a trailing separator produces a `parent` refusal. The parent must pass [`private_state_dir`] for `owner`. A symbolic link produces `view <kind>` with the error kind from `viewed(dir)`, or `InvalidData` if `viewed(dir)` succeeds. The caller and process 1 must agree on the device number, inode number, and mount ID of the mount namespace, root, parent, and device directory. An existing directory is held through [`held_device`] after the first three comparisons, which refuses a directory that the process's user does not own or whose mode differs from 0700 with `owner <uid> mode <mode>`; `owner` governs the parent chain alone. For an existing directory, admission checks identity and lists entries through the held descriptor; an immediate subdirectory produces `entry directory`. For an absent directory, process 1's lookup must return `NotFound`. Every refusal carries the code `device-directory`.
 pub(crate) fn admitted_device_dir<'d>(
     dir: &'d Path,
     owner: u32,
     viewed: Viewed<'_>,
-) -> Result<&'d Path, Refused> {
+) -> Result<AdmittedDevice<'d>, Refused> {
     let refused = |reason: String| Refused {
         reason: Some(reason),
         ..Refused::new("device-directory")
@@ -133,56 +138,54 @@ pub(crate) fn admitted_device_dir<'d>(
         _ => {}
     }
     let host = Path::new(HOST_ROOT).join(parent.strip_prefix("/").unwrap_or(parent));
-    let pairs = [
-        (
-            Path::new("/proc/thread-self/ns/mnt"),
-            Path::new("/proc/1/ns/mnt").to_owned(),
-            false,
-        ),
-        (
-            Path::new("/proc/thread-self/root"),
-            Path::new(HOST_ROOT).to_owned(),
-            false,
-        ),
-        (parent, host.clone(), false),
-        (dir, host.join(name), true),
-    ];
     let standing = |path: &Path, absent: bool| match viewed(path) {
         Ok(view) => Ok(Some(view)),
         Err(error) if absent && error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.kind()),
     };
-    let mut stands = false;
-    for (caller, host, absent) in &pairs {
-        let seen = standing(caller, *absent).map_err(view)?;
-        let hosted = standing(host, *absent);
+    let compared = |caller: Option<&Path>, host: &Path, absent: bool| {
+        let seen = match caller {
+            Some(caller) => standing(caller, false).map_err(view)?,
+            None => None,
+        };
+        let hosted = standing(host, absent);
         let hosted = hosted.map_err(|kind| refused(format!("host view {kind:?}")))?;
-        if seen != hosted {
-            return Err(refused("mount view".to_owned()));
+        match seen == hosted {
+            true => Ok(()),
+            false => Err(refused("mount view".to_owned())),
         }
-        stands = seen.is_some();
-    }
-    if stands {
-        for entry in std::fs::read_dir(dir).map_err(|error| view(error.kind()))? {
+    };
+    let (namespace, root) = ("/proc/thread-self/ns/mnt", "/proc/thread-self/root");
+    compared(
+        Some(Path::new(namespace)),
+        Path::new("/proc/1/ns/mnt"),
+        false,
+    )?;
+    compared(Some(Path::new(root)), Path::new(HOST_ROOT), false)?;
+    compared(Some(parent), &host, false)?;
+    let held = held_device(dir)?;
+    let anchored = held.as_ref().map(DeviceDir::path);
+    compared(anchored.as_deref(), &host.join(name), true)?;
+    if let Some(anchored) = &anchored {
+        for entry in std::fs::read_dir(anchored).map_err(|error| view(error.kind()))? {
             let kind = entry.and_then(|entry| entry.file_type());
             if kind.map_err(|error| view(error.kind()))?.is_dir() {
                 return Err(refused("entry directory".to_owned()));
             }
         }
     }
-    Ok(dir)
+    Ok((dir, held))
 }
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     ReservationLimits::new(2, 2, 10, 10).map_err(|_| Refused::new("limits"))
 }
 
-pub(crate) fn requested(depth: u16) -> SpdkConfig {
-    SpdkConfig {
-        queue_depth: CONFIG.queue_depth.max(u32::from(depth)),
-        ..CONFIG
-    }
+pub(crate) fn queue_depth(depth: u16) -> u32 {
+    CONFIG.queue_depth.max(u32::from(depth))
 }
+
+pub(crate) const QUEUE_SHORT: &str = "queue-pairs";
 
 pub(crate) fn io_shape(
     storage: &Storage<TestPlatform>,
@@ -192,14 +195,21 @@ pub(crate) fn io_shape(
 ) -> serde_json::Value {
     serde_json::json!({
         "table_depth": depth,
-        "queue_depth_requested": requested(depth).queue_depth,
+        "queue_depth_requested": queue_depth(depth),
         "read_ops": storage.read_ops,
         "read_commands": storage.read_commands,
         "read_ahead": storage.read_ahead,
         "metadata_commands": storage.metadata_commands,
         "reservation_commands": reservation_commands,
-        "buffer_bytes": arena.config().pool(PoolKind::ReadResponse).buffer_len,
+        "buffer_bytes": arena.config().pool(PoolKind::ReceiveWrite).buffer_len,
     })
+}
+
+/// `polled` states in `io` the commands that one storage poll of the attach submits and takes.
+pub(crate) fn polled(mut io: serde_json::Value, tick: TickConfig) -> serde_json::Value {
+    io["submit_burst"] = serde_json::json!(tick.submit_burst);
+    io["terminal_burst"] = serde_json::json!(tick.terminal_burst);
+    io
 }
 
 pub(crate) fn noted(step: &str, detail: &dyn std::fmt::Debug) {
@@ -296,11 +306,12 @@ pub(crate) fn bound(
         &Host::system(),
         (state, boot),
         binding,
-        marked,
-        started(cpus),
+        |held, boot| quiet(&Host::system(), binding, held, boot),
+        pooled(&Host::system(), no_iommu_allowed(), started(cpus)),
     )
 }
 
+/// `unmarked` takes the owner lock of `state`, admits the volume, and makes `read`, the read of the stop mark, under that lock and ahead of `start`, the environment's start: `read` is given the directory the lock holds and the boot. The admitted record equals `binding`, so a `read` that needs the volume takes it from there. A refused `read` ends the tenure as marked, with no environment started.
 pub(crate) fn unmarked<E>(
     host: &Host,
     (state, boot): (&Path, &str),
@@ -319,6 +330,24 @@ pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
     initialized(cpus, Environment::initialize)
+}
+
+/// The closure holds the binding claim through `start`. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
+pub(crate) fn pooled<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce(&Recorded) -> Result<E, Refused>,
+) -> impl FnOnce(&Recorded) -> Result<E, Refused> {
+    move |nvme| {
+        let _claim = super::binding::claimed(host, nvme)?;
+        if early {
+            hugepages_pooled(host).map_err(Refused::new)?;
+        }
+        if let Some(refused) = posture_refused(host, early) {
+            return Err(Refused::new(refused));
+        }
+        start(nvme)
+    }
 }
 
 pub(crate) fn initialized<E, F>(
@@ -384,11 +413,17 @@ pub(crate) fn unbound(env: Environment) -> Result<(), String> {
 pub(crate) struct Queued {
     drawn: super::binding::Draw,
     of: u64,
+    limits: Option<ReservationLimits>,
 }
 
 impl Queued {
     pub(crate) fn take(self, lock: &OwnerLock) -> Result<super::binding::Tenancy, String> {
         self.drawn.take(&lock.0)
+    }
+
+    /// The reservation limits the driver of this session's attach starts under: the bounded tenancy's for a session of the measure command's draw, `None` for the rig's own.
+    pub(crate) fn limits(&self) -> Option<ReservationLimits> {
+        self.limits
     }
 }
 
@@ -433,16 +468,30 @@ fn latest(lock: &OwnerLock) -> Option<u64> {
 }
 
 pub(crate) fn authorities(lock: &mut OwnerLock, count: usize) -> VecDeque<Result<Queued, Refused>> {
+    authorities_of(lock, count, false)
+}
+
+/// The sessions of `count` draws under `lock`. `bounded` selects the measure command's draw, the binding file's `draw_bounded`, and gives each session that tenancy's limits.
+fn authorities_of(
+    lock: &mut OwnerLock,
+    count: usize,
+    bounded: bool,
+) -> VecDeque<Result<Queued, Refused>> {
     if count == 0 {
         return VecDeque::new();
     }
     let admitted = drawable(lock).and_then(|()| begun(lock));
+    let draw = match bounded {
+        true => super::binding::draw_bounded,
+        false => super::binding::draw,
+    };
+    let limits = bounded.then(super::binding::bounded_limits);
     (0..count)
         .map(|_| {
             let of = admitted.clone()?;
             let pair = crate::storage::gate_fixture::own();
-            catch_unwind(AssertUnwindSafe(|| super::binding::draw(&mut lock.0, pair)))
-                .map(|drawn| Queued { drawn, of })
+            catch_unwind(AssertUnwindSafe(|| draw(&mut lock.0, pair)))
+                .map(|drawn| Queued { drawn, of, limits })
                 .map_err(|panic| refused_draw(panic.as_ref()))
         })
         .collect()
@@ -485,10 +534,33 @@ pub(crate) fn held_dir_with(
     Ok(held.to_owned())
 }
 
+/// The tenure retains ownership of the lock while its drive borrows the lock through `Lent`.
+pub(crate) struct Lent<'b>(&'b mut OwnerLock);
+
+impl<'b> Lent<'b> {
+    pub(crate) fn of(lock: &'b mut OwnerLock) -> Self {
+        Self(lock)
+    }
+
+    pub(crate) fn lock(&self) -> &OwnerLock {
+        self.0
+    }
+
+    pub(crate) fn sessions(&mut self) -> Sessions<'_> {
+        Sessions::new(self.0)
+    }
+
+    pub(crate) fn drawn(&mut self) -> Result<u64, Refused> {
+        drawn(self.0)
+    }
+}
+
 /// `Sessions` draws sessions for a run's opens from the soak store in the owner lock's state directory. Each draw requires exclusive access to the lock.
 pub(crate) struct Sessions<'b> {
-    pub(crate) lock: &'b mut OwnerLock,
+    lock: &'b mut OwnerLock,
     pub(crate) drawn: VecDeque<Result<Queued, Refused>>,
+    /// Set by [`Bound::bounded`]: each draw then makes sessions of the bounded tenancy.
+    bounded: bool,
 }
 
 impl<'b> Sessions<'b> {
@@ -496,7 +568,12 @@ impl<'b> Sessions<'b> {
         Self {
             lock,
             drawn: VecDeque::new(),
+            bounded: false,
         }
+    }
+
+    pub(crate) fn lent(&mut self) -> (&OwnerLock, VecDeque<Result<Queued, Refused>>) {
+        (&*self.lock, std::mem::take(&mut self.drawn))
     }
 
     /// The returned directory contains the soak store that supplies sessions for the run's opens.
@@ -519,7 +596,8 @@ impl<'b> Sessions<'b> {
         super::binding::state_held(Some(lock), lock.0.state_dir()).map_err(Cut::new)?;
         let held = super::binding::held_state(lock);
         let named = held == lock.0.state_dir();
-        let draw = || authorities(lock, count);
+        let bounded = self.bounded;
+        let draw = || authorities_of(lock, count, bounded);
         self.drawn = match named {
             true => drawn_behind_zero(&held, draw)?,
             false => drawn_behind_held_zero(&held, draw)?,
@@ -548,6 +626,9 @@ pub(crate) struct Bound<'a, 'b> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
+    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -560,6 +641,17 @@ impl Bound<'_, '_> {
             false => Ok(()),
         }
     }
+
+    pub(crate) fn under(&mut self, budget: usize) -> &mut Self {
+        self.budget = budget;
+        self
+    }
+
+    /// The word of a measured owner: each later draw makes sessions of the bounded tenancy, whose authority reads the boot clock and sends a Report each period on shared reach.
+    pub(crate) fn bounded(&mut self) -> &mut Self {
+        self.sessions.bounded = true;
+        self
+    }
 }
 
 impl<'a> Bench<'a> for Bound<'a, '_> {
@@ -569,13 +661,14 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         stretch: Stretch,
     ) -> Result<(), Cut> {
         self.stopped()?;
+        let (lock, authorities) = self.sessions.lent();
         let mut rig = Spdk {
-            lock: &*self.sessions.lock,
+            lock,
             host: Host::system(),
             env: self.env,
             arena: self.arena,
             registration: None,
-            authorities: std::mem::take(&mut self.sessions.drawn),
+            authorities,
             pair: crate::storage::gate_fixture::own(),
             records: None,
             failed: None,
@@ -585,6 +678,9 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
             cycle: self.cycle,
             bytes: self.bytes,
             depth: self.depth,
+            tick: self.tick,
+            bounded: self.bounded,
+            budget: self.budget,
             unstopped: false,
             io: None,
             started: std::mem::take(&mut self.started),
@@ -615,6 +711,17 @@ impl<'a> Bench<'a> for Bound<'a, '_> {
         self.stopped()?;
         self.sessions.draw(opens)
     }
+
+    super::binding::head_form! {
+        fn product(
+            &mut self,
+            plan: &super::phases::Plan,
+            tape: &super::tape::Tape,
+            step: Option<&mut super::phases::Step>,
+        ) -> Option<super::phases::Ran> {
+            super::counted::ran(self, (plan, tape, step), &|name| std::env::var_os(name))
+        }
+    }
 }
 
 /// Ends the environment, then releases the arena.
@@ -642,15 +749,6 @@ pub(crate) fn finish_by(
 
 pub(crate) type Teardown = (Environment, BufferArena<TestPlatform>);
 
-/// When `idle` is false, `released_when` keeps the environment and arena alive because a driver may still access the arena or a registration may have retained native state.
-pub(crate) fn released_when(idle: bool, pair: Teardown) -> Option<Teardown> {
-    if idle {
-        return Some(pair);
-    }
-    std::mem::forget(pair);
-    None
-}
-
 /// The rig over the bound volume: `registration` holds the arena's registration between a driver's start and its stop, and `unstopped` is set once a driver's stop or a registration's undo failed.
 /// `start_by` also sets `unstopped` where `register` fails with an error whose `retained` flag is set.
 pub(crate) struct Spdk<'a, 'l> {
@@ -671,6 +769,9 @@ pub(crate) struct Spdk<'a, 'l> {
     pub(crate) cycle: u64,
     pub(crate) bytes: u64,
     pub(crate) depth: u16,
+    pub(crate) tick: TickConfig,
+    pub(crate) bounded: bool,
+    pub(crate) budget: usize,
     pub(crate) unstopped: bool,
     pub(crate) io: Option<serde_json::Value>,
     pub(crate) started: Vec<crate::native::DmaReport>,
@@ -748,6 +849,27 @@ impl<'a, 'l> Spdk<'a, 'l> {
         )
     }
 
+    /// `start_gated_by` starts a driver as [`Spdk::start_gated`] does, under the rig's `pair` and `Medium::Gate`, through the caller's `register` and `bind` steps.
+    #[cfg(test)]
+    pub(crate) fn start_gated_by(
+        &mut self,
+        register: impl FnOnce(
+            &'a Environment,
+            &'a BufferArena<TestPlatform>,
+            DmaPolicy,
+        ) -> Result<ArenaRegistration<'a>, RegistrationError>,
+        bind: impl FnOnce(
+            &Host,
+            &'l OwnerLock,
+            &mut ArenaRegistration<'_>,
+            SpdkConfig,
+            Pair,
+            ReservationLimits,
+        ) -> Result<SpdkDisk<'l>, SpdkAttachError>,
+    ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
+        self.start_by((self.pair, Medium::Gate), register, bind)
+    }
+
     pub(super) fn start_under(
         &mut self,
         authority: &ServingAuthority,
@@ -759,7 +881,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'a>,
+            &mut ArenaRegistration<'_>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -781,7 +903,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         bind: impl FnOnce(
             &Host,
             &'l OwnerLock,
-            &mut ArenaRegistration<'a>,
+            &mut ArenaRegistration<'_>,
             SpdkConfig,
             Pair,
             ReservationLimits,
@@ -793,18 +915,14 @@ impl<'a, 'l> Spdk<'a, 'l> {
             allow_no_iommu: no_iommu_allowed(),
         };
         let limits = self.limits.map_or_else(limits, Ok)?;
+        let config = asked(self.depth, self.lock);
         let mut registration = register(self.env, self.arena, policy)
             .inspect_err(|error| noted("register", error))
             .inspect_err(|error| self.unstopped |= error.retained)
             .map_err(|_| Refused::new("registration"))?;
-        let attached = bind(
-            &self.host,
-            self.lock,
-            &mut registration,
-            requested(self.depth),
-            pair,
-            limits,
-        );
+        let attached = attach_or_hold(&mut registration, |registration| {
+            bind(&self.host, self.lock, registration, config, pair, limits)
+        });
         let mut disk = match attached {
             Ok(disk) => disk,
             Err(error) => {
@@ -873,15 +991,7 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
-        if self.failed.is_none()
-            && let Some(records) = &mut self.records
-            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
-        {
-            noted("read-step", &failure);
-            self.failed = Some(format!("{failure:?}"));
-            let _ = volume.close();
-        }
-        let _ = volume.poll_storage(0, out);
+        self.step_at(volume, out, 0);
     }
 
     fn read_failure(&self) -> Option<String> {
@@ -919,13 +1029,14 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
     fn planner(&self) -> Planner {
         Planner {
             table_depth: self.depth,
-            tick: TICK,
-            budget: ENGINE_BUDGET,
+            tick: self.tick,
+            budget: self.budget,
         }
     }
 
     fn authority(&mut self) -> Result<ServingAuthority, Refused> {
         let drawn = (self.authorities.pop_front()).unwrap_or_else(|| Err(Refused::new("store")))?;
+        self.limits = drawn.limits().or(self.limits);
         let lock = self.lock;
         let drawn = catch_unwind(AssertUnwindSafe(|| tenancy(lock, drawn)))
             .map_err(|_| Refused::new("store"))??;
@@ -943,6 +1054,16 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
+        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        self.try_attach_under(storage, authority, clock)
+    }
+
+    fn try_attach_under<'s>(
+        &mut self,
+        storage: &'s Storage<TestPlatform>,
+        authority: ServingAuthority,
+        clock: Box<dyn crate::storage::PhysicalClock>,
+    ) -> Result<RigVolume<'s, 'a, Self::Disk>, Refused> {
         let disk = self.start_under(&authority, ArenaRegistration::register, attach)?;
         let Planner {
             table_depth,
@@ -952,8 +1073,16 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         let reserved = disk
             .reservation_limits()
             .map_or(0, |limits| limits.commands());
-        self.io = Some(io_shape(storage, self.arena, table_depth, reserved));
-        let clock = crate::storage::portable::scripted::ScriptedClock::trusted();
+        let io = polled(io_shape(storage, self.arena, table_depth, reserved), tick);
+        let granted = granted(disk.attach_facts());
+        let part = granted.map(|(_, queue)| queue.part);
+        let (mut io, short) = queued(io, granted);
+        io["part_bytes"] = serde_json::json!(part);
+        self.io = Some(io);
+        if short {
+            let _ = self.stop_driver(disk);
+            return Err(Refused::new(QUEUE_SHORT));
+        }
         let mut budget = EngineBudget::new(budget);
         match Volume::attach(
             storage,
@@ -965,7 +1094,12 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
             tick,
             &mut budget,
         ) {
-            Ok(volume) => Ok(volume),
+            Ok(mut volume) => {
+                if self.bounded {
+                    super::binding::bounded(&mut volume, None);
+                }
+                Ok(volume)
+            }
             Err((error, disk)) => {
                 let _ = self.stop_driver(disk);
                 Err(Refused::new(variant(&error)))
@@ -973,8 +1107,7 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
         }
     }
 
-    /// During and between device tenures, including across reboots, the operator must keep `DEVICE_DIR` and its parent visible at their original paths and ensure each path continues to resolve to its original directory.
-    fn device_dir(&self) -> Result<&Path, Refused> {
+    fn device_dir(&self) -> Result<AdmittedDevice<'_>, Refused> {
         admitted_device_dir(Path::new(DEVICE_DIR), 0, &viewed)
     }
 
@@ -986,5 +1119,30 @@ impl<'a, 'l> CellRig<'a> for Spdk<'a, 'l> {
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
         self.halt(disk.into_inner())
+    }
+
+    fn step_at(
+        &mut self,
+        volume: &mut RigVolume<'_, 'a, Self::Disk>,
+        out: &mut Vec<ReadEvent<'a>>,
+        now_us: u64,
+    ) {
+        if self.failed.is_none()
+            && let Some(records) = &mut self.records
+            && let Err(failure) = super::binding::read_step(volume, records, &mut self.closed)
+        {
+            noted("read-step", &failure);
+            self.failed = Some(format!("{failure:?}"));
+            let _ = volume.close();
+        }
+        let _ = volume.poll_storage(now_us, out);
+        // The measure command's rig holds limits once it took a bounded session, and looks at that session's window. A rig of a fixture bench holds none.
+        if self.failed.is_none()
+            && self.limits.is_some()
+            && let Some(ended) = super::binding::window_ended(volume)
+        {
+            noted("serving", &ended);
+            self.failed = Some(ended.to_owned());
+        }
     }
 }

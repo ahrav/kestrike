@@ -9,10 +9,11 @@ use std::sync::LazyLock;
 
 use super::super::case_tests::{array, fields, object, text};
 use super::super::dispatch::Family;
-use super::super::{Case, DISPATCH, InputTexts, Refusal, recorded_tests};
+use super::super::keyops::tests::bound;
+use super::super::{Case, DISPATCH, InputTexts, Refusal, Traces, names_tests, recorded_tests};
 use super::super::{CaseFields, Command, forms};
 use super::FAMILY;
-use crate::json::{self, Value};
+use crate::json::{self, Integer, Value};
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest as hex;
 use crate::text::Text;
@@ -82,7 +83,10 @@ pub(in crate::quint_check) fn recorded_from(
     for (name, model) in names.into_iter().zip(&pins) {
         let digest = text(&array(model)[1]);
         assert!(is_digest(digest), "{name}: its pin is no SHA-256: {digest}");
-        let tree = crate::quint_check::sweep_tests::read_bytes(source, name).unwrap();
+        let mut tree = crate::quint_check::sweep_tests::read_bytes(source, name).unwrap();
+        if name != "joins.qnt" {
+            tree.truncate(forms::opening_end(&tree));
+        }
         if hex(&tree) == digest {
             held.insert(name.to_owned());
             continue;
@@ -164,6 +168,7 @@ fn notices(recorded: &Recorded) -> Vec<String> {
     recorded.passed.iter().map(notice).collect()
 }
 
+/// Holds the family's cases to their recorded rows. A case of `added_cases.json` has no row and is left out.
 pub(in crate::quint_check) fn holds_recording(
     family: &Family,
     direct: &[Case],
@@ -173,11 +178,22 @@ pub(in crate::quint_check) fn holds_recording(
     for notice in notices(recorded) {
         println!("{notice}");
     }
+    let owner = &direct[0].fields().family;
+    for model in &recorded.held {
+        recorded_tests::stands(owner, model, true).unwrap();
+    }
+    for model in &recorded.passed {
+        recorded_tests::stands(owner, model, false).unwrap();
+    }
     let source = source();
     let evidence = Path::new("/evidence");
     let quint = OsStr::new("quint");
+    let recorded_of = |cases: &[Case]| -> Vec<Case> {
+        let held = |case: &&Case| !names_tests::added(&case.fields().name);
+        cases.iter().filter(held).cloned().collect()
+    };
     compare(
-        direct,
+        &recorded_of(direct),
         &recorded.cases,
         holds,
         |case| (family.inputs)(case, &source),
@@ -186,6 +202,7 @@ pub(in crate::quint_check) fn holds_recording(
     .unwrap();
     let mut listed = DISPATCH.cases(&source).unwrap();
     listed.retain(|case| case.fields().family == direct[0].fields().family);
+    listed.retain(|case| !names_tests::added(&case.fields().name));
     let through = |rows: &[Value]| {
         compare(
             &listed,
@@ -284,7 +301,9 @@ pub(in crate::quint_check) fn command_failure(
 
 /// For a `tlc` probe with a nonempty step and no invariant, a family whose argv holds the step
 /// under a named invariant records the script's argv, and a family whose argv drops the step
-/// records the script's refusal. The command rows declare `probes`, each once and in the given order.
+/// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
+/// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
+/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -305,6 +324,28 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
         walked.push(declared.clone());
         let case = Case::try_from(declared.clone()).unwrap();
         let result = DISPATCH.command(&case, quint, evidence, Some(1), None);
+        let binds = DISPATCH.family_checks(&case).unwrap().binds_traces;
+        if declared.command == Command::Replay && !matches!(binds, Traces::None) {
+            let listed = DISPATCH.family_cases(&case, None).unwrap();
+            let own = listed
+                .iter()
+                .find(|case| case.fields().command == Command::Replay);
+            let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
+            let named = (&declared.invariant, &declared.temporal, &declared.step);
+            let want = match named {
+                (None, None, None) => own,
+                _ => Err(Refusal(
+                    "stray: a replay of committed traces checks no invariant, temporal property or step"
+                        .into(),
+                )),
+            };
+            assert_eq!(result, want, "{row:?}");
+            assert!(
+                matches!(row.get("result"), Some(Value::Array(_))),
+                "{row:?}"
+            );
+            continue;
+        }
         let no_invariant = format!("stray: the {family} command names no invariant");
         let unnamed = declared.invariant.as_deref().unwrap_or_default().is_empty();
         let step = declared.step.as_deref().filter(|step| !step.is_empty());
@@ -392,8 +433,193 @@ fn prefix_module() -> &'static str {
 #[test]
 fn every_case_gives_the_recorded_fields_argv_and_input_texts_and_each_control_fails() {
     let cases = (FAMILY.module.cases)(None).unwrap();
-    assert_eq!(cases.len(), 44);
+    assert_eq!(cases.len(), 44 + ADDED.len() + STEPPED.len() + 1);
     recorded_tests::control(DOCUMENT, "coverage", 44);
+}
+
+/// One row for each coverage case of `added_cases.json`, in that document's order, but for the
+/// cases of [`STEPPED`] and the replay, which stand behind them: the case, a recorded case with the
+/// same argv, and SHA-256 digests for the case's `coverage.qnt` and `case.qnt`.
+const ADDED: [[&str; 4]; 17] = [
+    [
+        "coverage-run-repeatRestsOnAcknowledgedWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "d554f9fe350ebc0115ce946c64761b1cc472e4fb6ec01b0d72bcd02988e14d43",
+    ],
+    [
+        "coverage-mutant-repeat-from-coverage",
+        "coverage-mutant-ack-on-failed-reply",
+        "66302cd98236a9382881a44b6158b86e043dc76961f333dda6f9e797c64a28c5",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-repeat-on-committed-timeout",
+        "coverage-mutant-ack-on-failed-reply",
+        "a085607667b1b72481d97c4ecfca5b333262ed5614b2d7496d17195eff5c6f87",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-repeatBesideSuccessorsFences",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "3fc97247ec5aa791f083fa7eaa55a784361fca593669524db1d68ffd69c431ad",
+    ],
+    [
+        "coverage-mutant-repeat-without-acknowledged-write",
+        "coverage-mutant-ack-on-failed-reply",
+        "3e6b66e06b2e6dff7c92acfa7da06c680d96d23eaee288000ec7d35926bf4976",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-repeatRestsOnSuccessorsFenceWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "866e762dfcab3f5c6eba6be362983bb088978b1af8f77e14dcca760bad162c8c",
+    ],
+    [
+        "coverage-mutant-repeat-before-fenced",
+        "coverage-mutant-ack-on-failed-reply",
+        "0ec51081c90ddcf92d4ab6bdd757acef0d3878288d0710e9a74425ec641bb786",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-heldEntriesShareOneWrite",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "67a7a09aa0a9848a542ea60cbd064c0282c6fc0639cc4f1620581cc90333542b",
+    ],
+    [
+        "coverage-run-heldBesideAWriteLeavesWithTheNext",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "016e35db913451cafd0b07cf5de337df3feab1752cadbbd771a984d146dd37c0",
+    ],
+    [
+        "coverage-run-answerWaitsForTheWriteThatCarriedIt",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "8db256df6487af721abb8eb1f9e93b3745f7a937846457e14d46eaf4341e4404",
+    ],
+    [
+        "coverage-run-answersBehindTheWithdrawal",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "5e161f26b6edd658f4f868e5ca5dc4e3464bf8d1f158db44146ac92d85daf329",
+    ],
+    [
+        "coverage-mutant-answer-on-a-write-that-did-not-carry-it",
+        "coverage-mutant-ack-on-failed-reply",
+        "d89138f54a7d7d844766bb96165d6cfb7ed123a420c5b5a13bfe9e5510e81686",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-answer-on-an-unlearned-commit",
+        "coverage-mutant-ack-on-failed-reply",
+        "a4cc58964fbf1cc045c32c156c3fbc3b3150f559d5332514768fa7e6fa800bba",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-mutant-hold-leaves-the-resident",
+        "coverage-mutant-fill-before-fenced",
+        "6f9921b6271b05f015f897e3d984d888e6b8841f11dd49ea7536f01e1371eea7",
+        "87de0a6588535b5a892906a5d7c2c2d60c470ea3d3265c5635c4a2fbd36d1017",
+    ],
+    [
+        "coverage-run-purgeSparesTheNewerVersion",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "a5bb4fa6b8b380dc175750a12b0ea94a212e5d5eb2c80fe0d42c478487f7c1c0",
+    ],
+    [
+        "coverage-run-hullTakesTheVersionBetween",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "96fd7fff30e4efd0d259ebb9fd6ed64d342ecc74ed7cb5367b6405e6b4b70c11",
+    ],
+    [
+        "coverage-run-purgeThatSaturatesSparesNothing",
+        "coverage-run-fencedBeforeFirstFill",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "054e8a6a368321af036dfe096f0f4184bf4177cffb2bbaadee7b3b4b0ec85ff9",
+    ],
+];
+
+/// One row for each coverage case that searches `stepVersions`, in the order of `added_cases.json`: the
+/// case, a recorded case whose argv it shares but for its last word, SHA-256 digests for the case's
+/// `coverage.qnt` and `case.qnt`, and the invariant that stands as that last word, ahead of the step.
+const STEPPED: [[&str; 5]; 4] = [
+    [
+        "coverage-safety-versions",
+        "coverage-safety",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
+        "safety",
+    ],
+    [
+        "coverage-safety-versions-successor",
+        "coverage-safety",
+        "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
+        "86c0a5d18bd47b81427e977c52904f3775ee70c936f4c34668912f0a764bbeac",
+        "safety",
+    ],
+    [
+        "coverage-mutant-spare-foresees-no-hull",
+        "coverage-mutant-ack-on-failed-reply",
+        "1f46c6959ce6d74ae04417308f8475a992d3bdf5d50bb25c424a04f8a83b3d11",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
+        "SparedIsAdmitted",
+    ],
+    [
+        "coverage-mutant-spare-foresees-no-saturation",
+        "coverage-mutant-ack-on-failed-reply",
+        "3067b6f5dc9fa235c9a6f4ed53a5fecb82716ea8eb502e5e75f7ba126bb7dcda",
+        "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
+        "SparedIsAdmitted",
+    ],
+];
+
+#[test]
+fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
+    let listed: Vec<&str> = super::super::names_tests::ADDED
+        .iter()
+        .filter(|case| case.family == "coverage")
+        .map(|case| case.name.as_str())
+        .collect();
+    let mut rows = ADDED.map(|row| row[0]).to_vec();
+    rows.extend(STEPPED.map(|row| row[0]));
+    rows.push("coverage-replay");
+    assert_eq!(listed, rows);
+    let inputs = recorded_tests::rows(DOCUMENT, "inputs").unwrap();
+    let cases = (FAMILY.module.cases)(None).unwrap();
+    let plain = ADDED.map(|row| (row, None));
+    let stepped = STEPPED.map(|[name, recorded, model, instance, invariant]| {
+        ([name, recorded, model, instance], Some(invariant))
+    });
+    for ([name, recorded, model, instance], invariant) in plain.into_iter().chain(stepped) {
+        let named = |row: &&Value| text(object(row).get("name").unwrap()) == recorded;
+        let row = inputs.iter().find(named).expect(recorded);
+        let mut argv: Vec<OsString> = array(object(row).get("argv").unwrap())
+            .iter()
+            .map(|word| text(word).into())
+            .collect();
+        if let Some(invariant) = invariant {
+            *argv.last_mut().unwrap() = invariant.into();
+            argv.extend(["--step".into(), "stepVersions".into()]);
+        }
+        let case = cases.iter().find(|case| case.fields().name == name);
+        let case = case.expect(name);
+        let (quint, directory) = (OsStr::new("quint"), Path::new("/evidence"));
+        assert_eq!(
+            DISPATCH.command(case, quint, directory, Some(9999), None),
+            Ok(argv),
+            "{name}"
+        );
+        let texts = [("coverage.qnt", model), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        let held = recorded_tests::row_holds(case, &texts, &source(), "coverage.qnt", true);
+        assert_eq!(held, Ok(()), "{name}");
+    }
 }
 
 #[test]
@@ -413,7 +639,7 @@ fn stray(f: CaseFields) -> Case {
 }
 
 #[test]
-fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_no_traces() {
+fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_binds_its_traces() {
     let mut unknown = CaseFields::new("stray");
     unknown.invariant = Some("safety".into());
     unknown.settings.insert("BOUNDS".into(), "9".into());
@@ -439,6 +665,7 @@ fn the_registered_coverage_line_refuses_unknown_and_inapplicable_settings_and_bi
     let texts = DISPATCH.inputs(&stray(replay), &source()).unwrap();
     let names: Vec<&str> = texts.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["coverage.qnt", "case.qnt"]);
+    assert!(matches!(FAMILY.binds_traces, Traces::Bound(_)));
     let constants = DISPATCH
         .constants(&forms::safety("coverage").unwrap())
         .unwrap();
@@ -483,6 +710,76 @@ fn an_empty_invariant_refuses_as_an_unset_one_and_a_named_one_gives_the_verify_a
         strings(&named[named.len() - 2..]),
         ["--invariant", "safety"]
     );
+}
+
+/// The family's last case, its one replay, with the fields that a replay has.
+fn replay() -> Case {
+    let listed = (FAMILY.module.cases)(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    let replay = listed.last().unwrap().clone();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "coverage".into(),
+        ..CaseFields::new("coverage-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    replay
+}
+
+#[test]
+fn the_replay_s_argv_names_its_test_and_its_case_text_binds_the_defaults() {
+    let replay = replay();
+    let argv = DISPATCH.command(&replay, OsStr::new("quint"), Path::new("/e"), None, None);
+    let test = "storage::coverage_replay_tests::generated_coverage_traces_replay";
+    assert_eq!(argv, Ok(forms::replay_argv(test)));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    let case = concat!(
+        "module coverageCase {\n",
+        "  import coverage(BOUND = 9, TENURES = 2, FENCED_FIRST = true).* from \"./coverage\"\n}\n"
+    );
+    assert_eq!(texts[1], ("case.qnt".into(), case.into()));
+}
+
+#[test]
+fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
+    let steps = [
+        16usize, 20, 16, 6, 4, 10, 12, 13, 16, 12, 19, 19, 17, 18, 17, 20, 14,
+    ];
+    assert_eq!(steps.iter().sum::<usize>(), 249);
+    let replay = replay();
+    let declared = DISPATCH.replay_steps(&replay).unwrap().unwrap();
+    assert_eq!(declared, steps.map(Integer::from));
+    let declared = DISPATCH.replay_traces(&replay).unwrap().unwrap();
+    let fixtures = "crates/kestrike/src/storage/coverage_replay_fixtures";
+    assert_eq!(
+        (declared.directory(), declared.key()),
+        (fixtures, "coverage")
+    );
+    let listed = (FAMILY.module.cases)(None).unwrap();
+    let runs = listed
+        .iter()
+        .filter_map(|case| case.fields().name.strip_prefix("coverage-run-"));
+    let runs: Vec<&str> = runs.collect();
+    let repeats = [
+        "repeatRestsOnAcknowledgedWrite",
+        "repeatBesideSuccessorsFences",
+        "repeatRestsOnSuccessorsFenceWrite",
+        "answerWaitsForTheWriteThatCarriedIt",
+        "answersBehindTheWithdrawal",
+        "purgeSparesTheNewerVersion",
+        "hullTakesTheVersionBetween",
+        "purgeThatSaturatesSparesNothing",
+    ];
+    assert!(repeats.iter().all(|run| runs.contains(run)));
+    let runs = runs.into_iter().filter(|run| !repeats.contains(run));
+    assert!(declared.traces().iter().map(|trace| trace.name()).eq(runs));
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    let first = "successorRefusesAckedFill";
+    bound(&replay(), (first, "coverage", "coverage.qnt"));
 }
 
 #[test]

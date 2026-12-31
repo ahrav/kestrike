@@ -1,16 +1,22 @@
 //! The build identity describes the release build that actually ran, even when inspection fails on its artifact.
 #![cfg(target_os = "linux")]
 
+use std::fs;
+
 use kestrike_tools::json;
 use kestrike_tools::python::hexdigest;
 
-use crate::pre_push_checks::push::Run;
+use crate::pre_push_checks::push::{Run, which};
+use crate::restart::{executable, shell_word};
 use crate::rust_lane::scan::{LLVM, Scan, build_env, document, field, string};
+use crate::rust_lane_hosts::AARCH64_CPUINFO;
 
 fn inspect(lane: &'static str, machine: &str, objdump: &str) -> (Scan, Run) {
     let scan = Scan::tag_comparison(lane, machine, objdump);
     let mut command = scan.command(&scan.root);
-    command.env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
+    command
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1")
+        .env("CARGO_PROFILE_RELEASE_LTO", "fat");
     let step = scan.lane.run(command);
     (scan, step)
 }
@@ -48,6 +54,7 @@ fn the_tag_compare_lane_binds_the_release_build_and_refuses_another_host_or_objd
         let env = build_env(&scan);
         assert_eq!(env["RUSTFLAGS"], flags);
         assert!(!env.contains_key("CARGO_ENCODED_RUSTFLAGS"));
+        assert_eq!(env["CARGO_PROFILE_RELEASE_LTO"], "false", "{lane}");
         if machine == "aarch64" {
             assert_eq!(field(&identity, "profile"), Some(&string("release")));
             assert_eq!(field(&identity, "lto"), Some(&string("false")));
@@ -93,5 +100,48 @@ fn the_tag_compare_lane_binds_the_release_build_and_refuses_another_host_or_objd
         let failure = scan.lane.read_path(&scan.evidence.join("failure.txt"));
         assert!(failure.contains(message), "{failure}");
         assert!(!scan.evidence.join("build.json").exists());
+    }
+}
+
+#[test]
+fn a_scan_lane_records_its_end_behind_its_last_check_and_none_where_it_is_killed_behind_its_receipt()
+ {
+    let report = "{\"credited\": true, \"executable\": \"kestrike-1\"}";
+    for scan in [
+        Scan::barriers(AARCH64_CPUINFO, LLVM, false),
+        Scan::tag_comparison("tag-compare-aarch64", "aarch64", LLVM),
+        Scan::tag_comparison("tag-compare-x86-64", "x86_64", LLVM),
+    ] {
+        let evidence = |name: &str| scan.evidence.join(name);
+        let end = || fs::read_to_string(evidence("end.txt")).ok();
+        let launcher = scan.root.join("scripts/tool.sh");
+        let whole = scan.lane.read_path(&launcher);
+        let judged = format!(
+            "case \"$1 $2\" in\n  'scan-barriers scan' | 'scan-tag-compare scan')\n    for name in report receipt; do echo '{report}' > \"$EVIDENCE/$name.json\"; done\n    exit 0 ;;\n  \
+             'lane-summary barriers' | 'lane-summary tag-compare') eval \"${{AT_SUMMARY-:}}\"; exit 0 ;;\nesac\nexec "
+        );
+        fs::write(&launcher, whole.replacen("exec ", &judged, 1)).unwrap();
+        let seen = format!(
+            "#!/bin/bash\n[ ! -e \"$EVIDENCE/end.txt\" ] || : > \"$EVIDENCE/early\"\nexec {} \"$@\"\n",
+            shell_word(&which("sha256sum"))
+        );
+        executable(&scan.lane.bin().join("sha256sum"), &seen);
+        fs::File::create_new(scan.root.join("Cargo.lock")).unwrap();
+        let step = scan.lane.run(scan.command(&scan.root));
+        assert_eq!(step.code, Some(0), "{step:?}");
+        assert_eq!(end().as_deref(), Some("0\n"), "{step:?}");
+        assert!(!evidence("early").exists(), "a check runs behind the end");
+        let mut killed = scan.command(&scan.root);
+        killed.env("AT_SUMMARY", "kill -KILL \"$PPID\"");
+        let step = scan.lane.run(killed);
+        assert_ne!(step.code, Some(0), "{step:?}");
+        assert!(evidence("receipt.json").exists(), "{step:?}");
+        assert!(!evidence("failure.txt").exists(), "{step:?}");
+        assert_eq!(end(), None, "{step:?}");
+        let mut changed = scan.command(&scan.root);
+        changed.env("AT_SUMMARY", "echo '# resolved' >> Cargo.lock");
+        let step = scan.lane.run(changed);
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert_eq!(end(), None, "{step:?}");
     }
 }

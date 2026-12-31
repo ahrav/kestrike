@@ -48,7 +48,9 @@ use crate::sim::recovery::{Record as RecoveryRecord, Recovery};
 use crate::sim::trace::Event;
 use crate::sim::turn::{Defect, End, Hook, Limits, Report, World, run_hooked};
 use crate::storage::device::sim::Stage;
-use crate::storage::owner_fixture::{Commit, TestPlatform, last_sample, samples_taken, set_clock};
+use crate::storage::owner_fixture::{
+    Commit, TestPlatform, ask_sweep, last_sample, samples_taken, set_clock,
+};
 use crate::storage::{
     AllocationId, Decision, ExtentLease, Registration, RetireOutcome, SlotIndex, Storage,
     WorkBudget, WritableFill,
@@ -63,11 +65,11 @@ use super::geometry::FRAGMENT_LEN;
 use super::link::{Draws, Faults, LinkLimits, TxRelease, UNBOUNDED};
 use super::observe::{Failure, FirstFailure, Lenses, Observer, Registry, boundary, conserved};
 use super::owner::{MAINTAIN_REST_US, OwnerConfig, OwnerRekeyError};
-use super::owner_tests::{OWNER, PRINCIPALS, TestOwner, key, payload};
+use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, TestOwner, key, payload};
 use super::put_tests::{Drawn, Scene, Successor, scene_relaunching};
 use super::requests::RequestId;
 use super::rules::{Capture, Chain, Effect, MANIFEST, Rule, Selector};
-use super::session::RekeyError;
+use super::session::{Caps, RekeyError};
 use super::upload::UploadOutcome;
 use crate::oracle::Label;
 
@@ -237,18 +239,18 @@ fn misread(
     let (obligation, rule) = match outcome {
         Outcome::Complete if !registry.knows(key) || !bound => (
             Obligation::History,
-            "a hit of a version no linearized fill published",
+            rule!("a hit of a version no linearized fill published"),
         ),
         Outcome::Complete if !registry.serves(key, bytes) => (
             Obligation::Bytes,
-            "a complete read returned bytes other than the label's content",
+            rule!("a complete read returned bytes other than the label's content"),
         ),
         Outcome::Incomplete(_) if !registry.starts(key, bytes) => (
             Obligation::Contain,
-            "a failed read exposed bytes outside the verified prefix",
+            rule!("a failed read exposed bytes outside the verified prefix"),
         ),
         Outcome::Missing | Outcome::Pressure(_) | Outcome::Failed(_) if !bytes.is_empty() => {
-            (Obligation::Contain, "a refused read exposed bytes")
+            (Obligation::Contain, rule!("a refused read exposed bytes"))
         }
         _ => return None,
     };
@@ -503,6 +505,10 @@ enum Geometry {
     /// report `BlockWrite::Sealed` for one block, from
     /// [`OneBlock`](crate::storage::volume_fixture::OneBlock).
     SealedWarm,
+    /// [`Geometry::Fixture`]'s storage with eight read operation records
+    /// and five read commands. The run's owner takes [`FOUR_SLOTS`] as
+    /// its base configuration.
+    FourSlots,
 }
 
 /// The metadata cap of [`Geometry::Sequenced`]: one extent's payload.
@@ -522,7 +528,8 @@ impl Geometry {
             | Self::SealedWarm
             | Self::WideUnit
             | Self::OneReadCommand
-            | Self::ThreeFills => (FIXTURE, CHUNK_LEN),
+            | Self::ThreeFills
+            | Self::FourSlots => (FIXTURE, CHUNK_LEN),
             Self::Scaled => (shape(256, 16), 2 * CHUNK_LEN),
             Self::Cramped => (shape(52, 2), CHUNK_LEN),
             Self::Sequenced => (shape(512, 8), CHUNK_LEN),
@@ -533,6 +540,7 @@ impl Geometry {
         use crate::storage::owner_fixture::{
             CHUNK_LEN, sequence_storage_shaped, storage_filling, storage_prefixed_as,
             storage_reading_one_command, storage_shaped_as, storage_warm_as,
+            storage_with_read_share,
         };
         let (shape, chunk_len) = self.shape();
         match self {
@@ -546,6 +554,7 @@ impl Geometry {
             Self::OneReadCommand => storage_reading_one_command(shape, chunk_len),
             // `storage_filling` builds over the fixture's shape and chunk length.
             Self::ThreeFills => storage_filling(4, 3),
+            Self::FourSlots => storage_with_read_share(shape, chunk_len, 8, 5),
         }
     }
 }
@@ -618,7 +627,7 @@ struct Plan {
     /// Turns the run keeps taking once its goal holds.
     drain: u32,
     /// Live records one peer may hold at the owner, the owner's own share
-    /// when `None`.
+    /// when `None`. The owner's session slot cap stands at this share.
     share: Option<u32>,
     /// The uploading client's GETs read the resident object and are
     /// proposed only while its upload is prepared and undecided.
@@ -804,6 +813,19 @@ impl Plan {
 
     fn owner_batch(&self) -> u32 {
         self.batch.unwrap_or(OWNER.batch)
+    }
+
+    fn base(&self) -> OwnerConfig {
+        if self.geometry == Geometry::FourSlots {
+            FOUR_SLOTS
+        } else {
+            OWNER
+        }
+    }
+
+    /// One peer may hold up to `peer_share()` live records at the run's owner.
+    fn peer_share(&self) -> u32 {
+        self.share.unwrap_or(self.base().peer_requests)
     }
 
     /// Every budget is spent: each planned GET, upload, retry, session
@@ -1058,12 +1080,12 @@ fn check_turn_limits(
     }
 }
 
-/// Polls `scene`'s owner at `now`. Returns the reports before and after the
+/// Polls `owner` at `now`. Returns the reports before and after the
 /// poll, the time its next maintenance poll is due and the poll's outcome
 /// code. Maintenance that ran with more work, or was refused, tries again on
 /// the next poll; one that rests waits out its rest.
 fn poll_owner(
-    scene: &mut Scene<'_, '_>,
+    owner: &mut super::owner_tests::TestOwner<'_, '_, '_>,
     now: u64,
 ) -> (
     super::owner::OwnerReport,
@@ -1071,12 +1093,13 @@ fn poll_owner(
     u64,
     u64,
 ) {
-    let before = scene.owner.report();
-    scene.owner.poll(now);
-    let report = scene.owner.report();
+    let before = owner.report();
+    owner.poll(now);
+    owner.assert_writes_counted();
+    let report = owner.report();
     let tried = report.maintained > before.maintained
         || report.maintenance_refused > before.maintenance_refused;
-    let due = match scene.owner.maintain_rest_until_us() {
+    let due = match owner.maintain_rest_until_us() {
         Some(until) => until,
         None if tried => now,
         None => now + MAINTAIN_REST_US,
@@ -1419,6 +1442,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
     /// resident, whether it found no clock sample, and the slots it
     /// visited; `None` when the step was refused.
     fn expire_once(&self) -> Option<(bool, bool, usize)> {
+        ask_sweep(self.storage());
         let report = self.storage().expire_step(&mut budget()).ok()?;
         Some((
             removed(report.commit),
@@ -1442,7 +1466,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         }) {
             self.first.record(Failure::Violation(
                 crate::oracle::Obligation::History,
-                "an upload collected as published without its result",
+                rule!("an upload collected as published without its result"),
             ));
         }
     }
@@ -1912,7 +1936,11 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         {
             self.scene.owner.transport_mut().swallow_next();
         }
-        let (before, report, due, outcome) = poll_owner(&mut self.scene, now);
+        let due = matches!(self.local, Local::Published { expires_us } if now >= expires_us);
+        if self.plan.fragmenting && due {
+            ask_sweep(self.storage());
+        }
+        let (before, report, due, outcome) = poll_owner(&mut self.scene.owner, now);
         self.swallowed |= uncounted && self.scene.owner.transport().swallowed();
         self.owner_polls += 1;
         self.check_turn_limits(&before, &report);
@@ -1964,6 +1992,13 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         } else {
             self.read.clone()
         };
+        // A decided GET leaves the client's table ahead of the next one, so the next finds its wire slot; a GET whose CANCEL is unsent stays.
+        if let Some(decided) = self.gets[client]
+            .as_ref()
+            .filter(|get| get.outcome.is_some())
+        {
+            let _ = self.scene.clients[client].retire(decided.id);
+        }
         let Ok(id) = self.scene.clients[client].get(wanted.0, 0, 1 << 20, now, WAIT_US) else {
             return REFUSED;
         };
@@ -2282,6 +2317,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
                 }
             }
             ActionKind::Expire => {
+                ask_sweep(storage);
                 let gone = storage
                     .expire_step(&mut budget())
                     .is_ok_and(|report| removed(report.commit));
@@ -2413,7 +2449,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
             if !self.episodes[at].healed() {
                 self.first.record(Failure::Violation(
                     crate::oracle::Obligation::Progress,
-                    "a healed request settled without its update",
+                    rule!("a healed request settled without its update"),
                 ));
             }
         }
@@ -2431,7 +2467,7 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         {
             self.first.record(Failure::Violation(
                 crate::oracle::Obligation::Progress,
-                "a healed request stalled past its bound",
+                rule!("a healed request stalled past its bound"),
             ));
         }
     }
@@ -2677,7 +2713,7 @@ impl World for Mixed<'_, '_, '_> {
         if due
             && self.planted.is_none()
             && let Some(record) = self.binding(PUT_KEY)
-            && bundle::change_published(&self.scene, PUT_KEY)
+            && bundle::change_published(&self.scene.media(), &self.scene.control, PUT_KEY)
         {
             self.planted = Some(record);
         }
@@ -3029,6 +3065,18 @@ pub(crate) fn files_holding(
     Ok(holding)
 }
 
+/// Whether the running test executable holds `needle`, across the edge of two
+/// blocks of its file as well.
+pub(crate) fn executable_holds(needle: &[u8]) -> std::io::Result<bool> {
+    let (mut held, mut found) = (Vec::new(), false);
+    crate::exact_child::executable_blocks(|block| {
+        held.extend_from_slice(block);
+        found |= memchr::memmem::find(&held, needle).is_some();
+        held.drain(..held.len().saturating_sub(needle.len().saturating_sub(1)));
+    })?;
+    Ok(found)
+}
+
 /// The draws a mixed run makes before its scene: the index key pair, then
 /// the owner's and both clients' boot nonces, each actor launched first.
 pub(super) fn setup_draws(
@@ -3239,20 +3287,27 @@ fn mixed_run(
     let mut ran = None;
     let mut puts = 0;
     let mut settle_accounts = None;
+    let base = plan.base();
+    let share = plan.peer_share();
     let config = OwnerConfig {
-        peer_requests: plan.share.unwrap_or(OWNER.peer_requests),
+        caps: Caps {
+            slots: share,
+            ..base.caps
+        },
+        peer_requests: share,
         maintain_work: if plan.manual_maintenance {
             0
         } else {
             OWNER.maintain_work
         },
+        caller_maintains: plan.manual_maintenance,
         batch: plan.owner_batch(),
         put: super::put::PutConfig {
             commands: plan.put_commands.unwrap_or(OWNER.put.commands),
             ..OWNER.put
         },
         follow: plan.follow.unwrap_or(OWNER.follow),
-        ..OWNER
+        ..base
     };
     let drawn = Drawn {
         nonces,
@@ -3462,7 +3517,7 @@ fn mixed_run(
             extents: Extents {
                 local: world.local_media.clone(),
                 pressure: world.pressure_media.clone(),
-                upload: bundle::bound_media(&world.scene, PUT_KEY),
+                upload: bundle::bound_media(&world.scene.media(), PUT_KEY),
             },
             audit,
             boundaries: world.boundaries,
@@ -3712,8 +3767,8 @@ fn refused_frame(bytes: &[u8], toward_owner: bool) -> Option<super::frame::Frame
 fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
     use super::frame::FrameError;
     let faults = [Faults::default(); 2];
-    let (_near0, _far0, first) = super::link::network(8, 8384, 41, faults);
-    let (_near1, _far1, second) = super::link::network(8, 8384, 42, faults);
+    let (_near0, _far0, first) = super::link::network(8, 8400, 41, faults);
+    let (_near1, _far1, second) = super::link::network(8, 8400, 42, faults);
     let nets = [first, second];
     assert_eq!(
         in_flight(&nets),
@@ -3746,21 +3801,24 @@ fn the_in_flight_observer_reads_a_packed_datagram_frame_by_frame() {
         .unwrap()
         .header();
     let (data, _) = super::frame_tests::put_frame(Kind::PutData, &base);
+    let body = [0x3C; 192 - super::datagram::HEADER_TAG_LEN];
     let data = super::frame::Header {
-        total: 192,
-        body_len: 192,
-        datagram_len: 192,
+        total: body.len() as u64,
+        body_len: body.len() as u32,
+        datagram_len: body.len() as u32,
         ..data
     };
     let mut whole = vec![0u8; 192];
     super::frame::encode(
         crate::storage::Crc32c::detect(),
         &data,
-        [&[0x3C; 192], &[]],
+        [&body, &[]],
         (&mut whole[..]).try_into().unwrap(),
     )
     .unwrap();
-    whole.extend_from_slice(&[0x3C; 192]);
+    whole.extend_from_slice(&[0; super::datagram::HEADER_TAG_LEN]);
+    whole.extend_from_slice(&body);
+    assert_eq!(whole.len(), 384);
     nets[0].borrow_mut().inject(1, &whole);
     nets[1].borrow_mut().inject(1, &[]);
     let (parsed, errors) = in_flight(&nets);
@@ -3850,7 +3908,7 @@ fn a_generated_upload_publishes_and_a_later_get_reads_its_bytes() {
 /// events in different orders.
 #[test]
 fn equal_time_events_run_in_distinct_orders_across_roots() {
-    let at_start: Vec<Vec<Candidate>> = (1..=8)
+    let at_start: Vec<Vec<Candidate>> = (1..=64)
         .map(|root| {
             let ran = mixed(&upload_profile(root), UPLOAD_PLAN, published_then_read);
             let start = ran
@@ -4587,7 +4645,7 @@ fn a_declared_production_outcome_passes_and_an_undeclared_one_fails() {
 
 static CHANGED: Failure = Failure::Violation(
     crate::oracle::Obligation::Bytes,
-    "a bound slot's record fails its header or chunk checks",
+    rule!("a bound slot's record fails its header or chunk checks"),
 );
 
 /// A resident record changed on the device before the run is caught at the
@@ -4706,7 +4764,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
         assert_eq!(judged(STRANGER, outcome, &[]), None);
         assert_eq!(
             judged(1, outcome, &content[..1]),
-            violation(Obligation::Contain, "a refused read exposed bytes")
+            violation(Obligation::Contain, rule!("a refused read exposed bytes"))
         );
     }
     for bytes in [&changed[..], &content[..999], &[]] {
@@ -4714,7 +4772,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             judged(1, Outcome::Complete, bytes),
             violation(
                 Obligation::Bytes,
-                "a complete read returned bytes other than the label's content"
+                rule!("a complete read returned bytes other than the label's content")
             )
         );
     }
@@ -4723,7 +4781,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             judged(STRANGER, Outcome::Complete, bytes),
             violation(
                 Obligation::History,
-                "a hit of a version no linearized fill published"
+                rule!("a hit of a version no linearized fill published")
             )
         );
     }
@@ -4734,7 +4792,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             misread(&registry, &key(1), false, Outcome::Complete, bytes),
             violation(
                 Obligation::History,
-                "a hit of a version no linearized fill published"
+                rule!("a hit of a version no linearized fill published")
             )
         );
     }
@@ -4753,7 +4811,7 @@ fn a_decided_get_is_judged_by_the_bytes_it_handed_out() {
             judged(name, Outcome::Incomplete(failed), &changed),
             violation(
                 Obligation::Contain,
-                "a failed read exposed bytes outside the verified prefix"
+                rule!("a failed read exposed bytes outside the verified prefix")
             )
         );
     }
@@ -4806,7 +4864,7 @@ fn a_leaked_unit_fails_the_free_runs_in_the_turn_that_leaked() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Resources,
-                super::observe::FREE_RUNS
+                rule!(super::observe::FREE_RUNS)
             )),
             "root {root}"
         );
@@ -4859,7 +4917,8 @@ fn conservation_is_judged_after_every_turn_and_clock_move() {
 }
 
 /// With `drain = 0`, `mixed_run` reports the peer's swallowed lease after
-/// the final emission; with `drain = 400` a clock move's emission records
+/// the final emission, since the read of two fragments ends at one clock;
+/// with `drain = 400` a clock move's emission records
 /// the failure. Each `Plant::None` run finishes with `first = None`.
 #[test]
 fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
@@ -4872,6 +4931,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
             peer_owner: true,
             plant: Plant::UncountedPeer,
             drain,
+            object_len: 16_000,
             ..UPLOAD_PLAN
         };
         let chooser = profile.recorder(&sites_for(&plan));
@@ -4892,7 +4952,7 @@ fn a_lease_the_peers_multiplexer_swallows_fails_the_datagram_accounts() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Contain,
-                super::observe::UNACCOUNTED
+                rule!(super::observe::UNACCOUNTED)
             )),
             "root {root}"
         );
@@ -4946,7 +5006,7 @@ fn a_swallowed_lease_fails_the_datagram_accounts_at_a_stopped_boundary() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Contain,
-                super::observe::UNACCOUNTED
+                rule!(super::observe::UNACCOUNTED)
             )),
             "root {root}"
         );
@@ -4986,7 +5046,7 @@ fn the_final_judgment_fails_a_lease_swallowed_on_the_last_turn() {
             first,
             Some(Failure::Violation(
                 crate::oracle::Obligation::Contain,
-                super::observe::UNACCOUNTED
+                rule!(super::observe::UNACCOUNTED)
             )),
             "root {root}"
         );
