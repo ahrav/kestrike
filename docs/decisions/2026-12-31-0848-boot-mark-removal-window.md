@@ -5,19 +5,32 @@ its own process, looks at that name and unlinks it by name (`removed` in
 `crates/kestrike/src/bind/boot_mark.rs`, and the cell's `unlinked_by` in
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/state.rs`).
 The unlink takes what the name links at the call. That stays a limit of
-the design, in four forms. An entry that replaces the process's name
-behind the look is unlinked. A file with a second name hides the loss of
-the process's name inside the look, which reads the file's link count
-over all its names. An entry moved away ahead of the look and back ahead
-of the return is returned, and the removal refuses as displaced over its
-own file. A lay's look reads the same count, and answers that its mark
-stands where the mark's name was unlinked or replaced behind its pin.
+the design, in three forms. The first holds for both removals: an entry
+that replaces the process's name behind the look is unlinked. The second
+is that of `removed`: a file with a second name hides the loss of the
+process's name inside the look, which reads the file's link count over
+all its names. The third is that of `OwnerLock::lay_boot_mark`: a lay's
+look reads the same count, and answers that its mark stands where the
+mark's name was unlinked or replaced behind its pin. The cell's look,
+`installed`, compares device and inode alone and reads no link count, at
+its removal and at its lay.
+
+One more case is no limit. An entry moved away from the process's name
+ahead of the look and back ahead of the return is not unlinked. The look
+of `removed` answers that the name links nothing, and one arm of
+`removed` gives that answer the refusal it gives another file at the
+name: the entry is returned, and the removal refuses as displaced over
+its own file, with no mark lost. That is a fault of how `removed` maps
+the look's answers, and a change of that arm cures it. In that case the
+cell returns the entry and refuses with its look's `NotFound` error.
+
 No product code changes. This adds a limit to the entry of 2026-12-10 in
 [Decisions](../DECISIONS.md) that opens "The cell's custody mark is
 installed by a link of a file with no name", which states the removal's
 check and its unlink. It replaces no decision.
 
-Reason, in three parts. No writer of the tree reaches the window: a read
+Reason for the limit, in three parts.
+No writer of the tree reaches the window: a read
 of every writer of the mark's names found that each program holds the
 owner lock at its write, renames to a name of its own process alone and
 replaces no entry, and that no call gives the mark's file a second name

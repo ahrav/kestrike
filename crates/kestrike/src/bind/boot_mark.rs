@@ -124,12 +124,15 @@
 //! name by another, so the removal rests on no other writer moving or replacing the entry at its process's
 //! name between them, or mounting a file over it there: the look sees the loss of the file's last link ahead
 //! of its read of the link count, and neither a replacement behind that read nor the loss of the name of a
-//! file that another link holds. A writer that moves the removal's own file away from the process's name
-//! ahead of that look and back ahead of the return has the return bring that file to the mark's name, and the
-//! removal refuses as displaced over the very file it names: no mark is lost, and the refusal's words are
-//! wrong. These windows of a removal, and the one of the lay's look (CREATE-ONLY), are limits of the design:
-//! an unlink takes what its name links at the call, and the kernel gives no unlink by a file's identity, so
-//! no look closes them. Each program of this tree that writes the mark's names holds the directory's owner
+//! file that another link holds. Where a writer moves the removal's own file away from the process's name
+//! ahead of that look, the look answers that the name links nothing, and one arm of `removed` gives that
+//! answer the refusal it gives another file at the name. No unlink follows. Where the file is back ahead of
+//! the return, the return brings it to the mark's name, and the removal refuses as displaced over the very
+//! file it names: no mark is lost, and the refusal's words are wrong. That is no limit of the design: it is
+//! a fault of how `removed` maps the look's answers, and a change of that arm cures it. The windows of a
+//! removal that end in its unlink, and the one of the lay's look (CREATE-ONLY), are limits of the design: an
+//! unlink takes what its name links at the call, and the kernel gives no unlink by a file's identity, so no
+//! look closes them. Each program of this tree that writes the mark's names holds the directory's owner
 //! lock at its write, renames to a name of its own process alone and replaces no entry, and none links the
 //! mark's file a second time: none reaches these windows. A writer that keeps no such rule needs the right
 //! to write the state directory, and with it can unlink the mark where it stands. A file that
