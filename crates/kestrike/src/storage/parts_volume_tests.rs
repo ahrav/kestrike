@@ -82,6 +82,19 @@ fn part_of(storage: &Storage<TestPlatform>, unit: u64) -> (u64, u64) {
     part
 }
 
+/// The allocator's maximal free runs in address order, each its first unit and its length.
+fn free_set(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
+    let pool = storage.live_pool().expect("a live storage");
+    let mut access = pool.lock().expect("the pool gate");
+    let free = access.tables().extents().free_set();
+    access.release();
+    free
+}
+
+fn apart((start, len): (u64, u32), held: &[(u64, u32)]) -> bool {
+    (held.iter()).all(|&(at, n)| start + u64::from(len) <= at || at + u64::from(n) <= start)
+}
+
 /// The first units of the fixture's eight parts.
 fn begins() -> Vec<u64> {
     (0..8u64)
@@ -449,8 +462,9 @@ fn the_low_mark_s_ceiling_is_the_placeable_units_of_the_empty_parts() {
 
 /// The count of parts stands in no record: each start works it out from the payload. A build of one part filled a volume
 /// of 40 GiB from its first unit on, and the last of its records lies across the edge between the first two of the four
-/// parts that the volume takes now. The load restores each object where it lay. Behind it each new record lies in one
-/// part, and all four parts take them.
+/// parts that the volume takes now. The load restores each object where it lay and holds its units, those on both sides of
+/// the edge among them. Behind it each new record lies in one part, apart from the restored objects, and all four parts
+/// take them.
 #[test]
 fn a_restart_over_a_volume_filled_in_one_part_restores_each_object_where_it_lay() {
     let (units, slots) = (40 << 18, 47_104);
@@ -477,6 +491,14 @@ fn a_restart_over_a_volume_filled_in_one_part_restores_each_object_where_it_lay(
     assert_eq!(part_of(&into, 0), (0, edge), "premise: four parts");
     warm_load(&from, members, &into);
     assert_eq!(held(&into), before);
+    // The four objects adjoin, so one free run ends where the first begins and the other begins where the last ends.
+    let (first, end) = (before[0].0, start + u64::from(len));
+    assert_eq!(end - first, 4 * 59, "premise: {before:?}");
+    assert_eq!(
+        free_set(&into),
+        [(0, first), (end, units as u64 - end)],
+        "each unit of the object across {edge} is held"
+    );
     let mut taken = [0; 4];
     for number in count..count + 40 {
         let (id, _) = fill(&into, number);
@@ -485,6 +507,10 @@ fn a_restart_over_a_volume_filled_in_one_part_restores_each_object_where_it_lay(
         assert!(
             start + u64::from(len) <= end,
             "record {number} crosses an edge"
+        );
+        assert!(
+            apart((start, len), &before),
+            "record {number} at {start} among {before:?}"
         );
         taken[(begin / edge) as usize] += 1;
     }
@@ -519,7 +545,6 @@ fn a_build_of_one_part_restores_each_object_of_a_volume_that_four_parts_filled()
     assert_eq!(part_of(&into, 0), (0, units as u64), "premise: one part");
     warm_load(&from, &filled, &into);
     assert_eq!(held(&into), before);
-    let (start, len) = held_units(&into, fill(&into, 12).0);
-    let apart = |&(at, n): &(u64, u32)| start + u64::from(len) <= at || at + u64::from(n) <= start;
-    assert!(before.iter().all(apart), "{start} among {before:?}");
+    let new = held_units(&into, fill(&into, 12).0);
+    assert!(apart(new, &before), "{new:?} among {before:?}");
 }
