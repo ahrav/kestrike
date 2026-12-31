@@ -146,7 +146,7 @@ fn a_get_whose_get_frame_is_out_ends_with_its_cancel_and_retires_behind_it() {
     }
 }
 
-/// A wire slot keeps the identity of the request it last told its owner of, so a late frame of that request is answered with a CANCEL. A request behind it on the slot that reached no owner leaves that record as it stands: the first request's GET went out and it was cancelled and retired, the second ends at its deadline with no GET out and retires at once, and a DATA frame of the first that arrives then draws one CANCEL `Cancelled` under the first request's wire ID.
+/// A wire slot keeps the identity of the request it last told its owner of, so a late frame of that request is answered with a CANCEL. A request behind it on the slot that reached no owner leaves that record as it stands: the first request's GET went out and it was cancelled and retired, the second ends at its deadline with no GET out and retires at once, and a DATA frame of the first that arrives then draws one CANCEL `Cancelled` under the first request's wire ID. A poll between the second request's close and that frame sends nothing, and so does the poll behind the CANCEL, so the CANCEL is the late frame's answer alone.
 ///
 /// The case rejects a core that replaces the slot's record with the identity of a request that reached no owner: the late frame then names no record and draws nothing.
 #[test]
@@ -175,8 +175,19 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
         Some(Outcome::Failed(Status::TimedOut))
     );
     assert!(client.close(second), "the second request reached no owner");
-    let late = hit_for(&get, 8192);
-    let bytes = datagram(crc, late, SESSION.epoch, 1, [&[0; 8192], &[]]);
+    assert_eq!(
+        sent(&mut client, WAIT_US),
+        [],
+        "the second request's end and its close made no frame due"
+    );
+    let bytes = datagram(
+        crc,
+        hit_for(&get, 8192),
+        SESSION.epoch,
+        1,
+        [&[0; 8192], &[]],
+    );
+    let late = parse(crc, &bytes, false).unwrap().header();
     client.data(SESSION, &late, lease_of(&pool, &bytes), WAIT_US);
     let mut frames = Vec::new();
     client.poll(WAIT_US, 4, |ask| {
@@ -188,6 +199,11 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
         frames,
         [(Kind::Cancel, get.request, Status::Cancelled as u16)],
         "the late frame of the first request draws its CANCEL"
+    );
+    assert_eq!(
+        sent(&mut client, WAIT_US),
+        [],
+        "and that CANCEL leaves once"
     );
 }
 
