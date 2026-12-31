@@ -6005,7 +6005,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((whole, one), (&[4; 5][..], &[1; 4][..]));
     page.states(&format!(
         "While a write of the journal in 4 parts is out, {} of them leave in 4 parts and the next {} as one command, and \
-         a further one waits for that write's end.",
+         a further one waits until one of those commands ends.",
         whole.len(),
         one.len()
     ));

@@ -682,19 +682,21 @@ fn a_queue_of_64_entries_holds_the_journal_s_longest_write_and_both_commands_of_
 }
 
 #[test]
-fn beside_a_write_of_the_journal_a_queue_of_64_entries_takes_nine_fills_and_the_next_behind_its_end()
+fn beside_a_write_of_the_journal_a_queue_of_64_entries_takes_nine_fills_and_the_next_behind_one_end()
  {
-    let (_bytes, mut disk, places) = placed("fills-beside-the-journal", 64, 12);
+    let (_bytes, mut disk, places) = placed("fills-beside-the-journal", 64, 11);
     let taken = lay(&mut disk, "jwwwwwwwwww", &places);
     let count = |parts: &Result<Vec<u32>, RefusalReason>| parts.as_ref().map_or(0, Vec::len);
     let counts: Vec<usize> = taken.iter().map(count).collect();
     assert_eq!(counts, [4, 4, 4, 4, 4, 4, 1, 1, 1, 1, 0]);
-    assert_eq!(tokens(&mut disk, 4), [0], "the journal's write ends");
+    assert_eq!(taken[10], Err(RefusalReason::QueueFull));
+    assert_eq!(tokens(&mut disk, 1), [0; 0], "one part of the journal's");
     assert_eq!(
-        one(&mut disk, 11, 'w', &places).as_ref().map(Vec::len),
+        one(&mut disk, 10, 'w', &places).as_ref().map(Vec::len),
         Ok(1),
-        "the four places that the journal's write held come back to the fills"
+        "the place of the part that ended goes to the fill that waited"
     );
+    assert_eq!(tokens(&mut disk, 28).len(), 11, "every command ends");
 }
 
 #[test]
