@@ -2,7 +2,8 @@
 //! judged with the running kernel's `kcmp` over this process's own threads;
 //! its reading of a process table that several reader threads share; and
 //! its passes over one table, timed by the pass's own opens of a ring's
-//! `fdinfo`, where a listener of system calls holds the reader; and its
+//! `fdinfo`, where a listener of system calls holds the reader, ahead of
+//! such an open or behind it; and its
 //! reads of a ring's open record, which a listener fails or interrupts in
 //! the kernel's place.
 
@@ -18,7 +19,7 @@ use std::time::Duration;
 use super::binder::BindError;
 use super::fixture::{
     Fixture, RELEASE, Slots, TRACER, held_at_opens, hold_ring, listened_behind_opens, ring_info,
-    ring_info_listing,
+    ring_info_listing, watched,
 };
 use super::host::CHUNK;
 use super::identity::{IdentityError, ring_label};
@@ -1010,6 +1011,112 @@ fn a_ring_whose_open_record_reads_as_missing_refuses_under_the_passes_label() {
             assert_eq!(
                 printed(ring_label(Unanswered::Passes)),
                 "kestrike-bind: identity: unverifiable what=rings-passes"
+            );
+        },
+    );
+}
+
+/// The `fdinfo` of a descriptor open on a file that is no ring: it holds
+/// no count of registered files and ends at a line's end.
+const FILE_INFO: &str = "pos:\t0\nflags:\t0100002\nmnt_id:\t17\nino:\t1057\n";
+
+/// What stands at a ring's number once the reader has read the number's
+/// link as a ring's, from ahead of its open of the number's record on.
+#[derive(Clone, Copy, Debug)]
+enum Taken {
+    /// Another file's link, with no ring left in the table.
+    Left,
+    /// Another file's link, with the ring at another number of the table.
+    Moved,
+    /// The ring's own link.
+    Stands,
+    /// A file that is no link, so a read of the link fails while the task
+    /// stands.
+    Unreadable,
+}
+
+/// What a ring reading answers for the namespace's name over a table whose
+/// number 5 holds a ring with the namespace registered, where `taken`
+/// stands at the number, and the record of a file that is no ring under
+/// it, from the reader's first open of that record on. A listener holds
+/// the reader ahead of that open, behind its read of the number's link as
+/// a ring's, and the case changes the table there, as a process does that
+/// closes the ring and opens a file between the two.
+fn read_behind_a_number_taken(taken: Taken) -> Result<Vec<String>, Unanswered> {
+    let fixture = Fixture::new(4096);
+    hold_ring(&fixture, "4242", 5, &ring_info(&["nvme1n1"]));
+    fixture.file("var/log", "");
+    let reading = || (fixture.host).registered_through(|name| name == "nvme1n1", false);
+    assert_eq!(
+        reading(),
+        Ok(vec!["nvme1n1".to_owned()]),
+        "premise: the ring is read while it stands at its number"
+    );
+    let number = fixture.host.proc.join("4242/fd/5");
+    let record = fixture.host.proc.join("4242/fdinfo/5");
+    let mut changed = false;
+    let answer = watched(reading, |open| {
+        if open != record || changed {
+            return;
+        }
+        changed = true;
+        fs::write(&record, FILE_INFO).unwrap();
+        match taken {
+            Taken::Stands => return,
+            Taken::Left | Taken::Moved => {
+                fs::remove_file(&number).unwrap();
+                symlink(fixture.root.join("var/log"), &number).unwrap();
+            }
+            Taken::Unreadable => {
+                fs::remove_file(&number).unwrap();
+                fs::write(&number, "").unwrap();
+            }
+        }
+        if matches!(taken, Taken::Moved) {
+            hold_ring(&fixture, "4242", 9, &ring_info(&["nvme1n1"]));
+        }
+    });
+    assert!(
+        changed,
+        "premise: the reader opened the record of the number it read as a ring's"
+    );
+    answer
+}
+
+/// A number whose record shows no table at every read, and whose link no
+/// longer reads as a ring's behind those reads, held a ring that left it:
+/// the process closed the ring, another file took the number, and the
+/// record the reader opened by its path is that file's, which holds no
+/// count. The reading goes on with its passes. With no ring left in the
+/// table it answers without one, and with the ring at another number it
+/// reads the ring there and answers with the namespace's name. A reading
+/// that ended on the reads of such a record would refuse under the rings'
+/// reads label where no ring is busy. Controls: the same record under a
+/// link that still reads as a ring's is a ring that showed no table, and
+/// the reading refuses under that label; and where the number's link
+/// cannot be read behind the reads, the reading refuses as unread, as it
+/// does for any link it cannot read, and does not take the ring for one
+/// that left.
+#[test]
+fn a_number_another_file_took_behind_its_link_s_read_is_a_ring_that_left_it() {
+    exact_child::run(
+        "bind::rings_tests::a_number_another_file_took_behind_its_link_s_read_is_a_ring_that_left_it",
+        CHILD_DEADLINE,
+        || {
+            let taken = [Taken::Left, Taken::Moved, Taken::Stands, Taken::Unreadable];
+            assert_eq!(
+                taken.map(read_behind_a_number_taken),
+                [
+                    Ok(Vec::new()),
+                    Ok(vec!["nvme1n1".to_owned()]),
+                    Err(Unanswered::Reads),
+                    Err(Unanswered::Unread),
+                ],
+                "the reading where the number holds {taken:?}"
+            );
+            assert_eq!(
+                printed(ring_label(Unanswered::Reads)),
+                "kestrike-bind: identity: unverifiable what=rings-reads"
             );
         },
     );

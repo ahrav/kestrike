@@ -1,5 +1,6 @@
 //! A ring reading's read of one ring's `fdinfo`: what a reader holds for a
-//! record of any length, and which records read as no table. Each case
+//! record of any length, which records read as no table, and that two
+//! readers of one round read one ring's record one at a time. Each case
 //! but one reads files of a fixture through the reader a bind runs, and
 //! five also feed a scan a record in two pieces, cut at each of its
 //! bytes; the one reads the record the kernel prints for a ring of this
@@ -8,19 +9,24 @@
 //! outside them.
 
 use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
+use std::ffi::CString;
 use std::fmt::Write;
 use std::fs::{self, File};
+use std::io::{self, Read};
 use std::iter;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::thread_listing_tests::{register, ring, unregister};
-use super::{CARRY, Kernel, Reader, SCRATCH, Scan, Table, record, registered_files};
+use super::{CARRY, Kernel, READS, Reader, SCRATCH, Scan, Table, record, registered_files};
 use crate::bind::fixture::{
     Fixture, RELEASE, Slots, hold_ring, listened_behind_opens, make_fifo, ring_info,
     ring_info_listing,
@@ -1204,5 +1210,202 @@ fn a_real_ring_s_record_of_several_pieces_hands_over_each_slot_s_name() {
                  registered under"
             );
         },
+    );
+}
+
+/// How long the case below keeps a reader inside its read of the ring's
+/// record once the other reader stands at its table and no read of the
+/// record comes.
+const QUIET: Duration = Duration::from_millis(500);
+
+/// An inotify instance that queues each open and each close of one ring's
+/// record and each open of the two descriptor tables that hold the ring.
+struct Opens {
+    queue: File,
+    record: libc::c_int,
+    tables: [libc::c_int; 2],
+}
+
+impl Opens {
+    /// Watches `record`, by its file, and `tables`, each by its directory.
+    fn of(record: &Path, tables: [&Path; 2]) -> Self {
+        // SAFETY: `inotify_init1` takes flags alone.
+        let queue = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+        assert!(
+            queue >= 0,
+            "premise: an inotify instance: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: a nonnegative result is a descriptor this call now owns.
+        let queue = File::from(unsafe { OwnedFd::from_raw_fd(queue) });
+        let watch = |path: &Path, events: u32| {
+            let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `name` is a NUL-terminated string that outlives the
+            // call, and `queue` is an open inotify descriptor.
+            let watch =
+                unsafe { libc::inotify_add_watch(queue.as_raw_fd(), name.as_ptr(), events) };
+            assert!(
+                watch >= 0,
+                "premise: a watch on {}: {}",
+                path.display(),
+                io::Error::last_os_error()
+            );
+            watch
+        };
+        // A close between two opens keeps the kernel from joining the two
+        // opens into one queued event.
+        let record = watch(record, libc::IN_OPEN | libc::IN_CLOSE);
+        let tables = tables.map(|table| watch(table, libc::IN_OPEN));
+        Self {
+            queue,
+            record,
+            tables,
+        }
+    }
+
+    /// The events the queue holds, each as its watch and its mask, behind
+    /// a wait of at most `bound` for the first of them: none where the
+    /// bound passed with the queue empty.
+    fn events(&self, bound: Duration) -> Vec<(libc::c_int, u32)> {
+        let until = Instant::now() + bound;
+        let mut buffer = [0u8; 4096];
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let mut ready = libc::pollfd {
+                fd: self.queue.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let wait = libc::c_int::try_from(left.as_millis()).unwrap();
+            // SAFETY: `ready` is one valid `pollfd`.
+            unsafe { libc::poll(&raw mut ready, 1, wait) };
+            let read = match (&self.queue).read(&mut buffer) {
+                Ok(read) => read,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => 0,
+                Err(error) => panic!("the watch's read: {error}"),
+            };
+            // An event starts with a header of 16 bytes: its watch in the
+            // first four, its mask in the next four, and in the last four
+            // the length of the name that follows it.
+            let (mut events, mut at) = (Vec::new(), 0);
+            while let Some(header) = buffer[..read].get(at..at + 16) {
+                let word = |from: usize| -> [u8; 4] { header[from..from + 4].try_into().unwrap() };
+                let mask = u32::from_ne_bytes(word(4));
+                assert_eq!(
+                    mask & libc::IN_Q_OVERFLOW,
+                    0,
+                    "the watch's queue overflowed"
+                );
+                events.push((libc::c_int::from_ne_bytes(word(0)), mask));
+                at += 16 + u32::from_ne_bytes(word(12)) as usize;
+            }
+            if !events.is_empty() || left.is_zero() {
+                return events;
+            }
+        }
+    }
+
+    /// Keeps the calling reader, which stands inside a read of the record
+    /// and has written the record short, where it stands, and counts the
+    /// opens of the record that follow: until the other reader has opened
+    /// [`READS`] times and closed behind the last, which is every read a
+    /// reading makes of one ring's record, or until both tables have been
+    /// opened and no open of the record came for [`QUIET`]. What the queue
+    /// holds on entry came ahead of the short record and is not counted.
+    /// The other reader's open of its table is waited for up to [`WAIT`].
+    fn met_inside_a_read(&self) -> usize {
+        let (mut stood, mut met) = ([false; 2], 0);
+        let mut events = self.events(Duration::ZERO);
+        let mut ahead = true;
+        loop {
+            for (watch, mask) in events {
+                if let Some(table) = self.tables.iter().position(|table| *table == watch) {
+                    stood[table] = true;
+                } else if watch == self.record && !ahead {
+                    if mask & libc::IN_OPEN != 0 {
+                        met += 1;
+                    } else if mask & libc::IN_CLOSE_NOWRITE != 0 && met == READS {
+                        return met;
+                    }
+                }
+            }
+            ahead = false;
+            events = self.events(if stood == [true; 2] { QUIET } else { WAIT });
+            if events.is_empty() {
+                assert_eq!(
+                    stood, [true; 2],
+                    "premise: each of the two readers opened a table that holds the ring"
+                );
+                return met;
+            }
+        }
+    }
+}
+
+/// No reader of a round makes another reader's read of a ring's record
+/// short. The kernel lists a ring's table only where it takes the ring's
+/// lock without waiting and holds that lock while it prints the record, so
+/// while one read of the record is in flight another shows no table. Two
+/// processes here hold one ring: one record stands under the number of
+/// each, two names of one file, and two readers of one round read the two
+/// processes. The first reader that reads the record is kept inside that
+/// read, where it hands over the record's name, and the record reads
+/// short from then until that reader leaves, as the kernel shows the ring
+/// to a second opener. The reader stays until the other reader stands at
+/// its table and either has made every read a reading makes of one record
+/// or makes none for [`QUIET`]. The round answers with the name, and the
+/// other reader made no read of the record meanwhile: it waited for the
+/// first reader's read to end. Readers that share no lock, readers that
+/// share one around the reads they make again alone, and readers that
+/// pause between two reads for less than [`QUIET`] each let the second
+/// reader's eight reads fall inside the first reader's one, and the round
+/// ends with no answer on its reads of a ring no submission holds.
+#[test]
+fn two_readers_of_a_round_read_one_ring_s_record_one_at_a_time() {
+    let fixture = Fixture::new(4096);
+    let whole = ring_info(&["nvme1n1"]);
+    let short = whole.replace("    0: nvme1n1\n", "");
+    assert_eq!(
+        registered_files(&short, false),
+        None,
+        "premise: the record without its slot lists the table short"
+    );
+    for process in ["4242", "4243"] {
+        hold_ring(&fixture, process, 5, &whole);
+    }
+    let record = fixture.host.proc.join("4242/fdinfo/5");
+    let alias = fixture.host.proc.join("4243/fdinfo/5");
+    fs::remove_file(&alias).unwrap();
+    fs::hard_link(&record, &alias).unwrap();
+    let tables = ["4242/fd", "4243/fd"].map(|table| fixture.host.proc.join(table));
+    let opens = Opens::of(&record, [&tables[0], &tables[1]]);
+    let (held, met) = (AtomicBool::new(false), AtomicUsize::new(0));
+    let readers = Mutex::new(HashSet::new());
+    let matches = |name: &str| {
+        readers.lock().unwrap().insert(thread::current().id());
+        if !held.swap(true, Ordering::SeqCst) {
+            fs::write(&record, &short).unwrap();
+            met.store(opens.met_inside_a_read(), Ordering::SeqCst);
+            fs::write(&record, &whole).unwrap();
+        }
+        name == "nvme1n1"
+    };
+    let kernel = Kernel::read(&fixture.host.proc);
+    let mut names = BTreeSet::new();
+    let read = (fixture.host).rings_of(kernel, &matches, &[4242, 4243], 2, &mut names);
+    assert_eq!(
+        (read, names),
+        (Ok(()), BTreeSet::from(["nvme1n1".to_owned()])),
+        "one ring that two processes hold, read by a round of two readers"
+    );
+    assert_eq!(
+        met.load(Ordering::SeqCst),
+        0,
+        "the reads one reader made of the record while the other stood inside its read of it"
+    );
+    assert_eq!(
+        readers.into_inner().unwrap().len(),
+        2,
+        "premise: each of the two readers read the ring's record"
     );
 }
