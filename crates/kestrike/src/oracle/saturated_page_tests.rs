@@ -1,7 +1,8 @@
-//! Retention and preservation read a `PageSaturated` row by its key and its
-//! place: ahead of an activation it accounts for each captured entry of the
-//! key that no row of the activated tenure shows resident. The account counts
-//! such an entry as omitted where it is unserved and recorded damage does not
+//! Retention and preservation read a `PageSaturated` row by its hypothesis,
+//! its key and its place: ahead of an activation of its hypothesis it accounts
+//! for each retained member of the key that no row of the activated tenure
+//! shows resident, where the load did not give its cut up. The account counts
+//! such a member as omitted where it is unserved and recorded damage does not
 //! excuse it. The row accounts for no other member.
 
 use super::checker::check;
@@ -152,7 +153,7 @@ fn a_restored_member_on_a_saturated_page_that_only_misses_answer_fails_as_unserv
 }
 
 /// A row of another key, a row behind the activation, which tells of a value stored behind the load, and a row that
-/// carries no information account for no member.
+/// carries no information do not account for K at this activation.
 #[test]
 fn a_saturated_page_row_accounts_for_its_own_key_at_a_later_activation_alone() {
     let rule = rule!("a retained entry outside every damage set was lost on host loss");
@@ -219,14 +220,22 @@ fn a_damaged_member_on_a_saturated_page_stays_excused() {
 
 /// A load that omits an entry leaves it at no time resident, so a row that shows it resident in the activated tenure
 /// takes the page's account away. Each history fails as it does with no row of the page: an eviction ahead of the
-/// tenure's first restore stands in for a recorded one, and behind it, or beside another end or an expired lookup, the
-/// entry is lost.
+/// tenure's first restore stands in for a recorded one, and behind it, or beside another end, a hit or an expired
+/// lookup, the entry is lost.
 #[test]
 fn a_member_that_its_tenure_shows_resident_is_no_omission() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
     let stale = rule!("a recovery-time stale refusal stood in for a recorded eviction");
     type Rows = fn(&mut Script);
-    let cases: [(&str, RuleText, Rows); 5] = [
+    let cases: [(&str, RuleText, Rows); 7] = [
+        ("a hit", lost, |s| {
+            s.restore(J, C, CUT);
+            hit(s, K, A);
+        }),
+        ("an end of its visibility at its expiry", lost, |s| {
+            s.restore(J, C, CUT);
+            s.ended(K, A, VisibilityCause::Expiry);
+        }),
         ("an eviction ahead of the first restore", stale, |s| {
             s.evict(K, A);
             s.restore(J, C, CUT);
@@ -244,7 +253,7 @@ fn a_member_that_its_tenure_shows_resident_is_no_omission() {
             let lookup = s.begin_lookup(K, ClockSample::Seconds(LATE));
             s.end_lookup(lookup, Outcome::Expired, Some(A));
         }),
-        ("an end of its visibility", stale, |s| {
+        ("an end of its visibility by eviction", stale, |s| {
             s.ended(K, A, VisibilityCause::Eviction);
             s.restore(J, C, CUT);
         }),
@@ -263,8 +272,8 @@ fn a_member_that_its_tenure_shows_resident_is_no_omission() {
     }
 }
 
-/// A tenure that stored a coverage page saturated served, so its drop of the cut releases it from no entry: the member
-/// off the page is lost as the one on it is. A page that an earlier tenure stored is no use of the cut.
+/// A tenure that stored a coverage page saturated served, so its drop of the cut releases it from no entry: the first
+/// member lost is one off that page. A page that an earlier tenure stored is no use of the cut.
 #[test]
 fn a_tenure_that_saturates_a_page_has_used_the_cut_that_it_drops() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
@@ -273,7 +282,7 @@ fn a_tenure_that_saturates_a_page_has_used_the_cut_that_it_drops() {
     let [first, _] = captured(&mut s);
     let mut earlier = s.clone();
     s.activate(RECOVERED, Some(T1), Some(CUT));
-    s.page_saturated(RECOVERED, T1, K);
+    s.page_saturated(RECOVERED, T1, J);
     dropped(&mut s);
     assert_lost(&s.finish(), lost, first, "the tenure's own page");
 
