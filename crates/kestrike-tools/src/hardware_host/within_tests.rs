@@ -79,7 +79,7 @@ pub(crate) fn fifo(path: &Path) {
 /// The write-only open fails with `ENXIO` until a reader has the FIFO open or waits in its open, so
 /// a successful open unblocks a waiting reader. Once the last writer closes, the reader sees EOF
 /// after draining any buffered data.
-pub(super) fn partner(path: &Path) {
+pub(crate) fn partner(path: &Path) {
     let end = Instant::now() + BOUND;
     while Instant::now() < end {
         let writer = File::options()

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{
     LIBRARY_TEST_LTO, LIBRARY_TEST_UNITS, LTO, Reproduction, Request, Run, UNITS, release_settings,
@@ -369,4 +369,130 @@ fn the_save_of_the_record_waits_for_no_reader_and_writes_a_regular_file_alone() 
         "{written}"
     );
     assert!(!written.contains("an earlier record"), "{written}");
+}
+
+/// A stand-in for each child of a run: it prints the line that `LINE` names, where it names
+/// one, and sizes its own standard output to `SIZE` bytes, a hole behind what it printed.
+const SIZED: &str = "#!/bin/sh\nif [ -n \"$LINE\" ]; then echo \"$LINE\"; fi\n\
+                     exec /usr/bin/truncate -s \"$SIZE\" /proc/self/fd/1\n";
+
+/// What a step of a run whose child is [`SIZED`] returns for an output of `size` bytes, with
+/// the run's directory, in which each output stands under its step's name.
+fn sized<T>(
+    label: &str,
+    size: usize,
+    line: &str,
+    step: impl FnOnce(&mut Run<'_>, &Path) -> T,
+) -> (T, PathBuf) {
+    let scratch = Scratch::new(label);
+    let directory = scratch.0.clone();
+    admitted(&directory, size);
+    let program = directory.join("program");
+    crate::fixtures::tests::script(&program, SIZED);
+    let environ: Environ = vec![
+        ("SIZE".into(), size.to_string().into()),
+        ("LINE".into(), line.into()),
+    ];
+    let interrupt = Interrupt::new();
+    let mut request = request_in(&directory);
+    request.cargo = program.clone().into_os_string();
+    let mut run = Run::new(request, &interrupt, &environ);
+    run.dir = Some(directory.clone());
+    run.package_root = Some(Text::from_os(directory.as_os_str()));
+    (step(&mut run, &program), directory)
+}
+
+/// The run reads each output of its steps within a bound and refuses a longer one whole: an
+/// output of exactly the bound is read and judged as the step judges it, and one a byte longer
+/// is the step's fault, which names the file and the bound. The bound is 64 MiB for a probe's
+/// output, the metadata step's, the build's and an attempt's, and 1 MiB for a listing. A read
+/// with no bound takes the longer output: the probe returns it, the metadata step and the build
+/// refuse its text, the attempt reads no summary in it, and the selection counts its one line.
+#[test]
+fn an_output_of_a_step_is_read_within_its_bound_and_one_byte_past_it_is_a_fault() {
+    use crate::test_run::{CRASH, REJECTED, attempt, build, metadata, select};
+
+    let (output, listing) = (64 << 20, 1 << 20);
+    let long = |step: &str, directory: &Path, file: &str, bound: usize| {
+        let path = directory.join(file);
+        Stop::Fault(text!(step, ": ", &path, ": longer than ", bound, " bytes"))
+    };
+    let refusal = |stop: Stop| match stop {
+        Stop::Refused { code, reason } => (code, reason.to_string()),
+        Stop::Fault(fault) => panic!("a refusal, not the fault {fault}"),
+    };
+
+    let probed = |size| {
+        sized("test-run-bound-probe", size, "", |run, program| {
+            super::probe(run, "p", &[program.into()]).map(|text| text.as_bytes().len())
+        })
+    };
+    assert_eq!(probed(output).0, Ok(output));
+    let (past, directory) = probed(output + 1);
+    assert_eq!(past, Err(long("probe", &directory, "p.stdout", output)));
+
+    let described = |size| sized("test-run-bound-metadata", size, "", |run, _| metadata(run));
+    let (at, _) = described(output);
+    let (code, reason) = refusal(at.expect_err("NUL bytes are no JSON"));
+    assert_eq!(code, REJECTED);
+    assert!(
+        reason.starts_with("cargo metadata exited 0: the output is no JSON"),
+        "{reason}"
+    );
+    let (past, directory) = described(output + 1);
+    let fault = long("metadata", &directory, "metadata.stdout", output);
+    assert_eq!(past, Err(fault));
+
+    let built = |size| sized("test-run-bound-build", size, "", |run, _| build(run));
+    let (at, _) = built(output);
+    let named = "the build named 0 executables for lib: []".to_owned();
+    assert_eq!(refusal(at.expect_err("no line is JSON")), (REJECTED, named));
+    let (past, directory) = built(output + 1);
+    assert_eq!(past, Err(long("build", &directory, "build.stdout", output)));
+
+    let tried = |size| {
+        sized("test-run-bound-attempt", size, "", |run, program| {
+            attempt(run, program, 1, false, 60.0)
+        })
+    };
+    let (at, _) = tried(output);
+    let ended = "attempt 1 ended without exactly one passing test: []".to_owned();
+    assert_eq!(refusal(at.expect_err("no summary stands")), (CRASH, ended));
+    let (past, directory) = tried(output + 1);
+    let fault = long("attempt-1", &directory, "attempt-1.stdout", output);
+    assert_eq!(past, Err(fault));
+
+    let selected = |size| sized("test-run-bound-listing", size, "a::b: test", select);
+    assert_eq!(selected(listing).0, Ok(true));
+    let (past, directory) = selected(listing + 1);
+    assert_eq!(past, Err(long("list", &directory, "list.stdout", listing)));
+}
+
+/// The run's read of a step's output waits for no writer and reads a regular file alone. The
+/// probe's child puts a FIFO at the name of its own standard output; the probe's read is then
+/// its fault inside the bound, in the words of an entry that is no regular file, where a read
+/// that opens with a wait hangs until a writer releases it.
+#[test]
+fn a_fifo_at_an_output_s_name_is_the_step_s_fault_and_its_read_waits_for_no_writer() {
+    let scratch = Scratch::new("test-run-output-fifo");
+    let (directory, pipe) = (scratch.0.clone(), scratch.0.join("p.stdout"));
+    let swap = "/usr/bin/mv \"$0\" \"$0.was\" && /usr/bin/mkfifo \"$0\"";
+    let argv: Vec<OsString> = ["/bin/sh", "-c", swap]
+        .into_iter()
+        .map(OsString::from)
+        .chain([pipe.clone().into_os_string()])
+        .collect();
+    let blocked = pipe.clone();
+    let read = crate::hardware_host::within::released(
+        "the probe's read of a FIFO with no writer",
+        move || {
+            let (interrupt, environ) = (Interrupt::new(), Environ::new());
+            let mut run = Run::new(request_in(&directory), &interrupt, &environ);
+            run.dir = Some(directory.clone());
+            super::probe(&run, "p", &argv)
+        },
+        move || crate::hardware_host::within::partner(&blocked),
+    );
+    let fault = text!("probe: ", &pipe, ": the entry is no regular file");
+    assert_eq!(read, Err(Stop::Fault(fault)));
 }
