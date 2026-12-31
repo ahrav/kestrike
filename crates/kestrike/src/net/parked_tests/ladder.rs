@@ -388,6 +388,8 @@ fn an_answered_get_ends_at_its_deadline() {
 /// a saturated count shortened by a microsecond fails at the timer of its
 /// step. Each of the four times is stated from the capped wait, and none is
 /// read from the core's timer. The steps up to 40,000 send nothing more.
+/// Each frame the core hands over is held to the GET's wire request and its
+/// key, as the runs of this file hold theirs.
 #[test]
 fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
     let releases =
@@ -413,6 +415,12 @@ fn a_get_at_the_retry_counts_end_ends_three_resends_behind_its_last_answer() {
         client.tick(now);
         client.check_timers();
         client.poll(now, 8, |ask| {
+            assert_eq!(
+                (ask.header.request, ask.header.key),
+                (wire, KEY),
+                "the wire request and the key of the {:?} frame handed over at {now}",
+                ask.header.kind
+            );
             sent.push((now, ask.header.kind));
             true
         });
