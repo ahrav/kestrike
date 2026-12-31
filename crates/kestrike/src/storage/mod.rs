@@ -1198,7 +1198,7 @@ pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use capture::{ROOM_UNASKED, SUFFIX_BUSY};
+pub(crate) use capture::{AHEAD_OF_SUFFIX_LOCK, ROOM_UNASKED, SUFFIX_BUSY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use close_out::{CLOSE_PASSES, CLOSE_STEP, CloseOut, CloseRefusal};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

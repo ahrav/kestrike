@@ -1,21 +1,22 @@
 //! The duties' turns behind a try of the capture mutex that a suffix step lost, over the serve-loop stage with an
 //! inline lane. Each case takes the mutex at one point of one step: at its sample, by holding it across the turn
 //! that submits the step; and behind the store's commit of its write, by the storage's plant of a held mutex at
-//! the suffix entry, which stands from that commit until the submitting turn returned. Two cases hand the duties a
-//! step's completion themselves, behind ends they committed to the record. One case holds an INVALIDATE on the turn
-//! that sends the step, so the step shares its lane job with a page write. The property each case holds: the ends
-//! the store committed stand in the log on the turn that adopts the step that lost the try, or on the first turn
-//! whose try lands where the case holds the mutex across that turn as well, and the sample's own writes are made
-//! by a step one turn behind the adoption, with no step period between and where the log shows no need as well;
-//! and the next PUT's reservation reads room in the log there. A certified end above the log's durable prefix
-//! stays owed until its block is written, and a poisoned mutex ends the debt. A control holds that an end the
-//! store did not commit moves no end of the log.
+//! the suffix entry, which stands from that commit until the submitting turn returned, and in one case from the
+//! second try behind that commit, so that the step's first apply lands and its second loses. Two cases hand the
+//! duties a step's completion themselves, behind ends they committed to the record. One case holds an INVALIDATE
+//! on the turn that sends the step, so the step shares its lane job with a page write. The property each case
+//! holds: the ends the store committed stand in the log on the turn that adopts the step that lost the try, or on
+//! the first turn whose try lands where the case holds the mutex across that turn as well, and the sample's own
+//! writes are made by a step one turn behind the adoption, with no step period between and where the log shows no
+//! need as well; and the next PUT's reservation reads room in the log there. A certified end above the log's
+//! durable prefix stays owed until its block is written, and a poisoned mutex ends the debt. A control holds that
+//! an end the store did not commit moves no end of the log.
 
 use super::super::cover_tests::{entry, hold, key_on, pages};
 use super::*;
 use crate::failover::records::{Namespace, Record as _};
-use crate::storage::SUFFIX_BUSY;
 use crate::storage::store::{Item, Outcome, Store, Unavailable, Write};
+use crate::storage::{AHEAD_OF_SUFFIX_LOCK, SUFFIX_BUSY};
 
 /// A certified and a reserved end of the tenure's suffix.
 type Ends = (u64, u64);
@@ -51,8 +52,16 @@ enum Plant {
     /// The write commits, and from its commit every try at the suffix entry finds the capture mutex held until
     /// the case clears the plant.
     Busy,
+    /// The write commits, the first try at the suffix entry behind its commit lands, and from the second on every
+    /// try there finds the capture mutex held until the case clears the plant.
+    BusyPastOne,
     /// The write is not sent: its outcome reads unknown and nothing commits.
     Unsent,
+}
+
+/// Leaves `act` with the storage, which runs it ahead of its next try at the suffix entry on this thread.
+fn ahead_of_the_next_try(act: impl FnOnce() + 'static) {
+    AHEAD_OF_SUFFIX_LOCK.with(|ahead| *ahead.borrow_mut() = Some(Box::new(move |_| act())));
 }
 
 /// The session whose next write the store plants at, with the plant; `None` once the plant fired.
@@ -101,6 +110,15 @@ impl Store for Planted {
                     Plant::Busy => {
                         let outcome = self.inner.write(key, write);
                         SUFFIX_BUSY.set(u32::MAX);
+                        outcome
+                    }
+                    Plant::BusyPastOne => {
+                        let outcome = self.inner.write(key, write);
+                        // The storage runs the first act ahead of the next try, which lands, and the act that one
+                        // leaves ahead of the try behind it, which finds the mutex held.
+                        ahead_of_the_next_try(|| {
+                            ahead_of_the_next_try(|| SUFFIX_BUSY.set(u32::MAX))
+                        });
                         outcome
                     }
                 }
@@ -566,14 +584,15 @@ fn far() -> SuffixBounds {
 /// delta region of 22 blocks over a floor of 22, so its capacity is 44. FILLs move the head to 30, where the
 /// head plus the margin reaches the certified end 23 plus the allowance 12 and the reserved end is still 9
 /// blocks away: a step is due for the certification alone, and its one write raises the certified end to the
-/// durable end and the reserved end to the lesser of the head plus 16 and the capacity, 44. The plant loses both
-/// applies behind that commit, and the case then raises the log's certified end to the store's itself, which
-/// leaves the log as a landed certification and a lost extension leave it: the certified end at the store's, the
-/// reserved end at 39, the head outside the margin of it, and no need. The log's room takes one PUT's record, 39
-/// less the head less 1 over a widest record of 5 blocks, where the reservation of two PUTs needs room for two
-/// and the store's ends give it. The case asks `Storage::admits_prepare` nothing behind the step: a PREPARE
-/// that finds the room short records its ask in the log, and that ask makes an extension due. On the turn that
-/// adopts the step the log's reserved end stands at 44 and `Storage::admits_prepare` reads room for the two.
+/// durable end and the reserved end to the lesser of the head plus 16 and the capacity, 44. The plant lets the
+/// first apply behind that commit land, the certified end's, and takes the mutex ahead of the second, the reserved
+/// end's: the lane counts one lost extension and no lost certification, and the log holds the certified end at the
+/// store's, the reserved end at 39, the head outside the margin of it, and no need. The log's room takes one
+/// PUT's record, 39 less the head less 1 over a widest record of 5 blocks, where the reservation of two PUTs needs
+/// room for two and the store's ends give it. The case asks `Storage::admits_prepare` nothing behind the step: a
+/// PREPARE that finds the room short records its ask in the log, and that ask makes an extension due. On the turn
+/// that adopts the step the log's reserved end stands at 44 and `Storage::admits_prepare` reads room for the two.
+/// Duties that owe nothing for a lost extension leave the reserved end at 39 on that turn, and the check fails.
 #[test]
 fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification_lands_with_no_need_standing()
  {
@@ -599,20 +618,18 @@ fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification
                 let arm = opened && seen.at.is_none();
                 let ahead = storage.with_suffix(|log| (log.head(), log.durable())).ok();
                 if arm {
-                    armed.set(Some((session, Plant::Busy)));
+                    armed.set(Some((session, Plant::BusyPastOne)));
                 }
                 let exit = duties.turn(owner, now);
                 SUFFIX_BUSY.set(0);
                 if arm && armed.get().is_none() {
-                    let ends = stored(&shared, session).expect("the tenure's suffix");
-                    let certified = storage.with_suffix(|log| {
-                        log.certified(ends.0);
+                    let need = storage.with_suffix(|log| {
                         log.extension(step, margin).is_some()
                             || log.certification_due(margin)
                             || log.handoff_due(margin)
                             || log.publication_due(margin)
                     });
-                    needs = Some(certified.expect("the capture mutex is free"));
+                    needs = Some(need.expect("the capture mutex is free"));
                     let behind = Reading::of(&shared, storage, session);
                     (seen.at, seen.behind) = (Some(turn), Some(behind));
                     sampled = ahead;
@@ -628,14 +645,13 @@ fn an_extension_whose_apply_lost_the_capture_mutex_beside_a_landed_certification
         );
         assert_eq!(served.exit, Exit::Stopped);
     });
-    let both = LostTries {
-        certification: 1,
+    let alone = LostTries {
         extension: 1,
         ..LostTries::default()
     };
     assert_eq!(
-        seen.counted, both,
-        "premise: the plant lost both applies of the step's one write"
+        seen.counted, alone,
+        "premise: the step lost the apply of its reserved end and no other try: the certified end's apply landed"
     );
     let (head, durable) = sampled.expect("premise: a step wrote");
     let behind = seen.behind.expect("premise: a step wrote");

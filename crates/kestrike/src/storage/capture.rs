@@ -64,8 +64,8 @@ pub(crate) enum MembersUnread {
 thread_local! {
     /// A wholesale replacement lands between a capture start's epoch read and its readiness read.
     pub(super) static REPLACE_AFTER_EPOCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Tests use this one-shot hook to publish an attachment after the caller reads the attach words but before [`Storage::with_suffix_attached`] tries to lock `capture`.
-    pub(super) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
+    /// Tests use this one-shot hook to act after the caller reads the attach words but before [`Storage::with_suffix_attached`] tries to lock `capture`: a storage case publishes an attachment there, and a case of the duties takes the mutex between two tries of one step.
+    pub(crate) static AHEAD_OF_SUFFIX_LOCK: std::cell::RefCell<Option<AheadOfSuffixLock>> = const { std::cell::RefCell::new(None) };
     /// Tests set `SUFFIX_BUSY` to simulate `capture` mutex contention. Each call to [`Storage::with_suffix_attached`] that reaches the lock check on this thread while the count is positive consumes one count and returns `CaptureError::Unavailable`.
     pub(crate) static SUFFIX_BUSY: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Planted: [`Storage::suffix_short`] answers that the log awaits no room.
@@ -78,7 +78,7 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(super) type AheadOfSuffixLock = Box<dyn FnOnce(&super::recovery::JournalWords)>;
+pub(crate) type AheadOfSuffixLock = Box<dyn FnOnce(&super::recovery::JournalWords)>;
 
 #[cfg(test)]
 pub(super) type AheadOfWords = Box<dyn FnOnce(&Pool)>;
