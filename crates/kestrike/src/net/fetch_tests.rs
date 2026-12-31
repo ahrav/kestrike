@@ -3023,7 +3023,7 @@ fn a_fragment_of_another_manifest_behind_the_binding_opens_no_gap() {
     client.check_timers();
 }
 
-/// Requests admitted one microsecond apart, each with its first GET handed over at its admission, have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count. A fragment binds only behind its request's first GET, and the fragment arm holds that each of its fragments bound: behind them each request waits on its deadline for a release, where a request whose fragment was dropped would keep its earlier retry.
+/// Requests admitted one microsecond apart, each with its first GET handed over at its admission, have timers that rise in slot order, so a batch that ends or advances them in slot order removes the least timer at every step. The batch and the deadline read after it scan at most twice the slot count. A fragment binds only behind its request's first GET, and the fragment arm holds that each of its fragments bound: behind them each request waits on its deadline for a release, where a request whose fragment was dropped would keep its earlier retry. Behind the measured scans each request holds the outcome its batch gives, so a batch that changed no request, as one whose ERROR frames name no request, does not pass on a scan that had nothing to remove.
 #[test]
 fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
     const SLOTS: u32 = 4096;
@@ -3040,40 +3040,62 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
         ..SESSION
     };
     type Change = for<'p> fn(&mut Fetcher<'p>, &'p PacketPool<'static>, Admitted, &[RequestId]);
-    let changes: [(&str, Change); 5] = [
-        ("cancel_all", |client, _, _, _| client.cancel_all()),
-        ("end_session", |client, _, session, _| {
-            client.end_session(session.epoch, Status::SessionMismatch);
-        }),
-        ("a tick past every deadline", |client, _, _, _| {
-            client.tick(u64::from(SLOTS) + 1_000_000);
-        }),
-        ("one ERROR each", |client, _, session, ids| {
-            for (at, &id) in ids.iter().enumerate() {
-                let error = Header {
-                    status: Status::Missing as u16,
-                    ..header(Kind::Error, client.wire(id).unwrap(), key(at))
-                };
-                client.error(session, &error);
-            }
-        }),
-        ("one first fragment each", |client, pool, session, ids| {
-            let crc = Crc32c::detect();
-            for (at, &id) in ids.iter().enumerate() {
-                let get = header(Kind::Get, client.wire(id).unwrap(), key(at));
-                let hit = hit_for(&get, 2 * 8192);
-                deliver_at(client, pool, crc, session, &hit, 0, 10_000);
-                drop(client.take(id).expect("fragment 0"));
-            }
-            assert_eq!(
-                client.deadline(),
-                Some(1_000_000),
-                "each fragment was taken: every granted fragment arrived, so each request waits on its deadline, and the least is the first request's"
-            );
-        }),
+    // Each batch with the outcome it gives every request: the one its status decides with no byte handed out,
+    // and none behind a first fragment, which ends no request.
+    let changes: [(&str, Change, Option<Outcome>); 5] = [
+        (
+            "cancel_all",
+            |client, _, _, _| client.cancel_all(),
+            Some(Outcome::of(Status::Cancelled, false)),
+        ),
+        (
+            "end_session",
+            |client, _, session, _| {
+                client.end_session(session.epoch, Status::SessionMismatch);
+            },
+            Some(Outcome::of(Status::SessionMismatch, false)),
+        ),
+        (
+            "a tick past every deadline",
+            |client, _, _, _| {
+                client.tick(u64::from(SLOTS) + 1_000_000);
+            },
+            Some(Outcome::of(Status::TimedOut, false)),
+        ),
+        (
+            "one ERROR each",
+            |client, _, session, ids| {
+                for (at, &id) in ids.iter().enumerate() {
+                    let error = Header {
+                        status: Status::Missing as u16,
+                        ..header(Kind::Error, client.wire(id).unwrap(), key(at))
+                    };
+                    client.error(session, &error);
+                }
+            },
+            Some(Outcome::Missing),
+        ),
+        (
+            "one first fragment each",
+            |client, pool, session, ids| {
+                let crc = Crc32c::detect();
+                for (at, &id) in ids.iter().enumerate() {
+                    let get = header(Kind::Get, client.wire(id).unwrap(), key(at));
+                    let hit = hit_for(&get, 2 * 8192);
+                    deliver_at(client, pool, crc, session, &hit, 0, 10_000);
+                    drop(client.take(id).expect("fragment 0"));
+                }
+                assert_eq!(
+                    client.deadline(),
+                    Some(1_000_000),
+                    "each fragment was taken: every granted fragment arrived, so each request waits on its deadline, and the least is the first request's"
+                );
+            },
+            None,
+        ),
     ];
     let pool = pool8();
-    for (change, apply) in changes {
+    for (change, apply, given) in changes {
         let releases = Releases::new(SLOTS, &mut EngineBudget::new(1 << 20)).unwrap();
         let mut client = client(&releases, SLOTS, 1, SLOTS);
         let ids: Vec<RequestId> = (0..SLOTS as usize)
@@ -3093,6 +3115,9 @@ fn many_timer_changes_scan_the_timer_index_a_bounded_number_of_times() {
             scans <= 2 * SLOTS as usize,
             "{change}: {scans} timer slots scanned for {SLOTS} requests"
         );
+        for (at, &id) in ids.iter().enumerate() {
+            assert_eq!(client.outcome(id), given, "{change}: request {at}");
+        }
         client.check_timers();
     }
 }
