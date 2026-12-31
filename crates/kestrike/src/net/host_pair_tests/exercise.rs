@@ -4480,13 +4480,9 @@ fn restarted(
 ) -> u64 {
     let mut recorded = || recorded_whole(state).ok();
     let mut marked = || {
-        use crate::bind::MarkedBoot;
-        let Some(held) = mark_in(state) else {
-            return Some(false);
-        };
         let boot = crate::bind::Host::system().shown_instance_and_boot();
-        let (_, boot) = boot?;
-        (MarkedBoot::of(&held, &boot) == MarkedBoot::Current).then_some(true)
+        let boot = boot.map(|(_, boot)| boot);
+        mark_read(mark_in(state).as_deref(), boot.as_deref())
     };
     let mut stop = || ran(binary, &["stop", "--config", config]).0;
     let since = Instant::now();
@@ -5295,12 +5291,37 @@ fn takeover_signal(
 const MARK_BYTES: u64 = 37;
 
 /// The bytes of the mark of the boot that stands in the state directory `state`, and `None` where the
-/// mark's name links nothing. An entry there that is no regular file, does not read or is longer than
-/// [`MARK_BYTES`] reads as a mark of no bytes, which names no boot.
+/// mark's name links nothing and the directory holds no entry under a name that a removal sets the mark
+/// aside to. An entry there that is no regular file, does not read or is longer than
+/// [`MARK_BYTES`] reads as a mark of no bytes, which names no boot. So does an aside entry beside no
+/// mark, which a removal that was cut short leaves and the owner's admission still refuses on, and a
+/// directory that does not list: neither is a mark that is gone.
 fn mark_in(state: &std::path::Path) -> Option<Vec<u8>> {
     let mark = state.join(crate::bind::BOOT_MARK_NAME);
     let absent = matches!(mark.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
-    (!absent).then(|| crate::bind::Host::bytes_of(&mark, MARK_BYTES).unwrap_or_default())
+    if !absent {
+        return Some(crate::bind::Host::bytes_of(&mark, MARK_BYTES).unwrap_or_default());
+    }
+    let aside = |name: &String| {
+        let rest = name.strip_prefix(crate::bind::BOOT_MARK_NAME);
+        rest.is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".aside"))
+    };
+    match listed(state) {
+        Ok(names) if !names.iter().any(aside) => None,
+        _ => Some(Vec::new()),
+    }
+}
+
+/// The mark of the running boot as [`followed`] takes it, from the mark's bytes as [`mark_in`] gives
+/// them, `held`, and the running boot's id, `boot`: `Some(false)` where no mark stands, `Some(true)`
+/// where the mark of the running boot stands, and `None` where a mark stands that does not read as
+/// that boot's or the boot's id did not read.
+fn mark_read(held: Option<&[u8]>, boot: Option<&str>) -> Option<bool> {
+    use crate::bind::MarkedBoot;
+    let Some(held) = held else {
+        return Some(false);
+    };
+    (MarkedBoot::of(held, boot?) == MarkedBoot::Current).then_some(true)
 }
 
 /// Holds the first bind of a takeover's case to a boot behind the one whose mark stands in its state
@@ -10001,6 +10022,26 @@ fn the_owner_of_a_takeover_keeps_custody_to_the_boot_only_under_its_mark_on_a_ho
         Some(Vec::new()),
         "a directory at the mark's name"
     );
+    // A removal that was cut short leaves the mark under an aside name, on which the owner's
+    // admission still refuses: beside no mark it reads as a mark that did not read, and never as
+    // a mark that is gone. Another entry of the directory changes nothing.
+    std::fs::remove_dir(&mark).unwrap();
+    std::fs::write(state.join("cell-unstopped-notes"), boot).unwrap();
+    assert_eq!(mark_in(&state), None);
+    assert_eq!(
+        mark_read(mark_in(&state).as_deref(), Some(boot)),
+        Some(false)
+    );
+    std::fs::write(state.join("cell-unstopped.4242.aside"), boot).unwrap();
+    assert_eq!(
+        mark_in(&state),
+        Some(Vec::new()),
+        "an aside entry beside no mark"
+    );
+    // The follower reads no proof from it: the mark did not read.
+    assert_eq!(mark_read(mark_in(&state).as_deref(), Some(boot)), None);
+    assert_eq!(mark_read(Some(boot.as_bytes()), Some(boot)), Some(true));
+    assert_eq!(mark_read(Some(boot.as_bytes()), None), None);
     std::fs::remove_dir_all(&state).unwrap();
 }
 
