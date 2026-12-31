@@ -7010,7 +7010,11 @@ enum Classed {
 }
 
 fn rotating(plan: &Plan, bytes: u64) -> Volume {
-    let entry = mapped(DeviceKind::Hdd);
+    direct(DeviceKind::Hdd, plan, bytes)
+}
+
+fn direct(kind: DeviceKind, plan: &Plan, bytes: u64) -> Volume {
+    let entry = mapped(kind);
     let record = VolumeRecord {
         layout: plan.layout(),
         ..volume_record()

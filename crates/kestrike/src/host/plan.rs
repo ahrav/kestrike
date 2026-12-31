@@ -1024,6 +1024,7 @@ fn owner(endpoint: u32, requests: &Requests, batch: u32) -> OwnerConfig {
             publish_work: 1 << 12,
             ahead: 0,
             ahead_large: 0,
+            joins_stalled: false,
         },
         follow: FollowConfig {
             followers: 0,
@@ -1617,6 +1618,7 @@ impl Plan {
         };
         let facts = AttachShape::facts(kind);
         (caps.put.ahead, caps.put.ahead_large) = (facts.put_ahead, facts.put_ahead_large);
+        caps.put.joins_stalled = AttachShape::joins_stalled(kind, config.volume_iops);
         caps.put.window = window(AttachShape::grants_whole(kind));
         let caps = requests.counted(caps);
         let spare = form.spare(config.keys_max);

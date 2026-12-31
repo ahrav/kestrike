@@ -27,6 +27,7 @@ const EIGHT: OwnerConfig = OwnerConfig {
         puts: 8,
         peer_puts: 4,
         ahead: 1,
+        joins_stalled: true,
         ..OWNER.put
     },
     ..OWNER

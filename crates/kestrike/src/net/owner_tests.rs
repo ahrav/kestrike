@@ -190,6 +190,7 @@ pub(crate) const OWNER: OwnerConfig = OwnerConfig {
         publish_work: 1 << 12,
         ahead: 0,
         ahead_large: 0,
+        joins_stalled: false,
     },
     follow: FollowConfig {
         followers: 4,
@@ -5185,6 +5186,7 @@ fn the_hardware_harnesses_owner_holds_the_values_they_were_measured_under() {
             publish_work: 1 << 12,
             ahead: 0,
             ahead_large: 0,
+            joins_stalled: false,
         },
         follow: FollowConfig {
             followers: 4,

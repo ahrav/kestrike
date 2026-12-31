@@ -269,6 +269,7 @@ mod verification {
                 publish_work: 1,
                 ahead: 0,
                 ahead_large: 0,
+                joins_stalled: false,
             },
             follow: FollowConfig::OFF,
         };
@@ -2120,6 +2121,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         *budget = staged;
         let pays = config.put.commands >= 2 && config.put.command_bytes >= 2 * segment_len;
         bundle.volume.turns_pay_a_pair(pays);
+        bundle.volume.join_stalled(config.put.joins_stalled);
         bundle.volume.count_clients(put.take_clients());
         let Bundle {
             cache,
@@ -3004,13 +3006,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             );
             if self.put.granted_ahead() {
                 self.take_granted_ahead(now_us);
-                self.put.join_stalled(
-                    &mut self.requests,
-                    &mut self.serve,
-                    &mut self.volume,
-                    self.receive,
-                    now_us,
-                );
+                if self.put.joins_stalled() {
+                    self.put.join_stalled(
+                        &mut self.requests,
+                        &mut self.serve,
+                        &mut self.volume,
+                        self.receive,
+                        now_us,
+                    );
+                }
             }
             let company = self.put.take_company(self.volume.uploads_writing());
             self.volume.expect_company(company);

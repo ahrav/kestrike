@@ -101,6 +101,9 @@ pub struct PutConfig {
     pub ahead: u32,
     /// The session READY carries `ahead_large` in the high byte of `put_ahead`.
     pub ahead_large: u32,
+    /// JOIN-STALLED: whether an upload that finds no free write command joins an open write behind its bytes
+    /// (`PutCore::join_stalled`). Without it such an upload waits for a command, and the owner holds no table of places.
+    pub joins_stalled: bool,
 }
 
 impl PutConfig {
@@ -1163,7 +1166,7 @@ impl<'m> PutCore<'m> {
             .checked_add(usize::from(peers).checked_mul(
                 2 * size_of::<u32>() + size_of::<(u64, usize)>() + size_of::<[u32; 2]>(),
             )?)?
-            .checked_add(PLACES * size_of::<u16>())?
+            .checked_add(places(config) * size_of::<u16>())?
             .checked_add(4 * words * size_of::<u64>())?
             .checked_add(words * size_of::<u64>())?
             .checked_add((slots as usize).checked_mul(size_of::<u32>())?)?
@@ -1251,7 +1254,7 @@ impl<'m> PutCore<'m> {
             journal_again: false,
             revoked: false,
             stalled: 0,
-            stalled_at: vec![u16::MAX; PLACES].into_boxed_slice(),
+            stalled_at: vec![u16::MAX; places(&config)].into_boxed_slice(),
             stalled_of: vec![0; usize::from(peers)].into_boxed_slice(),
             next_rank: 0,
             turn: WorkBudget::new(0),
@@ -1840,9 +1843,16 @@ impl<'m> PutCore<'m> {
         (self.ranked_stalled.get(rank / 64)).is_some_and(|word| word & (1 << (rank % 64)) != 0)
     }
 
+    #[inline]
+    pub(super) fn joins_stalled(&self) -> bool {
+        !self.stalled_at.is_empty()
+    }
+
     fn stall(&mut self, slot: u16, peer: PeerId, place: Option<(u64, u32)>) {
-        if let Some((start, _)) = place {
-            self.stalled_at[start as usize % PLACES] = slot;
+        if let Some((start, _)) = place
+            && let Some(at) = self.stalled_at.get_mut(start as usize % PLACES)
+        {
+            *at = slot;
         }
         if !self.is_stalled(slot) {
             let rank = self.rank[usize::from(slot)] as usize;
@@ -3956,10 +3966,14 @@ impl<'m> PutCore<'m> {
             self.progress_pending(requests, serve, volume, receive, coverage, (now_us, woken));
         }
         if self.stalled != 0 {
-            self.join_stalled(requests, serve, volume, receive, now_us);
+            if self.joins_stalled() {
+                self.join_stalled(requests, serve, volume, receive, now_us);
+            }
             self.serve_stalled(volume);
         }
-        self.ahead_ready.reverse();
+        if self.joins_stalled() {
+            self.ahead_ready.reverse();
+        }
     }
 
     #[inline(never)]
@@ -4193,7 +4207,7 @@ impl<'m> PutCore<'m> {
                     | Stage::Filling(Filling::Priming, _)),
                 ) => {
                     if self.grants == 0 {
-                        if stalled {
+                        if stalled && self.joins_stalled() {
                             self.stall(slot as u16, peer, None);
                         }
                         continue;
@@ -4557,7 +4571,8 @@ impl<'m> PutCore<'m> {
                 commands => commands,
             };
             let commands = match commands {
-                0 if self.turn.operations_remaining() > 0
+                0 if self.joins_stalled()
+                    && self.turn.operations_remaining() > 0
                     && (put.whole_place())
                         .is_some_and(|(start, units)| volume.joins_open(start, units)) =>
                 {
@@ -5470,6 +5485,10 @@ fn sample_of_turn<P: Platform>(
         *kept = storage.clock_ticks();
     }
     *kept
+}
+
+fn places(config: &PutConfig) -> usize {
+    if config.joins_stalled { PLACES } else { 0 }
 }
 
 fn digests(config: &PutConfig, fragments: u32) -> usize {

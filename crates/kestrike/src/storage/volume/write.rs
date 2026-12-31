@@ -1134,7 +1134,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err(given_up);
         }
         self.joins += 1;
-        if room > 0 {
+        if room > 0 || !self.stalled_join {
             self.adjoining = true;
         }
         self.segment_end = range.end();
@@ -1145,6 +1145,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
 
     pub(crate) fn pairs_writes(&self) -> bool {
         self.pair_paid && self.write_commands.min(self.open_writes) >= 2
+    }
+
+    pub(crate) fn join_stalled(&mut self, joins: bool) {
+        self.stalled_join = joins;
     }
 
     pub(crate) fn turns_pay_a_pair(&mut self, pays: bool) {
@@ -1560,7 +1564,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let mut member = seat(self.storage, &mut self.client_writes, record, set, range);
         self.joins += u64::from(joined.is_some());
-        if joined.is_none() || room > 0 {
+        if joined.is_none() || room > 0 || !self.stalled_join {
             self.adjoining = joined.is_some() || self.segment_end == range.start();
         }
         self.segment_end = range.end();

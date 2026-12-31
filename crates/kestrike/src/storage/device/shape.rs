@@ -613,6 +613,11 @@ const FAST_OPERATIONS: u64 = 172_856;
 
 const FAST_WRITES: u32 = 61;
 
+/// An `ebs` volume that states fewer operations a second than this, or none, joins its stalled uploads
+/// ([`AttachShape::joins_stalled`]). The joins met their bar on a volume under this edge. None at it or above was read with
+/// this form of them.
+const STALLED_JOINS_UNDER: u64 = 64_000;
+
 fn rate_need(operations: u64) -> u32 {
     let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;
     u32::try_from(commands).unwrap_or(u32::MAX)
@@ -859,6 +864,13 @@ impl AttachShape {
     /// selects ([`Follows::Stated`]).
     pub(crate) const fn takes_rate(kind: DeviceKind) -> bool {
         matches!(Self::facts(kind).follows, Follows::Stated)
+    }
+
+    /// Whether an upload that finds no write command joins an open write behind its bytes (`PutConfig::joins_stalled`), on
+    /// a volume that states `operations` a second.
+    pub(crate) fn joins_stalled(kind: DeviceKind, operations: Option<u64>) -> bool {
+        Self::takes_rate(kind)
+            && operations.is_none_or(|operations| operations < STALLED_JOINS_UNDER)
     }
 
     pub(crate) const fn facts(kind: DeviceKind) -> KindFacts {

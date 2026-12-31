@@ -3,8 +3,10 @@ use std::sync::atomic::Ordering;
 
 use super::{
     Config, LIMITS, Role, Round, SLOTS, SOURCES, Upload, UploadOutcome, Volume, WINDOW, configured,
-    get, object_key, planned, put, tenure, turning_key,
+    direct, get, nvme_facts, object_key, planned, planned_on, put, single_reach_serving, tenure,
+    turning_key,
 };
+use crate::bind::DeviceKind;
 use crate::host::Exit;
 use crate::net::owner_tests::OWNER;
 use crate::storage::device::CommandToken;
@@ -14,6 +16,13 @@ use crate::storage::{IO_UNIT, Operation};
 const LARGE: usize = 253_888;
 const SMALL: usize = 1_000;
 const TWO: usize = 8_000;
+
+/// An `ebs` volume that states this many operations a second, or a local `nvme` drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum On {
+    Ebs(u64),
+    Nvme,
+}
 
 fn slow() -> Config {
     Config {
@@ -27,23 +36,44 @@ fn slow() -> Config {
     }
 }
 
+/// A volume, the write commands that its owner may hold open, and the rounds between two arrivals.
+const SLOW: (On, u32, u64) = (On::Ebs(3_000), 6, 3);
+
 /// A payload write: its first block, counted from the first upload's place, and its blocks.
 type Write = (i64, u32);
 
 /// Two small uploads and a large one of client 0 take the owner's six write commands, and the device ends none. Then
 /// `line` arrives, one upload of `(client, body)` each third round. The device ends one payload write, the oldest, for
 /// each entry of the result, which holds the payload writes the owner sent behind it.
-fn sent_behind_each_end(line: &[(usize, usize)], ends: usize) -> (Vec<Write>, Vec<Vec<Write>>) {
-    const APART: u64 = 3;
+fn sent_behind_each_end(
+    (on, open, apart): (On, u32, u64),
+    line: &[(usize, usize)],
+    ends: usize,
+) -> (Vec<Write>, Vec<Vec<Write>>) {
     const REST: u64 = 24;
-    let config = slow();
-    let plan = planned(&config).expect("the configuration plans");
-    assert_eq!(plan.shaped().open_writes, 6, "premise");
+    let config = Config {
+        volume_iops: match on {
+            On::Ebs(operations) => Some(operations),
+            On::Nvme => None,
+        },
+        volume_bytes_per_sec: slow().volume_bytes_per_sec.filter(|_| on != On::Nvme),
+        volume_bytes: if on == On::Nvme { 1 << 30 } else { 1 << 28 },
+        ..slow()
+    };
+    let plan = match on {
+        On::Ebs(_) => planned(&config),
+        On::Nvme => planned_on(&config, DeviceKind::Nvme),
+    };
+    let plan = plan.expect("the configuration plans");
+    assert_eq!(plan.shaped().open_writes, open, "premise");
     SLOTS.set(Some(96));
     SOURCES.set(Some(256));
     WINDOW.set(Some(16));
     LIMITS.set(Some(config.limits));
-    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let volume = match on {
+        On::Ebs(_) => Volume::fresh(&plan, config.volume_bytes),
+        On::Nvme => direct(DeviceKind::Nvme, &plan, config.volume_bytes),
+    };
     let payload = plan.layout().units * IO_UNIT as u64;
     let mut uploads: Vec<(usize, Vec<u8>, Upload, Option<UploadOutcome>)> = (line.iter())
         .map(|&(client, body)| (client, vec![0x5A; body], None, None))
@@ -53,7 +83,7 @@ fn sent_behind_each_end(line: &[(usize, usize)], ends: usize) -> (Vec<Write>, Ve
     let mut held: Vec<(CommandToken, Write)> = Vec::new();
     let (mut base, mut sent) = (None, Vec::<Vec<Write>>::new());
     let mut ahead = Vec::new();
-    let settled = APART * uploads.len() as u64 + REST;
+    let settled = apart * uploads.len() as u64 + REST;
     let script = &mut |round: &mut Round<'_, '_>| {
         if seeded.is_none() {
             let client = &mut round.clients[1];
@@ -99,7 +129,7 @@ fn sent_behind_each_end(line: &[(usize, usize)], ends: usize) -> (Vec<Write>, Ve
             sent.push(Vec::new());
         }
         for (at, (client, body, upload, end)) in uploads.iter_mut().enumerate() {
-            if end.is_none() && rounds > APART * at as u64 {
+            if end.is_none() && rounds > apart * at as u64 {
                 let client = &mut round.clients[*client];
                 let key = (object_key(at as u8 + 1), 0);
                 *end = put(client, upload, key, body, round.now).0;
@@ -110,7 +140,14 @@ fn sent_behind_each_end(line: &[(usize, usize)], ends: usize) -> (Vec<Write>, Ve
         }
     };
     let fresh = (Role::Fresh, &volume);
-    let (exit, _) = tenure(&plan, config.volume_bytes, fresh, (2, false), script);
+    let exit = match on {
+        On::Ebs(_) => tenure(&plan, config.volume_bytes, fresh, (2, false), script).0,
+        On::Nvme => {
+            let device = (DeviceKind::Nvme, nvme_facts(config.volume_bytes));
+            let held = (config.volume_bytes, &volume);
+            single_reach_serving(device, &plan, held, (2, None), script)
+        }
+    };
     SLOTS.set(None);
     SOURCES.set(None);
     WINDOW.set(None);
@@ -240,7 +277,7 @@ fn behind_a_pass() -> Queue {
 fn one_freed_write_command_carries_the_waiting_uploads_behind_its_first_up_to_its_bound() {
     let mut line = vec![(0, TWO); 6];
     line.extend((0..36).map(|at| (at % 2, TWO)));
-    let (ahead, sent) = sent_behind_each_end(&line, 1);
+    let (ahead, sent) = sent_behind_each_end(SLOW, &line, 1);
     assert_eq!(ahead, [(0, 2), (2, 2), (4, 2), (6, 2), (8, 2), (10, 2)]);
     assert_eq!(sent[0][0], (14, 64), "{sent:?}");
 }
@@ -252,7 +289,7 @@ fn small_uploads_behind_a_large_one_join_one_write_and_take_none_of_its_commands
     let mut line = vec![(0, SMALL); 6];
     line.push((0, LARGE));
     line.extend([(0, SMALL); 10]);
-    let (_, sent) = sent_behind_each_end(&line, 6);
+    let (_, sent) = sent_behind_each_end(SLOW, &line, 6);
     assert_eq!(sent[0], [(69, 10)], "{sent:?}");
     let parts = [(22, 16), (38, 16), (54, 15), (6, 16)];
     assert_eq!(sent.concat(), [&[(69, 10)][..], &parts].concat());
@@ -266,7 +303,7 @@ fn small_uploads_that_join_a_write_leave_the_commands_of_a_client_below_its_shar
     let mut line = vec![(0, SMALL); 6];
     line.extend([(0, LARGE), (1, LARGE)]);
     line.extend([(0, SMALL); 10]);
-    let (_, sent) = sent_behind_each_end(&line, 9);
+    let (_, sent) = sent_behind_each_end(SLOW, &line, 9);
     let first = [(132, 10), (85, 16), (22, 16), (101, 16), (117, 15)];
     let rest = [(69, 16), (38, 16), (54, 15), (6, 16)];
     assert_eq!(sent.concat(), [&first[..], &rest].concat());
@@ -282,4 +319,32 @@ fn an_owner_on_a_slow_volume_holds_no_queue_of_uploads_behind_a_checkpoint_pass(
     );
     assert!(queue.most < 100, "{queue:?}");
     assert_eq!(queue.empty_us, Some(0), "{queue:?}");
+}
+
+#[test]
+fn stalled_uploads_join_on_an_ebs_volume_that_states_fewer_than_64_000_operations_or_none_and_nowhere_else()
+ {
+    let joins = |kind, volume_iops| {
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec: volume_iops.map(|_| 1_000_000_000),
+            volume_bytes: 1 << 34,
+            ..slow()
+        };
+        let plan = match kind {
+            DeviceKind::Ebs => planned(&config),
+            _ => planned_on(&config, kind),
+        };
+        plan.expect("the configuration plans")
+            .owner
+            .put
+            .joins_stalled
+    };
+    let ebs = [None, Some(3_000), Some(63_999), Some(64_000), Some(256_000)];
+    assert_eq!(
+        ebs.map(|operations| joins(DeviceKind::Ebs, operations)),
+        [true, true, true, false, false]
+    );
+    let direct = [DeviceKind::Nvme, DeviceKind::Hdd];
+    assert_eq!(direct.map(|kind| joins(kind, None)), [false, false]);
 }
