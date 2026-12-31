@@ -113,31 +113,35 @@ fn a_replaced_path_inherits_its_sibling_and_checks_each_middle_page() {
         tree.read(&mut pages, top, 26_111, &mut pair).unwrap();
         assert_eq!(pair, want);
     }
-    // Page two is the left directory, needed by both roots. A seal alone cannot distinguish the wrong kind or first block, or a byte behind the 128 children, which end at 12 + 128 * 8 = 1,036.
-    let saved = pages.0[1];
-    for (at, reseal) in [
-        (0, true),
-        (4, true),
-        (1036, true),
-        (4091, true),
-        (4095, false),
+    // Pages one and two are the left leaf and its directory, needed by both roots, and page eight is the newer root. A seal alone cannot distinguish the wrong kind or first block, or a byte behind the directory's 128 children, which end at 12 + 128 * 8 = 1,036.
+    let fields = [(0, true), (4, true), (4095, false)];
+    let behind = [(1036, true), (4091, true)];
+    for (page, wrong) in [
+        (0, &fields[..]),
+        (1, &fields[..]),
+        (1, &behind[..]),
+        (7, &fields[..]),
     ] {
-        pages.0[1][at] ^= 1;
-        if reseal {
-            close(Crc32c::detect(), &mut pages.0[1]);
+        let saved = pages.0[page];
+        for &(at, reseal) in wrong {
+            pages.0[page][at] ^= 1;
+            if reseal {
+                close(Crc32c::detect(), &mut pages.0[page]);
+            }
+            assert_eq!(
+                tree.read(&mut pages, next, 26_111, &mut [None]),
+                Err(Error::Corrupt),
+                "wrong byte {at} of page {page}"
+            );
+            assert_eq!(
+                tree.replace(&mut pages, next, 26_111, &[newer]),
+                Err(Error::Corrupt),
+                "a replacement through byte {at} of page {page}"
+            );
+            let sibling = tree.read(&mut pages, next, 26_112, &mut [None]);
+            assert_eq!(sibling.is_ok(), page != 7, "the sibling's path");
+            pages.0[page] = saved;
         }
-        assert_eq!(
-            tree.read(&mut pages, next, 26_111, &mut [None]),
-            Err(Error::Corrupt),
-            "wrong directory byte {at}"
-        );
-        assert_eq!(
-            tree.replace(&mut pages, next, 26_111, &[newer]),
-            Err(Error::Corrupt),
-            "a replacement below directory byte {at}"
-        );
-        assert_eq!(tree.read(&mut pages, next, 26_112, &mut [None]), Ok(()));
-        pages.0[1] = saved;
     }
 }
 

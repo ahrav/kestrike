@@ -222,6 +222,10 @@ pub(super) enum Plant {
     Attach(PortError),
     /// The caller's hook behind the arena's stage unwinds.
     HookUnwinds,
+    /// The acquisition stage unwinds where the script records its entry, ahead of anything the stage acquires.
+    Unwinds(Stage),
+    /// The stages' answer to a hosted start that asks them to show its function stopped, its bus mastering off and no request of its own pending, unwinds, behind the count of the asking and ahead of any read or write of the register.
+    ClearUnwinds,
     /// The caller's place ahead of the arena's release unwinds.
     PlaceUnwinds,
     /// The arena's release is recorded where the view drops, ahead of the view's drop, and not again at the arena's own stage: the place between the view's drop and the arena's release then stands behind the recorded unmap.
@@ -259,19 +263,21 @@ const KEPT: OsCode = OsCode(libc::EBUSY);
 /// The status the port's driver gives its close under [`Plant::FailedClose`].
 const CLOSE_STATUS: i32 = -libc::EIO;
 
-/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function's bus mastering off, with the release steps recorded at the first such ask, and holds that function's command register as the stages left it.
+/// What a script has recorded, for a case on another thread than the script's own: a hosted start's stages run on its polling thread. It counts the acquisition and the release steps and how often a hosted start asked the stages to show its network function stopped, its bus mastering off and no request of its own pending, with the release steps recorded at the first such ask, and holds that function's command register as the stages left it.
 #[derive(Default)]
 pub(super) struct Steps {
     ups: AtomicUsize,
     downs: AtomicUsize,
     /// The registrations the release undid: the calls of the registration's undo that returned unregistered.
     undone: AtomicUsize,
-    /// How often a start asked the stages to show the scripted function's bus mastering off, which it owes where it ends with no stop of a port proven.
+    /// How often a start asked the stages to show the scripted function stopped, its bus mastering off and no request of its own pending, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// One more than the release steps recorded where a start first asked that; zero until then.
     asked: AtomicUsize,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
+    /// The scripted function's command register behind the last asking of the stages that returned, beside [`LEFT`]; zero until then.
+    behind: AtomicU32,
     /// The platform log of a hosted start's arena.
     memory: OnceLock<Log>,
 }
@@ -286,7 +292,7 @@ impl Steps {
         (read(&self.ups), read(&self.downs))
     }
 
-    /// How often a start asked the stages to show the scripted function's bus mastering off.
+    /// How often a start asked the stages to show the scripted function stopped, its bus mastering off and no request of its own pending.
     pub(super) fn clears(&self) -> usize {
         self.clears.load(Ordering::SeqCst)
     }
@@ -311,6 +317,12 @@ impl Steps {
         let left = self.left.load(Ordering::SeqCst);
         (left & LEFT != 0).then_some(left as u16)
     }
+
+    /// The scripted function's command register as it read behind the last asking of the stages that returned, for a start whose stages never drop; `None` where no asking returned.
+    pub(super) fn behind_asking(&self) -> Option<u16> {
+        let behind = self.behind.load(Ordering::SeqCst);
+        (behind & LEFT != 0).then_some(behind as u16)
+    }
 }
 
 pub(super) type Watch = Box<dyn Fn(Step)>;
@@ -325,6 +337,8 @@ pub(super) struct Script {
     pub(super) counted: Arc<Steps>,
     /// The receive ring's bound and the reserve of a start whose case sizes them otherwise than the bring-up cases' configuration.
     pub(super) sized: Cell<Option<(u32, u32)>>,
+    /// The effective receive ring the scripted port reports, where a case sets one. Unset, the port reports a ring of zero, under which no reserve that holds a client's batch lies below the ring plus that batch.
+    pub(super) ring: Cell<Option<u16>>,
     pub(super) lending: Cell<Option<(u32, usize, Duration)>>,
     /// Each case can override `(payload pool descriptor count, transport batch size)` as a pair.
     pub(super) counts: Cell<Option<(u32, usize)>>,
@@ -350,6 +364,8 @@ pub(super) struct Script {
     pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
+    /// Whether the scripted function's command register reads [`PROBED`] again behind the environment's finish, where a case sets it: the finished environment holds the function no longer, and another holder has it at work.
+    pub(super) reprobed: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
     pub(super) physical: Cell<bool>,
     /// The made kernel and library the start's pin runs over, where a case sets them. With none, the pin's step pins nothing and the scripted DMA port answers that every range is pinned.
@@ -409,10 +425,13 @@ impl Script {
         }
     }
 
-    /// Records the acquisition `stage` and tells whether the script fails it.
+    /// Records the acquisition `stage` and tells whether the script fails it; where the script plants an unwind of the stage, it unwinds behind the record.
     fn up(&self, stage: Stage) -> bool {
         self.log(Step::Up(stage));
         self.counted.ups.fetch_add(1, Ordering::SeqCst);
+        if self.plants(Plant::Unwinds(stage)) {
+            panic!("the scripted {stage:?} stage unwinds");
+        }
         self.fail.get() == Some(stage)
     }
 
@@ -871,6 +890,10 @@ impl Stages<TestPlatform> for Scripted {
         // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
         let receive = Some(std::ptr::NonNull::dangling());
         let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
+        let port = match self.script.ring.get() {
+            Some(ring) => port.ringed(ring),
+            None => port,
+        };
         if self.script.plants(Plant::Unleased) {
             return Ok(port);
         }
@@ -1277,6 +1300,14 @@ impl Stages<TestPlatform> for Scripted {
         self.expire_ahead_of(ReleaseStage::EnvironmentFinish);
         let finished = env.finish_with(watchdog, |_| self.expire(Plant::ExpireInFinish));
         self.script.late_in(ReleaseStage::EnvironmentFinish);
+        // SHOWN CONTROL: as the native stages' finish.
+        let finished = self.custody.finished(finished);
+        if finished.is_ok() && self.script.reprobed.get() {
+            let config = OpenOptions::new()
+                .write(true)
+                .open(self.pci.0.join("config"));
+            (config.unwrap().write_all_at(&PROBED.to_le_bytes(), 4)).unwrap();
+        }
         finished
     }
 
@@ -1387,7 +1418,15 @@ impl Stages<TestPlatform> for Scripted {
 
     fn stop_function(&mut self) -> std::io::Result<()> {
         self.script.ask();
-        self.custody.stop()
+        if self.script.plants(Plant::ClearUnwinds) {
+            panic!("the scripted function's stop unwinds");
+        }
+        let stopped = self.custody.stop();
+        if let Some(command) = self.pci.command_read() {
+            let behind = LEFT | u32::from(command);
+            self.script.counted.behind.store(behind, Ordering::SeqCst);
+        }
+        stopped
     }
 }
 
@@ -2011,7 +2050,9 @@ fn scripted_rig(
 /// does. `prepare` is [`hosted_start`]'s, and gets the transport that rig
 /// names beside the script; it runs only for a start whose rig was built.
 /// The driver is then lent the silent transport in that transport's place,
-/// since the scripted stages' port has no device behind it.
+/// since the scripted stages' port has no device behind it. The rig's
+/// supervisor is the one `prepare` set in the script, where a case set one,
+/// as [`hosted_start`] takes it.
 pub(super) fn hosted_public_start(
     config: hosted::Config,
     latch: &'static AtomicBool,
@@ -2023,9 +2064,11 @@ pub(super) fn hosted_public_start(
         let platform = TestPlatform::heap(4096);
         let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
         let between = prepare(&process.script, rig.wire);
+        let supervisor = (process.script.supervisor.take()).unwrap_or(rig.supervisor);
         Ok(hosted::runtime::Rig {
             wire: hosted::runtime::Wire::Silent,
             between,
+            supervisor,
             ..rig
         })
     })
