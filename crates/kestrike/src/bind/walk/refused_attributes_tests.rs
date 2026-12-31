@@ -23,8 +23,8 @@ use std::time::Duration;
 use super::super::fixture::Fixture;
 use super::super::host::Host;
 use super::{
-    Directory, Facts, Node, Os, Procfs, Queue, Walker, answer, boot_ticks, numbers_tasks_as_kcmp,
-    procfs_directory,
+    Directory, Facts, Node, Os, Procfs, Queue, Unanswered, Walker, answer, boot_ticks,
+    numbers_tasks_as_kcmp, procfs_directory,
 };
 use crate::exact_child;
 
@@ -144,7 +144,10 @@ fn refuses(table: &Table, name: &CStr) -> bool {
     refused
 }
 
-pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Option<Vec<Node>> {
+/// One walker's walk of process `pid` alone, with no listing of the process
+/// table and no closing pass: the nodes equal to `target` that it found, or
+/// the cause of a walk that has no answer.
+pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Result<Vec<Node>, Unanswered> {
     let queue = Queue::<Table>::default();
     queue.push(&queue.processes, &mut vec![pid], true);
     queue.listed.store(true, Ordering::Release);
@@ -156,7 +159,7 @@ pub(super) fn walked(os: &Procfs<'_>, pid: u32, target: Node) -> Option<Vec<Node
     };
     let found = Mutex::new(Ok(Vec::new()));
     Walker::new(os, &queue, &|found| found == target, facts).walk(&found);
-    answer(found, Ok(())).ok()
+    answer(found, Ok(()))
 }
 
 /// `statx` through a table returns `ENOENT` both for a vacant number and
@@ -236,7 +239,7 @@ fn a_table_that_holds_a_descriptor_whose_file_refuses_its_attributes_is_walked()
             if !refuses(&holder.table(&os), &holder.refused) {
                 return;
             }
-            assert_eq!(walked(&os, holder.process.id(), node), Some(vec![node]));
+            assert_eq!(walked(&os, holder.process.id(), node), Ok(vec![node]));
         },
     );
 }
