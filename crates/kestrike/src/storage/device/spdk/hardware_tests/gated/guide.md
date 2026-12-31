@@ -3814,15 +3814,16 @@ block left unread and no slot entry withheld for its session. The cache opens wa
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
-the next start's entry states no refusal. The check therefore takes the account from the open record on one road:
-the first start behind the step reads `refused`, the reason code above and `dropped`, its status is ended, of the
-phase `Starting` and with no entry, and the second start's entry states no refusal and no warm load. The report's
-`account` then reads `open record, counts unread`: that the damage was one block is the step's word alone.
-`account` is null for every other cycle. Where the refused start's status holds an entry, that entry has to state
-the metadata `Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the
-second start's entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load.
-On either road the second start's entry states no bindings that it restored (`retained_us`). The cache records a fallback in the entry of the attach that opened cold behind it (`fell_back`
-in `crates/kestrike/src/failover/report.rs` asks for open metadata), so it is the second start's.
+the next start's entry states no refusal. Beside such a status, ended, of the phase `Starting` and with no entry,
+the check therefore holds the open record to `refused`, the reason code above and `dropped`, and the second start's
+entry to no refusal and no warm load. Where all of that stands the report's `account` reads `open record, counts
+unread`: that the damage was one block is the step's word alone. `account` is null for every other cycle, one that
+fails on that road among them. Where the refused start's status holds an entry, that entry has to state the metadata
+`Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the second start's
+entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load. On either road
+the second start's entry states no bindings that it restored (`retained_us`). The cache records a fallback in the
+entry of the attach that opened cold behind it (`fell_back` in `crates/kestrike/src/failover/report.rs` asks for
+open metadata), so it is the second start's.
 
 **No verdict.** The check exits 2, prints no `RESULT` and publishes no report where the damage is not shown for the
 starts it judges:
@@ -3836,7 +3837,8 @@ starts it judges:
 - the cycle has an event or a peer, or is a takeover's;
 - the cycle holds another record of the step, too few starts for the word, or a start ahead of the step that opened
   nothing as the cache's owner;
-- a judged start's status is absent, does not decode or holds no entry of the volume, but on the road above. A
+- a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's
+  status that is bare as above. A
   status or an entry of another shard or volume than the step's record names is none, and so is an entry of another
   tenure than the start's. An accepted open names its session. The refused start's tenure stands behind that of the
   accepted open ahead of the step and ahead of the last start's;

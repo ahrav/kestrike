@@ -977,6 +977,8 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
         ] {
             let start = judged(&[("open", 2, change)]);
             assert_eq!(start, failed(rule), "{word:?}: the first start with {what}");
+            let start = judged(&[("open", 2, change), ("status", 2, &|_| None)]);
+            assert_eq!(start, (2, None), "{word:?}: {what} beside no status");
         }
         let second = judged(&[("open", 3, &warm)]);
         assert_eq!(
@@ -1016,6 +1018,8 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             failed("damage-account"),
             "{word:?}: a warm load of the cold start"
         );
+        let report = behind.cycle.report(3);
+        assert_eq!(report["damage"]["account"], Value::Null, "{report}");
         let restored = status(3, |status, _| {
             let times = &mut status.entry.as_mut().unwrap().times;
             times.retained_us = times.live_us;

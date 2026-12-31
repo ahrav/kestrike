@@ -1761,20 +1761,26 @@ impl Judging<'_> {
     /// cleared record, which serves no fill of an earlier start.
     ///
     /// The refused start's entry gives its account of the load. One road reads that account without an entry, and it
-    /// stands only while the product publishes none behind a committed drop: the open record then states the refusal,
-    /// its cause and the drop, beside a status that is [`bare`](Account::bare), and the cold start's entry states no
-    /// refusal and no warm load. No count of the damage is read on that road: that it was one block is the step's
-    /// word alone. The second value names the road where the judgment took it.
+    /// stands only while the product publishes none behind a committed drop: beside a status that is
+    /// [`bare`](Account::bare), the open record states the refusal, its cause and the drop, and the cold start's entry
+    /// states no refusal and no warm load. The open record is held to that beside such a status alone. No count of the
+    /// damage is read on that road: that it was one block is the step's word alone. The second value names the road
+    /// where the whole of it stands.
     ///
     /// # Errors
     ///
-    /// The reason why the cycle gets no verdict: a start whose status holds no entry, off that road.
+    /// The reason why the cycle gets no verdict: a start whose status holds no entry, but for a refused start whose
+    /// status is bare.
     fn fallen(
         &self,
         refused: &Account,
         cold: &Account,
     ) -> Result<(Failing, Option<&'static str>), String> {
         cold.entered()?;
+        let road = refused.bare;
+        if !road {
+            refused.entered()?;
+        }
         let code = &refused.open.reason_code;
         let stale = OpenReason::Caused(STALE.0, STALE.1).to_string();
         let coded = (*code != stale).then(|| {
@@ -1790,11 +1796,9 @@ impl Judging<'_> {
         if refusal.is_some() {
             return Ok((refusal, None));
         }
-        let road = refused.bare;
         let account = match road {
             true => cold.cooled((None, None)),
             false => {
-                refused.entered()?;
                 let stale = (Some(STALE.0), Some(STALE.1));
                 let load = Load {
                     metadata: Some(Metadata::Unloadable),
@@ -1818,8 +1822,9 @@ impl Judging<'_> {
             let why = format!("key {key} answers an earlier start's fill");
             ("check:damage-revived", why)
         });
+        let road = (road && account.is_none()).then_some(ROAD);
         let failing = cold.opened(Opened::Cold).or(account).or(revived);
-        Ok((failing, road.then_some(ROAD)))
+        Ok((failing, road))
     }
 }
 
