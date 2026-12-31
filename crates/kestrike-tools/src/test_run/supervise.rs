@@ -1,6 +1,7 @@
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -334,14 +335,16 @@ fn start_session(
     Ok(command.spawn())
 }
 
-/// `truncated` makes the file at `path`, or truncates the one that stands there, and opens it for
-/// writing.
+/// `truncated` makes the file at `path`, or truncates the regular file that stands there, and
+/// opens it for writing, through [`output`]: the open waits for no reader of a FIFO, follows no
+/// link at the name and gives a regular file alone.
 ///
 /// # Errors
 ///
-/// `the artifact directory refused <path>: <error>` with code [`REJECTED`] where the open fails.
+/// `the artifact directory refused <path>: <error>` with code [`REJECTED`] where the open fails
+/// or the entry at `path` is no regular file.
 pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
-    File::create(path).map_err(|error| {
+    output(path).map_err(|error| {
         Stop::refused(
             REJECTED,
             text!(
@@ -352,6 +355,41 @@ pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
             ),
         )
     })
+}
+
+/// The open of a file that a run writes under a name it composes, in a directory the run or its
+/// caller made for it: an output of a step, a transcript of a case, the run's record. The file
+/// is made with mode 0666 under the umask where no entry stands at `path`, and a regular file
+/// that stands there is truncated, as `File::create` does both.
+///
+/// The open holds the rule of the crate's opener for an open that writes. `O_NONBLOCK`: a FIFO
+/// with no reader at the name fails the open at once with `ENXIO`, where a plain open waits for
+/// a reader. `O_NOFOLLOW`: a link at the name fails it with `ELOOP`, where a plain open
+/// truncates the file the link names; no caller writes under a name that it or its caller did
+/// not compose, so a link there was put at the name behind the directory's making. `O_NOCTTY`:
+/// a terminal at the name does not become the controlling terminal. The opened descriptor
+/// decides what stands at the name: a FIFO with a reader, a device and a socket are refused.
+/// `O_NONBLOCK` stays set on the open file description, which a child that gets the file as its
+/// standard output or error inherits; the descriptor names a regular file then, which reads and
+/// writes the same with the flag. An open with `O_NONBLOCK` fails at once with `EWOULDBLOCK`
+/// where another process holds a lease on the file.
+///
+/// # Errors
+///
+/// The open's error, the error of the opened descriptor's status, and an error whose text is
+/// `the entry is no regular file` for a descriptor that names none.
+pub(super) fn output(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(io::Error::other("the entry is no regular file"))
+    }
 }
 
 #[cfg(test)]

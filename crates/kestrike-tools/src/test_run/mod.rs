@@ -5,6 +5,9 @@
 //! [`finish()`] ends either with its code and verdict.
 //!
 //! Each child leads its own session and writes stdout and stderr to separate files in the run directory.
+//! The run opens those files, and its record, without a wait and as regular files under their own
+//! names (`output` of `supervise.rs`): a FIFO, a link and any other entry that is no regular file
+//! at such a name is refused.
 //! [`supervise()`] checks the caller's
 //! [`Interrupt`](crate::process::Interrupt) after it holds the child and on each wait iteration. If
 //! `Interrupt` holds a signal, including one recorded before the call, `supervise` stops the child's

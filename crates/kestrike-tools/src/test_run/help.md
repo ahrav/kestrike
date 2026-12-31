@@ -51,6 +51,13 @@ the package root in its own session, an attempt with `--exact ID
 attempt passes only on exit 0 with exactly one summary
 `1 passed; 0 failed; 0 ignored` and one `ok` outcome, the requested ID's.
 
+The run opens each file it writes in its directory, `artifact.json` and the
+two outputs of each child, without a wait, as a regular file under that name.
+A FIFO at such a name, a link there and any other entry that is no regular
+file end the run as rejected input, by `the artifact directory refused PATH:
+ERROR` for an output and by the record's `save: PATH: ERROR`; a regular file
+that stands there is truncated.
+
 The build is of the one package: Cargo gives NAME and its dependencies the
 features that NAME asks of them, and none that another package of the
 workspace asks. With `--workspace` the build is

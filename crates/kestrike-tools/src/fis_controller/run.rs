@@ -322,7 +322,18 @@ impl<C: Case> Episode<'_, C> {
 
     /// Records the case log's path, `fis-<episode>.case.log` under the resolved artifacts directory,
     /// makes that directory and opens the log for writing, truncated, made with mode 0644 when
-    /// absent and refused where a link stands at its name.
+    /// absent and refused where a link stands at its name. The open holds the rule of the crate's
+    /// opener for an open that writes: with `O_NONBLOCK` a FIFO with no reader at the name fails
+    /// it at once with `ENXIO`, where a plain open waits for a reader, with `O_NOCTTY` a terminal
+    /// there does not become the controlling terminal, and the opened descriptor decides what
+    /// stands at the name. `O_NONBLOCK` stays set on the description that the lane inherits as its
+    /// two streams; the descriptor names a regular file then, which reads and writes the same with
+    /// the flag.
+    ///
+    /// # Errors
+    ///
+    /// The system error of the open, and `[Errno 22] not a regular file` with the path for a
+    /// descriptor that names no regular file, as a FIFO with a reader does.
     fn open_case_log(&mut self, files: &impl Files) -> Result<File, Stopped> {
         let resolved = paths::resolve(Path::new(self.invocation.artifacts))
             .map_err(|error| SystemError::of(&error, &[]))?;
@@ -338,9 +349,16 @@ impl<C: Case> Episode<'_, C> {
             .create(true)
             .truncate(true)
             .mode(0o644)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(&path)
             .map_err(|error| SystemError::of(&error, &[&path]))?;
+        let status = log
+            .metadata()
+            .map_err(|error| SystemError::of(&error, &[&path]))?;
+        if !status.is_file() {
+            let words = "not a regular file";
+            return Err(SystemError::worded(Some(libc::EINVAL), words, &[&path]).into());
+        }
         Ok(log)
     }
 

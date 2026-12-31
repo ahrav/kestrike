@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::supervise::{Supervised, Timed, supervise, timed};
+use super::supervise::{Supervised, Timed, output, supervise, timed};
 use super::{Package, REJECTED, Stop, metadata};
 use crate::environ::{self, Environ};
 use crate::json::{self, Integer, Object, Value};
@@ -499,13 +499,16 @@ impl<'a> Run<'a> {
 
     /// `save` writes the record to `artifact.json` of the run directory by truncation: JSON formatted like
     /// `json.dumps(record, indent=2, sort_keys=True)`, including `NaN`, `Infinity` and `-Infinity`, and a
-    /// line feed. Before [`Run::open`] creates the run directory, `save` returns `Ok(())` immediately. The
+    /// line feed. It opens the file as the run opens each of its output files, through `output` of
+    /// `supervise.rs`: the open waits for no reader of a FIFO, follows no link at the name and gives
+    /// a regular file alone. Before [`Run::open`] creates the run directory, `save` returns `Ok(())` immediately. The
     /// caller ignores or catches SIGXFSZ, so a write past the soft file size limit returns `EFBIG`; under
     /// the signal's default action that write ends the process.
     ///
     /// # Errors
     ///
-    /// `save` returns a fault if opening, writing or closing `artifact.json` fails. A failed write can
+    /// `save` returns a fault if opening, writing or closing `artifact.json` fails, and where the
+    /// entry at that name is no regular file. A failed write can
     /// leave the file empty or partially written. When `save` cannot reserve memory for the record's
     /// text, it returns the fault `save: <path>: the record does not fit in memory` before it opens
     /// `artifact.json`, preserving any existing file contents. `save` clones the record before
@@ -525,7 +528,7 @@ impl<'a> Run<'a> {
         let mut written = rendered.map_err(|_| unfit())?;
         written.try_reserve_exact(1).map_err(|_| unfit())?;
         written.push('\n');
-        let mut file = fs::File::create(&path).map_err(|error| failed(&error))?;
+        let mut file = output(&path).map_err(|error| failed(&error))?;
         let wrote = file.write_all(written.as_bytes());
         let closed = crate::fixtures::close(file);
         wrote.and(closed).map_err(|error| failed(&error))
