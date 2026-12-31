@@ -924,6 +924,7 @@ fn git(case: &Path, args: &[String]) -> u64 {
                     &json!({"event": "rewind-refused", "command": "git", "t": now_ms()}),
                 );
                 eprintln!("! [rejected] verified -> origin/verified (non-fast-forward)");
+                eprintln!("Auto packing the repository for optimum performance.");
                 return 1;
             }
             fs::write(tracking, remote).expect("the fetched head");

@@ -305,13 +305,15 @@ Ask the build lead to reconcile the branch and its
 publication log. Keep the service stopped until the operator checks the
 corrected tip's full record and confirms the remote still names it.
 As `sim` in `/data/sim-publish/checkout`, set `CHECKED` to that commit
-and `OLD` to the rejected local tip. Restore only the local tracking ref.
+and `OLD` to the rejected local tip. Fetch the checked object by its
+full ID. Only after that succeeds, restore the local tracking ref.
 
 ```sh
-git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
+git fetch --no-tags origin "$CHECKED" &&
+  git update-ref refs/remotes/origin/verified "$CHECKED" "$OLD"
 ```
 
-If the object is missing or the old tip differs, stop and reconcile
+If either command fails or the old tip differs, stop and reconcile
 again. After a successful update, restart only the publisher. Read
 the bucket's `publisher.json` for a pass after that restart. Its
 `outcome` must be `published` or `current`. Its `head` must be the

@@ -314,12 +314,17 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let reason = format!(
-        "{name} {} exited {}: {}",
-        args.join(" "),
-        output.code,
+    // Git can print maintenance notices after the rejected ref.
+    let detail = if args.first() == Some(&"fetch")
+        && String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .any(|line| line.contains("[rejected]") && line.contains("(non-fast-forward)"))
+    {
+        "non-fast-forward".to_owned()
+    } else {
         output.reason()
-    );
+    };
+    let reason = format!("{name} {} exited {}: {detail}", args.join(" "), output.code);
     let archive = args.first() == Some(&"sim");
     if output.code > 128 || (archive && [HOST_FAULT, INTERRUPTED].contains(&output.code)) {
         Err(Failure::Retry(reason))
@@ -329,7 +334,12 @@ fn run(
 }
 
 fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
-    run(Path::new("git"), checkout, args, &[], GIT_WAIT).map_err(|failure| match failure {
+    let env: &[(&str, &str)] = if args.first() == Some(&"fetch") {
+        &[("LC_ALL", "C")]
+    } else {
+        &[]
+    };
+    run(Path::new("git"), checkout, args, env, GIT_WAIT).map_err(|failure| match failure {
         Failure::Refused(reason) | Failure::Retry(reason) => reason,
     })
 }
