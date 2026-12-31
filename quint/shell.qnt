@@ -110,8 +110,9 @@ module shell {
       else {...section({...st, contained: true}, "Contained"), ev: event("settle", "Contained")}
   }
   /// A containment, from whichever thread contains: a watchdog's over a stalled polling side, or the polling
-  /// side's own behind a turn's unwind or an unproven stop of the port in its release. One section sets the
-  /// flag, closes admission and ends the request that has no terminal `Contained`.
+  /// side's own behind a turn's unwind, behind an unproven stop of the port in its release, or behind an
+  /// unwind outside a turn that leaves its network function in reach. One section sets the flag, closes
+  /// admission and ends the request that has no terminal `Contained`.
   action contain = all {tick, not(st.ended), st.poll != "Ended",
     st' = {...section({...st, contained: true}, "Contained"), ev: event("contain", "Contained")}
   }
