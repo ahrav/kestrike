@@ -957,7 +957,7 @@
     "join-pass-publication-reach-witnessLostAfterCommit": {"outcome": "violation unreached"},
     "join-pass-publication-reach-witnessLostBeforeCommit": {"outcome": "violation unreached"},
     "join-pass-publication-reach-witnessUnknownPublishRecovered": {"outcome": "violation unreached"},
-    "join-pass-publication-safety": {"outcome": "ok safety", "distinct": 2070391},
+    "join-pass-publication-safety": {"outcome": "ok safety", "distinct": 2208898},
     "join-prefix-saturation-mutant-floor-at-capture": {"outcome": "violation ReachableHistoryIntact"},
     "join-prefix-saturation-mutant-floor-on-unknown-outcome": {"outcome": "violation ReachableHistoryIntact"},
     "join-prefix-saturation-reach-witnessConfirmSettles": {"outcome": "violation unreached"},
