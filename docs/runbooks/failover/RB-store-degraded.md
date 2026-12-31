@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 96 |
+| Revision | 97 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -108,7 +108,7 @@
 - A serving owner of single reach answers nothing in a store outage. It holds its serving window by its own
   shard-record reads, one in each view (the rule RECORD-WINDOW of the serving table), and the first view whose
   shard-record read fails closes the window. From then until a read that names its tenure answers, the owner
-  refuses each GET `OwnerUnavailable`, answers no PUT, which the client ends `Unknown`, answers no INVALIDATE
+  sends no answer to a GET, whose client ends it, to a PUT, which the client ends `Unknown`, or to an INVALIDATE,
   and writes nothing to its metadata area: the sealed blocks of its journal wait in memory and its checkpoint
   pass waits. It keeps its tenure, its session and its volume. Nothing the owner acknowledged is lost while
   its process lives. The owner answers again behind the first view whose shard-record read names its tenure,
