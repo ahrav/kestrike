@@ -2,14 +2,15 @@
 
 The ruling on the one function, on the order and on the kind was made in
 place of the repository's owner. This entry adds to the entry of
-2026-12-15 above that opens "A file the soak store overwrites in place
-stands under one name" and to the entry of 2026-12-28 above that opens
-"An in-place raise of the watermark log refuses an open file of another
-length than its table's"; each refusal of both stands. The raise looks
-at the name in `Table::stands`, which then calls `exact`, where the
-entry of 2026-12-15 and the entry of 2026-12-22 above that opens "A file
-that the soak store or a watermark log opens by name stands on the mount
-of the directory that holds it" name `unshared` for the raise;
+2026-12-15 in [Decisions](../DECISIONS.md) that opens "A file the soak
+store overwrites in place stands under one name" and to the entry of
+2026-12-28 in [Decisions](../DECISIONS.md) that opens "An in-place raise
+of the watermark log refuses an open file of another length than its
+table's"; each refusal of both stands. The raise looks at the name in
+`Table::stands`, which then calls `exact`, where the entry of 2026-12-15
+and the entry of 2026-12-22 in [Decisions](../DECISIONS.md) that opens
+"A file that the soak store or a watermark log opens by name stands on
+the mount of the directory that holds it" name `unshared` for the raise;
 `unshared` keeps the reload's look ahead of its exchange and the soak
 store's ahead of a slot write. The function takes the open file and a
 length, and reads the file's link count and its length from one sample
@@ -55,14 +56,15 @@ changed. A last name that goes between a look at the name behind a sync
 and the function's sample answers `NotFound` there as well, where a
 raise passed. A file whose bytes or length another writer changes
 between the reload's read and its exchange refuses nothing: by the entry
-of 2026-12-26 above on the reload, the reload replaces that file: one of
-format 3 with a copy of the bytes it read and one of format 2 with the
-marks it read, in format 3, as the entry of 2026-12-28 under "Failover
-rollout" that opens "The store client's watermark log is written in
-format 3" has it. The soak's open and the reconciler's still read the
-refusal as a known state of the log. The line of a raise refused on the
-length keeps its opening, `the watermark did not record: invalid data`,
-and gains the cause's words.
+of 2026-12-26 in [Decisions](../DECISIONS.md) that opens "A reload of
+the watermark log publishes the log's file again", the reload replaces
+that file: one of format 3 with a copy of the bytes it read and one of
+format 2 with the marks it read, in format 3, as the entry of 2026-12-28
+under "Failover rollout" that opens "The store client's watermark log is
+written in format 3" has it. The soak's open and the reconciler's still
+read the refusal as a known state of the log. The line of a raise
+refused on the length keeps its opening, `the watermark did not record:
+invalid data`, and gains the cause's words.
 
 Limits: each look is one look at the length alone, so bytes that change
 at the same length pass it, and the next look or the next load judges
