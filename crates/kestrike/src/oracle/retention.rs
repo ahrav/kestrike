@@ -770,9 +770,8 @@ pub(super) fn damages(
         })
 }
 
-/// Whether `row` stands under the hypothesis of the row that activated `tenure`. A row of qualified evidence stands
-/// under none: this does not ask what the recovery ledger asks of a qualified write. The initial tenure, which no row
-/// activated, has no hypothesis.
+/// Whether `row` stands under the evidence of the row that activated `tenure`: its hypothesis, or its qualified
+/// profile and identity. The initial tenure, which no row activated, has none.
 fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Row) -> bool {
     let activated = |of: &&Row| {
         of.kind == ActionKind::Restart
@@ -780,8 +779,7 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
                 by.tenure == tenure && by.op == Some(of.op) && of.responded == Some(by.at)
             })
     };
-    matches!(row.evidence, Evidence::Abstract(_))
-        && (rows.iter().copied().filter(activated)).any(|of| of.evidence == row.evidence)
+    (rows.iter().copied().filter(activated)).any(|of| of.evidence.scope() == row.evidence.scope())
 }
 
 /// The entries of `missing` that `activation`'s load omitted for their
@@ -828,6 +826,7 @@ pub(super) fn omitted<'r>(
     let saturated = |entry: &Row| {
         rows.iter().any(|row| {
             row.kind == ActionKind::PageSaturated
+                && matches!(row.evidence, Evidence::Abstract(_))
                 && row.records_event()
                 && row.key() == entry.key()
                 && row.responded < Some(activation.at)

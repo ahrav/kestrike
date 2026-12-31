@@ -592,6 +592,19 @@ fn a_refusal_of_another_hypothesis_excuses_no_member_by_damage() {
     assert_lost(&s.finish(), lost, first, "a refusal of another hypothesis");
 }
 
+/// A drop under the qualified profile and identity of its activation's row releases its tenure, as one under the
+/// activation's hypothesis does, whatever command each row names.
+#[test]
+fn a_drop_under_the_qualified_evidence_of_its_activation_releases_the_cut() {
+    let mut s = Script::new();
+    captured(&mut s);
+    s.activate(qualified(1, None, 0), Some(T1), Some(CUT));
+    s.dropped(qualified(2, None, 0), (T1, CUT), LoadCause::Saved);
+    let accounts = preserved(&s.finish()).unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let counts = accounts.iter().map(|of| (of.members, of.dropped));
+    assert_eq!(counts.collect::<Vec<_>>(), [(0, 2)]);
+}
+
 /// No row activated the initial tenure, so it has no hypothesis: a restart that records nothing, at the ordinal zero at
 /// which the log starts that tenure, lends it none, and the tenure's page row is no use of a cut that it drops.
 #[test]
