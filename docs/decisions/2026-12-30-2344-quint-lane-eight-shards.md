@@ -23,24 +23,26 @@ The longest of those ends at 41 percent of the deadline.
 Rejected:
 
 - Four shards. Under the same rule they are the eight joined in pairs:
-  0 with 4, 1 with 5, 2 with 6 and 3 with 7. By the sums of the table
-  they come to 361, 330, 285 and 263 minutes, and to 481, 425, 399 and
-  362 with the ratios, so the longest ends at 80 percent of the
-  deadline. The registry held 3,053 cases in the entry of 2026-12-28
-  and holds 3,885 at `795d8e46fdd5`, so four shards would meet the
-  deadline again soon.
+  0 with 4, 1 with 5, 2 with 6 and 3 with 7. By the sums of the table's
+  seconds, rounded to minutes behind the sum, they come to 361, 329, 285
+  and 264 minutes, and to 482, 426, 399 and 362 with the ratios, so the
+  longest ends at 80 percent of the deadline. The registry held 3,053
+  cases in the entry of 2026-12-28 and holds 3,885 at `795d8e46fdd5`, so
+  four shards would meet the deadline again soon.
 - A longer limit. The entries of 2026-12-28 and 2026-12-29 raised it
   from 360 minutes to 410 and then to 600, and the registry outgrew each
   within two days. A limit that holds 881 minutes is more than half a
   day a shard.
-- A split by measured seconds. The rule reads a case's name alone, so
-  every host and every commit gives a case the same shard with no table
-  to keep, a new case moves no other case, and the judge holds a join to
-  its shards by their names. A split by seconds needs a table that the
-  lane, the judge and each host run hold alike and that changes with
-  each case and each host. Seconds are measured for 650 of the 3,885
-  cases. The eight shards of the rule lie between 123 and 195 minutes,
-  so a balanced split buys no margin that the deadline needs.
+- A split by measured seconds. The rule reads a case's name and the
+  count of shards alone, so at one count every host and every commit
+  gives a case the same shard with no table to keep, a new case moves no
+  other case, and the judge holds a join to its shards by their names. A
+  change of the count moves cases, as this change does. A split by
+  seconds needs a table that the lane, the judge and each host run hold
+  alike and that changes with each case and each host. Seconds are
+  measured for 650 of the 3,885 cases. The eight shards of the rule lie
+  between 123 and 195 minutes, so a balanced split buys no margin that
+  the deadline needs.
 
 Limits. The figures are one run on one host, with 650 cases measured
 and the rest forecast. No run in eight shards has been made. The
