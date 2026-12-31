@@ -428,7 +428,14 @@ fn a_directory_without_a_watermark_is_uninitialized() {
     let state = State::create(&path).unwrap();
     assert!(matches!(state.log(), Err(StateError::Uninitialized)));
     let missing = scratch.path().join("missing");
-    assert!(matches!(State::open(&missing), Err(StateError::Io(_))));
+    let absent = State::open(&missing).err().unwrap();
+    assert!(matches!(absent, StateError::Absent), "{absent}");
+    assert_eq!(
+        absent.to_string(),
+        "the directory is absent, so no watermark is recorded; run `init` only for the first reconciler the zone \
+         has had, and bring the recorded watermark into a directory whose zone has run before, on this host or \
+         another"
+    );
     fs::create_dir(path.join("lost+found")).unwrap();
     let used = State::open(&path).unwrap().log().err().unwrap();
     assert!(matches!(used, StateError::Used), "{used}");

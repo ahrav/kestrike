@@ -1155,7 +1155,11 @@ fn a_first_or_uncompared_candidate_that_lists_no_shard_is_refused_where_a_start_
             true => assert_eq!(started, Ok(())),
             false => assert_eq!(
                 started,
-                Err("zone configuration refused: Zero(PopulationCap): `population_cap` must be above 0".to_owned())
+                Err(format!(
+                    "directory file: {}: `shards` lists no shard, and a configuration with no `population_cap` \
+                     takes the count of `shards` as its census cap, which must be above 0",
+                    edited.display()
+                ))
             ),
         }
         let succeeds = candidate(&scratch, |directory| {

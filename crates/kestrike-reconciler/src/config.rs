@@ -16,11 +16,12 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
+use kestrike::failover::bounds::{BoundsError, Parameter};
 use kestrike::failover::records::Host;
 use kestrike::failover::report::status::StatusKey;
 use kestrike::failover::standbys::Zone;
 use kestrike::failover::zone_loop::config::{
-    ConfigRefusal, Controller, Fraction, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
+    ConfigRefusal, Controller, Field, Fraction, OwnerBounds, TICK_US, ZoneBounds, ZoneConfig,
     debt_max_default,
 };
 use serde::Deserialize;
@@ -216,9 +217,12 @@ pub enum ConfigError {
     /// repeated field, its name, and no value of the file.
     Syntax(String),
     Format(u32),
-    /// The named field's value is outside its type.
-    Value(&'static str),
+    /// The named field's value fails the rule that stands behind it, a text of the schema.
+    Value(&'static str, &'static str),
     Directory(PathBuf, DirectoryError),
+    /// The directory at this path lists no shard under a configuration that states no `population_cap`, whose
+    /// census cap is then the directory's shard count.
+    Shardless(PathBuf),
     /// The directory lists another zone than the configuration.
     DirectoryZone {
         path: PathBuf,
@@ -283,8 +287,9 @@ impl fmt::Display for ConfigError {
                     _ => Ok(()),
                 }
             }
-            Self::Value(field) => write!(f, "configuration field {field:?}: invalid value"),
+            Self::Value(field, rule) => write!(f, "configuration field {field:?}: {rule}"),
             Self::Directory(path, error) => named(f, "directory file", path, error),
+            Self::Shardless(path) => named(f, "directory file", path, &SHARDLESS),
             Self::DirectoryZone {
                 path,
                 config,
@@ -296,6 +301,10 @@ impl fmt::Display for ConfigError {
                 directory.0,
                 config.0
             ),
+            Self::Zone(refusal @ ConfigRefusal::Bounds(error)) => {
+                write!(f, "zone configuration refused: {refusal:?}: ")?;
+                owner(f, error)
+            }
             Self::Zone(refusal) => write!(f, "zone configuration refused: {refusal:?}: {refusal}"),
             Self::StatusKey(path, error) => named(f, "status key file", path, error),
             Self::StatusKeyDigits(path) => write!(
@@ -320,6 +329,40 @@ impl fmt::Display for ConfigError {
             ),
             Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
         }
+    }
+}
+
+/// The rule of a path that the configuration names: the lines that print it stand whole on one line.
+const UNBROKEN: &str = "expected a path with no control character";
+
+/// The cause of [`ConfigError::Shardless`], which names the list and the rule and no field that the configuration
+/// does not hold.
+const SHARDLESS: &str = "`shards` lists no shard, and a configuration with no `population_cap` takes the count \
+                         of `shards` as its census cap, which must be above 0";
+
+/// The requirement of the owners' bounds that `error` names, each member as the file spells it under `owner`.
+fn owner(f: &mut fmt::Formatter<'_>, error: &BoundsError) -> fmt::Result {
+    const SUM: &str = "the larger of `owner.report_period` and `owner.report_deadline`, plus \
+                       `owner.report_deadline` and `owner.clock_error`";
+    match *error {
+        BoundsError::Zero(parameter) => {
+            let member = match parameter {
+                Parameter::RegistrantMax => "registrant_max",
+                Parameter::RetryMax => "retry_max",
+                Parameter::Window => "window",
+                Parameter::ReportDeadline => "report_deadline",
+                Parameter::ReportPeriod => "report_period",
+            };
+            write!(f, "`owner.{member}` must be above 0")
+        }
+        BoundsError::Overflow => write!(f, "{SUM}, must fit 64 bits"),
+        BoundsError::WindowTooShort {
+            window,
+            needed_above,
+        } => write!(
+            f,
+            "`owner.window`, {window}, must be above {needed_above}: {SUM}"
+        ),
     }
 }
 
@@ -364,7 +407,7 @@ macro_rules! config_file {
             state: PathBuf,
             region: String,
             table: String,
-            pages: NonZeroU16,
+            pages: u64,
             writer: u64,
             status_key: PathBuf,
             zone: u16,
@@ -456,13 +499,19 @@ fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Option<file::Walk
     Ok((StatusKey::derive(&key), passed))
 }
 
-fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
+/// The configuration that `bytes` hold, with the page bound its `pages` states: the parse that [`load`] and
+/// [`target`] share, so each refuses the same files.
+fn parse(bytes: &[u8]) -> Result<(ConfigFile, NonZeroU16), ConfigError> {
     let syntax = |error| ConfigError::Syntax(file::shape(&error, true));
     let format = file::format(bytes).map_err(syntax)?;
     if format != FORMAT {
         return Err(ConfigError::Format(format));
     }
-    serde_json::from_slice(bytes).map_err(syntax)
+    let parsed: ConfigFile = serde_json::from_slice(bytes).map_err(syntax)?;
+    let pages = u16::try_from(parsed.pages).ok().and_then(NonZeroU16::new);
+    let rule = "expected a whole number from 1 to 65535";
+    let pages = pages.ok_or(ConfigError::Value("pages", rule))?;
+    Ok((parsed, pages))
 }
 
 #[derive(Debug)]
@@ -482,7 +531,7 @@ pub struct Target {
 /// `zone` and `directory`.
 pub fn target(path: &Path) -> Result<Target, ConfigError> {
     let bytes = file::read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
-    let parsed = parse(&bytes)?;
+    let (parsed, _) = parse(&bytes)?;
     printable("state", &parsed.state)?;
     printable("directory", &parsed.directory)?;
     Ok(Target {
@@ -496,7 +545,7 @@ pub fn target(path: &Path) -> Result<Target, ConfigError> {
 
 fn printable(field: &'static str, path: &Path) -> Result<(), ConfigError> {
     match path.to_string_lossy().chars().any(char::is_control) {
-        true => Err(ConfigError::Value(field)),
+        true => Err(ConfigError::Value(field, UNBROKEN)),
         false => Ok(()),
     }
 }
@@ -530,9 +579,11 @@ pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, Con
 ///
 /// The first failed check, in order: the file read ([`ConfigError::File`]), the `format` field, read alone
 /// ([`ConfigError::Format`], or [`ConfigError::Syntax`] without one), the JSON shape ([`ConfigError::Syntax`]), the
-/// `region`, `table`, `state`, `writer`, `directory` and `status_key` values ([`ConfigError::Value`]), the directory
-/// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
-/// ([`ConfigError::Zone`]), the status key file ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
+/// `pages`, `region`, `table`, `state`, `writer`, `directory` and `status_key` values ([`ConfigError::Value`]), the
+/// directory file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
+/// ([`ConfigError::Zone`], or [`ConfigError::Shardless`] where the check that fails is the census cap that a
+/// configuration with no `population_cap` takes from a directory of no shard), the status key file
+/// ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
 /// zone name ([`ConfigError::Value`] for `name`).
 pub fn load(path: &Path) -> Result<Service, ConfigError> {
@@ -557,20 +608,23 @@ pub fn load_unguarded(path: &Path) -> Result<Service, ConfigError> {
 
 fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     let (bytes, config_passed) = read(path, LIMIT, Access::Readable).map_err(ConfigError::File)?;
-    let parsed = parse(&bytes)?;
+    let (parsed, pages) = parse(&bytes)?;
     let config = |service| kestrike_aws::Config::new(service, &parsed.region);
     let (Some(dynamodb), Some(ec2)) = (config(kestrike_aws::DYNAMODB), config(kestrike_aws::EC2))
     else {
-        return Err(ConfigError::Value("region"));
+        let rule = "expected 1 to 32 lowercase ASCII letters, digits and hyphens";
+        return Err(ConfigError::Value("region", rule));
     };
     if !table_name(&parsed.table) {
-        return Err(ConfigError::Value("table"));
+        let rule = "expected 3 to 255 ASCII letters, digits, `_`, `-` and `.`";
+        return Err(ConfigError::Value("table", rule));
     }
     if !parsed.state.is_absolute() {
-        return Err(ConfigError::Value("state"));
+        return Err(ConfigError::Value("state", "expected an absolute path"));
     }
     printable("state", &parsed.state)?;
-    let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
+    let writer = "expected a host number above 0";
+    let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer", writer))?;
     printable("directory", &parsed.directory)?;
     printable("status_key", &parsed.status_key)?;
     let directory_file: fn(&Path, FileError) -> ConfigError =
@@ -602,7 +656,14 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     if parsed.debt_max_us.is_none() {
         config.debt_max_us = debt_max_default(config.detach_settle_us);
     }
-    let bounds = config.validate().map_err(ConfigError::Zone)?;
+    // The census cap of a configuration with no `population_cap` is the directory's shard count, so the cap's
+    // refusal over such a configuration names the list that gave it.
+    let bounds = config.validate().map_err(|refusal| match refusal {
+        ConfigRefusal::Zero(Field::PopulationCap) if parsed.population_cap.is_none() => {
+            ConfigError::Shardless(parsed.directory.clone())
+        }
+        refusal => ConfigError::Zone(refusal),
+    })?;
     let (status_key, key_passed) = status_key(&parsed.status_key, read)?;
     let input = |field, path: &Path, unread: fn(&Path, FileError) -> ConfigError, loaded| Input {
         field,
@@ -636,7 +697,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         dynamodb,
         ec2,
         table: parsed.table,
-        pages: parsed.pages,
+        pages,
         writer,
         status_key,
         bounds,
@@ -644,7 +705,9 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         capped: parsed.population_cap.is_some(),
         inputs,
     };
-    crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
+    let name = "expected `region`, which ends in a digit, and behind it a zone's suffix, as the `a` of \
+                `us-east-1a`; the slip can stand in `region` or in `name`";
+    crate::aws::listings(&service).ok_or(ConfigError::Value("name", name))?;
     Ok(service)
 }
 

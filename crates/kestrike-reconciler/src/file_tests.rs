@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::{Access, FileError, key, passed, read, read_passed, trusted};
+use super::{Access, FileError, key, passed, read, read_passed, shape, trusted};
 use crate::fixture::Scratch;
 
 fn mode(path: &Path, mode: u32) {
@@ -399,4 +399,50 @@ fn a_key_decodes_each_digit_pair_to_the_byte_at_its_position() {
         .collect();
     let expected: [u8; 32] = std::array::from_fn(|at| at as u8 * 7 + 3);
     assert_eq!(key(&digits), Some(expected));
+}
+
+/// A data error that can quote a value reads as its kind at the place the parser names, and no kind holds the
+/// parser's own words for it, which the runbooks read as the mark of a line that can quote a value. Each
+/// column is the last byte of the refused value: the closing quote of a string, the last digit of a number.
+#[test]
+fn a_data_error_reads_as_its_kind_and_holds_none_of_the_parser_s_words_for_it() {
+    #[derive(Debug, serde::Deserialize)]
+    enum Word {
+        One,
+    }
+    #[derive(Debug, serde::Deserialize)]
+    struct Probe {
+        word: Word,
+        count: u8,
+    }
+    let cases = [
+        (
+            r#"{"word": "0f1e", "count": 1}"#,
+            "a word its field does not take at line 1 column 15",
+        ),
+        (
+            r#"{"word": "One", "count": "0f1e"}"#,
+            "a value of the wrong type at line 1 column 31",
+        ),
+        (
+            r#"{"word": "One", "count": 256}"#,
+            "a value its field does not take at line 1 column 28",
+        ),
+        (
+            r#"{"word": "One", "count": -1}"#,
+            "a value its field does not take at line 1 column 27",
+        ),
+    ];
+    for (text, expected) in cases {
+        let error = serde_json::from_str::<Probe>(text).unwrap_err();
+        for names in [false, true] {
+            let shaped = shape(&error, names);
+            assert_eq!(shaped, expected, "{text}");
+            for word in ["invalid type", "invalid value", "unknown variant"] {
+                assert!(!shaped.contains(word), "{text}: {shaped}");
+            }
+        }
+    }
+    let read = serde_json::from_str::<Probe>(r#"{"word": "One", "count": 1}"#).unwrap();
+    assert!(matches!(read.word, Word::One) && read.count == 1);
 }

@@ -453,21 +453,32 @@ fn a_configuration_record_written_as_an_array_is_refused() {
     }
 }
 
+/// Each value check of the directory file states the rule the entry failed behind the entry it names: a number
+/// above 0, the form of an instance, and the words a host's state takes.
 #[test]
 fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
     let scratch = Scratch::new("values-directory");
     let path = scratch.config(|_| {});
-    let cases: [(&str, Edit<'_>); 4] = [
-        ("host 0", Box::new(|d| d["hosts"][0]["host"] = json!(0))),
-        ("shard 0", Box::new(|d| d["shards"][0]["shard"] = json!(0))),
+    let host = "host 0: expected a host number above 0";
+    let cases: [(&str, Edit<'_>); 6] = [
+        (host, Box::new(|d| d["hosts"][0]["host"] = json!(0))),
         (
-            "the instance of host 11",
+            "shard 0: expected a shard number above 0",
+            Box::new(|d| d["shards"][0]["shard"] = json!(0)),
+        ),
+        (
+            "the instance of host 11: expected `i-` and 8 or 17 lowercase hexadecimal digits",
             Box::new(|d| d["hosts"][0]["instance"] = json!("vol-0a")),
         ),
         (
-            "host 0",
-            Box::new(|d| d["report_keys"][0]["host"] = json!(0)),
+            "the instance of host 12: expected `i-` and 8 or 17 lowercase hexadecimal digits",
+            Box::new(|d| d["hosts"][1]["instance"] = json!("i-0123456789")),
         ),
+        (
+            "the state of host 12: expected `active`, `draining` or `retired`",
+            Box::new(|d| d["hosts"][1]["state"] = json!("Active")),
+        ),
+        (host, Box::new(|d| d["report_keys"][0]["host"] = json!(0))),
     ];
     for (named, edit) in cases {
         scratch.directory(|directory| edit(directory));
@@ -477,6 +488,38 @@ fn a_zero_number_or_a_malformed_instance_is_refused_by_its_field() {
             "{named}: {error:?}"
         );
     }
+    for state in ["active", "draining", "retired"] {
+        scratch.directory(|directory| directory["hosts"][1]["state"] = json!(state));
+        load(&path).unwrap_or_else(|error| panic!("{state}: {error}"));
+    }
+}
+
+/// A directory that lists no shard is refused, under a configuration with no `population_cap`, by a line on the
+/// directory file that names the empty list and no field of the configuration. A configuration that states
+/// the cap is held to it: a cap of 0 is refused by the field the file holds, and a cap above 0 loads.
+#[test]
+fn a_directory_of_no_shard_is_refused_by_its_list_where_the_configuration_states_no_cap() {
+    let scratch = Scratch::new("shardless");
+    let empty = |directory: &mut serde_json::Value| directory["shards"] = json!([]);
+    let path = scratch.config(|_| {});
+    let directory = scratch.directory(empty);
+    assert_eq!(
+        load(&path).err().unwrap().to_string(),
+        format!(
+            "directory file: {}: `shards` lists no shard, and a configuration with no `population_cap` takes the \
+             count of `shards` as its census cap, which must be above 0",
+            directory.display()
+        )
+    );
+    scratch.config(|config| config["population_cap"] = json!(0));
+    scratch.directory(empty);
+    assert_eq!(
+        load(&path).err().unwrap().to_string(),
+        "zone configuration refused: Zero(PopulationCap): `population_cap` must be above 0"
+    );
+    scratch.config(|config| config["population_cap"] = json!(2));
+    scratch.directory(empty);
+    assert_eq!(load(&path).unwrap().shards, 0);
 }
 
 /// A parse error of the configuration file prints no value of the file: a marker string in the place of
@@ -493,7 +536,8 @@ fn a_parse_error_of_the_configuration_prints_no_value_of_the_file() {
         ("format", json!(MARKER), wrong),
         ("zone", json!(MARKER), wrong),
         ("owner", json!(MARKER), wrong),
-        ("pages", json!(0), range),
+        ("pages", json!(-1), range),
+        ("pages", json!(1.5), wrong),
         ("zone", json!(70_000), range),
     ] {
         let path = scratch.config(|config| config[field] = value.clone());
@@ -582,41 +626,79 @@ fn the_first_failed_zone_check_is_the_one_named() {
     );
 }
 
+/// Each value check of the configuration's own fields states, behind the field's name, the rule the value
+/// failed: the form of a region and of a table name, an absolute path, a path that stands on one line, a host
+/// number above 0, a page bound of 1 to 65535 and a zone name that extends the region's.
 #[test]
 fn service_values_outside_their_types_are_refused_by_field() {
     let scratch = Scratch::new("values");
-    for (field, value) in [
-        ("region", json!("US_EAST_1")),
-        ("table", json!("t")),
-        ("state", json!("relative/state")),
-        ("state", json!("/var/lib/kestrike\nreconciler")),
-        ("state", json!("/var/lib/kestrike\u{1b}[2K")),
-        ("writer", json!(0)),
+    let unbroken = "expected a path with no control character";
+    let pages = "expected a whole number from 1 to 65535";
+    for (field, value, rule) in [
+        (
+            "region",
+            json!("US_EAST_1"),
+            "expected 1 to 32 lowercase ASCII letters, digits and hyphens",
+        ),
+        (
+            "table",
+            json!("t"),
+            "expected 3 to 255 ASCII letters, digits, `_`, `-` and `.`",
+        ),
+        (
+            "state",
+            json!("relative/state"),
+            "expected an absolute path",
+        ),
+        ("state", json!("/var/lib/kestrike\nreconciler"), unbroken),
+        ("state", json!("/var/lib/kestrike\u{1b}[2K"), unbroken),
+        ("writer", json!(0), "expected a host number above 0"),
         (
             "directory",
             json!("/etc/kestrike\nreconciler/directory.json"),
+            unbroken,
         ),
-        ("directory", json!("/etc/kestrike\u{1b}[2K/directory.json")),
-        ("status_key", json!("/etc/kestrike\nreconciler/status.key")),
-        ("status_key", json!("/etc/kestrike\u{1b}[2K/status.key")),
+        (
+            "directory",
+            json!("/etc/kestrike\u{1b}[2K/directory.json"),
+            unbroken,
+        ),
+        (
+            "status_key",
+            json!("/etc/kestrike\nreconciler/status.key"),
+            unbroken,
+        ),
+        (
+            "status_key",
+            json!("/etc/kestrike\u{1b}[2K/status.key"),
+            unbroken,
+        ),
+        ("pages", json!(0), pages),
+        ("pages", json!(65_536), pages),
     ] {
         let split = value
             .as_str()
             .is_some_and(|path| path.contains(char::is_control));
         let path = scratch.config(|config| config[field] = value);
+        let line = format!("configuration field {field:?}: {rule}");
         let error = load(&path).err().expect("the configuration is refused");
-        assert!(
-            matches!(error, ConfigError::Value(named) if named == field),
-            "{field}: {error:?}"
-        );
-        if split && matches!(field, "state" | "directory") {
+        assert_eq!(error.to_string(), line);
+        if field == "pages" || split && matches!(field, "state" | "directory") {
             let targeted = target(&path).expect_err("the configuration is refused");
-            let named = matches!(targeted, ConfigError::Value(named) if named == field);
-            assert!(named, "{field}: {targeted:?}");
+            assert_eq!(targeted.to_string(), line);
         }
     }
+    for bound in [1_u16, 65_535] {
+        let path = scratch.config(|config| config["pages"] = json!(bound));
+        let service = load(&path).unwrap_or_else(|error| panic!("pages {bound}: {error}"));
+        assert_eq!(service.pages.get(), bound);
+    }
     let name = refusal(&scratch, |config| config["name"] = json!("eu-west-1a"));
-    assert!(matches!(name, ConfigError::Value("name")), "{name:?}");
+    assert_eq!(
+        name.to_string(),
+        "configuration field \"name\": expected `region`, which ends in a digit, and behind it a zone's suffix, \
+         as the `a` of `us-east-1a`; the slip can stand in `region` or in `name`"
+    );
 }
 
 #[test]
@@ -760,7 +842,9 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     let named = |path: &std::path::Path| load(path).err().unwrap().to_string();
     let file = |name: &str| scratch.path().join(name).display().to_string();
     let path = scratch.config(|config| config["name"] = json!("eu-west-1a"));
-    assert_eq!(named(&path), "configuration field \"name\": invalid value");
+    let name = "configuration field \"name\": expected `region`, which ends in a digit, and behind it a zone's \
+                suffix, as the `a` of `us-east-1a`; the slip can stand in `region` or in `name`";
+    assert_eq!(named(&path), name);
     widen("status.key", 0o640);
     let key_shared = format!("status key file: {}: {shared}", file("status.key"));
     assert_eq!(named(&path), key_shared);
@@ -787,7 +871,10 @@ fn a_load_names_the_first_failed_check_in_the_order_of_its_files() {
     });
     widen("status.key", 0o640);
     widen("directory.json", 0o640);
-    assert_eq!(named(&path), "configuration field \"table\": invalid value");
+    assert_eq!(
+        named(&path),
+        "configuration field \"table\": expected 3 to 255 ASCII letters, digits, `_`, `-` and `.`"
+    );
 }
 
 #[test]

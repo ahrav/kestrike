@@ -441,8 +441,10 @@ pub(crate) fn read_held(
 }
 
 /// serde's message prefix for each data error that quotes a value of the file, with the words that stand for it.
+/// No kind holds serde's own words `invalid type`, `invalid value` or `unknown variant`: the runbooks read a line
+/// that carries one of them as a line that can quote a value.
 const QUOTING: [(&str, &str); 2] = [
-    ("unknown variant `", "an unknown variant"),
+    ("unknown variant `", "a word its field does not take"),
     ("invalid type: ", "a value of the wrong type"),
 ];
 

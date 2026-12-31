@@ -275,7 +275,7 @@ impl fmt::Display for Refused {
             ),
             Self::Start => f.write_str(
                 "refused: it lists no shard and the configuration gives no `population_cap`, so a start that \
-                 reads it as its first directory refuses it (`Zero(PopulationCap)`)",
+                 reads it as its first directory refuses it",
             ),
         }
     }

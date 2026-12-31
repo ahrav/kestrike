@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 27] = [
+    let rows: [(&[&str], Value, &str, &str); 30] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -82,7 +82,27 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             &["owner", "window"],
             json!(0),
             "Bounds(Zero(Window))",
-            "`owner` refused: Zero(Window)",
+            "`owner.window` must be above 0",
+        ),
+        (
+            &["owner", "retry_max"],
+            json!(0),
+            "Bounds(Zero(RetryMax))",
+            "`owner.retry_max` must be above 0",
+        ),
+        (
+            &["owner", "window"],
+            json!(35),
+            "Bounds(WindowTooShort { window: 35, needed_above: 35 })",
+            "`owner.window`, 35, must be above 35: the larger of `owner.report_period` and \
+             `owner.report_deadline`, plus `owner.report_deadline` and `owner.clock_error`",
+        ),
+        (
+            &["owner", "clock_error"],
+            json!(u64::MAX),
+            "Bounds(Overflow)",
+            "the larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` and \
+             `owner.clock_error`, must fit 64 bits",
         ),
         (
             &["owner", "registrant_max"],
@@ -395,4 +415,149 @@ fn a_refused_directory_or_status_key_file_is_named_by_its_path() {
             format!("{label}: the path is not absolute")
         );
     }
+}
+
+/// Standard error and the exit status of `word` over `config`. `report` takes the path of a report file behind
+/// its configuration, which a refused load does not read.
+fn worded(word: &str, config: &Path) -> (Option<i32>, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
+    command.args([word, "--config"]).arg(config);
+    if word == "report" {
+        command.arg(config.with_file_name("report"));
+    }
+    let output = command.output().unwrap();
+    let printed = String::from_utf8(output.stderr).unwrap();
+    assert!(output.stdout.is_empty(), "{word}: {printed}");
+    (output.status.code(), printed)
+}
+
+/// Each slip of one field is refused with a line that states the rule the field failed, and the five words that
+/// load the files through one function print that line alike. No such line opens with `expected`, the opening
+/// of a refused command line, which is written ahead of every read of a file; and none holds a word of the
+/// parser's that the runbooks read as the mark of a line that can quote a value.
+#[test]
+fn each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line() {
+    const NAME: &str = "configuration field \"name\": expected `region`, which ends in a digit, and behind it a \
+                        zone's suffix, as the `a` of `us-east-1a`; the slip can stand in `region` or in `name`";
+    const PAGES: &str = "configuration field \"pages\": expected a whole number from 1 to 65535";
+    const INSTANCE: &str =
+        "the instance of host 11: expected `i-` and 8 or 17 lowercase hexadecimal digits";
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let field = |name: &'static str, value: Value| -> Edit {
+        Box::new(move |config| config[name] = value.clone())
+    };
+    let host = |name: &'static str, value: Value| -> Edit {
+        Box::new(move |directory| directory["hosts"][0][name] = value.clone())
+    };
+    let configuration: [(Edit, &str); 10] = [
+        (
+            field("state", json!("state")),
+            "configuration field \"state\": expected an absolute path",
+        ),
+        (
+            field("state", json!("/var/lib/kestrike\nreconciler")),
+            "configuration field \"state\": expected a path with no control character",
+        ),
+        (
+            field("writer", json!(0)),
+            "configuration field \"writer\": expected a host number above 0",
+        ),
+        (
+            field("region", json!("ZZ-FIXTURE-1")),
+            "configuration field \"region\": expected 1 to 32 lowercase ASCII letters, digits and hyphens",
+        ),
+        (
+            field("table", json!("ab")),
+            "configuration field \"table\": expected 3 to 255 ASCII letters, digits, `_`, `-` and `.`",
+        ),
+        (field("name", json!("yy-other-1a")), NAME),
+        (field("region", json!("zz-fixture")), NAME),
+        (field("pages", json!(0)), PAGES),
+        (field("pages", json!(70_000)), PAGES),
+        (
+            Box::new(|config| config["owner"]["window"] = json!(0)),
+            "zone configuration refused: Bounds(Zero(Window)): `owner.window` must be above 0",
+        ),
+    ];
+    let directory: [(Edit, &str); 6] = [
+        (
+            host("host", json!(0)),
+            "host 0: expected a host number above 0",
+        ),
+        (
+            Box::new(|directory| directory["shards"][0]["shard"] = json!(0)),
+            "shard 0: expected a shard number above 0",
+        ),
+        (host("instance", json!("x-123")), INSTANCE),
+        (host("instance", json!("i-XYZ")), INSTANCE),
+        (
+            host("state", json!("actve")),
+            "the state of host 11: expected `active`, `draining` or `retired`",
+        ),
+        (
+            Box::new(|directory| directory["shards"] = json!([])),
+            "`shards` lists no shard, and a configuration with no `population_cap` takes the count of `shards` \
+             as its census cap, which must be above 0",
+        ),
+    ];
+    let scratch = Scratch::new("refusal-rules");
+    let listed = scratch.path().join("directory.json");
+    let mut held = 0;
+    let mut hold = |config: &Path, line: &str| {
+        let expected = format!("kestrike-reconciler: {}: {line}\n", config.display());
+        for word in ["init", "run", "verdict", "sealed", "report"] {
+            assert_eq!(
+                worded(word, config),
+                (Some(2), expected.clone()),
+                "{word}: {line}"
+            );
+            held += 1;
+        }
+        assert!(
+            !expected.starts_with("kestrike-reconciler: expected "),
+            "{expected}"
+        );
+        for word in ["invalid type", "invalid value", "unknown variant"] {
+            assert!(!expected.contains(word), "{expected}");
+        }
+    };
+    for (edit, line) in configuration {
+        hold(&scratch.config(|config| edit(config)), line);
+    }
+    let config = scratch.config(|_| {});
+    for (edit, cause) in directory {
+        scratch.directory(|directory| edit(directory));
+        hold(
+            &config,
+            &format!("directory file: {}: {cause}", listed.display()),
+        );
+    }
+    assert_eq!(held, 80);
+}
+
+/// `run` over a configuration whose state directory does not stand names `init`, as its line over an empty
+/// state directory does, and both end 4.
+#[test]
+fn run_ahead_of_init_names_init_over_an_absent_state_directory_as_over_an_empty_one() {
+    const ACT: &str = "no watermark is recorded; run `init` only for the first reconciler the zone has had, and \
+                       bring the recorded watermark into a directory whose zone has run before, on this host or \
+                       another";
+    let scratch = Scratch::new("refusal-absent");
+    let config = scratch.config(|_| {});
+    let state = scratch.path().join("state");
+    let opening = format!("kestrike-reconciler: state directory {}: ", state.display());
+    assert_eq!(
+        worded("run", &config),
+        (
+            Some(4),
+            format!("{opening}the directory is absent, so {ACT}\n")
+        )
+    );
+    assert!(!state.exists());
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        worded("run", &config),
+        (Some(4), format!("{opening}{ACT}\n"))
+    );
 }

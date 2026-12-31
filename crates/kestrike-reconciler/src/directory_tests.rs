@@ -160,10 +160,6 @@ fn a_shape_error_reads_as_its_kind_at_its_line_and_column() {
             "an unknown field at line 3 column 8",
         ),
         (
-            r#"{ "state": "idle" }"#,
-            "an unknown variant at line 3 column 17",
-        ),
-        (
             r#"{ "color": "red" }"#,
             "a value of the wrong type at line 3 column 16",
         ),
@@ -176,7 +172,7 @@ fn a_shape_error_reads_as_its_kind_at_its_line_and_column() {
         let path = scratch.write("directory.json", &with_line_3(host));
         let text = read(&path).unwrap_err().to_string();
         assert_eq!(text, expected);
-        let quoted = ["role", "idle", "red", "70000"];
+        let quoted = ["role", "red", "70000"];
         assert!(!quoted.iter().any(|word| text.contains(word)), "{text}");
     }
 }
@@ -212,6 +208,10 @@ fn a_host_s_state_is_read_from_a_string_alone() {
     }
     for (value, column) in [("5", 12), ("true", 15), ("null", 15)] {
         assert_eq!(loaded(value), wrong_type(column), "{value}");
+    }
+    let words = Err("the state of host 11: expected `active`, `draining` or `retired`".to_owned());
+    for other in ["idle", "Active", "", "active "] {
+        assert_eq!(loaded(&format!("\"{other}\"")), words, "{other:?}");
     }
 }
 
@@ -311,7 +311,10 @@ fn each_unsound_disk_reads_the_check_that_refuses_it() {
             disk(12, "vol-0a", "attached", 1),
             "refused: DuplicateDisk(Host(12)): a disk of host 12 names the volume of an earlier entry of `disks`",
         ),
-        (disk(0, "vol-0b", "instance", 1), "host 0"),
+        (
+            disk(0, "vol-0b", "instance", 1),
+            "host 0: expected a host number above 0",
+        ),
         (
             disk(12, "vol-0B", "instance", 1),
             "the volume of a disk of host 12: expected `vol-` and 1 to 17 lowercase hexadecimal digits",
@@ -359,7 +362,10 @@ fn a_disk_of_another_shape_is_refused_by_its_place_alone() {
             with("units", json!(-1)),
             "a value its field does not take at ",
         ),
-        (with("reach", json!("local")), "an unknown variant at "),
+        (
+            with("reach", json!("local")),
+            "the reach of a disk of host 11: expected `instance` or `attached`",
+        ),
         (with("serial", json!("AWS0")), "an unknown field at "),
         (json!([bare]), "missing field `units` at "),
     ];

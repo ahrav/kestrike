@@ -5,9 +5,9 @@
 //! process's user.
 //!
 //! NO-KEY-TEXT: a [`DirectoryError`] carries no text copied from the file. A parse error names its line and column
-//! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field
-//! and the host or shard number; a listing refusal names its check, with the host or shard number where the check
-//! has one, and the condition the check refuses ([`condition`]).
+//! and, for a missing or repeated field, the field's name from this module's schema; a value error names the field,
+//! the host or shard number and the form or the words the field takes; a listing refusal names its check, with the
+//! host or shard number where the check has one, and the condition the check refuses ([`condition`]).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -48,8 +48,9 @@ pub enum DirectoryError {
     Format(u32),
     /// The file holds `disks` under this format, which is below [`DISKS`].
     Disks(u32),
-    /// A host or shard number of zero, a malformed instance or volume ID, or a key other than 64 lowercase
-    /// hexadecimal digits.
+    /// A host or shard number of zero, a malformed instance or volume ID, a host's state or a disk's reach
+    /// outside its words, or a key other than 64 lowercase hexadecimal digits. The text names the entry and the
+    /// rule it failed.
     Value(String),
     /// `Directory::new` refused the listing. The text is `refused: `, the refusal's `Debug` form, then
     /// [`condition`]'s words for it.
@@ -189,35 +190,7 @@ struct HostFile {
     zone: u16,
     partition: u32,
     color: u16,
-    #[serde(deserialize_with = "word")]
-    state: StateFile,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum StateFile {
-    Active,
-    Draining,
-    Retired,
-}
-
-/// The JSON string must match the serialized name of a `T` variant.
-fn word<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct Name<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Name<T> {
-        type Value = T;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a JSON string")
-        }
-        fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<T, E> {
-            T::deserialize(serde::de::value::StrDeserializer::new(name))
-        }
-    }
-    deserializer.deserialize_str(Name(std::marker::PhantomData))
+    state: String,
 }
 
 #[derive(Deserialize)]
@@ -252,21 +225,8 @@ impl LayoutFile {
 struct DiskFile {
     host: u64,
     volume: String,
-    #[serde(deserialize_with = "word")]
-    reach: ReachFile,
+    reach: String,
     units: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-struct ReachFile(#[serde(with = "ReachName")] Reach);
-
-#[derive(Deserialize)]
-#[serde(remote = "Reach", rename_all = "lowercase")]
-enum ReachName {
-    Shared,
-    Instance,
-    Attached,
 }
 
 #[derive(Deserialize)]
@@ -283,7 +243,8 @@ fn syntax(error: &serde_json::Error) -> DirectoryError {
 }
 
 fn host(value: u64) -> Result<Host, DirectoryError> {
-    Host::new(value).ok_or_else(|| DirectoryError::Value("host 0".to_owned()))
+    let zero = || DirectoryError::Value("host 0: expected a host number above 0".to_owned());
+    Host::new(value).ok_or_else(zero)
 }
 
 /// The key `text` spells for `host`'s entry of the `kind` key list (`report` or `request`), or the
@@ -344,8 +305,9 @@ impl Keys {
 ///
 /// The first failed check, in order: the file read ([`DirectoryError::File`]), the `format` field, read alone
 /// ([`DirectoryError::Format`], or [`DirectoryError::Syntax`] without one), the JSON shape
-/// ([`DirectoryError::Syntax`]), then in file order each host's number and instance,
-/// each shard's number and each key's digits and host ([`DirectoryError::Value`]), then `Directory::new`
+/// ([`DirectoryError::Syntax`]), then in file order each host's number, instance and state,
+/// each shard's number, each key's digits and host and each disk's host, volume and reach
+/// ([`DirectoryError::Value`]), then `Directory::new`
 /// ([`DirectoryError::Refused`]).
 pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryError> {
     read_keyed(path).map(|(directory, _)| directory)
@@ -463,8 +425,23 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
     let mut hosts = Vec::with_capacity(parsed.hosts.len());
     for Object(entry) in parsed.hosts {
         let host = host(entry.host)?;
-        let instance = InstanceId::new(&entry.instance)
-            .ok_or_else(|| DirectoryError::Value(format!("the instance of host {}", entry.host)))?;
+        let instance = InstanceId::new(&entry.instance).ok_or_else(|| {
+            DirectoryError::Value(format!(
+                "the instance of host {}: expected `i-` and 8 or 17 lowercase hexadecimal digits",
+                entry.host
+            ))
+        })?;
+        let state = match entry.state.as_str() {
+            "active" => DirectoryState::Active,
+            "draining" => DirectoryState::Draining,
+            "retired" => DirectoryState::Retired,
+            _ => {
+                return Err(DirectoryError::Value(format!(
+                    "the state of host {}: expected `active`, `draining` or `retired`",
+                    entry.host
+                )));
+            }
+        };
         hosts.push(HostEntry {
             host,
             instance,
@@ -473,17 +450,13 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
                 partition: Partition(entry.partition),
                 color: Color(entry.color),
             },
-            state: match entry.state {
-                StateFile::Active => DirectoryState::Active,
-                StateFile::Draining => DirectoryState::Draining,
-                StateFile::Retired => DirectoryState::Retired,
-            },
+            state,
         });
     }
     let mut shards = Vec::with_capacity(parsed.shards.len());
     for Object(entry) in parsed.shards {
-        let shard =
-            Shard::new(entry.shard).ok_or_else(|| DirectoryError::Value("shard 0".to_owned()))?;
+        let zero = || DirectoryError::Value("shard 0: expected a shard number above 0".to_owned());
+        let shard = Shard::new(entry.shard).ok_or_else(zero)?;
         shards.push(ShardEntry {
             shard,
             zone,
@@ -513,10 +486,22 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
                 entry.host
             ))
         })?;
+        // `shared` is a reach the listing's own check refuses, by the disk's host (`SharedDisk`).
+        let reach = match entry.reach.as_str() {
+            "shared" => Reach::Shared,
+            "instance" => Reach::Instance,
+            "attached" => Reach::Attached,
+            _ => {
+                return Err(DirectoryError::Value(format!(
+                    "the reach of a disk of host {}: expected `instance` or `attached`",
+                    entry.host
+                )));
+            }
+        };
         disks.push(DiskEntry {
             host,
             volume,
-            reach: entry.reach.0,
+            reach,
             units: entry.units,
         });
     }

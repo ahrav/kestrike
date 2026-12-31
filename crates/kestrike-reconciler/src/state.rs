@@ -36,6 +36,8 @@ pub const WATERMARK: &str = "watermark";
 #[derive(Debug)]
 pub enum StateError {
     Io(io::Error),
+    /// No directory stands at the path: the open of the directory itself found no entry.
+    Absent,
     /// The directory belongs to another user or grants a permission to its group or to others.
     Shared,
     /// Another open of the directory holds its lock.
@@ -96,6 +98,10 @@ impl fmt::Display for StateError {
                 "the directory must belong to this process's user and grant no group or other permission",
             ),
             Self::Busy => f.write_str("another process holds the directory's lock"),
+            Self::Absent => {
+                f.write_str("the directory is absent, so ")?;
+                Self::Uninitialized.fmt(f)
+            }
             Self::Uninitialized => f.write_str(
                 "no watermark is recorded; run `init` only for the first reconciler the zone has had, and bring \
                  the recorded watermark into a directory whose zone has run before, on this host or another",
@@ -193,7 +199,10 @@ impl LockedState {
     /// `open` returns the `InvalidData` error of `reaches_held` as [`StateError::Io`], ahead of the lock.
     /// `reaches_held` fails when `/proc/thread-self/fd/<n>/.` reaches another directory than the opened one.
     pub fn open(path: &Path) -> Result<Self, StateError> {
-        let directory = opened(path).map_err(StateError::Io)?;
+        let directory = opened(path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => StateError::Absent,
+            _ => StateError::Io(error),
+        })?;
         let meta = directory.metadata().map_err(StateError::Io)?;
         if !crate::file::private(&meta).map_err(StateError::Io)? {
             return Err(StateError::Shared);
