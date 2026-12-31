@@ -7576,6 +7576,7 @@
             "net::takeover_history_tests::fleet::planned_handoff_tests::a_planned_handoff_to_a_target_whose_attach_ends_parks_it_and_the_outgoing_owner_takes_the_shard_over_warm",
             "net::takeover_history_tests::fleet::planned_handoff_tests::a_refused_transfer_s_target_takes_the_shard_over_behind_the_loop_s_read_and_fence_of_the_restart_and_keeps_the_transfer_unreleased_on_roots_1_to_3",
             "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_draining_target_s_sweep_one_below_the_acknowledged_membership_passes_the_fleet_s_judgment_and_fails_the_count",
+            "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_fill_dropped_behind_its_replay_from_the_journal_fails_the_retained_set_of_its_shard",
             "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_planned_handoff_to_an_ended_target_with_no_takeover_at_the_mark_leaves_its_shard_unsettled",
             "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_planned_handoff_whose_neighbour_refuses_a_request_fails_the_untouched_rule",
             "net::takeover_history_tests::fleet::planned_handoff_tests::control_a_planned_run_whose_record_drops_or_misnames_its_checkpoint_fails_the_checkpoint_rule",

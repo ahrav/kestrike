@@ -978,6 +978,7 @@ pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     let report = passing_and_replayed(&Config::handoff_fault(root, fault));
     assert_eq!(replays(), before + 1, "{name}: the cell's replay");
     assert_eq!(report.verdicts.untouched, Verdict::Pass, "{name}");
+    assert_eq!(report.verdicts.retained, Verdict::Pass, "{name}");
     let (_, versions) = &report.evidence.histories[HANDED];
     let first = versions[0];
     for version in versions {
@@ -1632,6 +1633,48 @@ pub(super) fn control_a_handoff_fault_cell_whose_fault_stays_unarmed_reads_unrun
     assert!(missing >= 2, "{}: {witnesses:?}", fault.name());
 }
 
+/// The boot tenure's FILL that a crash left on the journal is read by the judges of its shard. In two fault cells a
+/// tenure's crash leaves the seeded checkpoint named, so the shard's next recovery restores that FILL from a replayed
+/// journal block: shard 3 in the cell whose outgoing process crashes after fills stop, and shards 1 and 2 of the lost
+/// host in the unread takeover. As the cell runs, the recovery's sweep counts and receives eight objects, the seven
+/// seeded ones that no INVALIDATE covers and the FILL, and the history oracle passes the shard.
+///
+/// The control drops the FILL from the recovered tenure's index ahead of its sweep. The sweep then receives seven of
+/// the eight, and the retained set fails by the text that names the shard with both counts. A sweep that leaves the
+/// FILL uncounted would read seven of seven and pass.
+#[test]
+fn control_a_fill_dropped_behind_its_replay_from_the_journal_fails_the_retained_set_of_its_shard() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let unserved = "a retained entry was not served its exact bytes at the recovered tenure";
+    let crashed = HandoffFault::Crash(Boundary::FillsStopped);
+    let unread = HandoffFault::UnreadTakeover;
+    for (fault, at) in [(crashed, HANDED), (unread, 0), (unread, 1)] {
+        let name = format!("{}, shard {}", fault.name(), at + 1);
+        let config = Config::handoff_fault(1, fault);
+        let recovered = |report: &Report| {
+            let shard = &report.shards[at];
+            let sweeps: Vec<_> = shard.recoveries.iter().map(|r| r.sweep).collect();
+            (sweeps, shard.judged)
+        };
+        let whole = run_shared(&config).expect("a run inside the limits");
+        assert_eq!(whole.failures().next(), None, "{name}");
+        assert_eq!(whole.verdicts.retained, Verdict::Pass, "{name}");
+        let both = vec![Some((8, 8)); 2];
+        assert_eq!(recovered(&whole), (both, Judged::Passed), "{name}");
+
+        let fill = config.shape.objects + 1;
+        let index = super::restored_miss_index(at, fill);
+        let dropping = config.hostile(Plant::RestoredEntryMiss, index);
+        let short = run_shared(&dropping).expect("a run inside the limits");
+        assert!(short.planted, "{name}: the recovery dropped the FILL");
+        let failed = Verdict::Fail(unserved, format!("shard {} served 7 of 8", at + 1));
+        assert_eq!(short.verdicts.retained, failed, "{name}");
+        assert_eq!(short.credit(), failed, "{name}");
+        let (sweeps, _) = recovered(&short);
+        assert_eq!(sweeps, [Some((8, 8)), Some((8, 7))], "{name}");
+    }
+}
+
 /// The witnesses of a recovery after the transfer read the handed shard's recoveries after its first: the first is
 /// the boot tenure's, on H0, the outgoing host, with a full sweep. Each passing run's report holds that boot row and
 /// one recovery more, and with the list cut to its boot row the report reads the witness of that recovery missing:
@@ -1799,6 +1842,7 @@ pub(super) fn a_refused_transfer_s_target_takes_the_shard_over_behind_the_fence_
         }
     }
     assert_eq!(report.verdicts.untouched, Verdict::Pass, "root {root}");
+    assert_eq!(report.verdicts.retained, Verdict::Pass, "root {root}");
     assert_eq!(
         super::waves::fault_witnesses(&report, fault),
         [

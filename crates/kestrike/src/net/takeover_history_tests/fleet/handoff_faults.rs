@@ -483,7 +483,7 @@ impl<'c> Fleet<'c> {
         let Some(serving) = live[at].take() else {
             return;
         };
-        self.cells[at].close(&serving, true);
+        self.cells[at].crash(&serving, true);
         self.crashes += 1;
         let tenure = serving.tenure;
         drop(serving);

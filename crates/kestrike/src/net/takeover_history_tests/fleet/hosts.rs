@@ -5678,7 +5678,7 @@ impl<'c> Fleet<'c> {
                 for flight in self.flights.iter_mut().filter(stopped) {
                     flight.excused |= placed(&serving, flight.get.n).is_some();
                 }
-                cell.close(&serving, !rising.contains(&at));
+                cell.crash(&serving, !rising.contains(&at));
                 if unopened.contains(&at) {
                     crashed.push((at, serving.tenure));
                 }
@@ -7216,10 +7216,12 @@ impl<'c> Fleet<'c> {
         let (peak_bytes, saturated) = (recovery.io_peak_bytes, recovery.io_saturated_windows);
         let share = share_of(serving.storage);
         let (mut read_bytes, pass_bytes) = super::device_reads(serving);
-        if after_loss
-            && self.config.planted_at(Plant::RestoredEntryMiss, at)
-            && let Some(n) = first
-        {
+        let behind_first = !self.cells[at].recoveries.is_empty();
+        let missed = self.config.restored_miss(at).and_then(|named| match named {
+            Some(_) => named.filter(|_| behind_first),
+            None => first.filter(|_| after_loss),
+        });
+        if let Some(n) = missed {
             let mut turn = super::cell_turn(&mut self.flights, at);
             let world = &mut self.cells[at].world;
             let dropped = super::drop_from_ram(serving, n, &mut |serving| turn(world, serving));

@@ -287,7 +287,9 @@ pub(crate) enum Plant {
     /// double after its host is lost. In any other scenario `Fleet::plant_records` rewrites the shard's record at the
     /// next generation with `attempts` zero.
     LossEvidence,
-    /// The shard's recovery after its crash calls `drop_from_ram` before its sweep.
+    /// The shard's recovery after its crash calls `drop_from_ram` before its sweep on the first seeded object that no
+    /// INVALIDATE covers. Where the index names an object beside the shard ([`restored_miss_index`]), each recovery
+    /// behind the shard's first does so on that object, whatever ended the tenure before it.
     RestoredEntryMiss,
     /// In a restart run the crashed owner stays down while `Fleet::restart` reports no blocker; in a reconciler
     /// scenario `Fleet::collect` keeps the shard at the index from taking a blocker.
@@ -1604,6 +1606,16 @@ impl Config {
             read => read as usize - 1,
         })
     }
+
+    /// Under [`Plant::RestoredEntryMiss`] at cell `at`, the object that the profile's index names beside the cell
+    /// ([`restored_miss_index`]), if it names one; `None` for any other cell or profile.
+    fn restored_miss(&self, at: usize) -> Option<Option<u8>> {
+        let Profile::Hostile(Plant::RestoredEntryMiss, index) = self.profile else {
+            return None;
+        };
+        let named = u8::try_from(index >> 16).expect("an object's number");
+        ((index & 0xFFFF) as usize == at).then_some((named != 0).then_some(named))
+    }
 }
 
 /// The profile index of [`Plant::StandbyExtraRead`] under which the standby of cell `reader` reads the shard record of
@@ -1616,13 +1628,19 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
     low | (high << 16)
 }
 
+/// The profile index of [`Plant::RestoredEntryMiss`] under which the recoveries of cell `at` drop object `n`: `at` in
+/// the low 16 bits and `n` above them. Objects are numbered from 1, so an index below 65,536 names no object.
+pub(crate) fn restored_miss_index(at: usize, n: u8) -> u32 {
+    u32::try_from(at).expect("a cell index") | (u32::from(n) << 16)
+}
+
 /// The object whose INVALIDATE each boot tenure acknowledges in the workload (`Fleet::workload`): its first
 /// checkpoint object.
 pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later";
+    b"fleet-v128-a-fill-that-a-crash-left-on-the-journal-joins-the-cut-its-shard-s-record-names-and-each-shard-s-history-is-judged";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -3668,6 +3686,20 @@ impl Cell {
         self.withdrawals += usize::from(counted && unnamed && authority.state != State::Serving);
     }
 
+    /// [`Cell::close`] for a tenure whose process a crash ends with no teardown behind it. The medium keeps each
+    /// journal block below the durable prefix of the tenure's suffix log, and a later load of the checkpoint that the
+    /// shard record names replays it, so each fill whose record lies there joins that checkpoint's cut
+    /// ([`World::join_durable`]). The prefix and the fills are read from the ending tenure ahead of its close.
+    fn crash(&mut self, serving: &Serving<'_>, counted: bool) {
+        let storage = serving.owner.storage();
+        let durable = storage.with_suffix(|log| log.durable()).ok();
+        let fills = self.world.journaled_fills(serving);
+        self.close(serving, counted);
+        if let Some(durable) = durable {
+            self.world.join_durable(&fills, durable);
+        }
+    }
+
     fn count_flip(
         &mut self,
         own: Target,
@@ -3931,18 +3963,6 @@ impl Cell {
         };
         (failed, Vec::new())
     }
-}
-
-/// Whether a recovery after the first loaded the seeded checkpoint: the record version that first names the
-/// recovery's tenure, its bump, names the checkpoint the recovery loads.
-fn restored_a_suffix(history: &[ShardRecord], recoveries: &[Recovered]) -> bool {
-    let Some(seed) = history.first() else {
-        return false;
-    };
-    recoveries.iter().skip(1).any(|recovered| {
-        first_naming(history, recovered.tenure)
-            .is_some_and(|bump| bump.checkpoint == seed.checkpoint)
-    })
 }
 
 /// A tenure loads the checkpoint named by its first matching `ShardRecord`, or starts cold where that record names
@@ -7201,20 +7221,10 @@ impl<'c> Fleet<'c> {
         let activations: Vec<_> = (self.activations.iter())
             .map(|&(at, tenure, host, ended)| (self.cells[at].placement.shard, tenure, host, ended))
             .collect();
-        // The World's history records each capture, the seeded one and each the serving duties published, and
-        // no certified suffix. A planned scenario's later recovery that loads the seeded checkpoint restores
-        // from the suffix its predecessor's duties certified, so it stays undecided there; its sweep is still
-        // judged.
-        let judgments = self
-            .cells
-            .iter()
-            .zip(&histories)
-            .map(|(cell, (_, history))| {
-                match self.config.scenario.plans() && restored_a_suffix(history, &cell.recoveries) {
-                    true => (Judged::Undecided, Vec::new()),
-                    false => cell.judgment(),
-                }
-            });
+        // The World's history records each capture, the seeded one and each the serving duties published, and each
+        // fill that a torn-down or a crashed tenure left below its journal's durable prefix, so the history oracle
+        // judges every shard.
+        let judgments = self.cells.iter().map(Cell::judgment);
         let (judgments, accounts): (Vec<Judged>, Vec<Vec<Preserved>>) = judgments.unzip();
         let settle: Vec<Settle> = (self.cells.iter().zip(live).zip(&histories))
             .map(|((cell, serving), (_, history))| {
