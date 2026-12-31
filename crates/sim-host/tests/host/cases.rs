@@ -2529,24 +2529,44 @@ fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     case.assign(&build, &["a"], 4);
     case.script("sweep.codes", "0 1 2 3 4 0");
     let runner = case.start();
-    case.wait_for("six sweeps", |case| case.events("sweep", "exit").len() >= 6);
+    // The exits behind which a poll of this wait read the phase `waiting`
+    // in the runner's local record while no sweep ran. The runner holds
+    // that phase for the stint behind a failed sweep, four seconds here,
+    // and a poll comes every 50 milliseconds.
+    let waited = std::cell::RefCell::new(BTreeSet::new());
+    case.wait_for("six sweeps", |case| {
+        let exits = case.events("sweep", "exit").len();
+        if exits > 0
+            && exits == case.events("sweep", "start").len()
+            && case.health_now()["phase"] == "waiting"
+        {
+            waited.borrow_mut().insert(exits - 1);
+        }
+        exits >= 6
+    });
     stop(runner);
+    let waited = waited.into_inner();
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
     let codes = codes(&exits);
     assert_eq!(codes[..6], [0, 1, 2, 3, 4, 0]);
     for index in 0..5 {
-        let gap = time(&starts[index + 1]) - time(&exits[index]);
         if codes[index] >= 2 {
+            let gap = time(&starts[index + 1]) - time(&exits[index]);
             assert!(
                 gap >= 4_000,
                 "sweep {index} exited {} and the next started {gap} ms later",
                 codes[index]
             );
+            assert!(
+                waited.contains(&index),
+                "sweep {index} exited {} and no poll read the runner's wait",
+                codes[index]
+            );
         } else {
             assert!(
-                gap < 2_000,
-                "sweep {index} exited {} and the next waited {gap} ms",
+                !waited.contains(&index),
+                "sweep {index} exited {} and the runner waited",
                 codes[index]
             );
         }
