@@ -478,7 +478,7 @@ fn an_owner_whose_clients_never_answer_holds_its_places_full_with_no_byte_at_the
         );
         offer(&mut scene, 0, 3, LARGE);
         assert_eq!(scene.owner.serve_report().waited, 1);
-        let seventh = offer(&mut scene, 0, 3, LARGE);
+        let [.., seventh] = [(); 3].map(|()| offer(&mut scene, 0, 3, LARGE));
         let sent = [scene.sent(0), scene.sent(1)];
         assert!(
             (gets.iter()).all(|(peer, get)| answers(&sent[*peer], get, Kind::Data) >= 3),

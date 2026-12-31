@@ -1902,13 +1902,23 @@ fn seeded_histories_conserve_requests_and_retention() {
         for _ in 0..500 {
             now += rng.below(400);
             match rng.below(9) {
-                0 => {
-                    let slot = rng.below(8) as u16;
-                    generation += 1;
-                    let request = get(slot, generation, 1 + rng.below(4) as u32);
+                step @ (0 | 4) if step == 0 || !live.is_empty() => {
+                    let request = match step {
+                        0 => {
+                            let slot = rng.below(8) as u16;
+                            generation += 1;
+                            get(slot, generation, 1 + rng.below(4) as u32)
+                        }
+                        // The repeat of a GET that gave its place up waits or reads as a fresh one does.
+                        _ => live[rng.below(live.len() as u64) as usize].request,
+                    };
+                    let wire = RequestId::from_wire(request.request);
                     let outcome = core.get(session(4), &request, now);
-                    waiting
-                        .retain(|kept: &Header| RequestId::from_wire(kept.request).slot() != slot);
+                    if step == 0 || outcome == GetOutcome::Waiting {
+                        waiting.retain(|kept: &Header| {
+                            RequestId::from_wire(kept.request).slot() != wire.slot()
+                        });
+                    }
                     if outcome == GetOutcome::Waiting {
                         waiting.push(request);
                     }
@@ -1916,7 +1926,7 @@ fn seeded_histories_conserve_requests_and_retention() {
                         core.read_started(id);
                         let body = rng.below(4 * 8192) as u32;
                         let manifest = Manifest {
-                            allocation: generation,
+                            allocation: wire.generation(),
                             metadata_len: 0,
                             body_len: body,
                         };
@@ -1995,10 +2005,6 @@ fn seeded_histories_conserve_requests_and_retention() {
                         ..request
                     };
                     core.cancel(session(4), &cancel, now);
-                }
-                4 if !live.is_empty() => {
-                    let request = live[rng.below(live.len() as u64) as usize].request;
-                    core.get(session(4), &request, now);
                 }
                 5 => core.tick(now),
                 6 => {
@@ -5561,7 +5567,7 @@ fn a_get_at_a_full_share_waits_behind_a_draining_record_and_enters_at_its_releas
     core.check_indexes();
 }
 
-/// CANCEL, deadline expiry and session retirement each end the wait. A next-generation GET on the same wire slot replaces the waiting GET; release admits the replacement with a deadline measured from its arrival at 8 µs. A repeat clears the waiting GET's cell, and the owner refuses the repeat with `RequestPressure`.
+/// CANCEL, deadline expiry and session retirement each end the wait. A next-generation GET on the same wire slot replaces the waiting GET; release admits the replacement with a deadline measured from its arrival at 8 µs. The third repeat clears the waiting GET's cell, and the owner refuses it with `RequestPressure`.
 #[test]
 fn a_cancel_the_deadline_a_later_generation_a_repeat_and_the_session_s_end_each_end_a_wait() {
     for end in 0..5 {
@@ -5586,8 +5592,9 @@ fn a_cancel_the_deadline_a_later_generation_a_repeat_and_the_session_s_end_each_
                 woken = Some(100_008);
             }
             3 => {
-                let repeat = core.get(session(1), &third, 8);
-                assert_eq!(repeat, GetOutcome::Refused(Status::RequestPressure));
+                let repeats = [8; 3].map(|now_us| core.get(session(1), &third, now_us));
+                let ended = GetOutcome::Refused(Status::RequestPressure);
+                assert_eq!(repeats, [GetOutcome::Waiting, GetOutcome::Waiting, ended]);
                 assert_eq!(
                     kinds_and_statuses(&poll(&mut core, 8)),
                     [(Kind::Error, Status::RequestPressure as u16)]
@@ -5620,9 +5627,10 @@ fn an_older_get_behind_a_waiting_later_generation_is_refused_and_the_later_one_k
     core.check_indexes();
 }
 
-/// At a full share, a fresh GET can wait when its peer has more draining records than waiting GETs.
+/// At a full share a fresh GET waits while a record of its own peer drains or reads, however many of the peer wait. A
+/// peer whose records do neither has its GET refused, whatever the other peer's records do.
 #[test]
-fn a_peer_waits_behind_its_own_records_that_drain_or_read_with_one_get_for_each() {
+fn a_peer_waits_behind_its_own_records_that_drain_or_read() {
     let mut core = core();
     let draining = share_with_a_draining_record(&mut core);
     let other = Admitted {
@@ -5635,13 +5643,12 @@ fn a_peer_waits_behind_its_own_records_that_drain_or_read_with_one_get_for_each(
     }
     assert_eq!(core.requests().census().live(), 4, "premise: a full table");
     let refused = GetOutcome::Refused(Status::RequestPressure);
-    for slot in [2, 3] {
+    for slot in [2, 3, 4] {
         let outcome = core.get(session(1), &get(slot, 0, 1), 7);
         assert_eq!(outcome, GetOutcome::Waiting, "one GET drains and one reads");
     }
-    assert_eq!(core.get(session(1), &get(4, 0, 1), 7), refused);
     assert_eq!(core.get(other, &get(2, 0, 1), 7), refused);
-    assert_eq!(core.serve.waiting(), 2);
+    assert_eq!(core.serve.waiting(), 3);
     assert_eq!(core.release_at(9, |id| id == draining), 1);
     let woken = core.take_woken().map(|(_, peer, _, _)| peer);
     assert_eq!(woken, Some(PeerId(0)));

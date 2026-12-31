@@ -1215,8 +1215,8 @@ fn get(scene: &mut Scene<'_, '_>, peer: usize, request: u64, name: u8) -> Item {
     Item::Get(peer, frame(scene, peer, &get))
 }
 
-/// A peer whose share is full is refused `RequestPressure` for its next GET however the frames are cut into
-/// datagrams.
+/// A waiting GET of a peer whose share is full is refused `RequestPressure` at its third repeat however the frames are
+/// cut into datagrams, and its first two repeats draw nothing.
 #[test]
 fn a_get_past_its_peers_share_is_refused_in_every_partition() {
     let share = OwnerConfig {
@@ -1224,25 +1224,29 @@ fn a_get_past_its_peers_share_is_refused_in_every_partition() {
         ..config(8)
     };
     let (lone, count) = equal_in_every_partition(share, &|scene| {
-        [0, 1, 2, 2]
-            .map(|slot| get(scene, 0, request(slot, 1), 1))
-            .into()
+        for slot in 0..3 {
+            let asked = scene.get(0, request(slot, 1), 1);
+            scene.inject(0, &asked);
+        }
+        scene.polls(1);
+        assert_eq!(scene.owner.serve_report().waited, 1, "premise");
+        [2; 3].map(|slot| get(scene, 0, request(slot, 1), 1)).into()
     });
-    assert_eq!(count, 8);
+    assert_eq!(count, 4);
     assert_eq!(
         refusals(&lone, 0),
         [(request(2, 1), Status::RequestPressure)]
     );
     assert_eq!(lone.serve.refused_pressure.peer, 1);
     assert_eq!((lone.serve.waited, lone.serve.woken), (1, 0));
-    assert_eq!((lone.get_frames, lone.lookups, lone.reads), (4, 2, 2));
+    assert_eq!((lone.get_frames, lone.lookups, lone.reads), (3, 0, 0));
     assert_eq!(lone.census.active, share.peer_requests);
 }
 
-/// A full request table refuses the next GET `RequestPressure` in every partition. The table of four slots holds one
-/// retired slot and two reads of peer 1. Peer 0 sends three hits under generation 3, above every generation its
-/// client's earlier requests gave those wire slots: the first takes the table's last slot and reads, and the second
-/// and the third are refused at the full table.
+/// A full request table refuses a waiting GET `RequestPressure` at its third repeat in every partition. The table of
+/// four slots holds one retired slot, two reads of peer 1 and one of peer 0, which asks under generation 3, above every
+/// generation its client's earlier requests gave those wire slots. Two more GETs of peer 0 wait behind that read, and
+/// the one that repeats a third time is refused at the full table while the other still waits.
 #[test]
 fn a_get_past_a_full_table_is_refused_in_every_partition() {
     let table = OwnerConfig {
@@ -1263,27 +1267,30 @@ fn a_get_past_a_full_table_is_refused_in_every_partition() {
         }
         scene.polls(1);
         assert_eq!(scene.owner.census().live(), 2);
-        [1, 2, 3, 2]
+        for slot in 1..4 {
+            let asked = scene.get(0, request(slot, 3), 1);
+            scene.inject(0, &asked);
+        }
+        scene.polls(1);
+        assert_eq!(scene.owner.serve_report().waited, 2, "premise");
+        [2, 3, 2, 2]
             .map(|slot| get(scene, 0, request(slot, 3), 1))
             .into()
     });
     assert_eq!(count, 8);
     assert_eq!(
         refusals(&lone, 0),
-        [
-            (request(3, 3), Status::RequestPressure),
-            (request(2, 3), Status::RequestPressure)
-        ]
+        [(request(2, 3), Status::RequestPressure)]
     );
-    assert_eq!((lone.serve.waited, lone.serve.woken), (1, 0));
-    assert_eq!(lone.serve.refused_pressure.table, 2);
+    assert_eq!((lone.serve.waited, lone.serve.woken), (2, 0));
+    assert_eq!(lone.serve.refused_pressure.table, 1);
     assert_eq!(lone.get_frames, 4);
     assert_eq!(
         lone.census.live() + lone.census.retired,
         table.request_slots,
         "the table is full"
     );
-    assert_eq!((lone.census.retired, lone.reads), (1, 1));
+    assert_eq!((lone.census.retired, lone.reads), (1, 0));
 }
 
 /// The frames of the busy wire slot list: a hit at slot 0, a hit at the same slot under the next generation, and a

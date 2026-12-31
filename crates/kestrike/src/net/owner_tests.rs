@@ -1995,14 +1995,14 @@ fn observed_turn<'m>(
 
 /// Witness `put-ring-get-refusal-drop`: peer 0's reply ring of two holds two PUT ERRORs its spent pacing tokens keep queued, and its next GET refusal is dropped at insertion; the GET ends once, at its deadline, the ring later sends exactly the two PUT ERRORs, and the owner's request records and buffers release only after the link and the device return their references.
 ///
-/// Geometry: one peer whose owner paces at 1 frame per second with a burst of 2 and a reply ring of 2, two GETs per peer and a PUT grant list that excludes the peer; a 1,000-byte object in one fragment; GET deadlines 20 ms after each GET and a PUT deadline 4 ms after its BEGIN; lossless links and 100 µs per turn, every frame a poll sends receivable at its receiver's next poll.
+/// Geometry: one peer whose owner paces at 1 frame per second with a burst of 2 and a reply ring of 2, two GETs per peer and a PUT grant list that excludes the peer; a 1,000-byte object in one fragment; GET deadlines 60 ms after each GET and a PUT deadline 4 ms after its BEGIN; lossless links and 100 µs per turn, every frame a poll sends receivable at its receiver's next poll.
 ///
-/// Schedule: The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 waits behind the draining GET 1 until its repeat 3 ms later is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
+/// Schedule: The client's PUT BEGIN and its resend 3 ms later are refused, both PUT ERRORs fill the ring, and the PUT ends at its 4 ms deadline. GET 2 and GET 3 then arrive in one turn: GET 2 takes the peer's second request share and its read is held by the device, and GET 3 waits behind the draining GET 1 until its third repeat, 21 ms later, is refused under request pressure into the full ring. Once every deadline has passed, the clock moves 2 s so the pacer refills and the ring drains, and 2 s more show it empty; the client then replaces its session, the link returns its references, and the device completes the held read.
 #[test]
 fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices() {
     use super::frame::Kind;
     use super::link::{LinkLimits, TxRelease, UNBOUNDED};
-    const WAIT_US: u64 = 20_000;
+    const WAIT_US: u64 = 60_000;
     const PUT_WAIT_US: u64 = 4_000;
     let paced = OwnerConfig {
         serve: ServeConfig {
@@ -2229,7 +2229,7 @@ fn a_dropped_get_refusal_ends_at_its_deadline_and_custody_waits_for_the_devices(
     );
     assert!(
         owner.serve_report().dropped_replies > dropped + 1,
-        "the refusal of GET 3's repeat and the replay at its next repeat met the full ring"
+        "the refusal of GET 3's third repeat and the replay at its fourth met the full ring"
     );
     assert_eq!(owner.census().active, 0);
     assert_eq!(
@@ -9337,7 +9337,7 @@ fn held_reads_fill_the_peer_share(end: FirstEnd) {
         &control,
         &nets,
         turn,
-        200,
+        300,
         |clients| clients[0].outcome(replacing).is_some(),
     );
     assert_eq!(

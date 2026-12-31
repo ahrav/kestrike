@@ -1826,7 +1826,8 @@ fn negative_control_answers_that_yield_no_pacing_token_fail_the_miss_and_the_hit
 /// while the device holds both reads, so the two draining records fill
 /// the remaining two places of the share.
 /// The peer's next GET, of a key whose object the owner holds, waits behind
-/// a draining record. The owner refuses the first retry with `RequestPressure` before the GET's deadline and no later than `retry_us + 10 * TURN_US` after the initial GET.
+/// a draining record. The client's first two repeats join that wait. The owner refuses the third with
+/// `RequestPressure`, before the GET's deadline and no later than `7 * retry_us + 10 * TURN_US` behind its send.
 /// The refusal counts at the peer's share, while the parked
 /// GETs wait on. Forty turns behind the end of one of them by its caller's
 /// cancel, the peer's next GET of that key is admitted and reads its
@@ -1860,7 +1861,7 @@ fn a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refus
         let _ = super::collect(&mut scene, 1, next);
         let repeat_us = client_config(1).fetch.retry_us;
         let refused = (scene.clients[1].terminal(next)).map(|ended| {
-            let prompt = ended.decided_us - asked <= repeat_us + 10 * TURN_US;
+            let prompt = ended.decided_us - asked <= 7 * repeat_us + 10 * TURN_US;
             (ended.outcome, ended.decided_by, prompt)
         });
         let counted = scene.owner.serve_report().refused_pressure.peer - refusals;
@@ -1897,7 +1898,7 @@ fn a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refus
                 Decider::Owner,
                 true
             )),
-            "the next GET's refusal by the owner at its first repeat"
+            "the next GET's refusal by the owner at its first repeat past the two that join its wait"
         );
         assert_eq!(
             (counted, waited, waiting, parked(&scene)),
@@ -1969,7 +1970,9 @@ fn a_read_left_draining(scene: &mut Scene<'_, '_>) {
 /// each of those apart, under words of its own, ahead of the one assertion
 /// it is expected to fail: the next GET's refusal.
 #[test]
-#[should_panic(expected = "the next GET's refusal by the owner at its first repeat")]
+#[should_panic(
+    expected = "the next GET's refusal by the owner at its first repeat past the two that join its wait"
+)]
 fn negative_control_parked_gets_that_end_as_silent_give_up_their_places() {
     PLANT.with(|plant| plant.set(Plant::NoAnswer));
     a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refused_inside_its_deadline();

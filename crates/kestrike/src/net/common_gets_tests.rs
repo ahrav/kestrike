@@ -1,6 +1,8 @@
+use crate::failover::serving::{Cause, Event};
 use crate::storage::device::sim::Fault;
 use crate::storage::device::{CommandToken, DeviceStatus};
 use crate::storage::owner_fixture::last_read;
+use crate::storage::store_tests::seeded_under;
 use crate::storage::{CacheVersion, Crc32c, WorkBudget};
 
 use super::datagram::{HEADER_LEN, PeerId};
@@ -8,9 +10,10 @@ use super::fetch::Outcome;
 use super::frame::{Header, Kind, Status, parse};
 use super::geometry::FragmentGeometry;
 use super::owner::{OwnerConfig, OwnerError};
+use super::owner_drain_tests::{invalidated, wire_invalidate};
 use super::owner_tests::{OWNER, PRINCIPALS, RECEIPT_TURNS, client_config, key, payload};
 use super::parked::{PLANT, Plant};
-use super::put_tests::{Scene, request, scene_with};
+use super::put_tests::{Scene, fenced_coverage, request, scene_with};
 use super::requests::RequestId;
 use super::reserve_tests::started;
 use super::session::Caps;
@@ -71,7 +74,8 @@ fn gets(scene: &Scene<'_, '_>, peer: u16) -> u32 {
 }
 
 fn refused(scene: &mut Scene<'_, '_>, peer: usize, id: RequestId) -> bool {
-    for _ in 0..client_config(peer).fetch.retry_us / 100 + 3 {
+    // The third repeat ends a wait, and the client sends it seven of its first intervals behind the GET.
+    for _ in 0..7 * client_config(peer).fetch.retry_us / 100 + 9 {
         if scene.clients[peer].outcome(id).is_none() {
             let _ = scene.clients[peer].poll(scene.turn * 100);
             scene.polls(1);
@@ -401,6 +405,129 @@ fn a_get_behind_its_client_s_running_reads_is_served_once_one_of_them_returns() 
     });
 }
 
+/// Runs `change` while a GET waits for a place and its client's first repeat has joined the wait, then lets one read of
+/// its client return. Returns the GET's end, its bytes and whether the owner started a read behind `change`.
+fn behind_a_joined_repeat(change: Change) -> (Option<Outcome>, Vec<u8>, bool) {
+    let mut seen = None;
+    over_the_rest(LONG_US, Plant::None, |scene, held| {
+        let (fifth, read) = ask(scene, 0, LONG_US);
+        let wire = scene.clients[0].get_wire(fifth).expect("the GET's wire id");
+        let repeat = asked_again(scene, wire);
+        scene.nets[0].borrow_mut().inject(1, &repeat);
+        scene.turns(1);
+        let report = scene.owner.serve_report();
+        assert_eq!(
+            (report.waited, report.woken, report.refused_pressure.peer),
+            (2, 0, 1),
+            "premise: the repeat joined the wait"
+        );
+        assert_eq!(read, None, "premise: the GET waits");
+        change(scene);
+        let before = last_read(&scene.control);
+        let mut ends = taken(scene, 0, &[fifth], &held[1..]);
+        let (end, bytes) = ends.remove(0);
+        seen = Some((end, bytes, last_read(&scene.control) != before));
+    });
+    seen.expect("the scene ran")
+}
+
+/// Peer 1 invalidates key 1 on the wire, and the owner acknowledges it behind its page write.
+fn invalidated_by_another_client(scene: &mut Scene<'_, '_>) {
+    let store = seeded_under(scene.owner.tenure());
+    let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+    scene.owner.install_coverage(fencing).unwrap();
+    let asked = wire_invalidate(scene, 1, 1);
+    let mut covered = Vec::new();
+    let written = scene.owner.cover_pending(&mut client, &mut covered, 0);
+    assert_eq!((written, covered.len()), (Ok(()), 1), "premise");
+    scene.turns(4);
+    assert_eq!(invalidated(scene), [asked.request], "premise: acknowledged");
+}
+
+/// A GET that waits looks its key up when it takes its place: one whose key an INVALIDATE removed during the wait ends
+/// `Missing` with no read, and with no INVALIDATE it reads its object. An owner that kept the object it found at the
+/// GET's first frame would send bytes that another client was told are gone.
+#[test]
+fn a_waiting_get_misses_a_key_whose_invalidate_was_acknowledged_behind_its_joined_repeat() {
+    let (end, bytes) = complete(&payload(1_000, 1));
+    assert_eq!(behind_a_joined_repeat(|_| {}), (end, bytes, true));
+    assert_eq!(
+        behind_a_joined_repeat(invalidated_by_another_client),
+        (Some(Outcome::Missing), Vec::new(), false)
+    );
+}
+
+/// An owner whose serving window ends, whose shard goes to another owner, or that closes, while a GET waits starts no
+/// read for that GET and sends its client no byte when a place comes free.
+#[test]
+fn an_owner_that_stops_serving_during_a_wait_starts_no_read_for_the_waiting_get() {
+    let expired = |scene: &mut Scene<'_, '_>| {
+        let now_us = scene.turn * 100;
+        let _ = (scene.owner).authority_event(Event::Expire { now: 0 }, now_us);
+    };
+    let flipped = |scene: &mut Scene<'_, '_>| {
+        let now_us = scene.turn * 100;
+        let _ = (scene.owner).authority_event(Event::Withdraw(Cause::Flipped), now_us);
+    };
+    let closed = |scene: &mut Scene<'_, '_>| {
+        let _ = scene.owner.close(scene.turn * 100);
+    };
+    for (road, change) in [
+        ("expired", expired as Change),
+        ("flipped", flipped),
+        ("closed", closed),
+    ] {
+        assert_eq!(
+            behind_a_joined_repeat(change),
+            (None, Vec::new(), false),
+            "{road}"
+        );
+    }
+}
+
+/// A GET that waits ends at its own deadline once its client sends nothing more: a place that comes free behind the
+/// deadline starts no read for it, the owner sends it no answer, and the client's next GET takes its slot and reads. An
+/// owner that kept the expired GET in its line would read the object for a client that has given it up.
+#[test]
+fn a_waiting_get_whose_client_falls_silent_ends_at_its_deadline_and_leaves_its_slot() {
+    const WAIT_US: u64 = 12_000;
+    over_the_rest(LONG_US, Plant::None, |scene, held| {
+        let (fifth, read) = ask(scene, 0, WAIT_US);
+        let sent = scene.turn;
+        let wire = scene.clients[0].get_wire(fifth).expect("the GET's wire id");
+        let repeat = asked_again(scene, wire);
+        scene.nets[0].borrow_mut().inject(1, &repeat);
+        scene.turns(1);
+        let counts = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.serve_report();
+            (report.waited, report.woken, report.refused_pressure.peer)
+        };
+        let waits = (2, 0, 1);
+        assert_eq!((counts(scene), read), (waits, None), "premise: it waits");
+        while scene.turn <= sent + WAIT_US / 100 {
+            scene.turns(1);
+        }
+        let before = last_read(&scene.control);
+        (scene.control).fault(held[0].1, Fault::Status(DeviceStatus::Kernel(-5)));
+        scene.control.release(held[0].1);
+        scene.turns(4);
+        assert_eq!(gets(scene, 0), 2, "premise: a place came free");
+        assert_eq!((counts(scene), last_read(&scene.control)), (waits, before));
+        assert!(
+            answers(scene, wire).is_empty(),
+            "no answer to a GET past its deadline"
+        );
+        let _ = scene.clients[0].poll(scene.turn * 100);
+        assert!(
+            scene.clients[0].retire(fifth),
+            "premise: the client's own deadline ended its GET"
+        );
+        let next = ask(scene, 0, LONG_US);
+        assert!(next.1.is_some(), "the client's next GET reads at once");
+        assert_eq!(counts(scene), waits, "and it waited for nothing");
+    });
+}
+
 #[test]
 fn a_get_takes_the_place_of_one_that_ended_behind_an_earlier_frame_of_the_same_turn() {
     for receipt in [false, true] {
@@ -594,7 +721,7 @@ fn repeats_behind(change: Change) -> Vec<(Option<Outcome>, Vec<u8>)> {
         change(scene);
         let asked: Vec<_> = held.iter().map(|(id, _)| *id).collect();
         seen = vec![(None, Vec::new()); 3];
-        for _ in 0..8 {
+        for _ in 0..40 {
             for (all, (end, bytes)) in seen.iter_mut().zip(taken(scene, 0, &asked, &[])) {
                 all.0 = end;
                 all.1.extend(bytes);
@@ -793,10 +920,15 @@ fn a_repeat_behind_a_give_up_counts_in_its_client_s_share() {
         scene.nets[0].borrow_mut().inject(1, repeat);
         scene.turns(2);
         assert_eq!((held_of(scene), refusals(scene)), ((2, 2, 2), before));
-        let again = asked_again(scene, wire);
-        scene.nets[0].borrow_mut().inject(1, &again);
-        scene.turns(2);
-        assert_eq!((held_of(scene), refusals(scene)), ((2, 2, 2), before + 1));
+        for third in [0, 0, 1] {
+            let again = asked_again(scene, wire);
+            scene.nets[0].borrow_mut().inject(1, &again);
+            scene.turns(2);
+            assert_eq!(
+                (held_of(scene), refusals(scene)),
+                ((2, 2, 2), before + third)
+            );
+        }
         assert_eq!(answers(scene, wire).len(), 1);
         taken(scene, 1, &others, &held[1..]);
         let id = held[0].0;

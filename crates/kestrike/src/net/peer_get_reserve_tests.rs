@@ -194,7 +194,8 @@ fn one_live_upload_leaves_the_peers_get_the_reserved_record_of_its_share() {
         let census = scene.owner.peer_census(peer);
         let drained = (ended, census.active, census.draining);
 
-        for _ in 0..2 {
+        // The third repeat ends the wait of the further GET.
+        for _ in 0..4 {
             let further = scene.get(0, further_at, 1);
             scene.inject(0, &further);
             scene.polls(2);

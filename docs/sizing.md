@@ -1162,25 +1162,57 @@ own: half of an even share of the owner's gets, rounded up. No other client
 takes them, also while their client is quiet. Every other get is common: a
 client that holds its own gets takes a common one while one is free, and the
 place is free again once the get that held it has ended. A get that finds no
-place waits at the owner for one that ends, ahead of each fresh get, where its
-client has fewer gets waiting than gets that read or still leave the card. Of
-those that wait, one of the client whose get ended goes first, and then the one
-whose deadline is nearest. The client's first repeat, 3 ms behind the send,
-ends that wait: the owner refuses the get then with status 7. One past that
-count is refused at once, and so is each further get of a client whose gets all
-wait behind a fill. A finished hit keeps its place until its client's receipt
-or that client's next get, and a hit of one fragment, 8 KiB at the most, gives
-it to the next get that would else be refused. A finished hit of two fragments
-or more keeps it, for up to 500 microseconds where its client is not held up.
-Hits of 8,076, 8,192, 15,743 and 241,059 bytes in equal shares, at nine tenths
-of 4,194,304,000 bytes a second, hold 14 of 128 places so at the most: a figure
-worked out and not measured. At 64,000 operations each of five clients holds 13
-gets of its own and 63 are common, so one client reaches 76. Of two busy
-clients the one that asks first takes the common gets, and the slower one keeps
-its own 13 at the least. Clients that each stay at an even share, 25 of 128
-gets, are refused none. An owner's one client holds every get. The puts are
-divided evenly and rounded down: each of the five holds 6, and 2 belong to no
-client.
+place waits at the owner for one that ends, ahead of each fresh get, while one
+of its client's gets reads or still leaves the card. A place that comes free
+goes to a get of the client that holds the fewest places, of those that it is
+open to, and of these to the one whose deadline is nearest. The client's first
+two repeats leave it waiting, and the third ends the wait, 21 ms behind the
+send at the client's own intervals of 3, 6 and 12 ms: the owner refuses the get
+then with status 7. A get inside the volume's rate that finds its owner's
+places taken for a moment is so served, later by the time that it waited. Where
+clients ask for more than the volume gives, the line stands full: a served get
+comes up to 21 ms later than one that finds a place, and the gets that the
+volume cannot read are refused 21 ms behind the send and not at once, so a
+service that goes to its origin goes there that much later. A client whose
+session has no free slot sends no further get, and such a get waits in its
+client until a slot comes free or its own deadline ends it. Beside a client
+that sends bunches, one that asks for few gets takes the freed places first,
+and the refusals fall on the busy one. A get of a client whose gets all wait
+behind a fill is refused at once. A finished hit keeps its place until its
+client's receipt or that client's next get, and a hit of one fragment, 8 KiB at
+the most, gives it to the next get that would else be refused. A finished hit
+of two fragments or more keeps it, for up to 500 microseconds where its client
+is not held up. Hits of 8,076, 8,192, 15,743 and 241,059 bytes in equal shares,
+at nine tenths of 4,194,304,000 bytes a second, hold 14 of 128 places so at the
+most: a figure worked out and not measured. At 64,000 operations each of five
+clients holds 13 gets of its own and 63 are common, so one client reaches 76.
+Of two busy clients the one that asks first takes the common gets, and the
+slower one keeps its own 13 at the least. Clients that each stay at an even
+share, 25 of 128 gets, are refused none. An owner's one client holds every get.
+The puts are divided evenly and rounded down: each of the five holds 6, and 2
+belong to no client.
+
+What that wait does to the hits depends on how much the clients ask, for what
+the owner's gets carry: their count over the time that the volume takes for a
+read. On `ebs` ask for at most nine tenths of that: up to there at most one get
+in 10,000 is refused. An owner on `hdd` holds 8 gets. Give it at most five
+clients and ask for at most 0.65 of what the 8 carry: with so few gets and
+reads of 8 ms a line that outlasts 21 ms forms below the full rate as well.
+Each client past the fourth turns a common get into one of its own, and with
+eight clients each holds one get and none is common, so a client's second get
+waits for its first and the owner refuses gets far below that load. The case
+`an_owner_refuses_one_get_in_10_000_at_most_up_to_the_load_to_plan_for` holds
+these loads against the owner's rule, with reads of 1 to 3 ms on `ebs` and of 4
+to 12 ms on `hdd` and each get at a moment of its own; gets that come in
+bunches want more room. A volume of either kind can give out ahead of its
+owner's gets, and then its own rate is the bound.
+
+The nearer the load comes to what the gets carry, the later the last hundredth
+of the served hits, since each of them may have waited for up to 21 ms ahead of
+its read. At the full rate the line stands long on both kinds, and above it a
+served hit has waited nearly as long as a refused one. A get whose client sends
+nothing more, no repeat and no CANCEL, waits until its own deadline, the time
+that its program gave it and 30 s at the most.
 
 An owner's one client holds every get, over one session, and half the puts.
 
@@ -1815,17 +1847,14 @@ one that finds no bytes does. The 32 read buffers above the 256 of the earlier
 plan add 4,194,304 bytes to an owner's arena, and 12,582,912 to those of three
 owners of one drive.
 
-A drive that stops or slows costs the owner hits by that same count.
-While it answers no command, 168 hits wait for it. At most as many again wait
-for a place, each for 3 ms, and are refused then (status 7), and each further
-one is refused at once, so no queue older than 3 ms stands behind the stop. In
-runs on a simulated drive the 99th percentile of the hits was back 10 to 20 ms behind
-a stop of 0.1 to 2 s. While it answers each command in a time `t`, the owner
-serves at most 168 hits in each `t`: 98,800 a second at 1.7 ms and 70,000 at 2.4.
-In those runs, at half of the drive's rate no hit was refused at either time, and
-at nine tenths 3 and 25 in 100 were. A drive under a stated load of a half keeps
-room for such a time. INVALIDATEs wait for no drive: each of 115,274 sent inside
-a stop was answered inside it.
+A drive that stops or slows costs the owner hits by that same count. While it
+answers no command, 168 hits wait for it. Every further one waits for a place,
+for 21 ms, and is refused then (status 7), so of clients that repeat no queue
+older than 21 ms stands behind the stop. While it answers each command in a
+time `t`, the owner serves at most 168 hits in each `t`: 98,800 a second at 1.7
+ms and 70,000 at 2.4. A drive under a stated load of a half keeps room for such
+a time. INVALIDATEs wait for no drive: each of 115,274 sent inside a stop was
+answered inside it.
 
 An owner on `ebs` holds fewer INVALIDATEs through a stop. Its journal keeps 8
 sealed blocks that wait for a write command where the volume states one of its
