@@ -1285,9 +1285,12 @@ tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
 Before starting either gate, reserve the batch and its base in the shared
-queue under [Landing](../DECISIONS.md#landing). Keep the batch order,
-base commit, pull request heads, merged tree and gate profile with the result.
-Check them again before publishing to `main`.
+queue under [Landing](../DECISIONS.md#landing). Record the assigned
+worker, batch order, base commit, pull request heads, merged tree, gate
+profile and required commands. Check them again before publishing to
+`main`. Have the worker record the path and digest of its completed
+result with the reservation. The publisher checks the original record
+against that digest before it can advance `verified`.
 
 For each merge in the batch, check out that merge and run
 `bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
