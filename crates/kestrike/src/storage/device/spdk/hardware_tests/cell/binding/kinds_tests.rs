@@ -72,12 +72,6 @@ impl Record {
     }
 }
 
-impl Scratch {
-    fn checked() -> Self {
-        Self::under(&crate::scratch::temp_base(euid()))
-    }
-}
-
 fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + use<> {
     let named: HashMap<String, String> = (pairs.iter())
         .map(|(short, value)| (Reader::name(short), (*value).to_owned()))
@@ -105,7 +99,7 @@ struct Planted {
 
 impl Planted {
     fn new(record: &Record, serial: &str, identity: (&str, &str)) -> Self {
-        let scratch = Scratch::checked();
+        let scratch = Scratch::new();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
@@ -775,7 +769,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
 
     let handed = Handed::new();
     let held = handed.device();
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let unproven = || Stopped::Unproven("a driver's stop is unproven".to_owned());
     let end = concluded(Ok((whole(&scratch), unproven())), || {
         panic!("a release behind an unproven stop")
@@ -879,7 +873,7 @@ fn worded(state: &Path, word: &str, pairs: &[(&str, &str)]) -> Result<Local, Str
 
 #[test]
 fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_state() {
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let state = scratch.path();
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let hdd_pairs = [(VOLUME, VOLUME_ID)];
@@ -1205,7 +1199,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
             child.env(KIND_GATE, "1").stderr(stderr);
         })
     };
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let mut options = std::fs::OpenOptions::new();
     let options = options.read(true).write(true).create_new(true);
     let mut said = options.open(scratch.anchored().join("said")).unwrap();
@@ -1433,7 +1427,7 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
 #[test]
 fn a_mappings_entry_that_cannot_be_read_fails_the_record_snapshot() {
     use super::super::super::inputs_tests::fifo;
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let fails = |row: &str, plant: &dyn Fn(&Path, &Path)| {
         let state = scratch.path().join(row);
         std::fs::create_dir(&state).unwrap();
@@ -1501,7 +1495,7 @@ impl Cycle {
         let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
         let scratch = match in_host {
             true => private_scratch(),
-            false => Scratch::checked(),
+            false => Scratch::new(),
         };
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
@@ -5075,7 +5069,7 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
 #[test]
 fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
     use crate::bind::ControllerIdentity;
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let own = made_host(scratch.path(), super::super::INSTANCE, super::super::BOOT);
     let other = ControllerIdentity {
         pci: (0x1d0f, 0x8062),
@@ -5100,7 +5094,7 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
     use super::super::super::commands_tests::{child_of, full_device};
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let cases = OWNER_CASE.strip_suffix("owner").unwrap();
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let entered = |case: &str, stderr: std::fs::File| {
         child_of(&format!("{cases}{case}"), |entry| {
             entry.arg("--ignored").stderr(stderr);
@@ -5693,7 +5687,7 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             } else {
                 (AMPLE_US - 100_000 - 1) / 1000
             };
-            let scratch = Scratch::checked();
+            let scratch = Scratch::new();
             let env = [
                 (UNRECORDED, scratch.path().as_os_str()),
                 (UNRECORDED_ROW, OsStr::new(&row)),
@@ -5785,7 +5779,7 @@ type Read = (Result<Option<String>, String>, Result<String, String>);
 
 impl Exercised {
     fn of(serial: &str) -> Self {
-        let scratch = Scratch::checked();
+        let scratch = Scratch::new();
         let base = identified(&scratch, serial);
         Self { scratch, base }
     }
@@ -5941,7 +5935,7 @@ fn serial_held_refuses_a_record_of_each_kind_off_the_exercise_s_rule() {
 fn the_ebs_owner_s_preflight_refuses_a_record_of_kind_nvme_and_of_kind_hdd() {
     let refused = Err("the mappings file records a device of another kind".to_owned());
     for (kind, record, serial) in kind_rows() {
-        let scratch = Scratch::checked();
+        let scratch = Scratch::new();
         let state = scratch.path();
         record.write(&scratch.anchored());
         let expected = match kind {
@@ -6121,7 +6115,7 @@ fn the_kind_variable_and_the_serial_select_one_identity_row_or_are_refused() {
     let grammar = row(&[local[0], (SERIAL, "AWS 1"), (KIND, "hdd")]).unwrap_err();
     assert!(grammar.starts_with(&Reader::name(SERIAL)), "{grammar}");
 
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let state = scratch.path();
     let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
     let stated_nvme =
@@ -7249,7 +7243,7 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     use crate::storage::test_platform::TestPlatform;
     let held = super::labelled(&var(&DIRECT_PAIRS));
     assert!(held.is_some());
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let shape = shape();
     let facts = captured_direct_disk(shape.bytes).unwrap();
     let (kind, model, pci) = (DeviceKind::Hdd, DIRECT_DISK.0.to_owned(), (0x1d0f, 0xcd02));
@@ -7300,7 +7294,7 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
 
 #[test]
 fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let words = var(&[(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)]);
     let kind = |binder, word: Option<&str>| owned(&words, binder, word);
     let binder = Binder::new(Host::system(), scratch.path().to_owned());
@@ -7310,7 +7304,7 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
 
 #[test]
 fn a_start_and_an_owner_of_another_kind_than_ebs_refuse_the_word_of_volume_in_service() {
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let word = ("EXERCISE", "volume-in-service");
     let nvme = [(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)];
     let hdd = [(KIND, "hdd"), (VOLUME, VOLUME_ID)];
