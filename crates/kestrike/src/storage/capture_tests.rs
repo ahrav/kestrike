@@ -366,59 +366,74 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
     }
 }
 
-/// A replacement with no pass in flight and no suffix required copies no entry: under the capture mutex the incumbent leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. The first row and the last panic at the change's start, in `capture_rows` as the incumbent leaves; the middle row panics at its end, between the index store and the commit.
+/// A publication with no pass in flight and no suffix required copies no entry: under the capture mutex the incumbent, if the key has one, leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. A capture starts and ends right ahead of each planted panic, so nothing but that panic refuses the later start.
+///
+/// A fill panics at two points of its change: in `capture_rows` as the incumbent leaves, and between the index store and the commit. The publication of test builds has no cut to panic at, so it panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins. The case does not see a guard that is armed late but ahead of the first point, or disarmed between the last point and the commit.
 #[test]
 fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unwinding() {
     use super::held::DIRECT_UNITS;
     use super::publication::{CUT, Cut};
     use super::publication_tests::{DEADLINE, drain, filled, publish, ready_with};
     use super::volume_fixture::{Device, arena_with};
-    use std::cell::RefCell;
+    use std::{cell::Cell, panic::AssertUnwindSafe, thread};
     const NEITHER: &str = "a member's locator names neither an extent nor a sequence";
-    struct PublishesOnDrop<'a>(Option<Box<dyn FnOnce() + 'a>>, &'a RefCell<String>);
+    const CUT_TEXT: &str = "publication cut at MidStores";
+    /// Keeps how the publication ended for the caller to assert: a panic out of this destructor would abort an unwinding thread.
+    struct PublishesOnDrop<'a>(
+        Option<Box<dyn FnOnce() + 'a>>,
+        &'a Cell<Option<thread::Result<()>>>,
+    );
     impl Drop for PublishesOnDrop<'_> {
         fn drop(&mut self) {
             let publish = self.0.take().unwrap();
-            self.1.replace(super::attempt_tests::refusal(publish));
+            self.1
+                .set(Some(std::panic::catch_unwind(AssertUnwindSafe(publish))));
         }
     }
+    let (held, vacant) = (key(1), key(2));
+    let mid = Some(Cut::MidStores);
     let rows = [
-        ("fill, incumbent leaves", true, None, NEITHER),
-        (
-            "fill, ahead of the commit",
-            true,
-            Some(Cut::MidStores),
-            "publication cut at MidStores",
-        ),
-        ("test build, incumbent leaves", false, None, NEITHER),
+        ("fill, incumbent leaves", true, held, None, NEITHER),
+        ("fill, ahead of the commit", true, held, mid, CUT_TEXT),
+        ("fill of a vacant key", true, vacant, mid, CUT_TEXT),
+        ("test build, incumbent leaves", false, held, None, NEITHER),
+        ("test build of a vacant key", false, vacant, None, NEITHER),
     ];
     let mut usable = Vec::new();
-    for (row, fills, cut, text) in rows {
+    for (row, fills, published, cut, text) in rows {
         for unwinding in [false, true] {
             let s = ready_with(4, 16, 8);
             let buffers = arena_with(4, 5);
             let mut dev = Device::new(&s, &buffers);
-            let incumbent = publish(&s, &mut dev, &key(1), &[1; 20]).unwrap();
+            let member = publish(&s, &mut dev, &held, &[1; 20]).unwrap();
             drain(&s);
-            let replace: Box<dyn FnOnce() + '_> = if fills {
-                let fill = filled(&s, &mut dev, &key(1), &[2; 20]);
+            let mut moved = member.id();
+            let publication: Box<dyn FnOnce() + '_> = if fills {
+                let fill = filled(&s, &mut dev, &published, &[2; 20]);
                 let volume = &mut dev.volume;
                 Box::new(move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget())))
             } else {
-                let owner = completed(&s, key(1));
+                let owner = completed(&s, published);
+                if published == vacant {
+                    moved = owner.id();
+                }
                 Box::new(move || drop(owner.replace(TRIES, &mut budget())))
             };
             super::lookup_tests::ticks(&s, &[Some(1)]);
-            let record = &s.pool().records()[incumbent.id().slot_index()];
+            s.start_capture(8, true, 8).expect(row);
+            finish(&s);
+            let record = &s.pool().records()[moved.slot_index()];
             let intact = record.locator();
             if cut.is_none() {
                 let neither = super::ExtentLocator::new(intact.start_unit(), DIRECT_UNITS + 1);
                 record.set_locator(neither.unwrap());
             }
+            // A panic in the publication of test builds abandons its owner. Under this hold the owner parks its slot; a retirement would read the planted locator and panic out of the owner's destructor.
+            let _gate = (!fills).then(|| s.pool().lock().unwrap());
             CUT.with(|at| at.set(cut));
-            let panicked = RefCell::new(String::new());
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let publisher = PublishesOnDrop(Some(replace), &panicked);
+            let ended = Cell::new(None);
+            let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                let publisher = PublishesOnDrop(Some(publication), &ended);
                 if unwinding {
                     panic!("an unrelated panic with a live publisher");
                 }
@@ -426,7 +441,9 @@ fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unw
             }));
             record.set_locator(intact);
             assert_eq!(outcome.is_err(), unwinding, "premise");
-            assert_eq!(panicked.take(), text, "premise: {row}");
+            let panicked = ended.take().unwrap().expect_err(row);
+            let panicked = super::attempt_tests::refusal(|| std::panic::resume_unwind(panicked));
+            assert_eq!(panicked, text, "premise: {row}");
             let started = s.start_capture(8, true, 8);
             if started != Err(CaptureError::Poisoned) {
                 usable.push((row, unwinding, started));

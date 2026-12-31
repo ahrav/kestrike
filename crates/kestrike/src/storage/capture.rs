@@ -96,7 +96,7 @@ pub(in crate::storage) struct PoisonOnUnwind<'g, 'c>(
 );
 
 impl PoisonOnUnwind<'_, '_> {
-    /// Disarms the guard after the guarded walk returns.
+    /// Disarms the guard once the guarded change or walk is complete.
     pub(in crate::storage) fn returned(self) {
         std::mem::forget(self);
     }
