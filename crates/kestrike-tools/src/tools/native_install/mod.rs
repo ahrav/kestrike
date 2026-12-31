@@ -11,6 +11,8 @@ mod command;
 #[cfg(target_os = "linux")]
 pub mod digest;
 #[cfg(target_os = "linux")]
+mod lookups;
+#[cfg(target_os = "linux")]
 mod outputs;
 #[cfg(target_os = "linux")]
 pub mod prefix;

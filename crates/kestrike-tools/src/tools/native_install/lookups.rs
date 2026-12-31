@@ -1,0 +1,148 @@
+//! `lookups FILE [HEADER ...] --libraries [LIBRARY ...] --packages [PACKAGE ...]` asks the build
+//! host for each development file its operands name and prints what the host lacks.
+//!
+//! `crates/spdk-sys/native/install.sh build` starts the word ahead of its clone with the lookups
+//! of the pinned DPDK's configuration that the host of each install record answers with "found",
+//! rows H1 to H3 of the script's head comment. One probe stands for each operand:
+//!
+//! - a HEADER: the compiler preprocesses `#include <HEADER>`, as Meson's `cc.has_header` does;
+//! - a LIBRARY: the compiler links a program of no statement with `-lLIBRARY` into FILE, as
+//!   `cc.find_library` does;
+//! - a PACKAGE: `pkg-config --exists PACKAGE`.
+//!
+//! Each probe starts under the variables of [`KEPT`] alone, as the word `cleared` starts
+//! `configure`. The compiler is the first word of `CC`, or `cc` where `CC` is unset or holds no
+//! word. The further words of `CC` follow it, then the words of `CFLAGS` and, for a link, of
+//! `LDFLAGS`; a value's words are parted at spaces, tabs and line feeds. The compiler reads a
+//! probe's text on standard input, `pkg-config` reads nothing there, and what a probe prints
+//! goes nowhere.
+//!
+//! The word prints nothing and exits 0 where each probe exits 0. Where a probe exits otherwise,
+//! ends by a signal or does not start, the word prints what the host lacks in the operands'
+//! order, `the header NAME`, `the library NAME` or `the pkg-config metadata of NAME`, parted by
+//! `, ` and with no line feed, and exits 1 with nothing on standard error.
+
+use std::env;
+use std::ffi::{OsStr, OsString};
+use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
+use std::process::Stdio;
+
+use super::cleared::KEPT;
+use super::command::USAGE;
+use crate::environ::{Environ, get};
+use crate::process::{Overlong, refuse_ignored_sigchld, spawned};
+use crate::tools::json_field::document::Stop;
+
+/// The operand that opens the libraries.
+const LIBRARIES: &str = "--libraries";
+/// The operand that opens the packages.
+const PACKAGES: &str = "--packages";
+/// The program a link probe compiles.
+const PROGRAM: &str = "int main(void) { return 0; }\n";
+
+/// The words of the variable `name` of `environ`, parted at spaces, tabs and line feeds.
+fn parted(environ: &Environ, name: &str) -> Vec<OsString> {
+    let value = get(environ, name).map(OsString::as_os_str);
+    let blank = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n');
+    let words = value.unwrap_or_default().as_bytes().split(blank);
+    let word = |word: &[u8]| OsStr::from_bytes(word).to_os_string();
+    words.filter(|word| !word.is_empty()).map(word).collect()
+}
+
+/// Whether `program` starts with `arguments` under exactly the variables of `environ` and exits
+/// 0. With a `text`, the program reads it on standard input; one that ends without reading it
+/// leaves a closed pipe, and its exit status alone counts.
+fn passes(environ: &Environ, program: &OsStr, arguments: &[OsString], text: Option<&str>) -> bool {
+    let input = || match text {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    };
+    let started = spawned(program, environ, Overlong::Skipped, &mut |command| {
+        command.args(arguments).stdin(input());
+        command.stdout(Stdio::null()).stderr(Stdio::null());
+        Ok(())
+    });
+    let Ok(mut child) = started else {
+        return false;
+    };
+    if let (Some(mut pipe), Some(text)) = (child.stdin.take(), text) {
+        let _ = pipe.write_all(text.as_bytes());
+    }
+    child.wait().is_ok_and(|status| status.success())
+}
+
+/// What a host that starts its programs under `environ` lacks of `headers`, `libraries` and
+/// `packages`, in that order. A link writes its program to `file`.
+pub(crate) fn lacking(
+    environ: &Environ,
+    file: &OsStr,
+    headers: &[OsString],
+    libraries: &[OsString],
+    packages: &[OsString],
+) -> Vec<String> {
+    let mut compiler = parted(environ, "CC");
+    if compiler.is_empty() {
+        compiler.push("cc".into());
+    }
+    let (flags, link) = (parted(environ, "CFLAGS"), parted(environ, "LDFLAGS"));
+    let compiled = |more: &[&[OsString]], text: &str| {
+        let mut arguments = compiler[1..].to_vec();
+        arguments.extend(flags.iter().cloned());
+        arguments.extend(more.iter().flat_map(|words| words.iter().cloned()));
+        passes(environ, &compiler[0], &arguments, Some(text))
+    };
+    let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
+    let mut lacking = Vec::new();
+    for header in headers {
+        let header = header.to_string_lossy();
+        let text = format!("#include <{header}>\n");
+        if !compiled(&[&words(&["-E", "-x", "c", "-"])], &text) {
+            lacking.push(format!("the header {header}"));
+        }
+    }
+    for library in libraries {
+        let mut named = OsString::from("-l");
+        named.push(library);
+        let output = [OsString::from("-x"), "c".into(), "-o".into(), file.into()];
+        if !compiled(&[&link, &output, &words(&["-"]), &[named]], PROGRAM) {
+            lacking.push(format!("the library {}", library.to_string_lossy()));
+        }
+    }
+    for package in packages {
+        let asked = [OsString::from("--exists"), package.clone()];
+        if !passes(environ, OsStr::new("pkg-config"), &asked, None) {
+            let package = package.to_string_lossy();
+            lacking.push(format!("the pkg-config metadata of {package}"));
+        }
+    }
+    lacking
+}
+
+/// `lookups` answers the word for FILE and the operands behind it.
+///
+/// # Errors
+///
+/// `lookups` returns `Stop::exit(2, USAGE)` for operands without `--libraries` or without
+/// `--packages` behind it, a refusal where SIGCHLD is ignored, since the status of no probe could
+/// be read, and exit 1 with the names on standard output where the host lacks one.
+pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
+    let usage = || Stop::exit(2, USAGE);
+    let at = |mark: &str, words: &[OsString]| words.iter().position(|word| word == mark);
+    let libraries = at(LIBRARIES, operands).ok_or_else(usage)?;
+    let (headers, rest) = (&operands[..libraries], &operands[libraries + 1..]);
+    let packages = at(PACKAGES, rest).ok_or_else(usage)?;
+    let (libraries, packages) = (&rest[..packages], &rest[packages + 1..]);
+    refuse_ignored_sigchld().map_err(Stop::refused)?;
+    let kept = |name: &&str| env::var_os(name).map(|value| (OsString::from(name), value));
+    let environ: Environ = KEPT.iter().filter_map(kept).collect();
+    let lacking = lacking(&environ, file, headers, libraries, packages);
+    if lacking.is_empty() {
+        return Ok(String::new());
+    }
+    Err(Stop::exit(1, "").after(lacking.join(", ")))
+}
+
+#[cfg(test)]
+#[path = "lookups_tests.rs"]
+mod tests;

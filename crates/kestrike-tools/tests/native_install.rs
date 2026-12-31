@@ -101,8 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "reader",
-            "register", "scratch", "sums"
+            "answer", "apply", "cleared", "command", "digest", "lookups", "outputs", "prefix",
+            "reader", "register", "scratch", "sums"
         ])
     );
     for module in declared {
@@ -155,6 +155,17 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         ],
         &["identity"],
         &["identity", "/a", "/b"],
+        &["lookups"],
+        &["lookups", "/a"],
+        &["lookups", "/a", "one.h", "--packages", "four"],
+        &[
+            "lookups",
+            "/a",
+            "--packages",
+            "four",
+            "--libraries",
+            "three",
+        ],
         &["header-digest"],
         &["header-digest", "/a", "/b"],
         &["cleared"],
@@ -1181,6 +1192,86 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
             .map(|(name, value)| (*name, OsStr::new(*value))),
     );
     assert_eq!(lines(&variables), two.iter().map(line).collect());
+}
+
+/// A stand-in program of `bin` for the word `lookups`: it appends the names of its variables,
+/// sorted and on one line, to the file `starts` beside `bin`, without the names a shell sets
+/// for itself. It exits 1 for a start whose words hold `-DREFUSED` and, asked whether a package
+/// exists, where a file `unknown` stands beside `bin`; every other start exits 0.
+fn lookup_stand_in(bin: &Path, name: &str) {
+    let path = bin.join(name);
+    let text = "#!/bin/sh\ncat > /dev/null\n\
+                env | sed 's/=.*//' | grep -v -x -e OLDPWD -e PWD -e SHLVL -e _ | sort | tr '\\n' ' ' \
+                >> \"$(dirname \"$0\")/../starts\"\n\
+                echo >> \"$(dirname \"$0\")/../starts\"\n\
+                case \" $* \" in *' -DREFUSED '*) exit 1 ;; esac\n\
+                [ \"$1\" != --exists ] || [ ! -e \"$(dirname \"$0\")/../unknown\" ]\n";
+    fs::write(&path, text).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// `lookups` starts each probe under the kept variables of its own environment alone, as
+/// `cleared` starts its command: a variable of the caller outside that list reaches no probe.
+/// Where each probe exits 0 the word prints nothing at exit 0. Where each exits 1 it prints
+/// what the host lacks on standard output, by its kind and in the operands' order, parted by
+/// `, ` with no line feed, at exit 1 and with nothing on standard error. A word that started
+/// its probes in its own environment hands them `PKG_CONFIG_PATH` and the caller's functions.
+#[test]
+fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_host_lacks() {
+    let case = Case::new();
+    let bin = case.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    lookup_stand_in(&bin, "cc");
+    lookup_stand_in(&bin, "pkg-config");
+    let path = crate::rust_lane::led_by(&bin);
+    let file = case.0.join("probe");
+    let words = [
+        OsStr::new("lookups"),
+        file.as_os_str(),
+        OsStr::new("one.h"),
+        OsStr::new("sys/two.h"),
+        OsStr::new("--libraries"),
+        OsStr::new("three"),
+        OsStr::new("--packages"),
+        OsStr::new("four"),
+    ];
+    let beside = [
+        ("BASH_ENV", "/startup.sh"),
+        ("BASH_FUNC_cc%%", "() { echo elsewhere; }"),
+        ("CPATH", "/elsewhere/include"),
+        ("LIBRARY_PATH", "/elsewhere/lib"),
+        ("PKG_CONFIG_PATH", "/elsewhere"),
+    ];
+    let run = |flags: &str| {
+        let mut variables = vec![
+            ("PATH", path.as_os_str()),
+            ("HOME", OsStr::new("/home of the caller")),
+            ("TMPDIR", case.0.as_os_str()),
+            ("CFLAGS", OsStr::new(flags)),
+        ];
+        variables.extend(
+            beside
+                .iter()
+                .map(|(name, value)| (*name, OsStr::new(*value))),
+        );
+        started(&case.0, &variables, &words, Stdio::null())
+    };
+    assert_eq!(run("-O1"), (Some(0), String::new(), String::new()));
+    let starts = fs::read_to_string(case.0.join("starts")).unwrap();
+    // Each start holds the four kept variables the case set and no other of the caller.
+    let kept = "CFLAGS HOME PATH TMPDIR \n";
+    assert_eq!(
+        starts,
+        kept.repeat(4),
+        "three compiler probes and one package probe"
+    );
+    fs::write(case.0.join("unknown"), "").unwrap();
+    let lacking = "the header one.h, the header sys/two.h, the library three, \
+                   the pkg-config metadata of four";
+    assert_eq!(
+        run("-DREFUSED"),
+        (Some(1), lacking.to_owned(), String::new())
+    );
 }
 
 /// The command inherits the working directory of `cleared`. The first argument after `--` names

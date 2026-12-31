@@ -253,10 +253,10 @@
 #   H3  A package of HOST_PACKAGES. `pkg-config --exists NAME`: openssl
 #       (RTE_HAS_OPENSSL).
 #
-#   The probes run in one shell that starts as `configure` does, under the
-#   fixed list of variables, with the words of CC, CFLAGS and LDFLAGS. Where
-#   one fails, `build` exits 1 with one line that names each header, library
-#   and package the host lacks.
+#   The word `lookups` of the tool runs the probes, each started as
+#   `configure` is, under the fixed list of variables, with the words of CC,
+#   CFLAGS and LDFLAGS. Where one fails, `build` exits 1 with one line that
+#   names each header, library and package the host lacks.
 #   The five libraries the configuration also looks up and no build needs
 #   (libfdt, libarchive, libbsd, jansson, libpcap) are held to "not found"
 #   on every host by a patch of native/patches, so `build` probes none of
@@ -641,27 +641,12 @@ module_absent() {
 }
 
 # Rows H1 to H3. `host_lacks FILE` exits 0 where the build host holds each lookup the records' hosts answer with
-# "found", and where it lacks one it prints what it lacks, parted by `, `, and exits 1. The probes run in one
-# shell that the word `cleared` starts, so each starts under the fixed list of variables, as `configure` does,
-# with the words of CC, CFLAGS and LDFLAGS as that list hands them on, and neither the caller's start-up file nor
-# its IFS reaches one. A probe takes its text from a here-string, which the shell writes ahead of the probe's
-# start. The link probe writes its program to FILE, a name of the build's scratch tree.
+# "found", and where it lacks one it prints what it lacks, parted by `, `, and exits 1. The word `lookups` of
+# the tool runs the probes, each under the fixed list of variables, as `configure` starts, with the words of
+# CC, CFLAGS and LDFLAGS as that list hands them on. The link probe writes its program to FILE, a name of the
+# build's scratch tree.
 host_lacks() {
-  local probes='
-    out=$1 kind=header lacking=
-    shift
-    for name; do
-      case $name in --libraries) kind=library; continue ;; --packages) kind="pkg-config metadata of"; continue ;; esac
-      case $kind in
-        header) ${CC:-cc} ${CFLAGS:-} -E -x c - <<<"#include <$name>" ;;
-        library) ${CC:-cc} ${CFLAGS:-} ${LDFLAGS:-} -x c -o "$out" - "-l$name" <<<"int main(void) { return 0; }" ;;
-        *) pkg-config --exists "$name" ;;
-      esac > /dev/null 2>&1 || lacking+=", the $kind $name"
-    done
-    [ -n "$lacking" ] || exit 0
-    printf %s "${lacking#, }"
-    exit 1'
-  "${TOOL[@]}" cleared -- bash -c "$probes" bash "$1" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
+  "${TOOL[@]}" lookups "$1" "${HOST_HEADERS[@]}" --libraries "${HOST_LIBRARIES[@]}" \
     --packages "${HOST_PACKAGES[@]}"
 }
 
@@ -727,8 +712,8 @@ build() {
   [ "$physical" = "$tree" ] \
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no record holds.
-  # The probes' shell exits 1 with the names of what the host lacks, and any other status means that it did not
-  # run, as where the launcher or the shell does not start.
+  # The word exits 1 with the names of what the host lacks, and any other status means that the probes did not
+  # run, as where the launcher does not start.
   lacking=$(host_lacks "$tree/probe") || status=$?
   [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
     || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"

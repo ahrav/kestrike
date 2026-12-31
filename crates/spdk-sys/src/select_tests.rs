@@ -3055,6 +3055,7 @@ fn the_build_stops_before_git_clone_when_the_read_of_midr_el1_fails() {
     .unwrap();
     std::fs::write(replies.join("cleared"), "stand-in cc 1.0\n").unwrap();
     std::fs::write(replies.join("scratch"), "").unwrap();
+    std::fs::write(replies.join("lookups"), "").unwrap();
     let readable = root.join("midr_el1");
     std::fs::write(&readable, "0x00000000410fd841\n").unwrap();
     symlink("link-to-itself", root.join("link-to-itself")).unwrap();
@@ -4233,10 +4234,11 @@ fn the_build_refuses_an_answer_of_another_form_than_the_tool_prints_before_it_cl
     // The stand-in launcher answers for a path of listed bytes, whatever bytes the scratch root holds.
     let prefix = Path::new("/kestrike-stand-in/prefix");
     let path = std::format!("{}\nparent 2049 131\n", prefix.display());
-    // `build` reads the compiler's version through `cleared` and starts `scratch` ahead of its
-    // tree, behind the two answers this case varies.
+    // `build` reads the compiler's version through `cleared`, starts `scratch` ahead of its tree and
+    // `lookups` ahead of its clone, behind the two answers this case varies.
     std::fs::write(replies.join("cleared"), "stand-in cc 1.0\n").unwrap();
     std::fs::write(replies.join("scratch"), "").unwrap();
+    std::fs::write(replies.join("lookups"), "").unwrap();
     let answered = |path: &str, part: &str| {
         std::fs::write(replies.join("prefix"), path).unwrap();
         std::fs::write(replies.join("arm-part"), part).unwrap();
@@ -4346,6 +4348,7 @@ fn the_build_word_judges_its_prefix_and_the_register_of_cpu0_ahead_of_its_clone(
             ("arm-part", part.to_string()),
             ("cleared", "stand-in cc 1.0\n".to_string()),
             ("scratch", String::new()),
+            ("lookups", String::new()),
             ("apply", String::new()),
         ] {
             std::fs::write(replies.join(word), answer).unwrap();
