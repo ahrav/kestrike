@@ -706,6 +706,20 @@ fn a_get_of_one_command_or_two_counts_once_at_a_short_queue_so_no_place_is_kept_
         ),
         (
             64,
+            "b".to_owned() + &"p".repeat(7) + &"w".repeat(9) + "rj",
+            [
+                of(1, 4),
+                of(7, 1),
+                of(7, 4),
+                of(1, 1),
+                waits.clone(),
+                of(1, 1),
+                of(1, 4),
+            ]
+            .concat(),
+        ),
+        (
+            64,
             "ttt".to_owned() + &"w".repeat(18) + "rrrrrjb",
             [of(3, 2), of(4, 4), of(13, 1), waits, of(5, 1), of(2, 4)].concat(),
         ),
