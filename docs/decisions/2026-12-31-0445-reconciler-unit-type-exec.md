@@ -37,6 +37,14 @@ again 75 s behind every exit but 2, 3, 4 and 126, a start that did not
 count among them. A kept unit file of an earlier build holds
 `Type=simple`, and a way back that installs it brings that type back.
 
+Behind a put-back or a removal of the reconciler's file, step 11 of
+RB-activation records a unit that reads `inactive` or `failed` and
+escalates nothing only where the entry's record shows the same
+`ActiveState` and the same `InvocationID` under the unit's lock ahead
+of the rename, and escalates every other such unit, since a start
+between the rename and the put-back can leave a unit stopped that
+nobody restarts.
+
 Limits: no case and no run started the unit under a service manager.
 What was read is `systemd.service(5)` of systemd 252 and the manager's
 source at the tag `v252`, `src/core/service.c` and `src/core/job.c`;
