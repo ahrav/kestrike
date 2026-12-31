@@ -34,20 +34,20 @@ pub const BASE_TIP: &str = "3f8a6c1d9e2b47050a1c8e6f4b2d9073c5e1a8f6";
 /// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
 pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
-/// The `gh` stand-in first appends one line to `$GH_CALLS`: the count of its arguments, a space and the
-/// arguments joined with spaces. It answers a call of four arguments, `api <endpoint> --jq <filter>`,
-/// by its endpoint and its filter, each whole: `BASE_TIP` for the reference of the branch `BASE_REF` by
-/// its full name with the filter `.object.sha`, and `MERGE_BASE` for the compare of `BASE_TIP` and the
-/// head that the run's own `$HEAD_SHA` names with the filter `.merge_base_commit.sha`. For any other
-/// arguments it names them on standard error and exits 1, and it exits 1 where the write of its answer
-/// fails. Where `$GH_FAILS`
-/// is set and not empty, it counts the lines of `$GH_CALLS` and exits 1 where that count fails;
-/// where `$GH_FAILS` is the count, the call has printed its answer and exits 1, so a body that
-/// passes over that status goes on with a usable id.
+/// The `gh` stand-in first appends one record to `$GH_CALLS`: the count of its arguments, a space and the
+/// arguments joined with spaces, ended by a NUL, which no argument can hold. It answers a call of four
+/// arguments, `api <endpoint> --jq <filter>`, by its endpoint and its filter, each whole: `BASE_TIP` for
+/// the reference of the branch `BASE_REF` by its full name with the filter `.object.sha`, and
+/// `MERGE_BASE` for the compare of `BASE_TIP` and the head that the run's own `$HEAD_SHA` names with the
+/// filter `.merge_base_commit.sha`. For any other arguments it names them on standard error and exits 1,
+/// and it exits 1 where the write of its answer fails. Where `$GH_FAILS` is set and not empty, it counts
+/// the records of `$GH_CALLS` and exits 1 where that count fails; where `$GH_FAILS` is the count, the
+/// call has printed its answer and exits 1, so a body that passes over that status goes on with a usable
+/// id.
 fn gh() -> String {
     format!(
         "#!/bin/sh\n\
-         printf '%s %s\\n' \"$#\" \"$*\" >> \"$GH_CALLS\" || exit 1\n\
+         printf '%s %s\\0' \"$#\" \"$*\" >> \"$GH_CALLS\" || exit 1\n\
          refused() {{ echo \"gh: the stand-in answers no call of: $*\" >&2; exit 1; }}\n\
          [ \"$#\" -eq 4 ] && [ \"$1\" = api ] && [ \"$3\" = --jq ] || refused \"$@\"\n\
          case \"$2\" in\n\
@@ -58,7 +58,7 @@ fn gh() -> String {
          *) refused \"$@\" ;;\n\
          esac\n\
          [ -n \"${{GH_FAILS-}}\" ] || exit 0\n\
-         asked=$(wc -l < \"$GH_CALLS\") || exit 1\n\
+         asked=$(grep -azc '' < \"$GH_CALLS\") || exit 1\n\
          [ \"$GH_FAILS\" != \"$(( asked ))\" ] || exit 1\n"
     )
 }
@@ -236,7 +236,7 @@ pub struct Transcript {
     /// The `git` stand-in's record, or `None` where no entry stands at its path.
     pub record: Option<Vec<u8>>,
     pub started: usize,
-    /// The lines the `gh` stand-in appended to its record, one for each of its starts, in their order.
+    /// The records the `gh` stand-in appended, one for each of its starts, in their order.
     pub requests: Vec<String>,
     /// The scratch tree that the run made, started its child in and read both records from. The run
     /// removes it at its end.
@@ -297,6 +297,18 @@ pub fn first(binaries: &Path, path: &OsStr, name: &str) {
 /// the child's own chooses it.
 pub fn bash(path: &OsStr) -> Command {
     Command::new(executable_on("bash", path))
+}
+
+/// `errexit_options` returns `SHELLOPTS` of the same Bash, run as `bash -e` with an empty environment:
+/// the options that this Bash turns on by itself, and `errexit`.
+pub fn errexit_options() -> String {
+    let mut command = bash(&std::env::var_os("PATH").expect("the test process has a PATH"));
+    command
+        .env_clear()
+        .args(["-e", "-c", "echo \"$SHELLOPTS\""]);
+    let run = decoded(bounded(command, LIMIT));
+    assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""));
+    run.stdout
 }
 
 /// `fetch` runs `body` as [`step_under`] does in a scratch tree, with the three entries of the diff
@@ -377,8 +389,9 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
         .env("GIT_CALLS", &record)
         .env("GIT_INFO", &info);
     let run = decoded(bounded(command, LIMIT));
-    let requests = String::from_utf8(recorded(&asked).unwrap_or_default());
-    let requests = requests.expect("the record of `gh` is UTF-8");
+    let requests = terminated(&recorded(&asked).unwrap_or_default()).into_iter();
+    let requests =
+        requests.map(|request| String::from_utf8(request).expect("the record of `gh` is UTF-8"));
     let marks = recorded(&root.join("git-calls.started")).unwrap_or_default();
     assert!(
         marks.iter().all(|&mark| mark == b'x'),
@@ -387,7 +400,7 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
     let transcript = Transcript {
         record: recorded(&record),
         started: marks.len(),
-        requests: requests.lines().map(str::to_owned).collect(),
+        requests: requests.collect(),
         tree: root.to_path_buf(),
     };
     (run, transcript)
@@ -399,7 +412,7 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
 /// # Panics
 ///
 /// `recorded` panics where [`regular`] fails otherwise.
-fn recorded(path: &Path) -> Option<Vec<u8>> {
+pub fn recorded(path: &Path) -> Option<Vec<u8>> {
     match regular(path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -437,9 +450,10 @@ pub enum Execution {
 
 /// `classed` runs `body` as `bash -e <file>`, the form in which a Linux runner of GitHub Actions
 /// starts a step that names no shell, with the body as the file `step.sh` of a scratch tree and
-/// the `jq` stand-in first on `PATH`. `RUNNER_TEMP`, `EXECUTION_FILE`, `GITHUB_OUTPUT` and
-/// `GITHUB_STEP_SUMMARY` name paths in the scratch tree. `Execution::Read(line)` sets `JQ_LINE` to
-/// `line`. `classed` returns the run and the text of the output file.
+/// the `jq` stand-in first on `PATH`. The child gets the job's `STABLE`, and `RUNNER_TEMP`,
+/// `EXECUTION_FILE`, `GITHUB_OUTPUT` and `GITHUB_STEP_SUMMARY` name paths in the scratch tree.
+/// `Execution::Read(line)` sets `JQ_LINE` to `line`. `classed` returns the run and the text of the
+/// output file.
 pub fn classed(body: &str, execution: Execution) -> (Run, String) {
     let scratch = Tree::new();
     let root = scratch.path();
@@ -461,6 +475,7 @@ pub fn classed(body: &str, execution: Execution) -> (Run, String) {
         .current_dir(root)
         .env_clear()
         .env("PATH", path)
+        .env("STABLE", STABLE)
         .env("RUNNER_TEMP", root)
         .env("EXECUTION_FILE", &file)
         .env("GITHUB_OUTPUT", &output)

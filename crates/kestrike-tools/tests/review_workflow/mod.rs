@@ -1505,7 +1505,9 @@ fn a_head_that_the_tip_holds_ends_the_diff_step_ahead_of_any_git_call() {
 }
 
 /// The exit rules of the `gh` and `git` stand-ins, each row on a call that its rule alone decides,
-/// with the requests and the `git` calls that the stand-ins recorded held beside each status. A
+/// with the requests and the `git` calls that the stand-ins recorded held beside each status. The `gh`
+/// stand-in refuses the compare of another head than the run's own, and one call whose argument holds a
+/// line feed is one request. A
 /// stand-in whose answer cannot be written exits 1: behind a status of 0 a body would go on with an
 /// empty id. Each of the three write rows gives the stand-in a standard output that is open for
 /// reading alone, and stands beside a row that sends the same call to a pipe and holds its answer,
@@ -1516,10 +1518,10 @@ fn a_head_that_the_tip_holds_ends_the_diff_step_ahead_of_any_git_call() {
 /// holds the answer of the failed call and its status, so a body that passes over the lookup's
 /// status goes on with a usable path, which the table's row of the lookup rests on. The `gh`
 /// stand-in counts its record only where `GH_FAILS` is set and not empty: with the stand-ins'
-/// directory alone on its `PATH`, where no `wc` stands, a call with the switch unset or set and
+/// directory alone on its `PATH`, where no `grep` stands, a call with the switch unset or set and
 /// empty passes and leaves its standard error empty, and a call with the switch set exits 1 on the
 /// failed count though the switch names a later call. The status of the count decides and its
-/// output does not: under a `wc` that prints a count and exits 1 the call exits 1, and under a `wc`
+/// output does not: under a `grep` that prints a count and exits 1 the call exits 1, and under a `grep`
 /// that prints nothing and exits 0 it passes. No row creates or cuts a file by a redirection: the
 /// one output that a row redirects is a standard error that holds a line of the stand-in's shell,
 /// which names the stand-in by its path, and it goes to the null device.
@@ -1537,12 +1539,13 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
     let counted = |count: &str| {
         format!(
             "mkdir counts\n\
-             printf '%s\\n' '#!/bin/sh' {count} | install -m 0755 /dev/stdin counts/wc\n\
+             printf '%s\\n' '#!/bin/sh' {count} | install -m 0755 /dev/stdin counts/grep\n\
              export GH_FAILS=2\n\
              PATH=\"${{PATH%%:*}}:$PWD/counts\" {read}"
         )
     };
     let requests = diff_requests();
+    let other_head = requests[1].replace(HEAD_SHA, MERGE_BASE);
     let [tip_asked, compare_asked] = requests.each_ref().map(Some);
     let row = |body: String, code: i32, stdout: &str, request: Option<&String>, git: &[&str]| {
         let call: Vec<String> = git.iter().map(|&word| word.to_owned()).collect();
@@ -1571,6 +1574,20 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
         row(read.to_owned(), 0, &tip, tip_asked, &[]),
         row(format!("{compare} {unwritable}"), 1, "", compare_asked, &[]),
         row(compare.clone(), 0, &base, compare_asked, &[]),
+        row(
+            format!("{} 2> /dev/null", compare.replace("$HEAD_SHA", MERGE_BASE)),
+            1,
+            "",
+            Some(&other_head),
+            &[],
+        ),
+        row(
+            "gh api $'a\\nb' 2> /dev/null".to_owned(),
+            1,
+            "",
+            Some(&"2 api a\nb".to_owned()),
+            &[],
+        ),
         row(format!("{info} {unwritable}"), 1, "", None, &parsed),
         row(answered, 0, "answered\n", None, &parsed),
         row(printed, 0, "answered, status 1\n", None, &parsed),
@@ -1784,10 +1801,9 @@ fn the_first_and_diff_shells_receive_the_job_step_and_fixture_environment() {
         "exec 3< /proc/self/environ\n",
         "while IFS= read -r -d '' entry <&3; do printf 'started %s\\n' \"${entry%%=*}\"; done\n",
         "compgen -e | sed 's/^/exports /'\n",
-        "printf 'pin \"%s\"\\n' \"$STABLE\"\n",
+        "printf 'pin %s\\n' \"$STABLE\"\n",
     );
-    let pin = Workflow::read().job_env().remove("STABLE");
-    let pin = pin.expect("the job's `env` holds `STABLE`");
+    let pin = job_pin();
     let read = |run: (Run, children::Transcript)| {
         let End {
             code,
@@ -1840,18 +1856,18 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
     assert_eq!(left(children::first_step(&body, "Main", "main")), ended);
 }
 
-/// `SHELLOPTS` holds the name of each option that `set -o` reports as on. A noninteractive Bash
-/// turns `braceexpand`, `hashall` and `interactive-comments` on by itself and no other option. The
-/// runner's `bash -e` adds `errexit` alone, so each body of these cases starts under those four, the
-/// first step's and the diff step's, and a body that needs `pipefail` or `nounset` sets it itself. Under
-/// a startup `nounset` a noninteractive Bash would end a body at an expansion of a variable that is not
-/// set, where the expansion gives no default; a name that the body never expands ends nothing.
+/// `SHELLOPTS` holds the name of each option that `set -o` reports as on. The runner's `bash -e` adds
+/// `errexit` alone to what a noninteractive Bash turns on by itself, so each body of these cases starts
+/// under the options that [`children::errexit_options`] reads from the same Bash, the first step's and
+/// the diff step's, and a body that needs `pipefail` or `nounset` sets it itself. Under a startup
+/// `nounset` a noninteractive Bash would end a body at an expansion of a variable that is not set, where
+/// the expansion gives no default; a name that the body never expands ends nothing.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
     let body = r#"echo "$SHELLOPTS""#;
     let on = End {
-        stdout: "braceexpand:errexit:hashall:interactive-comments\n".to_owned(),
+        stdout: children::errexit_options(),
         ..compared(0, "")
     };
     assert_eq!(left(children::first_step(body, "main", "main")), on);
@@ -1859,14 +1875,14 @@ fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
 }
 
 /// A body that both of the suite's launches of a later step run: [`children::fetch`] and the cases on
-/// real git. It prints the script's path below `RUNNER_TEMP` and the letters `c`, `e` and `u` of `$-`,
+/// real git. It prints the script's path below `RUNNER_TEMP`, the options that are on and the job's pin,
 /// and goes on only where `$0` names a regular file that is the body's source. It sets no option, so a
 /// failure left of a pipeline's last command passes, and the next one ends the body at 1 with
-/// [`LAUNCHED`] on standard output. A body that is the operand of `-c` ends ahead of `piped`, and so
-/// does one under a startup `pipefail`; one with no `-e` prints `late` as well, and one under a startup
-/// `nounset` prints a `u`.
+/// [`launched`] on standard output. A body that is the operand of `-c` ends ahead of `piped`, and so
+/// does one under a startup `pipefail`; one with no `-e` prints `late` as well, and any further option
+/// shows by its name.
 #[cfg(target_os = "linux")]
-const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "${-//[^ceu]/}"
+const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "$SHELLOPTS" "${STABLE-unset}"
 [ -f "$0" ]
 [ "${BASH_SOURCE[0]}" = "$0" ]
 false | true
@@ -1874,14 +1890,26 @@ echo piped
 false
 echo late
 "#;
+/// `launched` returns what [`LAUNCH`] prints under the runner's start.
 #[cfg(target_os = "linux")]
-const LAUNCHED: &str = "step.sh\ne\npiped\n";
+fn launched() -> String {
+    let options = children::errexit_options();
+    format!("step.sh\n{options}{}\npiped\n", job_pin())
+}
+
+/// `job_pin` returns the value that the workflow's `env` gives the job's `STABLE`, without its quotes.
+#[cfg(target_os = "linux")]
+fn job_pin() -> String {
+    let pin = Workflow::read().job_env().remove("STABLE");
+    let pin = pin.expect("the job's `env` holds `STABLE`");
+    pin.trim_matches('"').to_owned()
+}
 
 #[cfg(target_os = "linux")]
 #[test]
 fn the_diff_steps_body_starts_as_a_script_file_under_errexit_alone() {
     let ended = End {
-        stdout: LAUNCHED.to_owned(),
+        stdout: launched(),
         ..compared(1, "")
     };
     assert_eq!(left(children::fetch(LAUNCH, "token")), ended);
@@ -2205,29 +2233,26 @@ fn a_relative_entry_of_the_callers_path_keeps_the_directory_it_names() {
     assert_eq!(entries, held);
 }
 
-/// The render's working directory holds programs named `bash` and [`PLANTED`], and the caller's `PATH`
+/// The render's working directory holds programs named `bash` and `planted`, and the caller's `PATH`
 /// opens with an empty entry. A child that looked that entry up itself would be the planted `bash`, or
-/// would find [`PLANTED`], a name that no host's own `PATH` holds.
+/// would find that `planted`. A host may hold a program of that name elsewhere.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_child_finds_no_program_in_its_scratch_directory_by_an_entry_of_the_callers_path() {
     use children::{Claim, render_from, tree};
     let scratch = tree(Claim::Plain);
-    for name in ["bash", PLANTED] {
+    for name in ["bash", "planted"] {
         let program = "#!/bin/sh\necho planted\n";
         crate::restart::executable(&scratch.path().join(name), program);
     }
     let own = std::env::var_os("PATH").expect("the test process has a PATH");
     let mut caller = std::ffi::OsString::from(":");
     caller.push(own);
-    let script = format!("command -v {PLANTED} || echo none");
-    let done = render_from(&scratch, &script, false, &caller);
-    assert_eq!((done.code, done.stdout.as_str()), (Some(0), "none\n"));
+    let script = "found=$(command -v planted || :)\n\
+                  [ -n \"$found\" ] && [ \"$found\" -ef \"$PWD/planted\" ] && echo planted || echo other";
+    let done = render_from(&scratch, script, false, &caller);
+    assert_eq!((done.code, done.stdout.as_str()), (Some(0), "other\n"));
 }
-
-/// The program that the case above plants in a scratch directory.
-#[cfg(target_os = "linux")]
-const PLANTED: &str = "planted-by-the-review-workflow-suite";
 
 /// `outside_utf8` makes under `own` a directory of mode 0700 whose name holds a byte outside UTF-8 and
 /// a link `tmp` to it, and returns the link, which resolves to a path that is no text.
@@ -2840,17 +2865,16 @@ fn the_class_step_writes_rate_limited_true_for_a_rate_limit_alone() {
 }
 
 /// GitHub Actions' default Bash invocation on Linux is `bash -e <file>` with the step's body as the
-/// file, so `$0` names the step's script file.
+/// file, so `$0` names the step's script file. The step's shell holds the job's pin.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_class_step_s_body_runs_as_a_script_file() {
     use children::{Execution, classed};
-    let body =
-        "printf '%s\\n' \"${0##*/}\"\nfalse | true\nprintf 'piped\\n'\nfalse\nprintf 'late\\n'\n";
+    let body = "printf '%s\\n' \"${0##*/}\" \"${STABLE-unset}\"\nfalse | true\nprintf 'piped\\n'\nfalse\nprintf 'late\\n'\n";
     let (run, _) = classed(body, Execution::Missing);
     assert_eq!(
-        (run.code, run.stdout.as_str(), run.stderr.as_str()),
-        (Some(1), "step.sh\npiped\n", "")
+        (run.code, run.stdout, run.stderr.as_str()),
+        (Some(1), format!("step.sh\n{}\npiped\n", job_pin()), "")
     );
 }
 
