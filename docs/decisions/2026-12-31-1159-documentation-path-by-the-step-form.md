@@ -2,16 +2,22 @@
 
 `bash scripts/tool.sh select-tests check` leaves a path of `host` or of
 `storage` in `scripts/rust-lane.sh` unread as a documentation case's name on
-a line of either of two forms, and reads the path on every other line.
+a line of either of two forms alone. The text behind a line's comment mark
+and a word directly behind `--skip` stay unread on their own ground. Every
+other path is read and judged by its command, as the entry of 2026-12-21 says.
 
 - The lane's step: `step`, a name, `deadline` and a limit; `cargo`,
   `cargo "+$NAME"` or `"${NAME[@]}"`, where NAME is of ASCII letters, digits
   and `_`; `test`; options; `--doc`; and words to the line's end, the path in
   one of them. Every other word is plain: letters, digits and `_:-.=/+,@`. No
-  word ahead of `--doc` is `--` or `--doc`.
-- A literal entry of a list: one quoted text of a Rust file's path, ` - `, the
-  path, a colon and a count, on its line alone or glued to the list's name and
-  parentheses, with no expansion.
+  word ahead of `--doc` is `--` or `--doc`. The form does not ask which option
+  takes the path: Cargo hands no word of a command with `--doc` to a test
+  executable.
+- A literal entry of a list: one quoted text of a Rust file's path with a
+  letter, a digit or `_` ahead of its `.rs`, ` - `, the path, a colon and a
+  count in digits, on its line alone or glued to the list's name and
+  parentheses. It holds no character that the reader marks as an expansion, a
+  bare `$` in double quotes among them.
 
 `documented` of `crates/kestrike-tools/src/selector/check.rs` holds both forms
 and matches them against the words that the reader of a lane line already

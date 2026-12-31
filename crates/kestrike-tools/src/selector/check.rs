@@ -5434,17 +5434,21 @@ static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?
 /// script's line that [`shell_words`] splits into `words`, names a documentation case, which
 /// rustdoc builds from the library's sources and no test executable holds. It holds the whole
 /// line to one of two forms, takes each word by its bytes in the code, its quotes among them, and
-/// is false on every other line, so that the path there is read.
-/// - The lane's step of a Cargo command that runs such cases alone, with the path as a filter. Its
-///   words are, in this order: `step`, a name, `deadline` and a limit; the command's word, which
-///   is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an array
-///   of the form `"${lab_rustdoc[@]}"`; `test`; options; `--doc`, ahead of which no word of the
-///   line is `--` or `--doc`; and words to the line's end, the path in one of them. Each word but
-///   the array and the toolchain word is plain: every character of it is a letter, a digit or one
-///   of `_:-.=/+,@`.
+/// is false on every other line, where [`script_names`] judges the path as any other.
+/// - The lane's step of a Cargo command that runs such cases alone, with the path behind `--doc`.
+///   Its words are, in this order: `step`, a name, `deadline` and a limit; the command's word,
+///   which is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an
+///   array of the form `"${lab_rustdoc[@]}"`; `test`; options; `--doc`, ahead of which no word of
+///   the line is `--` or `--doc`; and words to the line's end, the path in one of them. Each word
+///   but the array and the toolchain word is plain: every character of it is a letter, a digit or
+///   one of `_:-.=/+,@`. The form does not ask which option takes the path, as `--target-dir`
+///   behind `--doc` takes a directory: Cargo hands no word of a command with `--doc` to a test
+///   executable, so no name that a lane runs there is left unread.
 /// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
 ///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
-///   `)` glued behind it, or both, and holds no expansion. Any name of a list is taken.
+///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
+///   [`shell_words`] marks but those parentheses, so a bare `$` in double quotes, which expands
+///   nothing, takes the form from it as an expansion does.
 ///
 /// A line with the text `--lib` in its code has neither form: Cargo runs no command that takes
 /// `--doc` beside that option. Both forms err toward reading the path: the author of a line that
@@ -6086,7 +6090,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
 /// comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
 /// what the reader takes of the path's command. Of
-/// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
+/// the lane script it returns no path that [`documented`] holds to a documentation case: a path
 /// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
 /// That function judges each line by its text alone, so three limits stand: what passes between two
 /// lines through a variable, an array or a function, a command continued over two physical lines,
