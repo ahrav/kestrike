@@ -16,7 +16,8 @@ case of those builds.
 
 The table `CALLS` of `crates/kestrike/src/sim/shipped_guard_tests.rs` holds the
 four rows. Its case fails where a range under a `cfg` that is false in every
-test build stands in a named function, a range that makes no call included, and
+test build stands in a named function, a range that makes no call included,
+where a block that bears an attribute holds the call inside its function, and
 where the function or its call is not found in what a shipped build compiles. It
 judges no other function: it prints the count of such ranges in each file. The
 crate holds many of them, most of them items and bindings, and a rule for all
