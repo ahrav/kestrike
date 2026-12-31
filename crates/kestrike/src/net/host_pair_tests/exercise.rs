@@ -5496,8 +5496,9 @@ struct Retained<'r> {
     /// The bytes of the state directory's open file and of its registrant file, `None` for one that did
     /// not read.
     files: [Option<&'r [u8]>; 2],
-    /// Whether a kill file stands in the state directory, `None` where the look at it failed.
-    kill: Option<bool>,
+    /// The note of the state directory's kill file, `Some(None)` where no kill file stands and `None`
+    /// where the file did not read as a note.
+    kill: Option<Option<&'r crate::bind::supervise::Killed>>,
     /// How many entries the state directory's file store holds, 0 where its name links nothing, `None`
     /// where it did not list.
     stored: Option<usize>,
@@ -5549,7 +5550,10 @@ impl Retained<'_> {
     /// file names that child and reads `opened fresh`
     /// at tenure 1.2, the first tenure of the seed's generation: the child loaded nothing that an
     /// earlier tenure wrote, so the volume's cache state is this cycle's. The registrant file names that
-    /// child, and its holder is the child's own pair. No kill file and no entry of a file store stand.
+    /// child, and its holder is the child's own pair. No entry of a file store stands, and no kill file
+    /// whose note names a child of the record: a reset leaves the kill file, so the note of an earlier
+    /// cycle's kill stands over an emptied record, names none of its children and is passed, with a
+    /// clause of its own in the line.
     /// The line names what the check does not show and what it did not read.
     ///
     /// # Errors
@@ -5620,11 +5624,22 @@ impl Retained<'_> {
                 text.trim_end()
             )));
         }
-        match self.kill {
-            Some(false) => {}
-            Some(true) => return Err(altered("a kill file of another kill stands".to_owned())),
-            None => return Err(unshown("the look for a kill file failed")),
-        }
+        let earlier = match self.kill {
+            Some(None) => false,
+            Some(Some(note)) if runs.iter().any(|run| note.names(run)) => {
+                return Err(altered(
+                    "the kill file's note names a child of the supervisor's record".to_owned(),
+                ));
+            }
+            Some(Some(_)) => true,
+            None => return Err(unshown("the kill file does not read as a note")),
+        };
+        let kill = match earlier {
+            true => {
+                "the kill file holds the note of an earlier cycle, which names no child of the record"
+            }
+            false => "no kill file stands",
+        };
         match self.stored {
             Some(0) => {}
             Some(entries) => {
@@ -5649,7 +5664,7 @@ impl Retained<'_> {
             "observe: retained state: none: the supervisor's record holds the one child of the \
              readiness line, volume={volume} incarnation={incarnation}; its open is a fresh one at \
              tenure 1.2; the reservation's holder is its own pair; it holds the owner lock of the \
-             state directory; no kill file and no file store stand; its volume is the one that the \
+             state directory; {kill}; no file store stands; its volume is the one that the \
              case read as zeros whole ahead of its start; not shown: that no other process \
              held that lock between the look ahead of the start and this child's own lock, where the \
              bind tool of the case's start takes it and gives it back; not read: the store's table"
@@ -6507,12 +6522,13 @@ fn reserve_exclusive(
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Some(0),
         Err(_) => None,
     };
+    let note = crate::bind::supervise::killed(state).ok();
     let kept = Retained {
         serving,
         runs: runs.as_deref(),
         lock,
         files: files.each_ref().map(Option::as_deref),
-        kill: (crate::bind::supervise::killed(state).ok()).map(|note| note.is_some()),
+        kill: note.as_ref().map(Option::as_ref),
         stored,
         cleared: Some(&cleared.volume),
     };
@@ -7528,12 +7544,23 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
             .into_bytes()
     };
     let own = registrant(&digest("a"), &digest("a"));
+    // The note of a kill of the record's one child, and the note that an earlier cycle's kill left:
+    // the same volume and incarnation, of another process and another start.
+    let noted = |pid, start_us| crate::bind::supervise::Killed {
+        volume: crate::failover::records::VolumeId::new("vol-0a").expect("a volume's ID"),
+        incarnation: crate::host::link::Incarnation::new(2).expect("an incarnation"),
+        pid,
+        start_us,
+        before_us: 130,
+        after_us: 131,
+    };
+    let (killed, left) = (noted(41, 100), noted(40, 90));
     let shown = Retained {
         serving,
         runs: Some(&one),
         lock: Some(true),
         files: [Some(&fresh), Some(&own)],
-        kill: Some(false),
+        kill: Some(None),
         stored: Some(0),
         cleared: Some("vol-0a"),
     };
@@ -7541,12 +7568,23 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let opening = "observe: retained state: none: the supervisor's record holds the one child of the \
                    readiness line, volume=vol-0a incarnation=2; its open is a fresh one at tenure 1.2; ";
     assert!(line.starts_with(opening), "{line}");
-    let unread = "it holds the owner lock of the state directory; no kill file and no file store \
-                  stand; its volume is the one that the case read as zeros whole ahead of its start; \
+    let unread = "it holds the owner lock of the state directory; no kill file stands; no file store \
+                  stands; its volume is the one that the case read as zeros whole ahead of its start; \
                   not shown: that no other process held that lock between the look ahead of \
                   the start and this child's own lock, where the bind tool of the case's start takes \
                   it and gives it back; not read: the store's table";
     assert!(line.ends_with(unread), "{line}");
+    // A reset leaves the kill file: the note of an earlier cycle's kill passes, by its own clause.
+    let second = Retained {
+        kill: Some(Some(&left)),
+        ..shown
+    };
+    let second = second
+        .shown()
+        .expect("a second cycle over one state directory");
+    let clause = "; the kill file holds the note of an earlier cycle, which names no child of the \
+                  record; no file store stands; ";
+    assert!(second.contains(clause), "{second}");
 
     let altered = "the kill could alter state that is retained: ";
     let unshown = "the state the kill could alter is not shown to be this cycle's alone: ";
@@ -7665,17 +7703,17 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         ),
         (
             Retained {
-                kill: Some(true),
+                kill: Some(Some(&killed)),
                 ..shown
             },
-            format!("{altered}a kill file of another kill stands"),
+            format!("{altered}the kill file's note names a child of the supervisor's record"),
         ),
         (
             Retained {
                 kill: None,
                 ..shown
             },
-            format!("{unshown}the look for a kill file failed"),
+            format!("{unshown}the kill file does not read as a note"),
         ),
         (
             Retained {
@@ -8230,7 +8268,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         runs: Some(&one),
         lock: Some(true),
         files: [Some(&fresh), Some(&own)],
-        kill: Some(false),
+        kill: Some(None),
         stored: Some(0),
         cleared: Some("vol-0a"),
     };
