@@ -1960,6 +1960,7 @@ pub(super) struct InRun {
 /// The first frame of a body's run, encoded and untagged, from which the frames behind it are written.
 pub(super) struct Leader<'h> {
     encoded: &'h [u8; HEADER_LEN],
+    #[cfg(target_arch = "aarch64")]
     own: InRun,
 }
 
@@ -1967,6 +1968,7 @@ impl<'h> Leader<'h> {
     pub(super) fn of(encoded: &'h [u8; HEADER_LEN]) -> Self {
         Self {
             encoded,
+            #[cfg(target_arch = "aarch64")]
             own: InRun {
                 sequence: be64(encoded, SEQUENCE_AT),
                 index: be32(encoded, INDEX_AT),
