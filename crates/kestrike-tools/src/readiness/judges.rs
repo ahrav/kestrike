@@ -174,13 +174,15 @@ impl<'a> Adapters<'a> {
         if path.code_points().any(|code| code == 0) {
             return Err(unreadable(NUL));
         }
+        // Only surrogate escapes can decode to another spelling. Keep that prefix before the read.
+        let lead = path
+            .to_str()
+            .is_none()
+            .then(|| text!(what, " ", Text::from_os(&name).repr()));
         let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None).map_err(
-            |refusal| {
-                renamed(
-                    refusal,
-                    &text!(what, " ", Text::from_os(&name).repr()),
-                    &named,
-                )
+            |refusal| match &lead {
+                Some(lead) => renamed(refusal, lead, &named),
+                None => refusal,
             },
         )?;
         let digest = Text::from(python::hexdigest(&data));
@@ -499,14 +501,20 @@ fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {
 }
 
 /// `renamed` writes `named` in place of `lead` at the start of the sentence of `refusal`, keeping
-/// its kind.
-fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
+/// its kind when the new sentence fits, and returning the mark otherwise.
+pub(super) fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
     let sentence = refusal.sentence();
     if lead == named || !sentence.starts_with(lead) {
         return refusal;
     }
-    let mut rewritten = named.clone();
-    rewritten.push_range(sentence, lead.as_bytes().len()..sentence.as_bytes().len());
+    let tail = lead.as_bytes().len()..sentence.as_bytes().len();
+    let Ok(mut rewritten) = named.try_clone() else {
+        return Refusal::unfit();
+    };
+    if rewritten.try_reserve(tail.len()).is_err() {
+        return Refusal::unfit();
+    }
+    rewritten.push_range(sentence, tail);
     match refusal.kind() {
         Kind::Refused => Refusal::refused(rewritten),
         Kind::Fault => Refusal::fault(rewritten),

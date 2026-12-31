@@ -2073,11 +2073,9 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(bytes, 0, "bytes asked");
 }
 
-/// `placed` returns a marked refusal as it came, with and without an inputs value, and asks for no
-/// byte, first with room and then under a limit that refuses every request of the allocator. The
-/// context holds the runbook index's bytes, so a lookup of the index would ask for its entries.
+/// An invalid revision places a rule refusal, but not a fault with the very same sentence.
 #[test]
-fn a_marked_refusal_skips_placement() {
+fn marked_and_worded_faults_skip_placement() {
     let rows = check::tests::rows();
     let row = rows
         .iter()
@@ -2090,21 +2088,32 @@ fn a_marked_refusal_skips_placement() {
         index.is_some_and(|bytes| !bytes.is_empty()),
         "the context holds the index's bytes"
     );
-    let null = Value::Null;
-    let place = |mark: hit_gate::Refusal, inputs: Option<&Value>| {
-        crate::heap::asked(|| super::placed(mark, &record, inputs, &committed))
-    };
-    for limit in [None, Some(0)] {
-        for inputs in [None, Some(&null)] {
-            let mark = hit_gate::Refusal::unfit();
-            let (returned, bytes) = match limit {
-                None => place(mark, inputs),
-                Some(limit) => crate::heap::limited(limit, || place(mark, inputs)),
-            };
-            let case = (limit, inputs.is_some());
-            assert!(returned.is_unfit(), "the mark: {case:?}");
-            assert!(returned.sentence().is_empty(), "the sentence: {case:?}");
-            assert_eq!(bytes, 0, "bytes asked: {case:?}");
+    let invalid = json::parse(r#"{"revision":"x"}"#).unwrap();
+    let sentence = Text::from("malformed inputs file: no 40-hex revision");
+    let rule = hit_gate::Refusal::refused(sentence.clone());
+    let placed = super::placed(rule, &record, Some(&invalid), &committed);
+    assert_eq!(
+        placed.sentence().to_str(),
+        Some(
+            "malformed inputs file: no 40-hex revision\nreadiness: the inputs file: revision holds 'x', where it takes 40 digits of 0-9 and a-f"
+        )
+    );
+    for limit in [usize::MAX, 0] {
+        for inputs in [None, Some(&invalid)] {
+            for fault in [
+                hit_gate::Refusal::unfit(),
+                hit_gate::Refusal::fault(sentence.clone()),
+                hit_gate::Refusal::refused(Text::from(
+                    "the rehearsal record supplied for runbook example does not read: the bytes do not fit in memory",
+                )),
+            ] {
+                let expected = fault.clone();
+                let (returned, bytes) = crate::heap::limited(limit, || {
+                    crate::heap::asked(|| super::placed(fault, &record, inputs, &committed))
+                });
+                assert_eq!(returned, expected);
+                assert_eq!(bytes, 0, "bytes asked with inputs: {}", inputs.is_some());
+            }
         }
     }
 }

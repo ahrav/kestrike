@@ -12,7 +12,7 @@ use crate::decimal::{Decimal, nearest_double};
 use crate::gameday::exact;
 use crate::json::{Integer, Object, Value};
 use crate::python;
-use crate::text::Text;
+use crate::text::{Text, try_text};
 
 /// `Stratum` classifies a sampled GET by outcome. Its discriminants index [`STRATA`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -318,13 +318,16 @@ fn reserved(granted: bool, what: &str) -> Result<(), Refusal> {
     if granted {
         Ok(())
     } else {
-        Err(fault(format!("{what} do not fit in memory")))
+        Err(Refusal::fault_or_unfit(try_text!(
+            what,
+            " do not fit in memory"
+        )))
     }
 }
 
 /// `room` reserves space in `values` for exactly `count` more members, and `grow` for at least that
-/// many. Where the allocator refuses the reservation, each returns a fault that names the list
-/// `what`.
+/// many. A refused reservation names the list `what` when the sentence fits, and returns
+/// [`Refusal::unfit`] otherwise.
 pub(crate) fn room<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
     reserved(granted() && values.try_reserve_exact(count).is_ok(), what)
 }
@@ -424,7 +427,9 @@ fn by_size(serving: &[&Sample], records: &[Value]) -> Result<Object, Refusal> {
 pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> {
     runs.iter()
         .try_fold(0_usize, |total, run| total.checked_add(run.samples.len()))
-        .ok_or_else(|| fault("an arm's samples do not fit in memory".to_owned()))?;
+        .ok_or_else(|| {
+            Refusal::fault_or_unfit(try_text!("an arm's samples do not fit in memory"))
+        })?;
     let residual = gathered(
         || {
             runs.iter().flat_map(|run| {
@@ -508,7 +513,8 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// arm reserves the record-to-bucket list after validating its first routed hit's record index. It
 /// grows the size-bucket list after reading a new size, so a first routed hit past `records`
 /// returns its record's fault before either allocation request. Only a routed hit makes either
-/// request. The maps, the figures and the sentences use ordinary allocation.
+/// request. A list's fault is [`Refusal::unfit`] if its sentence does not fit either. The maps
+/// and the figures use ordinary allocation.
 pub fn arm_stats(runs: &[&Run], records: &[Value]) -> Result<(Object, Vec<u64>), Refusal> {
     pool(runs, records).map(|pooled| (pooled.stats, pooled.hits))
 }

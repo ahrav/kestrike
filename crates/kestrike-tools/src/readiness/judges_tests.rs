@@ -1851,6 +1851,8 @@ fn a_fault_of_a_read_under_escaped_bytes_names_the_path_as_its_caller_wrote_it()
     let refused = renamed(Refusal::refused(fault.sentence().clone()), &lead, &named);
     assert_eq!(refused.kind(), Kind::Refused, "{refused}");
     assert_eq!(refused.sentence(), written.sentence());
+    let denied = crate::heap::limited(0, || renamed(fault, &lead, &named));
+    assert_eq!(denied, Refusal::unfit());
 }
 
 #[test]

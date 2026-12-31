@@ -223,6 +223,7 @@ pub use context::{RECORD, context};
 pub use judge::{ENVELOPE, INPUT_KEYS, Judges, check_inputs, identities, judge};
 pub use judges::{Digests, ExistingJudges};
 pub use lane::{IMAGE, LANE_JUDGES, LANE_TIMEOUT, LaneAdapter, QUINT, lane_judge, lane_pins};
+pub(crate) use record::MALFORMED;
 pub use record::{
     CLASS_KEYS, COLUMNS, Context, FAMILIES, JOBS, JUDGES, ORIGINS, ROWS, SOURCE_KEYS, STORE,
     SUBJECT, TERMS, Table, VERDICT, check_citation, check_class, check_source, need,

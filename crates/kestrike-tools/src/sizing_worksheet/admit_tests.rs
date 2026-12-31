@@ -754,6 +754,18 @@ fn a_read_that_faults_names_the_input_and_faults_again_in_the_same_context() {
     }
 }
 
+#[test]
+fn a_sizing_input_whose_quoted_name_cannot_fit_returns_the_mark() {
+    let name = Text::from("'\n".repeat(512));
+    let cause = Refusal::fault(Text::from(
+        "the integer's limbs exceed the memory the allocator grants",
+    ));
+    let failure = limited(0, || super::input_fault(&name, cause));
+    assert_eq!(failure, Refusal::unfit());
+    let (marked, bytes) = crate::heap::asked(|| super::input_fault(&name, Refusal::unfit()));
+    assert_eq!((marked, bytes), (Refusal::unfit(), 0));
+}
+
 /// The decode of a measured value's cell key that finds no room is the marked refusal of `admit`,
 /// with no sentence and so no name of the input, where an empty map in its place would give a
 /// missing value. The recorded value is admitted under the limit, so the limit alone refuses

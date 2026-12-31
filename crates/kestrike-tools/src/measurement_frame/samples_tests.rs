@@ -1,10 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use super::{GRANTS, parse_samples, per_request, summarize};
+use super::{parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
 use crate::heap::limited;
 use crate::hit_gate::judgment::reason;
+use crate::hit_gate::statistics::tests::granting;
 use crate::hit_gate::test_support::UNFIT_LIMIT;
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
 use crate::json::{self, Integer, Object, Value};
@@ -993,13 +994,6 @@ fn a_recorded_double_is_met_by_a_float_alone() {
     entry.insert("exceedances", number(1));
     entry.insert("rate", word("3fe0000000000000"));
     as_recorded(Value::Object(entry));
-}
-
-fn granting<R>(grants: usize, call: impl FnOnce() -> R) -> R {
-    GRANTS.with(|cell| cell.set(Some(grants)));
-    let result = call();
-    GRANTS.with(|cell| cell.set(None));
-    result
 }
 
 fn refusal(result: Result<Value, Refusal>) -> (Kind, String) {

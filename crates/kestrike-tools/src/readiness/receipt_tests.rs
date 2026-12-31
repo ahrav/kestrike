@@ -636,6 +636,15 @@ const DEPARTS: [(&str, &[usize], &str); 5] = [
 ];
 const EDITED_ROW: &str = "test_a_runbook_edited_after_verification_grades_its_item_stale";
 
+#[test]
+fn a_rehearsal_read_whose_context_does_not_fit_keeps_the_memory_mark() {
+    let name = Text::from("r".repeat(4096));
+    let path = Text::from("missing");
+    let mut judges = StandIn::new(Object::new());
+    let refused = crate::heap::limited(1024, || supplied(&name, &path, &[], &mut judges));
+    assert_eq!(refused, Err(Refusal::unfit()));
+}
+
 /// `replayed` runs each judgment of `row` in order over `planted`, holds its calls and its outcome
 /// to the recorded ones, or its outcome to the sentence [`DEPARTS`] holds for it, and returns the
 /// library's outcomes. A judgment of [`DEPARTS`] that the inputs check refuses calls no judge.

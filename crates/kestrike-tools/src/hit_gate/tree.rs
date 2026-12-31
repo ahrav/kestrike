@@ -90,7 +90,7 @@ fn walk<'l>(
         )));
     }
     let refused = |tail: Text| Refusal::refused(text!(what, tail));
-    let root = spelled(root, Form::Path);
+    let root = spelled(root, Form::Path).into_owned();
     match fs::symlink_metadata(&root) {
         Ok(status) if status.is_dir() => {}
         Ok(_) => return Err(refused(text!(" is a symbolic link or no directory"))),

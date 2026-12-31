@@ -4,7 +4,7 @@
 use super::power::square;
 use crate::hit_gate::Refusal;
 use crate::natural::Natural;
-use crate::text::Text;
+use crate::text::{Text, try_text};
 
 fn refusal(sentence: &str) -> Refusal {
     Refusal::fault(Text::from(sentence))
@@ -12,7 +12,8 @@ fn refusal(sentence: &str) -> Refusal {
 
 /// The middle of `values` in ascending order, or the mean `(a + b) / 2` of the two middle ones; a fault
 /// where `values` is empty or holds a NaN. Equal values keep their input order, so of equal zeros the
-/// earlier stays first.
+/// earlier stays first. A refused reservation for the sorted indices names the median's copy
+/// when the sentence fits, and returns [`Refusal::unfit`] otherwise.
 pub fn median(values: &[f64]) -> Result<f64, Refusal> {
     if values.iter().any(|x| x.is_nan()) {
         return Err(refusal("a value of the median is NaN"));
@@ -21,9 +22,11 @@ pub fn median(values: &[f64]) -> Result<f64, Refusal> {
         return Err(refusal("the median takes at least one value"));
     }
     let mut order: Vec<usize> = Vec::new();
-    order
-        .try_reserve_exact(values.len())
-        .map_err(|_| refusal("the median's copy exceeds the memory the allocator grants"))?;
+    order.try_reserve_exact(values.len()).map_err(|_| {
+        Refusal::fault_or_unfit(try_text!(
+            "the median's copy exceeds the memory the allocator grants"
+        ))
+    })?;
     order.extend(0..values.len());
     order.sort_unstable_by(|&a, &b| {
         values[a]

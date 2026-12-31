@@ -15,13 +15,13 @@ use super::{Adapters, Committed, Context, Judges, failed_injection, filled, lane
 use crate::acceptance;
 use crate::hardware_lane::{self, check_manifest};
 use crate::hit_gate::binding::got;
-use crate::hit_gate::{Kind, Lane, Refusal};
+use crate::hit_gate::{Lane, Refusal};
 use crate::json::{Integer, Object, Value};
 use crate::measurement_frame::{canonical, digest, text as nonempty};
 use crate::ownership::ignored;
 use crate::python::{self, equal, repr, same, str_of};
 use crate::recovery_packages;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text, try_written};
 
 /// [`OwningJudges::fis`] reads the `fis` section of an episode receipt whose `envelope` equals
 /// this value.
@@ -687,17 +687,16 @@ fn admitted(context: &Context, registry: &Registry<'_>) -> Result<Manifest, Refu
 /// `posix` writes the lane receipt's path in a refusal of its read as `PosixPath(<repr>)`, the
 /// form a read of the joined path object names it by.
 fn posix(refusal: Refusal, path: &Text) -> Refusal {
-    let lead = text!("lane receipt ", path.repr());
-    let sentence = refusal.sentence();
-    if !sentence.starts_with(&lead) {
+    if refusal.is_unfit() {
         return refusal;
     }
-    let mut rewritten = text!("lane receipt PosixPath(", path.repr(), ")");
-    rewritten.push_range(sentence, lead.as_bytes().len()..sentence.as_bytes().len());
-    match refusal.kind() {
-        Kind::Refused => Refusal::refused(rewritten),
-        Kind::Fault => Refusal::fault(rewritten),
-    }
+    let rewrite = || -> Result<_, std::collections::TryReserveError> {
+        let repr = try_written(|out| path.write_repr(out, |_| false))?;
+        let lead = try_text!("lane receipt ", repr)?;
+        let named = try_text!("lane receipt PosixPath(", repr, ")")?;
+        Ok(super::judges::renamed(refusal, &lead, &named))
+    };
+    rewrite().unwrap_or_else(Refusal::from)
 }
 
 fn unread(path: &Path, error: &io::Error) -> Refusal {

@@ -1,10 +1,12 @@
 //! A [`Refusal`] is immutable: it keeps the sentence and the [`Kind`] its constructor set. Only
 //! [`Refusal::unfit`] sets the unfit mark, on a fault with an empty sentence.
 
+use std::collections::TryReserveError;
 use std::fmt;
+use std::io::Write;
 
 use crate::json::Unfit;
-use crate::text::Text;
+use crate::text::{Text, try_format};
 
 /// The outcome a refusal covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,10 +50,13 @@ impl Refusal {
         }
     }
 
-    /// Returns the fault for a reservation that fails during document reading or receipt text
-    /// output. Its sentence is empty. The six commands that print a refusal through a `refused`
-    /// handler tell the fault by [`Refusal::is_unfit`] and write its line, which ends with
-    /// `refused: `, as fixed text.
+    /// Keeps the fault's diagnostic when its text fits, and the mark otherwise.
+    pub(crate) fn fault_or_unfit(sentence: Result<Text, TryReserveError>) -> Self {
+        sentence.map_or_else(Self::from, Self::fault)
+    }
+
+    /// Returns the marked fault for a failed reservation with no diagnostic text. The six
+    /// commands write its line, which ends with `refused: `, as fixed text.
     pub fn unfit() -> Self {
         Self {
             sentence: Text::new(),
@@ -72,6 +77,23 @@ impl Refusal {
     pub fn kind(&self) -> Kind {
         self.kind
     }
+
+    /// Writes and flushes the command's refusal, returning 2 on success or 120 on either error.
+    /// `blank` is its fixed line for the mark, including the final line feed. If the formatted
+    /// line does not fit, the stream receives the same words in pieces.
+    pub(crate) fn report(&self, err: &mut dyn Write, blank: &'static str) -> u8 {
+        let wrote = if self.is_unfit() {
+            err.write_all(blank.as_bytes())
+        } else {
+            let prefix = blank.strip_suffix('\n').expect("a refusal line ends in LF");
+            let words = format_args!("{prefix}{self}\n");
+            match try_format(words) {
+                Ok(line) => err.write_all(line.as_bytes()),
+                Err(_) => err.write_fmt(words),
+            }
+        };
+        wrote.and_then(|()| err.flush()).map_or(120, |()| 2)
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -81,6 +103,12 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+impl From<TryReserveError> for Refusal {
+    fn from(_: TryReserveError) -> Self {
+        Self::unfit()
+    }
+}
 
 impl From<Unfit> for Refusal {
     fn from(_: Unfit) -> Self {

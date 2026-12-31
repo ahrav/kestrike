@@ -3297,6 +3297,30 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
 }
 
 #[test]
+fn a_refused_run_id_table_names_itself_when_the_sentence_fits() {
+    let runs = Value::Array(vec![Value::Null; 64]);
+    let mut object = Object::new();
+    object.insert("campaign", text("one"));
+    object.insert("runs", runs);
+    let document = Value::Object(object);
+    let campaign = shaped(&document).unwrap();
+    let q = Object::new();
+    for (limit, expected) in [
+        (
+            128,
+            Refusal::fault(Text::from("the campaign's run ids do not fit in memory")),
+        ),
+        (0, Refusal::unfit()),
+    ] {
+        let refusal = limited(limit, || {
+            super::grouped(&q, &campaign, &mut super::Tally::default()).err()
+        })
+        .expect("the table exceeds the limit");
+        assert_eq!(refusal, expected);
+    }
+}
+
+#[test]
 fn a_reason_words_each_kind_of_refusal() {
     let sentence = Text::from("the campaign names no run");
     for (refusal, reason) in [

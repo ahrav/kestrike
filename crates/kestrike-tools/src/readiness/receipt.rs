@@ -16,7 +16,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{Sources, canonical};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 use crate::tools::gameday_judge;
 
 /// The receipt's `envelope` member, `{"version": 1, "section": "readiness"}`.
@@ -308,19 +308,29 @@ fn index_ids(entries: &[Value]) -> Result<[BTreeSet<Text>; 2], Refusal> {
 ///
 /// `supplied` refuses, naming `name`, a record the judge cannot read, with the judge's sentence,
 /// and a record whose `record_sha256` is not the one the entry's rehearsal records, with both
-/// digests. It returns a fault where no entry of `entries` is named `name` and where the entry's
-/// rehearsal or the judge's reading holds no `record_sha256`.
+/// digests. It returns [`Refusal::unfit`] for a marked read fault or when the read's diagnostic
+/// with the runbook name does not fit. It returns a fault where no entry of `entries` is named
+/// `name` and where the entry's rehearsal or the judge's reading holds no `record_sha256`.
 fn supplied(
     name: &Text,
     path: &Text,
     entries: &[Value],
     judges: &mut dyn Judges,
 ) -> Result<Value, Refusal> {
-    let record = || text!("the rehearsal record supplied for runbook ", name);
+    const RECORD: &str = "the rehearsal record supplied for runbook ";
     judges.forget();
-    let read = judges.rehearsal(path).map_err(|refusal| {
-        Refusal::refused(text!(record(), " does not read: ", refusal.sentence()))
-    })?;
+    let read = match judges.rehearsal(path) {
+        Ok(read) => read,
+        Err(fault) if fault.is_unfit() => return Err(fault),
+        Err(refusal) => {
+            return Err(Refusal::refused(try_text!(
+                RECORD,
+                name,
+                " does not read: ",
+                refusal.sentence()
+            )?));
+        }
+    };
     let id = Value::String(name.clone());
     let named =
         |entry: &&Value| matches!(entry, Value::Object(entry) if entry.get("id") == Some(&id));
@@ -331,7 +341,8 @@ fn supplied(
     let digest = subscript(&read, "record_sha256", "the supplied record")?;
     if !python::equal(digest, recorded) {
         return Err(Refusal::refused(text!(
-            record(),
+            RECORD,
+            name,
             " has the SHA-256 ",
             python::str_of(digest),
             ", and the entry's rehearsal records ",

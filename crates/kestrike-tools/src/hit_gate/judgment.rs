@@ -14,7 +14,7 @@ use super::{
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 type Cell = (Text, Text, u64);
 
@@ -259,8 +259,8 @@ fn unjudged(reasons: Vec<Value>) -> Object {
 }
 
 /// For [`Kind::Refused`], the receipt uses `Refusal: ` followed by the sentence. It uses
-/// `MemoryError: ` for [`Refusal::unfit`], and the sentence alone for every other fault, a fault of
-/// `room` or `grow` among them.
+/// `MemoryError: ` for [`Refusal::unfit`], including a reservation whose diagnostic did not fit,
+/// and the sentence alone for every other fault.
 pub(crate) fn reason(refusal: &Refusal) -> Value {
     Value::String(match refusal.kind() {
         Kind::Refused => text!("Refusal: ", refusal.sentence()),
@@ -440,7 +440,8 @@ fn grouped<'r>(
         index: HashMap::new(),
     };
     let mut seen: HashSet<Text> = HashSet::new();
-    let unfit = |_| fault("the campaign's run ids do not fit in memory".to_owned());
+    let unfit =
+        |_| Refusal::fault_or_unfit(try_text!("the campaign's run ids do not fit in memory"));
     seen.try_reserve(campaign.runs.len()).map_err(unfit)?;
     let mut formatted = None;
     for (at, run) in campaign.runs.iter().enumerate() {

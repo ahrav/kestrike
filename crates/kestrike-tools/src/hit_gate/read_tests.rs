@@ -636,6 +636,24 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
     let opened = File::open(&path).expect("the file opens");
     let error = read_at_most(&opened, u64::MAX, 4096).expect_err("no room is reserved");
     assert_eq!(error.kind(), std::io::ErrorKind::OutOfMemory);
+    // The actual file's reservation fails as well. Neither the diagnostic nor a watched place fits.
+    let opened = File::open(&path).expect("the file opens");
+    let what = file();
+    let watch = Watch::over(&scratch.0);
+    let unfit = crate::heap::limited(0, || read_open(opened, &path, Form::Text, &what, None));
+    assert_eq!(unfit, Err(Refusal::unfit()));
+    assert!(watch.seen().is_empty(), "a failed read records no bytes");
+    let os = |_: &File, _, _| Err(io::Error::from_raw_os_error(libc::ENOMEM));
+    let opened = File::open(&path).expect("the file opens");
+    let fault =
+        read_open_with(opened, &path, Form::Text, &what, None, &steps(&os, &close)).unwrap_err();
+    assert_eq!(
+        fault.to_string(),
+        format!(
+            "file '{}/f' cannot be read: Cannot allocate memory",
+            scratch.0.display()
+        )
+    );
     let whole = |opened: &File, _: u64, block: usize| read_at_most(opened, u64::MAX, block);
     let opened = File::open(&path).expect("the file opens");
     let refusal = read_open_with(

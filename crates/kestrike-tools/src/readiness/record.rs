@@ -536,7 +536,7 @@ pub fn need_index(condition: bool, message: impl FnOnce() -> Text) -> Result<(),
 /// The refusal `malformed runbook index: <message>`, which [`need_index`] returns for a false
 /// condition.
 pub(super) fn refused_index(message: Text) -> Refusal {
-    Refusal::refused(text!("malformed ", RUNBOOK_INDEX, ": ", message))
+    Refusal::refused(text!(acceptance::MALFORMED, RUNBOOK_INDEX, ": ", message))
 }
 
 /// Whether the keys of `object` are exactly `keys`, a list of distinct names.

@@ -1,7 +1,9 @@
 //! The reader accepts only regular files. It opens the path once and checks the opened file's status,
 //! kind and size before it reads. It keeps at most one byte past the reported size and rejects the file
-//! as grown when it keeps that byte. `O_NONBLOCK` lets the reader open a named pipe without waiting for
-//! a writer. After a successful open, the reader rejects named pipes and devices by kind.
+//! as grown when it keeps that byte. If a read buffer does not fit, its fault names the file
+//! when the diagnostic fits and carries the empty mark otherwise. `O_NONBLOCK` lets the reader
+//! open a named pipe without waiting for a writer. After a successful open, the reader rejects
+//! named pipes and devices by kind.
 //!
 //! The reader requests whole blocks directly into the result, at most 8 MiB per
 //! request, then fills one block-sized buffer until it holds the rest or the file ends, so it can
@@ -24,6 +26,7 @@
 //! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
 //! found no file. [`placed`] gives a read's place while the reader holds the file open.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, TryReserveError};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -43,7 +46,7 @@ use crate::fixtures::close;
 use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
 use crate::red_green::tree::blob_id;
-use crate::text::{Text, text};
+use crate::text::{Text, try_text, try_written};
 
 /// The reader uses `DEFAULT_BLOCK` when the reported block size is at most 1.
 const DEFAULT_BLOCK: usize = 8192;
@@ -75,19 +78,22 @@ pub enum Form {
 }
 
 /// `path` as `form` holds it: as given, or in its pure POSIX form.
-pub(super) fn spelled(path: &Path, form: Form) -> PathBuf {
+pub(super) fn spelled(path: &Path, form: Form) -> Cow<'_, Path> {
     match form {
-        Form::Text => path.to_path_buf(),
-        Form::Path => PathBuf::from(OsString::from_vec(pure_bytes(path.as_os_str().as_bytes()))),
+        Form::Text => Cow::Borrowed(path),
+        Form::Path => Cow::Owned(PathBuf::from(OsString::from_vec(pure_bytes(
+            path.as_os_str().as_bytes(),
+        )))),
     }
 }
 
-/// `<what> <path>`, the path written in `form`.
-fn named(path: &Path, form: Form, what: &Text) -> Text {
-    let repr = Text::from_os(spelled(path, form).as_os_str()).repr();
+/// `<what> <path>`, given the spelling that [`spelled`] returned before the read.
+fn named(path: &Path, form: Form, what: &Text) -> Result<Text, TryReserveError> {
+    let path = try_text!(path)?;
+    let repr = try_written(|out| path.write_repr(out, |_| false))?;
     match form {
-        Form::Text => text!(what, " ", repr),
-        Form::Path => text!(what, " PosixPath(", repr, ")"),
+        Form::Text => try_text!(what, " ", repr),
+        Form::Path => try_text!(what, " PosixPath(", repr, ")"),
     }
 }
 
@@ -113,19 +119,22 @@ pub fn read_file(
 ///
 /// # Errors
 ///
-/// A failed open returns [`read_file`]'s refusal `<what> <path> is unreadable: <reason>`.
+/// A failed open returns [`read_file`]'s refusal `<what> <path> is unreadable: <reason>`, or
+/// [`Refusal::unfit`] if a reservation for that diagnostic fails.
 pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> {
-    OpenOptions::new()
+    let path = spelled(path, form);
+    match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(spelled(path, form))
-        .map_err(|error| {
-            Refusal::refused(text!(
-                named(path, form, what),
-                " is unreadable: ",
-                strerror(&error)
-            ))
-        })
+        .open(&path)
+    {
+        Ok(file) => Ok(file),
+        Err(error) => Err(Refusal::refused(try_text!(
+            named(&path, form, what)?,
+            " is unreadable: ",
+            strerror(&error)
+        )?)),
+    }
 }
 
 /// `read_open` returns the bytes of `file` when it is a regular file of at most `limit` bytes
@@ -210,7 +219,7 @@ fn zeroed(length: usize) -> io::Result<Vec<u8>> {
 }
 
 fn no_room(_: TryReserveError) -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
+    io::ErrorKind::OutOfMemory.into()
 }
 
 /// `read_in_blocks` is [`read_at_most`] with the final buffer taken from `tail`. It calls `tail` with
@@ -329,11 +338,14 @@ fn read_open_with(
     limit: Option<u64>,
     steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let name = || named(path, form, what);
+    let path = spelled(path, form);
+    let name = || named(&path, form, what);
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
-    let place = placed(&spelled(path, form), Some(&file));
-    (steps.close)(file)
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
+    let place = outcome
+        .as_ref()
+        .ok()
+        .and_then(|_| placed(&path, Some(&file)));
+    (steps.close)(file).map_err(|error| io_fault(name(), " cannot be closed: ", &error))?;
     let data = outcome?;
     noted(place.as_deref(), Some(&data));
     Ok(data)
@@ -425,34 +437,53 @@ pub(crate) fn noted(place: Option<&Path>, data: Option<&[u8]>) {
     }
 }
 
+fn io_fault(name: Result<Text, TryReserveError>, action: &str, error: &io::Error) -> Refusal {
+    Refusal::fault_or_unfit(name.and_then(|name| {
+        // Only `no_room` returns the bare kind here. ENOMEM from the OS keeps its own message.
+        if error.kind() == io::ErrorKind::OutOfMemory
+            && error.raw_os_error().is_none()
+            && error.get_ref().is_none()
+        {
+            try_text!(name, action, "the bytes do not fit in memory")
+        } else {
+            try_text!(name, action, strerror(error))
+        }
+    }))
+}
+
 /// The bytes `steps` read for the open file when it is a regular file of at most `limit` bytes that
 /// reads no longer than its size.
 fn read_sized(
     file: &File,
-    name: &dyn Fn() -> Text,
+    name: &dyn Fn() -> Result<Text, TryReserveError>,
     limit: u64,
     steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let status = (steps.status)(file).map_err(|error| {
-        Refusal::fault(text!(name(), " has no status to read: ", strerror(&error)))
-    })?;
+    let status = (steps.status)(file)
+        .map_err(|error| io_fault(name(), " has no status to read: ", &error))?;
     if !status.regular {
-        return Err(Refusal::refused(text!(name(), " is not a regular file")));
+        return Err(Refusal::refused(try_text!(
+            name()?,
+            " is not a regular file"
+        )?));
     }
     let size = status.size;
     if size > limit {
-        return Err(Refusal::refused(text!(
-            name(),
+        return Err(Refusal::refused(try_text!(
+            name()?,
             " exceeds ",
-            limit.to_string(),
+            limit,
             " bytes"
-        )));
+        )?));
     }
     let data = block_of(status.block)
         .and_then(|block| (steps.read)(file, size.saturating_add(1), block))
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
+        .map_err(|error| io_fault(name(), " cannot be read: ", &error))?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
-        return Err(Refusal::refused(text!(name(), " grew while it was read")));
+        return Err(Refusal::refused(try_text!(
+            name()?,
+            " grew while it was read"
+        )?));
     }
     Ok(data)
 }

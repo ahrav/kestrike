@@ -5,6 +5,7 @@ use super::level::wilson;
 use super::values::digest;
 use super::vocabulary::{EDGE_FLOOR, H, QUANTILE_FLOOR, TAIL};
 use crate::decimal::Decimal;
+use crate::hit_gate::statistics::grow;
 use crate::hit_gate::{
     ADMITTED, ATTEMPTED, END, HEADER_KEYS, INTENDED, MAX_REQUESTS, QUANTILES, RECORD, Refusal,
     SOURCE, STRATA, STRATUM, Sample, Stratum, integer, latency_us, microseconds, ms, parse,
@@ -231,7 +232,7 @@ fn checked_samples(
 ) -> Result<Vec<Sample>, Refusal> {
     let what = Text::from("a sample");
     let mut samples = Vec::new();
-    let unreserved = reserve(&mut samples, count, "the samples of the file").err();
+    let unreserved = grow(&mut samples, count, "the samples of the file").err();
     let length = python::len(records);
     // The first sample-validation failure, then a refused reservation, takes effect only if every line
     // parses, so a later line that is no JSON refuses the file with the parse's sentence.
@@ -342,7 +343,7 @@ pub fn per_request(
     }
     let mut buckets: [Vec<u64>; STRATA.len()] = Default::default();
     for (bucket, count) in buckets.iter_mut().zip(strata) {
-        reserve(bucket, count, "the latencies of a stratum")?;
+        grow(bucket, count, "the latencies of a stratum")?;
     }
     let mut routed = [0_usize; STRATA.len()];
     let mut residual = [0_usize; STRATA.len()];
@@ -374,7 +375,7 @@ pub fn per_request(
                     at
                 }
             };
-            reserve(&mut lists[at], 1, "the hit latencies of a record size")?;
+            grow(&mut lists[at], 1, "the hit latencies of a record size")?;
             lists[at].push(latency);
         }
     }
@@ -383,7 +384,7 @@ pub fn per_request(
     }
     let edge = edge_limits(policy, spec, workload)?;
     let mut hits = Vec::new();
-    reserve(
+    grow(
         &mut hits,
         routed[Stratum::Hit as usize],
         "the routed hit latencies",
@@ -520,35 +521,6 @@ fn reason(errors: usize) -> Vec<Text> {
         errors,
         " error outcomes cannot be censored at a deadline"
     )]
-}
-
-#[cfg(test)]
-thread_local! {
-    static GRANTS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-/// `granted` holds outside tests, and in them while [`GRANTS`] holds `None` or a count above 0, which
-/// it lowers by one.
-fn granted() -> bool {
-    #[cfg(test)]
-    return GRANTS.with(|grants| match grants.get() {
-        Some(0) => false,
-        Some(left) => {
-            grants.set(Some(left - 1));
-            true
-        }
-        None => true,
-    });
-    #[cfg(not(test))]
-    true
-}
-
-fn reserve<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
-    if granted() && values.try_reserve(count).is_ok() {
-        Ok(())
-    } else {
-        Err(Refusal::fault(text!(what, " do not fit in memory")))
-    }
 }
 
 fn whole(value: &Value) -> Option<u64> {

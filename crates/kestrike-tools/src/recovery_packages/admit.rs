@@ -84,7 +84,7 @@ pub fn complete_lines(text: &Text) -> Vec<Text> {
 ///
 /// # Errors
 ///
-/// `copied` returns a [`Kind::Fault`] naming `what` if the reservation fails.
+/// A refused reservation returns [`room`]'s fault.
 fn copied(text: &Text, range: &Range<usize>, what: &str) -> Result<Text, Refusal> {
     let mut space = Vec::new();
     room(&mut space, range.len(), what)?;
@@ -355,8 +355,8 @@ const REPLACEMENT: &str = "\u{fffd}";
 ///
 /// # Errors
 ///
-/// `assembled` returns a [`Kind::Fault`] naming `what` if the reservation fails, or if the second
-/// call yields a different total byte length than the first.
+/// A refused reservation returns [`room`]'s fault. A different total byte length in the second
+/// call returns a [`Kind::Fault`] naming `what`.
 fn assembled<'a, I>(pieces: impl Fn() -> I, what: &str) -> Result<String, Refusal>
 where
     I: Iterator<Item = &'a str>,

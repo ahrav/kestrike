@@ -22,7 +22,7 @@ use crate::hit_gate::run_support::{
 };
 use crate::hit_gate::test_support::{
     CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again,
-    repeated, top,
+    plain_scratch, repeated, sparse, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, Refusal, admit, campaign_id, campaign_seed, obligation_ids,
@@ -2014,6 +2014,44 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(std::str::from_utf8(&err), Ok("hit-gate: refused: \n"));
     assert_eq!(failed, 120, "the failed write's exit");
     assert_eq!(bytes, 0, "bytes asked");
+}
+
+/// The manifest path fits both limits; quoting each control byte takes four bytes. Both limits
+/// refuse the file buffer, but only the larger one holds the full diagnostic.
+#[test]
+fn a_refused_file_buffer_reaches_stderr_and_preserves_the_receipt() {
+    let scratch = plain_scratch("gate-read-diagnostic");
+    let mut root = scratch.0.clone();
+    for _ in 0..9 {
+        root.push("\x01".repeat(240));
+    }
+    let manifest = root.join(MANIFEST);
+    fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    sparse(&File::create(&manifest).unwrap(), 1 << 20);
+    let receipt = scratch.0.join("receipt");
+    file(&receipt, b"earlier\n");
+    let args = [
+        "judge".into(),
+        "--campaign".into(),
+        "unused".into(),
+        "--output".into(),
+        receipt.clone().into_os_string(),
+    ];
+    let quoted = manifest.to_str().unwrap().replace('\x01', "\\x01");
+    let whole = format!(
+        "hit-gate: refused: manifest '{quoted}' cannot be read: the bytes do not fit in memory\n"
+    );
+    for (limit, expected) in [
+        (64 << 10, whole.as_str()),
+        (8 << 10, "hit-gate: refused: \n"),
+    ] {
+        let (mut out, mut err) = (Vec::new(), Vec::with_capacity(whole.len()));
+        let code = limited(limit, || command(&root, &args, &mut out, &mut err));
+        assert_eq!(code, 2);
+        assert!(out.is_empty());
+        assert_eq!(err, expected.as_bytes());
+        assert_eq!(fs::read(&receipt).unwrap(), b"earlier\n");
+    }
 }
 
 /// The script prints the campaign line and then faults where the cell's key holds a lone surrogate;

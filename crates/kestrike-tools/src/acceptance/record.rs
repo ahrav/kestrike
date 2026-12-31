@@ -20,6 +20,9 @@ use crate::text::{Text, text};
 /// The subject a refusal of the acceptance record names.
 pub const SUBJECT: &str = "acceptance record";
 
+/// The prefix of a rule refusal that readiness can match to a member of its inputs or index.
+pub(crate) const MALFORMED: &str = "malformed ";
+
 /// The five columns of the acceptance record, in the order of the record's top-level `columns`.
 pub const COLUMNS: [&str; 5] = [
     "safety",
@@ -155,7 +158,7 @@ pub fn need(condition: bool, message: impl FnOnce() -> Text, what: &str) -> Resu
     if condition {
         return Ok(());
     }
-    Err(Refusal::refused(text!("malformed ", what, ": ", message())))
+    Err(Refusal::refused(text!(MALFORMED, what, ": ", message())))
 }
 
 pub(super) fn refuse(condition: bool, message: impl FnOnce() -> Text) -> Result<(), Refusal> {

@@ -3,7 +3,7 @@
 use std::cmp::Ordering;
 
 use crate::hit_gate::Refusal;
-use crate::text::Text;
+use crate::text::{Text, try_text};
 
 const RESERVATION: &str = "the integer's limbs exceed the memory the allocator grants";
 
@@ -15,7 +15,7 @@ pub(crate) struct Natural {
 }
 
 fn reservation_fault() -> Refusal {
-    Refusal::fault(Text::from(RESERVATION))
+    Refusal::fault_or_unfit(try_text!(RESERVATION))
 }
 
 fn reserved(count: usize) -> Result<Vec<u64>, Refusal> {

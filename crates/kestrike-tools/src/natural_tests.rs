@@ -157,7 +157,16 @@ fn the_order_is_the_u128_order() {
 fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
     let one = natural(1);
     let (refused, bytes) = asked(|| one.shifted(1 << 63));
-    assert_eq!(fault(refused), RESERVATION);
+    assert_eq!(
+        fault(refused),
+        "the integer's limbs exceed the memory the allocator grants"
+    );
+    let denied = crate::heap::limited(0, || one.shifted(64));
+    assert_eq!(
+        denied,
+        Err(Refusal::unfit()),
+        "the fault's sentence did not fit"
+    );
     assert!(
         bytes >= 1 << 60,
         "the shift asked the allocator for {bytes} bytes"

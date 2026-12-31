@@ -886,6 +886,20 @@ fn value_of(outcome: &Result<Value, Refusal>) -> &Object {
     }
 }
 
+#[test]
+fn a_lane_read_keeps_the_mark_if_its_path_cannot_be_written() {
+    let path = Text::from("lane/receipt.json");
+    let fault = Refusal::fault(Text::from(
+        "lane receipt 'lane/receipt.json' cannot be read: the bytes do not fit in memory",
+    ));
+    assert_eq!(
+        crate::heap::limited(0, || super::posix(fault, &path)),
+        Refusal::unfit()
+    );
+    let (mark, bytes) = crate::heap::asked(|| super::posix(Refusal::unfit(), &path));
+    assert_eq!((mark, bytes), (Refusal::unfit(), 0));
+}
+
 fn kind_of(outcome: &Result<Value, Refusal>) -> Kind {
     match outcome {
         Ok(value) => panic!("a refusal, not {value:?}"),

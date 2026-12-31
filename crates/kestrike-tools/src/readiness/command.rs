@@ -474,16 +474,21 @@ fn judged(
 
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
 /// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
-/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`. A refusal
-/// of [`Refusal::unfit`] returns as it came, ahead of both lookups: it names no member to place, and
-/// a lookup asks the allocator that has just refused.
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`.
+/// Both lookups match a malformed-input rule. A fault, even one reworded as a refusal of a
+/// rehearsal read, skips the allocations of those lookups.
 fn placed(
     refusal: Refusal,
     record: &Value,
     inputs: Option<&Value>,
     committed: &Committed,
 ) -> Refusal {
-    if refusal.is_unfit() {
+    if refusal.kind() == hit_gate::Kind::Fault
+        || !refusal
+            .sentence()
+            .as_bytes()
+            .starts_with(acceptance::MALFORMED.as_bytes())
+    {
         return refusal;
     }
     let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
@@ -670,16 +675,8 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
     stream.flush()
 }
 
-/// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
-/// The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing of the
-/// allocator; every other line is formatted.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
-    let wrote = if refusal.is_unfit() {
-        written(err, "readiness: refused: \n")
-    } else {
-        written(err, &format!("{TOOL}: refused: {refusal}\n"))
-    };
-    wrote.map_or(STREAM_FAILED, |()| 2)
+    refusal.report(err, "readiness: refused: \n")
 }
 
 #[cfg(test)]

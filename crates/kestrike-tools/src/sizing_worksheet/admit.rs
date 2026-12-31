@@ -22,7 +22,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{IDENTITY, evidence_problem, floor_kind, identity_values};
 use crate::natural::Natural;
 use crate::python::{equal, format_g, iterated, len, less, repr, same, str_of, truthy};
-use crate::text::{Piece, Text, text};
+use crate::text::{Text, TryPiece, text, try_text, try_written};
 
 /// The value `admit` gives an input, or `None` for a missing input, with the conditions of the value or
 /// the one reason the input is missing. A `null` value also gives `None`: with no text for a structural
@@ -116,10 +116,10 @@ impl<'a> Context<'a> {
 /// evidence file faults. On the measured path it faults if several values of `name` match the scenario's
 /// quantile, and where one matches, if a count of the value is no integer from 0 to 2^64 - 1, then if the
 /// quantile is none of [`QUANTILES`]. The reference whose read faulted gets no entry in the evidence
-/// table, and the entries of earlier reads stay. A fault's sentence names the input whose member failed,
-/// which for a fault inside an `at` input is that `at` input. The [`Refusal::unfit`] of
-/// [`identity_values`] keeps its empty sentence: `admit` returns it unchanged where the decode of a
-/// measured value's cell key fails a reservation.
+/// table, and the entries of earlier reads stay. A worded fault names the input whose member failed,
+/// which for a fault inside an `at` input is that `at` input. [`Refusal::unfit`] keeps its empty
+/// sentence on a failed reservation in [`identity_values`], an evidence read or a limb calculation,
+/// and when reserving the input name and sentence fails.
 pub fn admit(
     name: &Text,
     entry: &Value,
@@ -554,7 +554,7 @@ fn measured(
     let reference = required(name, value, "the value", "evidence")?;
     if let Some(problem) = context
         .evidence_problem(reference)
-        .map_err(|refusal| fault(name, refusal.sentence()))?
+        .map_err(|cause| input_fault(name, cause))?
     {
         return Ok(missing(text!(name, ": ", problem)));
     }
@@ -564,7 +564,7 @@ fn measured(
     let exceedances = Natural::from_u64(samples)
         .and_then(|samples| samples.product(denominator - numerator))
         .and_then(|product| product.nearest(denominator, 0))
-        .map_err(|refusal| fault(name, refusal.sentence()))?;
+        .map_err(|cause| input_fault(name, cause))?;
     let mut admitted = vec![
         text!(
             name,
@@ -606,8 +606,19 @@ fn non_null(value: &Value) -> Option<Value> {
     }
 }
 
-fn fault(name: &Text, what: impl Piece) -> Refusal {
-    Refusal::fault(text!("sizing input ", name.repr(), ": ", what))
+fn input_fault(name: &Text, cause: Refusal) -> Refusal {
+    if cause.is_unfit() {
+        cause
+    } else {
+        fault(name, cause.sentence())
+    }
+}
+
+fn fault(name: &Text, what: impl TryPiece) -> Refusal {
+    let quoted = try_written(|out| name.write_repr(out, |_| false));
+    Refusal::fault_or_unfit(
+        quoted.and_then(|quoted| try_text!("sizing input ", quoted, ": ", what)),
+    )
 }
 
 fn object_of<'v>(name: &Text, value: &'v Value, holder: &str) -> Result<&'v Object, Refusal> {

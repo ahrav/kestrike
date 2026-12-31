@@ -52,7 +52,7 @@ fn read_document_with(
     load: Load<'_>,
 ) -> Result<(Value, String), Refusal> {
     let data = load(path, form)?;
-    let what = text!("manifest ", spelled(path, form));
+    let what = text!("manifest ", spelled(path, form).as_ref());
     let document = decode(&data, &what)?;
     if let Err(error) = check_manifest(&document) {
         return Err(match error.sentence() {
@@ -155,7 +155,7 @@ pub(super) fn obligation_ids_using(
     decode: Decode,
 ) -> Result<ObligationIds, Refusal> {
     let data = read_file(path, form, &Text::from("catalog"), None)?;
-    let what = text!("catalog ", spelled(path, form));
+    let what = text!("catalog ", spelled(path, form).as_ref());
     let document = decode(&data, &what)?;
     let fault = |rest: Text| Refusal::fault(text!(what, rest));
     let Value::Object(top) = &document else {

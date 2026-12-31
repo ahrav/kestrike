@@ -692,6 +692,17 @@ fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
             Some("an arm's lags do not fit in memory"),
             "{name}"
         );
+        let marked = crate::heap::limited(0, || reserve(&mut values, 4, "an arm's lags"))
+            .expect_err("neither the list nor its diagnostic fits");
+        for (failure, expected) in [
+            (refusal, "an arm's lags do not fit in memory"),
+            (marked, "MemoryError: "),
+        ] {
+            assert_eq!(
+                crate::hit_gate::judgment::reason(&failure),
+                Value::String(Text::from(expected))
+            );
+        }
         assert_eq!(values, [7], "{name}");
         assert!(
             reserve(&mut values, 4, "an arm's lags").is_ok(),

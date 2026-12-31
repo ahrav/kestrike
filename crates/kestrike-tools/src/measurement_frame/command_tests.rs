@@ -1175,6 +1175,50 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(bytes, 0, "bytes asked");
 }
 
+/// A refused median copy names the copy when its sentence fits, even when the whole line does
+/// not. A sink accepting full writes gets one write if the line fits or the fault is marked.
+#[test]
+fn a_failed_median_reservation_reaches_the_refusal_line() {
+    struct Line {
+        bytes: Vec<u8>,
+        writes: usize,
+    }
+    impl Write for Line {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.write(bytes)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    const SENTENCE: &str = "the median's copy exceeds the memory the allocator grants";
+    let whole = format!("measurement-frame: refused: {SENTENCE}\n");
+    for (limit, expected) in [
+        (256, whole.as_str()),
+        (SENTENCE.len(), &whole),
+        (0, "measurement-frame: refused: \n"),
+    ] {
+        let mut err = Line {
+            bytes: Vec::with_capacity(256),
+            writes: 0,
+        };
+        let exits = limited(limit, || {
+            let fault = crate::measurement_frame::median(&[1.0; 128]).unwrap_err();
+            (
+                refused(&mut err, &fault),
+                refused(&mut Full, &fault),
+                refused(&mut Unflushed, &fault),
+            )
+        });
+        assert_eq!(exits, (2, 120, 120));
+        assert_eq!(err.bytes, expected.as_bytes());
+        if limit != SENTENCE.len() {
+            assert_eq!(err.writes, 1);
+        }
+    }
+}
+
 #[test]
 fn a_standard_stream_opened_for_reading_fails_its_write_with_120() {
     let tree = tree(&[]);
