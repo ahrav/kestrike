@@ -26,6 +26,8 @@
 /// OPEN-COMMAND-MEMORY, a premise: a kill gives the memory of an open write to others, and the drive goes on taking
 /// bytes from it until the next open. A reset leaves that memory as it was.
 /// STOPPED-ENDS-LANDING, a premise with the switch `DISABLE`: the next open ends every write of the ended tenure.
+/// Behind a kill the next open stands for the first disable of the controller, in both premises. A start's proof under a
+/// mark of the running boot can make that disable ahead of the connect.
 /// DURABLE, a premise: what landed is on the drive behind every cut.
 module rewrite {
   /// The steps of a run. A bound of 0 counts none, and the search is of the whole state graph.
@@ -473,9 +475,8 @@ module rewrite {
       doubted: if (kind == "kill") st.doubted.union(st.flying.map(a => a.entry.id)) else st.doubted,
       out: Set(), overdue: Set(), ended: Set(), unwell: Set()}
   }
-  /// The next start on the same host. Its connect disables the controller, which ends each write that is still open and
-  /// cuts the ones under way (`cut`). A warm open lists what the checkpoint and the journal name, less what the store
-  /// bars. A cold open lists nothing.
+  /// The next start on the same host. The step ends each write that is still open and cuts the ones under way (`cut`).
+  /// A warm open lists what the checkpoint and the journal name, less what the store bars. A cold open lists nothing.
   action open(kind: str, cut: Set[Attempt]): bool = all {
     tick, st.phase == "down", cut.forall(a => st.flying.contains(a)), DRIVE == "whole" implies cut == Set(),
     st' = {

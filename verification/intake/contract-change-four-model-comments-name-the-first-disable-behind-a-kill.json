@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-four-model-comments-name-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "Comments of quint/displaced.qnt, quint/siblings.qnt, quint/rewrite.qnt and quint/following.qnt. Each model has one step for the end of a killed process's open writes, and its comment put that end at the disable in the connect. It now says that behind a kill the step stands for the first disable of the controller, by a start's proof under a mark of the running boot or else by the first connect. Each file is the same text once its comment lines are out. The 19 traces of the siblings and the displaced replay hold the new digest of their model and no other change.",
+  "property_action": {
+    "action": "none",
+    "reason": "No transition, invariant or property of a model changes, so no contract of a model moves."
+  }
+}

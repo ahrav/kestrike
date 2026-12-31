@@ -233,7 +233,8 @@ module following {
     val e = lead.e + 1
     emptied(committed(s, 0, { ...lead, owner: h, under: e, e: e }), h, { ph: "led", g: lead.g, e: e })
   }
-  /// The owner's restart. Its connect ends the open writes of its own host.
+  /// The owner's restart. It ends the open writes of its own host. Behind a kill the step stands for the first disable
+  /// of the controller, which a start's proof under a mark of the running boot can make ahead of the connect.
   action restart(h: str): bool = all {
     over(st, h), st.records.get(0).owner == h,
     st.records.get(0).g == 2 or not(st.marked.contains(h)), moved(ended(led(st, h), h, SHARDS))

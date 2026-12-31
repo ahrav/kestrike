@@ -58,7 +58,7 @@ module siblings {
   }
   action counted = all {turn < BOUND, turn' = turn + 1}
   /// The range's next tenure opens on a controller that is up, for a range whose word reads "down" or "quiet",
-  /// once the range is drained. The disable in a connect ends each write and the next process
+  /// once the range is drained. The step `connect` ends each write and the next process
   /// counts from zero, so a range is drained behind it.
   action start(r: int): bool = all {counted, st.proc == "running", st.ctrl == "up",
     rng(r).word == "down" or rng(r).word == "quiet",
@@ -158,7 +158,7 @@ module siblings {
   /// The holder disables the controller once it reads that no owner serves and that every owner has given up its
   /// native calls.
   /// The disable clears the failure flag and ends every tenure. By the premise STOPPED-ENDS-LANDING of
-  /// `docs/storage-assumptions.md` it ends each write that can still land, as the disable in a connect does.
+  /// `docs/storage-assumptions.md` it ends each write that can still land, as the step `connect` does behind a kill.
   /// The completions the driver makes up for those writes lower no range's `owed`.
   action disable = all {counted, st.proc == "running", st.ctrl != "disabled", noneServes, allGaveUp,
     st' = {...st, ctrl: "disabled",
@@ -178,8 +178,9 @@ module siblings {
   action kill = all {counted, alive,
     st' = {...st, proc: "ended", last: if (anyOpen) "cut" else "kill"}
   }
-  /// The next process connects. The disable in the connect ends each write that can still land and every
-  /// tenure: both ranges are down, and the process has accepted nothing.
+  /// The next process connects. Behind a kill the step stands for the first disable of the controller, which a
+  /// start's proof under a mark of the running boot can make ahead of the connect. It ends each write that can
+  /// still land and every tenure: both ranges are down, and the process has accepted nothing.
   action connect = all {counted, st.proc == "ended", st.restarts < RESTARTS,
     st' = {...st, proc: "running", ctrl: "up", restarts: st.restarts + 1,
       ranges: RANGES.mapBy(r =>

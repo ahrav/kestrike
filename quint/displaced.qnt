@@ -34,9 +34,11 @@
 ///   write its payload and a pass can publish.
 ///
 /// A road to a start, and the switch that lets it end the earlier writes:
-/// - "restart", on the same host: DISABLE, the controller's disable in the connect, ends every write of that host.
+/// - "restart", on the same host: DISABLE ends every write of that host. Behind a kill it stands for the first disable of
+///   the controller, by a start's proof under a mark of the running boot or else by the first connect. The model has one
+///   step for both, the start. Behind an orderly end the outgoing owner's drain ends those writes.
 ///   END_SELF, the preempt of the own key, stands beside it as a switch alone. A measured shared volume broke it.
-///   The connect of a start on another road ends the older writes of its own host as well.
+///   DISABLE ends the older writes of the starting host on each other road as well.
 /// - "takeover", on the other host: DETACH, the holder's detach with its two settled listings, ends every write of the
 ///   displaced host. END_FOREIGN, the preempt of the holder's key, ends them as well.
 /// - "attached", on the other host while the displaced one stays attached, as behind a planned transfer or where a

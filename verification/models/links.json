@@ -1074,7 +1074,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "Attach",
-      "abstraction": "The attach of the device under the name is the driver's connect, whose controller reset ends every command of an old tenure; the model takes that reset as its premise, and the simulated disk carries it in the crate's tests. Where several owners share one controller, an owner's attach of its range connects nothing: the commands of the range's old tenure end at that tenure's drained stop or at the holder's proven disable, and the model `quint/siblings.qnt` is the ground of the premise there, by its properties `tenuresLandInOrder` and `resetEndsEveryTenure`. The one write the model lands behind an attach is a stopped enrollment's first RESET root, through `LateFormat`. No label compare or successor write runs in this step.",
+      "abstraction": "The attach of the device under the name is the driver's connect. Behind a kill the step stands for the first disable of the controller, by a start's proof under a mark of the running boot or else by the first connect. The model takes it as its premise that the step ends every command of an old tenure, and the simulated disk carries it in the crate's tests. Where several owners share one controller, an owner's attach of its range connects nothing: the commands of the range's old tenure end at that tenure's drained stop or at the holder's proven disable, and the model `quint/siblings.qnt` is the ground of the premise there, by its properties `tenuresLandInOrder` and `resetEndsEveryTenure`. The one write the model lands behind an attach is a stopped enrollment's first RESET root, through `LateFormat`. No label compare or successor write runs in this step.",
       "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     },
     {
@@ -1151,7 +1151,7 @@
     },
     {
       "model": "tla/Device.tla", "kind": "action", "name": "OldFormat",
-      "abstraction": "A superseded enrollment's late RESET root stands for a command the old tenure issued that lands behind the successor write, until the attach of its device resets the controller.",
+      "abstraction": "A superseded enrollment's late RESET root stands for a command the old tenure issued that lands behind the successor write, until the attach of its device.",
       "note": "No code site: the step is the environment's or stands for effects outside the label compare and the successor write."
     },
     {
