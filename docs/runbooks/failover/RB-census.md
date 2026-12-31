@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 62 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -503,8 +503,10 @@
   2 is the refusal of any check of the load, so, under the unit's lock and behind the read of the unit's
   holds that the Action states, restore the previous `{config}` and start
   it behind the Action's wait, only where the
-  line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0 or
-  a removed `population_cap` over a directory file that lists no shard;
+  line names a check that this edit failed: `zone configuration refused: Zero(PopulationCap)`, a cap of 0, or
+  an earlier build's line for a removed `population_cap` over a directory file that lists no shard; where this
+  edit removed `population_cap`, this build's line for that file,
+  ``directory file: `shards` lists no shard, and a configuration with no `population_cap` takes the count of `shards` as its census cap, which must be above 0``;
   `zone configuration refused: PopulationCap`, a cap above 4096; a `configuration file: ...` line that names
   a line and a column, a syntax or field error of the edited file; or
   `configuration file: it belongs to a user other than root and this process's user`,
@@ -522,7 +524,8 @@
   opening words alone, and copy no word of it, as
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules: a line that an
   earlier build wrote can quote a value of the file. Every other line names a check that this edit did not
-  fail, as a `directory file: ...` line, a line on another field and a line on an input that stands in the
+  fail, as every other `directory file: ...` line, the line on the empty list `shards` where `{config}` held no
+  `population_cap` before the edit, a line on another field and a line on an input that stands in the
   state directory do. For such a line, where no line can be read, and where the restored file's start exits 2
   as well, restore nothing more and start nothing: keep the unit stopped and go to RB-control-plane step 3
   with the exit status. Keep `{directory_lock}` held in this shell through that step, whose repair of the
