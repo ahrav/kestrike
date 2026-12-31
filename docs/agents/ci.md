@@ -1225,34 +1225,19 @@ runner of the lane is measured.
 
 ### The verified branch
 
-Use the full [landing gate](#a-landing-gate-outside-the-workflow) before
-publication unless the queue enforces every condition below. The build lead
-enables the shorter path only after checking that consumers pin the proven
-commit, the publisher alone can advance `verified`, and the full run has
-a reserved host. Missing evidence keeps the full gate before the merge.
+The build lead advances `verified` after a batch lands. Check the full
+gate record from the trusted worker against the published tip, its tree,
+reserved base, ordered heads and required commands. For a generated merge
+commit, verify that the published tree and reservation match the tested
+ones. Never use a message reporting a pass as the record.
 
-1. Start with `main` and `verified` at the same fully tested commit.
-   Inspect each join against its first parent and the whole batch against
-   its base. Read both sides of renames. Admit only regular files. Allow
-   the root `README.md`, new Markdown entries in the decisions directory
-   once that directory is in use, and test-only changes under
-   `crates/kestrike-tools/tests/` for which the queue can select every
-   affected test. A reviewer must also confirm the scope. Exclude frozen
-   paths, storage format, recovery, consensus, shared interfaces, policy,
-   gate or judge inputs and their tests. Treat unknowns as full runs.
-2. On a clean worker outside the author's control, run all landing checks
-   except the workspace test suite on the same joins as usual. Run
-   `cargo check --locked --workspace` on the combined tree, the affected
-   suites and the documentation checks. Reject an empty test selection
-   for a changed test. Keep the commands, counts and results with the
-   reservation. Recheck the reservation before updating `main`.
-3. Start the full suite immediately on that exact commit. Reuse only the
-   matching trusted results of step 2. Hold the next publication until
-   the full gate passes and the publisher reads back the new `verified`
-   commit. Another batch may build meanwhile. A cancelled or incomplete
-   run leaves the hold in place. After a restart, compare both refs with
-   the records and resume the missing check or publication before merging.
-   Follow [Landing](../DECISIONS.md#landing) for repairs.
+Advance only by fast-forward to that batch tip on the first-parent history
+of `main`. Read back the commit and keep its gate record with the update.
+Missing or inconsistent evidence leaves the reference in place. Investigate
+a failed update without delaying a fully gated landing.
+
+A reader using `verified` fetches the commit, checks its record and pins
+that commit for the run. Keep existing pins. The branch can lag `main`.
 
 ### A landing gate outside the workflow
 
