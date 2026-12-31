@@ -6,13 +6,12 @@
 //! - For a given place and seal context, a value has one image. Bytes that no field names are zero.
 //! - A matching seal alone does not establish that the step is current or belongs at the requested place.
 
+pub use super::layout::MAX_BLOCKS;
 use super::layout::Step;
 use crate::storage::{Crc32c, IO_UNIT};
 
 /// Bytes in one logical block.
 pub const BLOCK: usize = IO_UNIT;
-/// Blocks in the largest request, 128 KiB.
-pub const MAX_BLOCKS: usize = 32;
 
 pub(crate) const SEAL: usize = 4;
 
@@ -32,8 +31,6 @@ pub enum Object {
 pub enum Misfit {
     /// This field, by its name in the object's table, holds what no such page holds at this place and under this name. The seal is a field, and so are the length and the zeros between the fields.
     Field(Object, &'static str),
-    /// A kind of record or of child that this build does not read.
-    Kind(Object, u64),
 }
 
 pub(crate) fn fit(fits: bool, object: Object, field: &'static str) -> Result<(), Misfit> {
