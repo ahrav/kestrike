@@ -121,7 +121,11 @@
 //! as it does for a missing record: the reads opened the record by its
 //! path, so a number that names no ring any more held a ring that left
 //! it, whose number another file can have taken, and the passes go on,
-//! while a number that still reads as a ring's fails the pass. Two
+//! while a number that still reads as a ring's fails the pass. A number
+//! that names no ring so counts as one that vanished, a sign the first
+//! time alone, so the limit stated above on a ring that moves before each
+//! read of its link holds as well for one that leaves its number between
+//! the read of its link and the open of its record. Two
 //! processes can hold one ring, as a parent and the child it forked do,
 //! and two readers of a round would read it at one time, each shown no
 //! table while the kernel prints the record for the other. The readers of
@@ -502,9 +506,12 @@ impl Host {
     /// and [`READS`] bounds the reads made again for it.
     ///
     /// A reader calls `matches` inside its read of a record, so `matches`
-    /// runs under the lock: it reads no ring's record through this call's
-    /// readers and enters no reading of the rings, which would wait on the
-    /// lock it stands under.
+    /// runs under the lock. While it runs, no other reader of the call
+    /// reads a ring's record: a `matches` that waits for another reader of
+    /// the call to read one waits for a reader that waits on it, and the
+    /// time a `matches` takes is time the call's other readers wait. The
+    /// lock is this call's own, so a reading of the rings that `matches`
+    /// starts takes another lock and is held by no reader of this call.
     ///
     /// # Errors
     ///
@@ -669,12 +676,13 @@ impl<'m, M: Fn(&str) -> bool> Reader<'m, M> {
     /// moved during one pass alone is read by the other. The passes go on
     /// while one shows a sign of a move: a number whose link reads as
     /// vanished for the first time, or names no ring any more for the first
-    /// time behind reads of its record that showed no table; a ring whose
-    /// `fdinfo` is missing while its number's link still reads as a
-    /// ring's; or rings at other
-    /// numbers than the pass before found them at. A number whose link
-    /// vanishes again is no sign, so a process that opens and closes files
-    /// at the same numbers throughout does not fail the pass. A ring's
+    /// time behind a record that was missing or showed no table at every
+    /// read; a ring whose `fdinfo` is missing while its number's link
+    /// still reads as a ring's; or rings at other numbers than the pass
+    /// before found them at. A number whose link vanishes again, or names
+    /// no ring again behind such a record, is no sign, so a process that
+    /// opens and closes files at the same numbers throughout does not fail
+    /// the pass. A ring's
     /// missing `fdinfo` under a link that stands is a sign at every pass
     /// that meets it: the ring's table is unread there, so the passes go
     /// on until one reads it or finds the link gone, and a ring whose

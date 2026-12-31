@@ -37,8 +37,9 @@ its time over them is the sum of its reads, where it was the largest
 reader's share. The listing of tables, the reads of links and the
 listing of threads stay on every reader, and a host with no ring pays
 nothing. A closing pass has one reader and takes the lock uncontended.
-The caller's `matches` runs under the lock, so it reads no ring's record
-through the call's readers and enters no reading of the rings.
+The caller's `matches` runs under the lock: while it runs, no other
+reader of the call reads a record, so it waits for no other reader of
+the call, and the time it takes is time those readers wait.
 
 Forms not taken. A lock for each reader, a lock around the reads made
 again alone, and a pause between two reads each leave a reader's first
