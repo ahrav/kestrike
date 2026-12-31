@@ -2420,6 +2420,129 @@ fn two_completions_of_no_command_spend_both_takes_and_the_posted_read_behind_the
     assert_eq!(ended.failure, Some(stalled));
 }
 
+thread_local! {
+    /// `CANCELLED_BEHIND` records `(read.id, read.stalled, traced_picks())` each time a close cancels a read.
+    static CANCELLED_BEHIND: std::cell::RefCell<Vec<(u64, bool, usize)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// `traced_picks` counts the reserving double's picks since the active `traced` call began.
+fn traced_picks() -> usize {
+    gate_fixture::PICK_EVENTS.with_borrow(|events| {
+        (events.iter().flatten())
+            .filter(|event| matches!(event, PickEvent::Pick { .. }))
+            .count()
+    })
+}
+
+fn note_cancelled_behind(read: &super::Read) {
+    CANCELLED_BEHIND.with_borrow_mut(|met| met.push((read.id, read.stalled, traced_picks())));
+}
+
+/// With one command left after its final poll, the close takes twice, then cancels the read whose completion
+/// remains posted. The close compares zero bytes of that read.
+/// Two workload reads stay held through the read-back.
+/// When the read-back ends, the device posts four completions and returns one per pick.
+/// The device returns the first read's completion, two injected completions for later generations of the second
+/// read's slot, then the second read's completion.
+/// The second read's deadline falls after its cancel.
+/// The test increments the second read's expected content generation.
+/// Comparing the second read's bytes against the incremented generation would produce a `Bytes` failure.
+/// The pick of the close's last poll completes the first read, leaving one command in the table.
+/// The bound then allows two takes, and each take reaps one injected completion.
+/// Three picks after the device posts the completions, the close cancels only the second read.
+/// At its cancel, the second read's `stalled` flag is `false`.
+/// Because the soak requested the cancellation, the close reports its failure as `None`.
+/// The volume counts both injected completions as stale.
+/// The two-take bound leaves the second read's posted completion pending at its cancel.
+#[test]
+fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behind_them_is_cancelled_uncompared()
+ {
+    use crate::storage::device::sim::Injection;
+    use crate::storage::device::{Completion, DeviceStatus};
+    let _uncapped = Uncapped;
+    let storage = soak_storage(&SMALL_BODIES, TestPlatform::heap(4096));
+    let arena = sim_arena();
+    let config = SoakConfig {
+        patience: PATIENT.patience,
+        ..SMALL_BODIES
+    };
+    let (mut soak, control, _registry) = reserved_soak(&storage, &arena, config);
+    publish(&mut soak, 0);
+    assert!(
+        soak.witnesses.served,
+        "premise: the volume served, so the close reads its key back"
+    );
+    let tokens = held_reads(&mut soak, &control, 0, 2);
+    soak.poll();
+    assert_eq!(
+        (soak.reads.len(), soak.failure()),
+        (2, None),
+        "premise: the device holds both reads"
+    );
+    let last = soak.reads.last_mut().expect("two reads");
+    last.generation += 1;
+    let kept = last.id;
+    let stale = soak.volume.report().stale;
+    let passes = Rc::new(Cell::new(0_u32));
+    let posted_behind = Rc::new(Cell::new(0_usize));
+    let (heads, picked, device) = (
+        Rc::clone(&passes),
+        Rc::clone(&posted_behind),
+        control.clone(),
+    );
+    super::AT_EXPIRY.set(Some(Box::new(move |head| {
+        let reads = |command: &crate::storage::device::sim::HeldCommand| {
+            command.operation == Operation::Read && !command.posted
+        };
+        if head && heads.get() < 2 && device.held().iter().filter(|held| reads(held)).count() == 2 {
+            heads.set(heads.get() + 1);
+            if heads.get() == 2 {
+                device.release(tokens[0]);
+                device.post(tokens[0]);
+                // Both injected completions name later generations of the second read's slot, so the volume
+                // counts them as stale.
+                for generation in [1, 2] {
+                    device.inject(
+                        Completion {
+                            token: CommandToken::from_raw(tokens[1].raw() + (generation << 16)),
+                            status: DeviceStatus::Kernel(4096),
+                        },
+                        Injection::Foreign,
+                    );
+                }
+                device.release(tokens[1]);
+                device.post(tokens[1]);
+                gate_fixture::PICK_CAP.set(Some(1));
+                picked.set(traced_picks());
+            }
+        }
+    })));
+    CANCELLED_BEHIND.take();
+    soak.observe_cancel = Some(note_cancelled_behind);
+    let (ended, _events) = gate_fixture::traced(|| soak.close());
+    super::AT_EXPIRY.take();
+    assert_eq!(
+        passes.get(),
+        2,
+        "premise: the device posted its four completions at the head of the read-back's last pass"
+    );
+    let cancelled: Vec<(u64, bool, usize)> = (CANCELLED_BEHIND.take().into_iter())
+        .map(|(id, stalled, picks)| (id, stalled, picks - posted_behind.get()))
+        .collect();
+    let (Closed::Drained(volume) | Closed::Retained(volume)) = ended.closed;
+    assert_eq!(
+        (
+            cancelled.as_slice(),
+            volume.report().stale - stale,
+            ended.failure
+        ),
+        (&[(kept, false, 3)][..], 2, None),
+        "(the reads the close's cancels met, each by its identity, its Stalled mark and the picks between the \
+         posting and its cancel, the completions the volume counted as stale, the close's failure)"
+    );
+}
+
 /// A take reaches a due read's completion that the full pick of the deadline's poll left at the device. A read
 /// stands on each of the shape's eight read commands, and the open fill holds one write at the device. As the
 /// clock reaches the reads' deadlines nine completions stand posted, one more than a pick takes: seven reads',
