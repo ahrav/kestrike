@@ -22,9 +22,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +32,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::linux::{
-    End, Markers, end_of, ended_by, parent_by, pieces, read_of, run_tool, section, send,
+    End, Markers, end_of, ended_by, parent_by, parent_refusal, pieces, read_of, run_tool, section,
+    send,
 };
 use super::runner::{
     appended, appended_within, caller_refusal_by, ends_line, entered, home_refusal, leaf_refusal,
@@ -2019,33 +2020,60 @@ fn a_parent_that_does_not_resolve_or_resolves_to_another_directory_is_refused() 
     fs::create_dir(&other).unwrap();
     symlink(&named, &link).unwrap();
     let real = |path: &Path| fs::canonicalize(path);
-    assert_eq!(
-        parent_by(Some(link.as_os_str()), real),
-        Ok(real(&named).unwrap())
-    );
-    let unresolved = parent_by(Some(absent.as_os_str()), real).unwrap_err();
+    let parent = |spelled: &Path, resolved: &dyn Fn(&Path) -> io::Result<PathBuf>| {
+        parent_by(Some(spelled.as_os_str()), resolved).map(|(parent, _)| parent)
+    };
+    assert_eq!(parent(&link, &real), Ok(real(&named).unwrap()));
+    let unresolved = parent(&absent, &real).unwrap_err();
     let lead = format!(
         "the work directory's parent {} cannot be resolved: ",
         absent.display()
     );
     assert!(unresolved.starts_with(&lead), "{unresolved}");
     assert_eq!(
-        parent_by(Some(named.as_os_str()), |_| Err(io::Error::other(
-            "no resolution"
-        ))),
+        parent(&named, &|_| Err(io::Error::other("no resolution"))),
         Err(format!(
             "the work directory's parent {} cannot be resolved: no resolution",
             named.display()
         ))
     );
-    let elsewhere = other.clone();
     assert_eq!(
-        parent_by(Some(named.as_os_str()), move |_| Ok(elsewhere)),
+        parent(&named, &|_| Ok(other.clone())),
         Err(format!(
             "the work directory's parent {} names another directory than {}, the path its links \
              resolve to by their text",
             named.display(),
             other.display()
+        ))
+    );
+}
+
+/// The parent is judged on the status that the lookup of its resolved path read. Here another directory stands
+/// at that path once the lookup has read a directory that every user can write: the parent is refused. A
+/// judgment that looks the path up again reads the directory that stands there now and takes the parent.
+#[test]
+fn a_parent_is_judged_on_the_directory_that_its_resolved_lookup_read() {
+    let scratch = Scratch::new("suite-parent-judged");
+    let [named, private, away] = ["named", "private", "away"].map(|name| scratch.0.join(name));
+    fs::create_dir(&named).unwrap();
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&named, fs::Permissions::from_mode(0o777)).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    let real = fs::canonicalize(&named).unwrap();
+    let resolved = |path: &Path| fs::canonicalize(path);
+    let (parent, found) =
+        parent_by(Some(named.as_os_str()), resolved).expect("the parent is found");
+    fs::rename(&named, &away).unwrap();
+    fs::rename(&private, &named).unwrap();
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    assert_eq!(
+        parent_refusal(&parent, &found, user),
+        Some(format!(
+            "the work directory's parent {} can be written by its group or by other users and is not \
+             sticky, so another user can rename the tool's directory there; name another directory in \
+             TMPDIR",
+            real.display()
         ))
     );
 }

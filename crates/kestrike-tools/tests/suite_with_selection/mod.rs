@@ -402,11 +402,19 @@ impl Plan {
 
     /// What the tool prints on standard output ahead of the judge's report: the build step's text, then
     /// for each stream in the table's order the text of its calls and, where its test programs wrote to
-    /// standard error, the tool's line and what they wrote, ended at a line end.
+    /// standard error, the tool's line and what they wrote, ended at a line end. A call's text that ends at
+    /// no line feed gets one where a further call or a further stream follows.
     fn printed(&self) -> String {
         let mut printed = self.text(&BUILD);
-        for (stream, calls) in STREAMS {
-            printed.push_str(&self.text(calls));
+        for (place, (stream, calls)) in STREAMS.iter().enumerate() {
+            for (at, call) in calls.iter().enumerate() {
+                let text = self.of(call).printed();
+                printed.push_str(&text);
+                let last = place + 1 == STREAMS.len() && at + 1 == calls.len();
+                if !last && !text.is_empty() && !text.ends_with('\n') {
+                    printed.push('\n');
+                }
+            }
             let apart: String = calls
                 .iter()
                 .map(|call| self.of(call).text(&[Writer::Program]))
@@ -2591,12 +2599,7 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
         started.stderr.take().expect("standard error is a pipe"),
     );
     let code = ends(&mut started, "the first stream's end");
-    // The report is the last line of standard output, whatever stands between two streams' texts.
-    let (behind, reported) = rest
-        .strip_suffix('\n')
-        .and_then(|rest| rest.rsplit_once('\n'))
-        .expect("the report is the last line of standard output");
-    let judged = parse(reported).expect("the judge's report is JSON");
+    let judged = report(&planned, &(lead + &rest));
     assert_eq!(
         field(&judged, &["credited"]),
         &Value::Bool(false),
@@ -2617,11 +2620,6 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
         .map(|(_, calls)| planned.text(calls))
         .collect();
     assert!(later.starts_with(finished), "{later}");
-    assert!(
-        format!("{behind}\n") == format!("\n{later}"),
-        "standard output holds one line feed behind the first stream's text, and the later streams' \
-         texts as they were written"
-    );
     let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
     assert!(
         judged_text == format!("{ahead}\n{later}"),
