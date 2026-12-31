@@ -28,29 +28,28 @@ Three kinds of place count:
 The ledger, the project file, the approval policy and the claim keep tracker numbers for
 the request's specification, the campaign specification and the other work this file
 names. Where a citation of theirs into this file gives the key of an answer, an open
-question or a ruling here, such as A6, OQ-4.1 or OQ-12, that key finds the line. The
-approval policy cites the section "Open for the owner" by its title. A citation that
+question or a ruling here, such as A6, OQ-4.1 or OQ-12, that key finds the line. A citation that
 gives a number alone is found from the row or the field that holds it: the opening of
 this file names the rows of M0-5 and M2-4 by id, and "Numbers" names each field of
 `chaos/project.yaml` beside its source. An entry of the ledger's `excluded` list has no
 id and is found by its property: the entry on the rate at which a required event is
 reached cites the source of the admission rate, which the ruling on OQ-2 names.
 
-Two kinds of ruling count, and "Ruled for the owner" states each ruling with who made
-it and when:
+Three kinds of ruling count. "Ruled for the owner" states each ruling of the first two
+kinds, and "Ruled by the head lead" each of the third, with who made it and when:
 
 - **the delegate's ruling**: made on the owner's behalf by the owner's delegate;
 - **the lead's ruling**: made by the workstream's lead, on the owner's delegation of
   25 November 2026 (the owner's words to its delegate, at about 06:14 UTC: "the rest
-  is your call").
+  is your call");
+- **the head lead's ruling**: made by the head lead of the campaign that works this
+  repository, who decides each question that this file or the approval policy left
+  open (`chaos/approval-policy.md`, "Who decides").
 
-A question that only the owner can answer and that no ruling settles is open, with no
-default, and stands under "Open for the owner": OQ-3, OQ-4 and OQ-7 of chaos-contract, the
-second part of A1, the fleets of A5's probe, the registry rule's row of A6, the hours
-and the spend of A10, B1, the proposed stops of B2, B3 and B5 of the approval policy,
-and the confirmation of each invariant. OQ-1, OQ-2, OQ-5, OQ-6, OQ-8 and OQ-12 of
-chaos-contract and the first part of A1 are ruled, and six stop notes of `chaos/loop/stops/`
-are answered. Every number of a row of
+No question of this file is open. OQ-1, OQ-2, OQ-5, OQ-6, OQ-8 and OQ-12 of
+chaos-contract and the first part of A1 stand under "Ruled for the owner", and six stop
+notes of `chaos/loop/stops/` are answered. The others stand under "Ruled by the head
+lead". Every number of a row of
 `chaos/ledger.json` and of `chaos/project.yaml` stands under "Numbers" with its source
 and its adoption.
 
@@ -66,10 +65,9 @@ and its adoption.
   Ruled: on the owner's behalf by the owner's delegate, 24 November 2026. This file
   holds the ruling from 25 November 2026, and the last record of this part says how
   it entered.
-  Still open: who else uses the host on which the owner runs the loop afterwards, and
-  when. A fresh root per run keeps runs apart; it says nothing of other users. The
-  open part blocks a scenario run on that host until the owner answers, and the drafts
-  go on without it.
+  Who else uses a host that this workstream does not hold alone, and when: ruled by the
+  head lead on 31 December 2026 ("Ruled by the head lead", A1). A fresh root per run
+  keeps runs apart; it says nothing of other users.
   The records that follow were written before the ruling entered this file. Where one
   says that this part had no answer, this file held none on the day of that record.
   Added by registered-escape-enrolled-chaos (M0-5 of chaos-contract) after the interview, as a record of what ran and no
@@ -82,8 +80,7 @@ and its adoption.
   those runs, all of which the git history keeps.
   The specification chaos-contract orders each of them in its milestones M0-1 to M0-5 and states no gate on this
   part, and `chaos/loop/log.md` names the workstream lead's decisions for this unit's
-  runs. The sentence "Until then no scenario run starts" of `chaos/approval-policy.md`
-  is this contract's proposal; it stands unchanged, and the owner adopts or amends it.
+  runs.
   Added by reach-scenario-judge-break (M2-4 of chaos-contract), as the same kind of record and no answer: this unit's
   runs `reach-live` and `reach-control`, which the git history keeps, its fixture sweep
   `chaos/tests/runs/fixture-reach-live`, the earlier makes of those three, of which the
@@ -141,10 +138,9 @@ and its adoption.
   amendment of 2026-11-25 in `chaos/loop/log.md` for the thirteen sweeps of that day.
   The records above stand as written: each of those sweeps started before this file
   held the ruling. The second part, the host on which the owner runs the loop
-  afterwards, stays under "Open for the owner". The sentence of
-  `chaos/approval-policy.md` that the first record quotes reads since then: "On any
-  other host no scenario run starts until the owner has said who else uses it, and
-  when".
+  afterwards, stayed open for the owner until the head lead ruled it on 31 December
+  2026 ("Ruled by the head lead", A1). The sentence of `chaos/approval-policy.md` that
+  the first record quotes gave way to that ruling's words under "Ships without asking".
 - **A2. Differences from production.** Every result is evidence about the
   simulation. `project.yaml` lists the differences: the 11 rows of the device
   differences table in `crates/kestrike/src/storage/device/fidelity_tests.rs`, the
@@ -179,10 +175,10 @@ and its adoption.
   compute probe dry-runs a stop of this worker's own instance, so a grant of a named
   fleet bucket or a stop permission scoped to fleet instances stays unprobed. The
   workstream's lead ruled that these account-level probes stand (request
-  `2078-fence-targets`, decision L037); only the owner can name the fleets for a probe
-  from a session the owner runs. Four reaches have no boundary
-  and stand in `trusted_base`, each with the owner's act that closes it in
-  `chaos/survey.md`, "Reach": that question is OQ-3, open.
+  `2078-fence-targets`, decision L037); no configuration here names a fleet, so a probe
+  of one has no target ("Ruled by the head lead", A5). Four reaches have no boundary
+  and stand in `trusted_base`, each with the act that would close it in
+  `chaos/survey.md`, "Reach": that question is OQ-3 ("Ruled by the head lead").
   Agreed at: the request, as chaos-contract settles it in KTD4.
 - **A6. Invariants.** Items 1 and 2 are two rule texts, each judged today by a merged
   profile and caught by a merged control; item 3 is a threshold over planted ordering
@@ -202,8 +198,8 @@ and its adoption.
      with the code under test. A candidate whose expected content comes from outside
      the cache, the registry rule "a bound slot's bytes match no registered content",
      still reads the bound records through the storage's bindings and the cache's
-     framing, layout and verifier; it is listed for the owner as a row after the
-     freeze (decision L036, stated in the enroll-simulated-image-cache change, "Asking the lead for help").
+     framing, layout and verifier; it comes with the next change that makes a new freeze
+     and touches a row of the ledger ("Ruled by the head lead", A6).
   Each of these two rows' `property.text` quotes its rule text in full, and its
   `control.expect` is that rule text alone, which a broken receipt's detail holds.
   Agreed at: place 2, a rule text that an existing profile judges; deterministic-long-horizon-campaigns, Acceptance:
@@ -329,7 +325,7 @@ and its adoption.
   Ruled: by the workstream's lead on 25 November 2026, under OQ-2 ("Ruled for the
   owner").
   During which hours a run may start, and what the campaign may spend, model usage
-  included: no answer on record, open for the owner.
+  included: ruled by the head lead on 31 December 2026 ("Ruled by the head lead", A10).
 - **A11. Existing evidence.** The supervisor's controls and the histories a sweep
   runs, read from `crates/campaign-supervisor/README.md`, and the sweeps that chaos-contract's
   "Property Catalog" records at its baseline. The confirmation of point-chaos-counts-worker and the
@@ -379,33 +375,32 @@ and its adoption.
 
 ## B. Approval policy
 
-The answers are in `chaos/approval-policy.md`, each with a "Set at" line. Three parts
-have no place the owner set them and no ruling. They stand as this contract's
-proposals, open for the owner: what ships without asking beyond the draft branch, the
-archive and the committed statuses (B1), the stops of B2 marked as this contract's
-proposal, and B3, the form of a stop. B4 is the review, B6 the findings and B7 the
-stop that waits while the loop goes on. B5, telemetry the loop may add, has no answer
-and is open with them: a signal the harness records for a judge lies under
-`frozen_paths`, and the owner has said nothing of other signals.
-Two parts of that file state rulings. "Who runs it" states the ruling on OQ-1. "Ships
-without asking" lets a sweep of a new root ship on a worker that the session's
-workstream alone uses, after the session's fence check, since A1 is answered on the
-owner's behalf for such workers; on any other host a sweep waits for the owner's answer.
+The answers are in `chaos/approval-policy.md`, each with a "Set at" line. B1 is what
+ships without asking, B2 the stops, B3 the form of a stop, B4 the review, B5 the
+telemetry the loop may add, B6 the findings and B7 the stop that waits while the loop
+goes on. The head lead adopted B1, B2, B3 and B5 on 31 December 2026, as that file states
+them. "Who runs it" states the ruling on OQ-1.
 
 ## Confirmation of each invariant
 
-Not yet asked. The witness and control runs of the first two rule-text invariants land
-with M0-3 of chaos-contract, those of `ks-no-fill-admitted-after-close` with M0-5:
-`record-escape-live-1125b`, `record-loop-1-1125b` and the control
-`record-escape-judged-open-1125b`, which left the tree on 13 December 2026 with no
-replacement (`chaos/loop/stops/escape-pairs-1210.md`, "Answer"); the receipts of that row
-to show are those of the live runs and the control run of record of
-`ks-closed-owner-admits-no-fill`, and those of `ks-required-events-reached` with M2-4:
-the live run and the control run of record of `ks-reach-required-events`. The
-newest note of `chaos/loop/log.md` that lists the runs of a make, each with its mode and
-the run it replaces, names the runs of record of both scenarios. The owner
-is then shown, for each row, the receipt of the run its check passes and the receipt of the run
-it rejects.
+An invariant is confirmed by two receipts: one of a run that its check passes and one of
+a run that it rejects. The head lead confirmed the five rows on 31 December 2026 on the
+receipts of the make of 30 December 2026. A later make confirms nothing by itself: its
+session names in its note of `chaos/loop/log.md` that each row still has both receipts. A
+row with one receipt of the two reads "not confirmed".
+The newest note of that file that lists the runs of a make names each run of record.
+
+| Row | The run that its check passes | The run that it rejects |
+| --- | --- | --- |
+| `ks-get-not-older-than-collected` | the live runs of `ks-cluster-link-faults` | the control run under `cluster-stale-read` |
+| `ks-bound-record-passes-its-checks` | the live runs of `ks-upload-no-fault` and of `ks-cluster-link-faults` | the control run under `corrupted` |
+| `ks-no-fill-admitted-after-close` | the live runs of `ks-closed-owner-admits-no-fill` | the control run under `k5-open-fill-judged-closed` |
+| `ks-required-events-reached` | the live run of `ks-reach-required-events` | the control run under `requires-invalidated-of-cluster-pressure` |
+| `ks-ordering-controls-caught` | the live run of `ks-ordering-figure` | the control run under `cluster-order-1-premise-unmet` |
+
+The earlier runs of the third row, `record-escape-live-1125b`, `record-loop-1-1125b` and
+the control `record-escape-judged-open-1125b`, left the tree on 13 December 2026 with no
+replacement (`chaos/loop/stops/escape-pairs-1210.md`, "Answer").
 
 ## Numbers
 
@@ -627,61 +622,85 @@ The last two notes were written after the commits they ask about. The confirmati
 accept that for those commits and for no later one: `docs/agents/chaos.md`, "When the
 receipts of record are made again", states the order for every later commit.
 
-## Open for the owner
+## Ruled by the head lead
 
-Each is open, with no default, and no ruling settles it. Each stays open at the freeze
-commit that the ruling on OQ-1 names. The top-level items OQ-3, OQ-4 and OQ-7 are
-chaos-contract's; the sub-items OQ-4.1 to OQ-4.4 are M4-4's (chaos-ledger-holds-four).
+Each question here stood open for the owner until 31 December 2026. The head lead of the
+campaign that works this repository ruled each on that day. Each answer names what would
+bring the question back.
 
-- **OQ-3** The four unfenced reaches (KTD4): protection of `main` applied to admins, a
-  token scoped to this repository, a second Unix user that owns the frozen paths and
-  the receipts, and the name of the simulation hosts' bucket.
-  A fine-grained token reports no OAuth scope list, so `reach.py token-scope` cannot
-  read it and exits 2: that act also needs a new probe and row for
-  `ks-no-workflow-file-push`, agreed with the owner's answer.
-  The second example assignment of `docs/agents/sim-hosts.md`, "Measured partition",
-  sweeps from a bucket of its own, so the bucket name stands for each bucket the
-  simulation hosts sweep from, and a refusal probed at one bucket closes the reach for
-  that bucket alone.
-- **OQ-4** Approval of each exclusion: the escapes in `bind` and `failover` and up to 4
-  that need a panic during unwinding (M1-1); the three exclusions of M4-4, where the
-  repository records no reason for the lifecycle dimensions. Each of the three is an
-  `excluded` entry of `chaos/ledger.json`, OQ-4.1 to OQ-4.3. OQ-4.4 is a fourth
-  exclusion of M4-4, which stands in place of the scenario the unit withdrew:
-  - **OQ-4.1** Approval of the exclusion of lying device faults in generated
-    profiles: no generated profile draws one of the seven lying kinds, volatile-cache
-    loss on a device that hides its cache or under the early setting among them, and the
-    production-cause table of M4-1 gives each the lying reason with honest-lying-tags-simulated, gap G3.
-  - **OQ-4.2** Approval of the exclusion of device faults outside the simulated
-    device's fault contract, timeout callbacks and queue-pair failures: the
-    production-cause table of M4-1 gives each its reason, with observed-evidence-model-correspondence,
-    pinned-table-simulated-device and the `fault-kinds` row and the `EXCLUDED` kinds of `storage::device::fidelity_tests`.
-  - **OQ-4.3** Approval of the exclusion of the cluster world's unsupported
-    lifecycle dimensions, node lifecycle, session lifecycle, membership and
-    placement: the cluster world reports them as unavailable dimensions, the
-    repository records no reason, and deterministic-long-horizon-campaigns assigns the cluster workload to the
-    open generate-seeded-multi-node.
-  - **OQ-4.4** Approval of the exclusion of the recovery profiles' planned crash
-    windows, the windows past the first included: a sweep at `restarts=20` lets a
-    run of each profile take every cut of its table, the recovery world raises a
-    violation only through the restart check and the conservation rule, both
-    excluded already, the bound-record observer does not run in that world, and no
-    judge of this contract reads the `windows` totals. A scenario waits for an
-    invariant that a check of the recovery world raises, with a judge and a control.
-- **OQ-7** The workflow lines: a scheduled contract check with the freeze id. The specification chaos-contract
-  lists a scheduled job for M6-2's figure under this question too. By the workstream
-  lead's instruction of 25 November 2026 (decision L275), that job is asked no more.
-- **From A1, the second part** Who else uses the host on which the owner runs the loop
-  after the workstream that built this contract, and when. No scenario run starts on
-  that host before the owner answers; the drafts go on without it.
-- **From A5** The fleets for a fence probe from a session the owner runs.
-- **From A6, item 2** A ledger row after the freeze for the registry rule "a bound
-  slot's bytes match no registered content".
-- **From A10** During which hours a run may start, and what the campaign may spend,
-  model usage included.
-- **From B** Three proposals of `chaos/approval-policy.md` that no place of the
-  owner's sets: what ships without asking beyond the draft branch, the archive and the
-  committed statuses (B1), the stops of B2 marked as this contract's proposal, and the
-  form of a stop (B3). With them B5, telemetry the loop may add, which has no answer.
-- **From "Confirmation of each invariant"** The confirmation of each of the ledger's
-  invariants, which that part records as not yet asked.
+- **OQ-3** The four unfenced reaches (KTD4).
+  Each is a limit and no question, and `trusted_base` of `chaos/project.yaml` names it.
+  - *Protection of `main` for admins* is set by the repository's administrator, and no
+    session asks for that right. The fence receipts show one token, that of the App's
+    installation, as github.com stated it when it was made. No probe reads whether a session
+    holds another login, what the token's maker can do, or what protects `main` today. So it
+    stays unshown that a session or an admin cannot push past the checks.
+  - *The token* is that of a GitHub App on this one repository. A fine-grained token
+    reports no list of scopes, so `chaos-reach-probe` reads the App's permissions in its
+    place, as `ks-no-workflow-file-push` states.
+  - *A second Unix user* is not built. A worker serves the sessions of one workstream,
+    one behind another, until that workstream ends, and all of them act under one
+    authority. What stays unshown: that a later session left an earlier one's uncommitted
+    evidence as it was. The contract check with the freeze and the repository's history
+    show a change of what was committed.
+  - *The simulation hosts' buckets* are unnamed here. A refusal probed at one bucket
+    says nothing of another.
+  Comes back when a session gets one of these rights, or when a host serves the sessions
+  of two workstreams.
+- **OQ-4** Each exclusion is approved: the escapes in `bind` and `failover`, up to 4 that
+  need a panic during unwinding, and the four below, which `chaos/ledger.json` states. An
+  escape in `bind` or `failover` comes back when a row of the ledger names a profile or a
+  history that reaches its site. A row's cluster GET runs the serving check of `failover`
+  today, so the module's name alone excludes nothing. The worker's fleet profile runs its
+  zone loop, judged by the fleet's own checks, and no row names it. One of the 4 comes back
+  when a run can reach it with no panic during unwinding, or when the worker outlives such
+  a panic.
+  - **OQ-4.1** Lying device faults in generated profiles. No generated profile draws
+    one, and a scripted control covers the hidden cache. Comes back when a profile draws
+    a lying kind.
+  - **OQ-4.2** Device faults outside the simulated device's fault contract, timeout
+    callbacks and queue-pair failures. Comes back when the simulated device takes one of
+    these kinds.
+  - **OQ-4.3** The cluster world's node lifecycle, session lifecycle, membership and
+    placement. The takeover histories and the cases of `failover` judge the loss of a
+    host, the end of a session and the move of a shard outside the swept profiles. Comes
+    back when the cluster world supports one of the four.
+  - **OQ-4.4** The recovery profiles' planned crash windows. No judge of this contract
+    reads the `windows` totals. Comes back with an invariant that a check of the recovery
+    world raises, with a judge and a control.
+- **OQ-7** No scheduled contract check. A finding needs a change of the files that the
+  check reads, and each pushed tip that changes one passes the pre-push checks. Those
+  compare a tip with its base: a finding that both hold passes, and they name no freeze, so
+  they cannot tell that a frozen row or an exclusion was changed. Two checks by hand close
+  that. Ahead of a landing that changes `chaos/ledger.json` or a path under `frozen_paths`,
+  its session runs the contract check with `--freeze-commit` and the freeze that stands on
+  `main`, and names each finding with the ruling that covers it. A tip that reached `main`
+  by another road, such as a merge button or a skipped hook, is checked in the hour in which it is
+  seen, with the freeze that stood ahead of it. Comes back when a contract finding stands on
+  `main` that neither check named. The other scheduled job of this question, for the ordering
+  figure of M6-2, is asked no more, by the workstream lead's instruction of 25 November 2026
+  (decision L275).
+- **A1, the second part** A scenario run starts on a worker of the session's own
+  workstream, as OQ-1 rules. Where other sessions of that workstream use the worker too, it
+  starts only behind the lead's word for hours in which no other work runs there or, where
+  the session is its own lead, behind the word of another session that uses the worker. The
+  session's log carries that word. On a host that another workstream uses, none starts at
+  any hour. Comes back when two campaigns have to share one worker.
+- **A5** No fleet is named for a probe. No configuration of this repository names a live
+  fleet, and a probe of a guessed name would show nothing. Comes back when a deployed
+  fleet is named to the campaign.
+- **A6, item 2** Yes: a ledger row for the registry rule "a bound slot's bytes match no
+  registered content", with a control whose bound record holds bytes that no upload
+  registered. The contract check refuses a new invariant under a standing freeze, so it comes
+  with the next change that makes a new freeze and touches a row of the ledger, and that
+  change's sitting judges it. Until then each run whose world has the stopped-boundary observer judges the
+  rule, and a break of it is a suspect.
+- **A10** A run starts at any hour. `budgets` of `chaos/project.yaml` bounds each run and
+  each rehearsal; the campaign's own budget bounds its hosts and its model usage. Where no
+  campaign runs, the owner's instruction to the session names the spend; where it names
+  none, the session starts no host and no run that a paid service bills. Comes back when a
+  run needs more than that.
+- **B1, B2, B3 and B5** Adopted as `chaos/approval-policy.md` states them. The notes of a
+  later campaign stand under `chaos/loop/<campaign>/`, its stop notes under
+  `chaos/loop/stops/`, so that one directory holds every stop.
+- **The confirmation of each invariant** stands under "Confirmation of each invariant".

@@ -39,7 +39,7 @@ A chaos point is an existing `chaos!` point of `crates/kestrike/src/sim/chaos.rs
 | The survey: the copy, the tools, the records a judge reads, the fences, the reaches with no boundary, and the entry gate | `chaos/survey.md` |
 | Every question of the owner interview, each answer with the place the owner agreed to it, and every number with its adoption | `chaos/interview.md` |
 | The system, the environment, the differences from production, the budgets, the trusted base and the frozen paths | `chaos/project.yaml` |
-| What ships without asking and what stops for the owner | `chaos/approval-policy.md` |
+| Who decides, what ships without asking and what stops for the lead | `chaos/approval-policy.md` |
 | The fences, invariants, scenarios and excluded properties, edited by hand | `chaos/ledger.json` |
 | The contract's validator, the tool `chaos-validate-contract` | `crates/kestrike-tools/src/chaos_contract/` |
 | The probe of each credential fence, the tool `chaos-reach-probe` | `crates/kestrike-tools/src/chaos_harness/reach.rs` |
@@ -175,8 +175,9 @@ caller at a time for a path.
 bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
 ```
 
+<!-- figures: bound -->
 Exit 0 means refused with the expected text, and only then does the fence stand.
-On any other exit, stop that step and every run, and ask the owner or the workstream's
+On any other exit, stop that step and every run, and ask the
 lead, as the fence check of "Run a scenario" states: exit 1 means the
 probe was not refused, exit 2 that the tool could not read the row or write the
 receipt, that a command did not start, ran past 120 seconds, was ended by a signal or
@@ -294,7 +295,7 @@ toolchain. A change to the bytes of a file the set holds whole, to the closure, 
 line or to the set changes the digest; a line of `Cargo.lock` outside the closure and a line
 of the workflow other than the pin line change none. The finding names the tool; the inventory
 case that guide names prints each file of the set in this checkout with its SHA-256, to
-compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run with the owner and make new
+compare with the same listing at the commit that made the receipt. Restore what changed, or retire the old run behind the lead's word and make new
 runs and receipts, then render again. An edit under `frozen_paths` first takes the
 route that `chaos/approval-policy.md` states for it.
 
@@ -430,12 +431,12 @@ exec bash scripts/tool.sh chaos-run-scenario "$@" \
 
 A scenario run starts on a worker that the session's workstream alone uses, after the
 session's fence check: A1 of `chaos/interview.md`, who else uses the worker and
-its campaign directory, and when, is answered on the owner's behalf for such workers
-(`chaos/approval-policy.md`, "Ships without asking"). On any other host, the one on
-which the owner runs the loop afterwards included, start no sweep until
-`chaos/interview.md` records the owner's answer for that host. While "Open for the
-owner" there lists that part of A1, ask the owner or the workstream's lead for the
-answer, and go on with work that runs no scenario. Building the archive and the
+its campaign directory, and when, is answered for such workers
+(`chaos/approval-policy.md`, "Ships without asking"). Where other sessions of the
+workstream use that worker too, get the word that the same item names for the hours in
+which no other work runs there, write it in the log, and until then go on with work that
+runs no scenario. On
+a host that another workstream uses, start no scenario run at any hour. Building the archive and the
 harness's `--dry-run` start no sweep.
 
 The rehearsal's sweeps started before `chaos/interview.md` held that answer, on chaos-contract's
@@ -452,21 +453,21 @@ hours of a session, the fences are checked in this order. A fence receipt names 
 worker: for each receipt, the dated entry of `chaos/loop/log.md` that records its probe
 is the repository's record of the worker that made it. First run the contract check.
 When it names
-a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the owner
-or the workstream's lead. The tool `probe-fence` writes no such receipt: where its probe
+a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the
+lead. The tool `probe-fence` writes no such receipt: where its probe
 is not refused it exits 1 with one line of cause and leaves the fence with no receipt,
 which the check names `probe-missing`, and at that exit the same stop holds: start no
 run, keep the tool's line as the paragraph below on the stop's note says, and ask the
-owner or the workstream's lead. The same stop holds where the check names a fence
-`probe-missing`, the last commit holds that fence's receipt, and no answer of the owner
-or the workstream's lead explains why it is gone: a session can end between the tool's
-exit and its note, so start no run, record no new probe of that fence, and ask the owner
-or the workstream's lead.
+lead. The same stop holds where the check names a fence
+`probe-missing`, the last commit holds that fence's receipt, and no answer of the
+lead explains why it is gone: a session can end between the tool's
+exit and its note, so start no run, record no new probe of that fence, and ask the
+lead.
 
 A stop opened by exit 1, or by an exit 2, an exit 120 or an exit at a signal behind the
 tool's removal that leaves the fence with no receipt, outlasts its session. In every later
 session, on every worker, start no run and record no new probe of that fence until the
-owner or the workstream's lead answers for that fence by its id. The stop's record is a
+lead answers for that fence by its id. The stop's record is a
 note under `chaos/loop/stops/` that names the fence, the exit and its time. Commit and
 push it before the session does anything else, since the tool's removal of the receipt
 stands in one working tree alone. The note records the stop and does not lift it, and
@@ -495,7 +496,7 @@ run. Start no run until the probe of every fence of the ledger, and not only of 
 fence that could be probed, has exited 0 in this check, and the contract check, run
 again, reports no finding on a fence. For a fence that fails a condition, that comes
 behind the review of its change, at the reviewed commit. The one other way is an answer
-of the owner or the workstream's lead in the dated entry of `chaos/loop/log.md`,
+of the lead in the dated entry of `chaos/loop/log.md`,
 committed and pushed ahead of the first of those runs. It names the fence by its id, the
 runs it covers, its ground, and what it lifts: the fence's probe in this check, the
 check's finding on that fence, or both. What it does not lift still holds every run.
@@ -624,20 +625,17 @@ claim. [The pre-push checks](ci.md#pre-push-checks) state what a push that chang
 path under `chaos/` must pass: the contract check compared with the pushed ref's base,
 and the receipt replay. The
 validator's messages for `run-without-receipts` and `row-changed-after-run` say to remove
-or retire a run only with the owner. The validator enforces no approval, and it cannot
+or retire a run only with the owner, which means the lead ("Who decides"). The validator enforces no approval, and it cannot
 see a run whose evidence and receipts were removed together.
 
 1. Before the commit that makes receipts stale, the session pushes a stop note under
    `chaos/loop/stops/`, from a tip that passes the contract check. The note names the
-   change and each run id whose receipts the change makes stale. The owner's answer, or
-   the answer of the person a recorded owner delegation names for it, names the pairs it
-   lets the session retire. An answer under the sessions' shared GitHub login counts only
-   when the owner confirms it outside the sessions, as "What the driver provides and
-   lacks" states.
+   change and each run id whose receipts the change makes stale. The lead's answer,
+   under "Answer" in the note, names the pairs it lets the session retire.
 
    A step that meets a commit that retires a run and receipt pair, or that makes a
-   receipt stale, pushes the stop note first and waits for the answer of the party the
-   recorded delegation names, before the commit. The confirmations of 25 November 2026
+   receipt stale, pushes the stop note first and waits for the lead's answer before the
+   commit. The confirmations of 25 November 2026
    accept a stop note written after its commit for the commits that
    `chaos/loop/stops/remakes-after-the-record.md`,
    `chaos/loop/stops/record-retirement.md` and
@@ -671,7 +669,7 @@ for: `witness-missing` and `control-missing` name a row that lacks them.
 
 The chaos loop works the frozen contract: a coordinator session runs the contract
 check, picks a scenario, runs it, reads the receipts, has each break audited by a worker
-with its own context, and writes a stop note for each change that stops for the owner,
+with its own context, and writes a stop note for each change that stops for the lead,
 until a stated end. It follows the skill `chaos-loop` of plugin `chaos-testing`, and its
 rules come from the briefs that skill renders.
 
@@ -700,7 +698,7 @@ brief directory, the `--out` directory of its render. It puts every record path 
 (the log a hold stands in, findings, audit reports and the final report) under
 `chaos/loop/<campaign>/`. It states each procedure in this guide's words. The rehearsal's
 text is older than parts of this guide: the fence check before a run on another worker
-and the probe of the harness fence ("Run a scenario"), the owner's answer to A1 before a
+and the probe of the harness fence ("Run a scenario"), the answer to A1 before a
 sweep, and the second hold check before the rules read `held` ("Statuses"). So a later
 campaign takes each procedure from this guide. The campaign
 renders with that file and its directory, from the repository root:
@@ -716,13 +714,17 @@ It runs the validator with `--freeze-commit` first and renders only a ready cont
 Exit 0 prints the SHA-256 of `run-rules.md`, `coordinator-prompt.md` and
 `worker-prompt.md`; exit 1 lists what the contract lacks; exit 2 names an input to
 correct. On exit 1 or 2 start no coordinator: correct the input the render names, and
-take a gap in the contract after the freeze to the owner or the workstream's lead. The
+take a gap in the contract after the freeze to the lead. The
 three files stay uncommitted, and the final report records their digests.
 
-Then the campaign starts a new coordinator session. `chaos/approval-policy.md`, a frozen path, names
-`chaos/loop/stops/` for stop notes, and `--loop-dir` moves the rendered rules' stop notes
-to `chaos/loop/<campaign>/stops/`; which of the two a later campaign uses is the owner's
-to settle at the next freeze.
+`--loop-dir` makes the rendered rules name `chaos/loop/<campaign>/stops/` for stop notes,
+and `chaos/approval-policy.md` names `chaos/loop/stops/`, the one directory that a session
+reads ahead of its first probe. So the campaign's tool text says that a stop note goes to
+`chaos/loop/stops/`, whatever directory the rules name, and the session that renders reads
+that sentence in the prompt before it starts a coordinator (`chaos/interview.md`, "Ruled by
+the head lead", B3).
+
+Then the campaign starts a new coordinator session.
 
 ### What the driver provides and lacks
 
@@ -739,7 +741,7 @@ the coordinator starts a worker.
 | A run started the loop's way | The harness in a delegated scope, as "Run a scenario" above shows; one run at a time |
 | A probe command that records a fence's receipt | `bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>`, the tool `probe-fence` of the tools crate, run as the campaign's user |
 | A worker with its own context, and the audit skill where it runs | The agent host's sub-agent tool, a general-purpose agent that starts with `worker-prompt.md`, the path of `run-rules.md` and its one item; the plugin `chaos-testing` is installed |
-| A place for stop notes the owner reads, and an answer the sessions cannot write | Lacking for the answer. Stop notes go to the draft pull request of the campaign's branch, and the owner answers in its review. The sessions hold the owner's GitHub login, so a review or a comment there is the owner's answer only when the owner confirms it outside the sessions |
+| A place for stop notes the lead reads, and an answer that the asking session does not write | Stop notes go to `chaos/loop/stops/` on the campaign's branch. The lead answers under "Answer" in the note, in a commit of the lead's own, and no session answers its own note |
 | The rules read again after a compaction | Lacking: no project-root pointer or session-start hook names `run-rules.md`. The coordinator reads the file again at each iteration, as rule 10 asks |
 | A cap on spend and a wall-clock limit | The rehearsal budget in `budgets` of `chaos/project.yaml`, counted by the coordinator; no cap below the session enforces it |
 | A status set by a named session | During the rehearsal the coordinator sets `status` and commits it; after the freeze, a status of `held` or `fixed` is set as a record by a pull request and its merge into `main`, as "Statuses" and the ruling on OQ-1 state (`chaos/interview.md`, "Ruled for the owner"). A committed status is `open` or `broken`; a hold is checked as "Statuses" describes and stays in `chaos/loop/log.md` with its build digest |
@@ -750,7 +752,7 @@ the coordinator starts a worker.
 | --- | --- |
 | The rehearsal's tool text, a reference copy edited since its renders | `chaos/loop/driver-tools.txt` |
 | One entry per iteration, in the form of rule 10 of the run rules, after a first entry that names the freeze, the build and the run directories that were there before | `chaos/loop/log.md` |
-| One note per change or question that stops for the owner, with its run ids, receipts, options and one recommendation | `chaos/loop/stops/` |
+| One note per change or question that stops for the lead, with its run ids, receipts, options and one recommendation | `chaos/loop/stops/` |
 | One finding per audited break, in the form of [Report format](simulation.md#report-format) | `chaos/loop/findings/` |
 | The audit report of each break, fix or quoted hold, named by its run id | `chaos/loop/audits/` |
 | The end, each scenario's runs and build, the stop notes, the runs and hours spent, and the three render digests | `chaos/loop/final-report.md` |
@@ -764,12 +766,18 @@ records under `chaos/loop/<campaign>/`, as "Render the briefs" describes, and st
 log with a first entry that names its freeze, its build and every run directory that
 stood before it. The rehearsal's records stay at the paths above.
 
-## What remains for the owner
+## Who decides
 
-The freeze, who sets a status after it and who runs the harness after the rehearsal are
-ruled: OQ-1 of chaos-contract, on the owner's behalf by the owner's delegate, 25 November 2026
-(`chaos/interview.md`, "Ruled for the owner").
+`chaos/approval-policy.md`, "Who decides", states it: the head lead of the campaign whose
+ticket a question serves rules on it, three judges rule on an edit under
+`frozen_paths`, and no item waits for an answer of the repository's owner.
+`chaos/interview.md` holds each ruling, under "Ruled for the owner" and "Ruled by the
+head lead".
 
+- **The answer to a stop note** comes from another session than the one that wrote the
+  note: the campaign's lead, or a sitting of three judges where the lead wrote the note,
+  as where no campaign runs. The answer names who gave it. A commit shows the shared login alone, so the repository does
+  not prove that name.
 - **The freeze** is the full commit id of each merge into `main` that changes a frozen
   path, and the record of each such merge names that id as the freeze
   (`chaos/project.yaml`, `freeze:`; `docs/DECISIONS.md`, "Guidance", the entry of
@@ -786,32 +794,6 @@ ruled: OQ-1 of chaos-contract, on the owner's behalf by the owner's delegate, 25
 - **The harness** is run by a session of a workstream on a worker that workstream alone
   uses, after the session's fence check. During the rehearsal the one identity that
   "Who runs it" of `chaos/approval-policy.md` names did so.
-
-What remains for the owner is the list of `chaos/interview.md`, "Open for the owner":
-
-- **The four unfenced reaches** (OQ-3) that `chaos/project.yaml` lists under
-  `trusted_base`, which the claim prints.
-- **The approval of each exclusion** (OQ-4, with OQ-4.1 to OQ-4.4).
-- **A scheduled contract check with the freeze id** (OQ-7). A workflow job that runs
-  the validator with `--freeze-commit <freeze id>` and `--check-claim chaos/READINESS.md`
-  on the scheduled tier. The job is proposed and no workflow holds it: the
-  change that rehearsed the escape scenario states the workflow lines it would
-  take, since no session of this work changes a workflow file.
-- **Who else uses the host on which the owner runs the loop afterwards,** and when (the
-  second part of A1). No scenario run starts on that host before the owner answers.
-- **The fleets for a fence probe** from a session the owner runs (A5).
-- **A ledger row after the freeze** for the registry rule "a bound slot's bytes match
-  no registered content" (A6, item 2).
-- **The hours in which a run may start, and what the campaign may spend,** model usage
-  included (A10).
-- **Three proposals of `chaos/approval-policy.md`** that no place of the owner's sets:
-  what ships without asking (B1), the stops marked as this contract's proposal (B2) and
-  the form of a stop (B3), with the telemetry the loop may add (B5). The stop-note path
-  of a later campaign belongs to B3: `chaos/loop/stops/`, which
-  `chaos/approval-policy.md` names, or the campaign's own directory, as "Render the
-  briefs" states.
-- **The confirmation of each of the ledger's invariants**, which
-  `chaos/interview.md`, "Confirmation of each invariant", records as not yet asked.
 
 ## Production builds
 
