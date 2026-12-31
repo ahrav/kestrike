@@ -681,26 +681,26 @@ fn a_refresh_that_outlasts_its_call_leaves_its_credentials_for_the_next_call() {
     assert_eq!(server.served.requests(), 3);
 }
 
+/// The metadata service releases the document, which expires at minute
+/// 60, after the first call ends. The next call reads minute 60 under a
+/// deadline that has passed, so `Role::keys` returns the held
+/// credentials. The three requests are the first call's refresh.
 #[test]
 fn a_late_document_that_has_expired_leaves_the_held_credentials_in_use() {
     let (server, release) = held_metadata(DOCUMENT_PATH);
-    let clock = Manual::at(origin());
+    let clock = Manual::at(origin() + 60 * MINUTE);
     let held = crate::sign::Keys {
         access_key_id: "AKIDHELD".to_owned(),
         secret_access_key: "held-secret".to_owned(),
         session_token: None,
     };
     let mut role = Role::holding(held, origin() + 65 * MINUTE, server.address);
-    for minute in [56, 60] {
-        clock.set(origin() + minute * MINUTE);
-        let signer = role
-            .keys(&clock, Instant::now() + 2 * BRIEF)
-            .map(|(keys, _)| keys.access_key_id.clone());
-        release.send(()).unwrap();
-        assert_eq!(signer.unwrap(), "AKIDHELD", "minute {minute}");
-        assert!(eventually(|| role.helpers.busy() == 0));
-    }
-    assert_eq!(server.served.requests(), 6);
+    outlasted(&mut role);
+    release.send(()).unwrap();
+    assert!(eventually(|| role.helpers.busy() == 0));
+    let (keys, _) = role.keys(&clock, Instant::now()).unwrap();
+    assert_eq!(keys.access_key_id, "AKIDHELD");
+    assert_eq!(server.served.requests(), 3);
 }
 
 /// The first call's refresh has asked for the document ahead of the
@@ -727,8 +727,8 @@ fn a_call_waits_for_the_running_refresh_inside_its_own_wait() {
 }
 
 /// The metadata service holds its first request, the token request of the
-/// first call's refresh, until that call has ended at its wait, and then
-/// refuses it with a 500. It serves every later request, so the second
+/// first call's refresh, until that call ends, and then refuses it with a
+/// 500. It serves every later request, so the second
 /// call's own refresh brings the count of requests to four.
 #[test]
 fn a_call_whose_awaited_refresh_fails_starts_one_of_its_own() {
@@ -751,9 +751,8 @@ fn a_call_whose_awaited_refresh_fails_starts_one_of_its_own() {
     });
     let clock = Manual::at(origin());
     let mut role = Role::at(server.address);
-    let first = role.keys(&clock, Instant::now() + BRIEF).map(|_| ());
+    outlasted(&mut role);
     release.send(()).unwrap();
-    assert_eq!(first.unwrap_err(), ErrorKind::TimedOut);
     let (keys, _) = role
         .keys(&clock, Instant::now() + Duration::from_secs(1))
         .unwrap();

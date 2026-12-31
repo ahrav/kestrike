@@ -440,10 +440,7 @@ fn a_device_event_at_the_classes_reading_leaves_the_bind_s_result() {
 }
 
 pub(super) const COMPLETE: &str = "ip -4 -o route show table all";
-/// The entry the kernel lists at the root of an IPv6 table that holds no route to `::/0`, as one line of
-/// `proc/net/ipv6_route`.
-pub(super) const ROOT6: &str = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 \
-                                00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n";
+pub(super) use super::fixture::ROOT6;
 const LINK_LOCAL6: &str = "fe80000000000000081122fffe334455 03 40 20 80     ens6\n";
 /// The ENI's link-local address of [`LINK_LOCAL6`], as `ip` prints it.
 const ADDRESS6: &str = "fe80::811:22ff:fe33:4455";

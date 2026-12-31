@@ -30,7 +30,7 @@ use crate::storage::volume_fixture::fenced;
 use crate::storage::warm_cycle::{Captured, Rig, RigVolume, warmed};
 use crate::storage::{
     BufferArena, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT, MetadataOutcome, PlacementConfig,
-    Platform, QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
+    QuiesceProgress, ReadEvent, Readiness, ServingAuthority, Storage, StorageConfig,
     ValidatedBufferConfig, WarmSource,
 };
 
@@ -429,6 +429,18 @@ impl Shape {
         &self,
         warm: bool,
     ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
+        let bare = || self.plan_sharing(warm, false);
+        match self.values().shared_tails {
+            true => self.plan_sharing(warm, true).or_else(|_| bare()),
+            false => bare(),
+        }
+    }
+
+    fn plan_sharing(
+        &self,
+        warm: bool,
+        shared_tails: bool,
+    ) -> Result<(Layout, crate::storage::ValidatedConfig, ValidatedIndex), String> {
         let layout = self.layout()?;
         let payload = self.payload(&layout)?;
         let largest = self.largest()?;
@@ -445,12 +457,13 @@ impl Shape {
         volume.metadata_commands = values.metadata_commands;
         super::binding::joined(&mut volume, values.write_join)?;
         if let Some(parts) = self.record.as_ref().and_then(Record::parts) {
-            volume.payload_parts = parts;
+            super::binding::parted(&mut volume, parts);
         }
-        (volume.best_fit, volume.hold_full) = (values.best_fit, values.hold_full);
+        super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
         if values.kept_tails {
             volume.kept_bytes = values.kept_bytes;
         }
+        volume.shared_tails = shared_tails;
         volume.block_roots = self.roots()?;
         const GUARDED: usize = 2;
         let jobs = (crate::storage::checkpoint::WINDOWS + GUARDED) as u32;
@@ -502,7 +515,7 @@ impl Shape {
                     .unwrap_or(0),
             ),
             lease_limit: lease_limit(held),
-            object_rights: (held + 1).max(8),
+            object_rights: (held + 1 + usize::from(shared_tails)).max(8),
             reader_limit: 2,
             volume,
         };
@@ -534,7 +547,7 @@ impl Shape {
             format!("storage: {:?}", crate::storage::InitError::Envelope(error))
         })?;
         let validated = match values.kept_tails {
-            true => crate::host::plan::keeping(config, validated, &index, total).1,
+            true => super::binding::kept(config, validated, &index, total),
             false => validated,
         };
         Ok((layout, validated, index))
@@ -559,6 +572,11 @@ pub(crate) trait Attach {
     /// A warm load's wait calls `turn` before each attempt. The default answer leaves the wait to the rig's patience.
     fn turn(&mut self) -> Turn {
         Turn::Patience
+    }
+
+    /// `open` asks `unstated` whether it may load an owner line that states no format ID. Under the default answer such a line opens cold as `Unauthorized`.
+    fn unstated(&self) -> bool {
+        false
     }
 }
 
@@ -746,6 +764,23 @@ pub(crate) fn warm_reads_peak<D: crate::storage::Disk>(
 ) -> Option<u32> {
     let warm = tenure.filter(|_| record.open == Opened::Warm)?;
     super::binding::warm_reads_peak(warm.volume())
+}
+
+/// `unstated` is the open record's member `format_id` for a warm open that took an owner line without an ID: `owner_line` holds `stated none`, and `volume` holds `read`, the ID in the volume's root blocks, in 32 lowercase hexadecimal digits.
+pub(crate) fn unstated(read: u128) -> serde_json::Value {
+    serde_json::json!({"owner_line": "stated none", "volume": format!("{read:032x}")})
+}
+
+/// `opened_row` is the row of `record` with the member [`unstated`] builds where `tenure` took an owner line without an ID.
+pub(crate) fn opened_row<D: crate::storage::Disk>(
+    record: &OpenRecord,
+    tenure: Option<&Tenure<'_, '_, D>>,
+) -> serde_json::Value {
+    let mut row = record.row(warm_reads_peak(record, tenure));
+    if let Some(read) = tenure.and_then(|tenure| tenure.unstated) {
+        row["format_id"] = unstated(read);
+    }
+    row
 }
 
 /// Each `open` takes fresh `Storages` for its tenure to borrow. It uses `first` for the initial attach and `fallback` so a cold attach after a refused warm load starts with an empty index.
@@ -1069,6 +1104,8 @@ pub(crate) struct Tenure<'s, 'a, D: crate::storage::Disk> {
     marks: Marks,
     layout: Layout,
     shape: Shape,
+    /// The format ID that the volume read, where the open took an owner line that states none.
+    unstated: Option<u128>,
 }
 
 /// The owner file a clean stop writes behind its checkpoint units: the device's serial, the tenure's session and the checkpoint, in one line that parses only if writing it again gives the same bytes.
@@ -1388,12 +1425,15 @@ fn warm<'s, 'a, R: CellRig<'a>>(
 ) -> Result<Result<RigVolume<'s, 'a, R::Disk>, String>, Refused> {
     let mut volume = rig.try_attach(storage, authority)?;
     let mut out = Vec::with_capacity(super::binding::events(&volume));
+    // A volume that read no ID is refused under every line, one without an ID included.
+    let differs =
+        |read: Option<u128>| read.is_none() || file.format.is_some_and(|id| read != Some(id));
     let refused = |volume: &RigVolume<'s, 'a, R::Disk>| {
         let outcome = volume.metadata_outcome();
         let warm = volume.recovery_report().warm;
         if outcome != MetadataOutcome::Open {
             Some(label(&outcome))
-        } else if super::binding::FORMAT_IDS && super::binding::format_id(volume) != file.format {
+        } else if super::binding::FORMAT_IDS && differs(super::binding::format_id(volume)) {
             Some("OtherDevice".to_owned())
         } else if warm.first_damage.is_some() {
             Some("Damage".to_owned())
@@ -1639,7 +1679,7 @@ fn custody_cut(code: &str, error: &std::io::Error) -> Cut {
     }
 }
 
-/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
+/// `open` selects a cold open when the owner file is absent, empty, noncanonical, or names another serial. For a canonical file matching the device serial, a [`scoped`] refusal ends `open` before session selection and preserves the owner file and any scope line. A `placed` or `sourced` refusal selects a cold open. So does a file that states no format ID, or whose line [`authorized`] does not hold, both with the code `Unauthorized`; where `attach` answers [`Attach::unstated`], a file without an ID needs the authorization alone, and the tenure keeps the ID that the volume read for [`opened_row`]. After a warm load yields a refusal code, `open` attempts a cold open under the next session if the warm volume shuts down. In the warm attempt, a refused attach, terminal replay, replay wait ending without a refusal code, or failed volume shutdown preserves the owner file and scope line. Before a cold attach, `open` removes the owner file if present and syncs the directory regardless of file presence.
 pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -1695,7 +1735,8 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                 }
             }
         }
-        let stated = |file: &OwnerFile| file.format.is_some() || !super::binding::FORMAT_IDS;
+        let unstated = hooks.attach.unstated() || !super::binding::FORMAT_IDS;
+        let stated = |file: &OwnerFile| file.format.is_some() || unstated;
         if let Some(file) = placing
             && !(stated(file) && authorized(held.as_ref(), rig.serial(), file)?)
         {
@@ -1720,11 +1761,13 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
                             record.reason_code = label(&MetadataOutcome::Open);
                             let marks = Marks::new(dir, (held, rig.serial()));
                             let shape = carried;
+                            let read = super::binding::format_id(&volume);
                             return Ok(Tenure {
                                 volume,
                                 marks,
                                 layout,
                                 shape,
+                                unstated: read.filter(|_| file.format.is_none()),
                             });
                         }
                         Err(code) => record.reason_code = code,
@@ -1776,14 +1819,12 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             marks,
             layout,
             shape,
+            unstated: None,
         })
     })();
     match attempt {
         Ok(tenure) => {
-            if let Err(unlocked) = rig.arena().platform().lock_program() {
-                let line = format_args!("cell: the program's pages stay unlocked: {unlocked}");
-                super::said::said(line);
-            }
+            super::binding::lock_program(rig.arena());
             (record, Some(tenure))
         }
         Err(refused) => {
@@ -1843,6 +1884,7 @@ fn stopped<'a, R: CellRig<'a>>(
         marks,
         layout,
         shape,
+        unstated: _,
     } = tenure;
     let placed = (&marks, layout, &shape);
     let written = checkpoint(rig, placed, &mut volume, journal, admit, draw);
@@ -1909,10 +1951,12 @@ fn staged<D: crate::storage::Disk>(
     let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
     let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        if let Some(entry) = storage.capture_next(counter).map_err(capture)? {
-            let copied = cut.push(&entry, &budget);
-            copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
-        }
+        let mut copied = Ok(());
+        let walked = storage.capture_walk(counter, 1, |entry, captured| {
+            copied = cut.push_captured(entry, captured, &budget);
+        });
+        walked.map_err(|unvisited| capture(unvisited.error))?;
+        copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
     }
     cut.save(storage.capture_saved(counter).map_err(capture)?);
     if let Some(pair) = storage.capture_key_pair() {

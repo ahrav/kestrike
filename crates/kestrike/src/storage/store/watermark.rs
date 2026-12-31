@@ -1252,7 +1252,8 @@ impl FileLog {
         if !held.links_placed(&self.name, &file).map_err(refused)? {
             return Err(refused(replaced(&held, &self.name)));
         }
-        if file.metadata().map_err(refused)?.nlink() > 1 {
+        let own = crate::bind::Opened::Descriptor(&file).read("fstat", || file.metadata());
+        if own.map_err(refused)?.nlink() > 1 {
             return Err(refused(io::Error::new(io::ErrorKind::InvalidData, Linked)));
         }
         Ok((file, bytes, mark, slots))
@@ -1399,8 +1400,8 @@ impl FileLog {
     ///
     /// `InvalidData`, with nothing written, when the path names the open file and the file has more than one hard
     /// link or another length than its table's, a header and `capacity` slots. The write's, the sync's or
-    /// a metadata read's error, or `NotFound` when the path no longer names the written
-    /// file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
+    /// a metadata read's error, whose `NotFound` becomes kind `Other`, or `NotFound` when the path no longer names
+    /// the written file, as after another writer removed it, renamed it aside or renamed a file over it, whether or not the
     /// written file keeps a link under another name: a later load of the path reads none of this write.
     /// `InvalidData`, with the slots written, when the path names the written file and the file's length behind the
     /// sync is not its table's. A refusal of the length carries [`Resized`], which tells the two looks apart. Each
@@ -1742,7 +1743,7 @@ fn unconverted(error: io::Error) -> io::Error {
 }
 
 fn owned(file: &File, owner: u32) -> io::Result<()> {
-    let meta = file.metadata()?;
+    let meta = crate::bind::Opened::Descriptor(file).read("fstat", || file.metadata())?;
     match private(&meta, owner) && meta.nlink() <= 1 {
         true => Ok(()),
         false => Err(io::Error::new(
@@ -1855,7 +1856,8 @@ pub(crate) fn unshared(
     if !dir.links_placed(name, file)? {
         return Err(io::ErrorKind::NotFound.into());
     }
-    match file.metadata().map_err(unstated)?.nlink() {
+    let read = crate::bind::past_pin("metadata read of the opened log");
+    match file.metadata().map_err(read)?.nlink() {
         1 => Ok(()),
         0 => Err(io::ErrorKind::NotFound.into()),
         _ => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
@@ -1872,10 +1874,11 @@ pub(crate) fn unshared(
 /// `NotFound` where the file has no name left. `InvalidData` that carries [`Linked`] where `look` stands ahead of a
 /// write and the file has a second name, whose bytes the write would change; behind a write a second name passes,
 /// and the next in-place raise or reload refuses it. `InvalidData` that carries `look` where the length differs. The
-/// metadata read's error, which returns as kind `Other` with that error as its cause where its own kind is
-/// `NotFound` or `InvalidData`.
+/// metadata read's error, whose `NotFound` becomes kind `Other` under words that name the read, so no caller takes
+/// it for a lost log; every other kind passes unchanged.
 pub(super) fn exact(file: &File, length: usize, look: Resized) -> io::Result<()> {
-    let meta = file.metadata().map_err(unstated)?;
+    let read = crate::bind::past_pin("metadata read of the opened log");
+    let meta = file.metadata().map_err(read)?;
     match (meta.nlink(), look) {
         (0, _) => Err(io::ErrorKind::NotFound.into()),
         (2.., Resized::Ahead) => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),

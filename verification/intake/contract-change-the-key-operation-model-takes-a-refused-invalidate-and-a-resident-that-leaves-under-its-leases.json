@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-the-key-operation-model-takes-a-refused-invalidate-and-a-resident-that-leaves-under-its-leases",
+  "kind": "contract-change",
+  "changed": "No record of verification/obligations.json changes its invariant; the row contract-change-a-purge-by-versions-spares-what-the-coverage-admits states the model's versions. The code changed ahead of this row in two further steps: an INVALIDATE whose removal the journal refuses revokes the upload it names and leaves the resident mapped, and a maintenance stage takes out a resident whose read failed twice whatever rights name it. quint/keyops.qnt had neither. invalidateRefused answers History, revokes the attempt and changes no slot, and RejectOwnsNothing takes History among its refusals. leave ends a resident's mapping under its leases and is refused while an attempt is current; RemovalLegal stands for expire and evict as it was, and ReuseAtZero and EvictNoReuse carry a resident that leaves under a lease. step keeps its choices, so the 72 earlier cases keep their counts, and stepVersions adds the steps. Two controls are new: keyops-mutant-refused-invalidate-ends-the-mapping breaks RejectOwnsNothing, and keyops-mutant-leave-frees-the-slot breaks EvictNoReuse. LIMITS: no committed trace takes a step that stepVersions adds, so the replay against Storage drives neither.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/keyops.qnt",
+    "reference": "RejectOwnsNothing",
+    "reason": "A refused INVALIDATE leaves every slot as it was: RejectOwnsNothing states it with History among its refusals, and EvictNoReuse holds the unit of a resident that leaves under a lease."
+  }
+}

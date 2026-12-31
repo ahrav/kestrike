@@ -1180,7 +1180,7 @@ fn the_word_is_unset_or_one_of_six_and_the_control_arm_arms_none() {
 }
 
 #[test]
-fn a_fixture_start_hands_its_unit_the_word_it_arms_and_has_it_unset_both_names_otherwise() {
+fn a_fixture_start_hands_its_unit_the_words_it_admits_and_has_it_unset_each_name_otherwise() {
     let scratch = Scratch::new();
     let kind = |binder: Binder, _: Option<&str>| Ok(Box::new(binder) as Box<dyn Owner>);
     let made = |pairs: &[(&str, &str)]| {
@@ -1191,8 +1191,18 @@ fn a_fixture_start_hands_its_unit_the_word_it_arms_and_has_it_unset_both_names_o
     let names = vec![
         "KESTRIKE_CELL_ARM".to_owned(),
         "KESTRIKE_CELL_INSTANT".to_owned(),
+        "KESTRIKE_CELL_EXERCISE".to_owned(),
     ];
     assert_eq!(made(&[]), Ok((Vec::new(), names.clone())));
+    let exercise = vec![(names[2].clone(), "volume-in-service".to_owned())];
+    assert_eq!(
+        made(&[("EXERCISE", "volume-in-service")]),
+        Ok((exercise, names.clone()))
+    );
+    for word in ["", "volume-in-service ", "Volume-in-service", "start-old"] {
+        let refused = made(&[("EXERCISE", word)]).unwrap_err();
+        assert!(refused.starts_with("KESTRIKE_CELL_EXERCISE: "), "{word:?}");
+    }
     let armed = vec![
         (names[0].clone(), "event".to_owned()),
         (names[1].clone(), "published".to_owned()),
@@ -1259,7 +1269,7 @@ fn fill_and_check_hold_the_word_to_the_six_behind_a_fixture_open_and_leave_it_un
 fn gated_noted(stood: &Stood, ordinal: u64) {
     let base = &stood.exercise.base;
     let noted = serde_json::json!({
-        "form": 2,
+        "form": 3,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
@@ -1272,6 +1282,8 @@ fn gated_noted(stood: &Stood, ordinal: u64) {
         "seed": SEED,
         "keys": KEYS,
         "queue": null,
+        "ceiling_ns": 1_000_000,
+        "recovery": null,
     });
     stood.put("gated", ordinal, &format!("{noted}\n"));
 }

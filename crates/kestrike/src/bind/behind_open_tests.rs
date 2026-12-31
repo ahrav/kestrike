@@ -11,7 +11,7 @@ use std::rc::Rc;
 use super::authority_tests::{
     hold_files, hold_path, owner_records, owner_setup, unwritten, unwritten_by,
 };
-use super::behind_open::{BehindOpen, STAND_IN_READ};
+use super::behind_open::{BehindOpen, Opened, STAND_IN_READ};
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{new_binder, observed, request, untouched};
 use super::fixture::{ENI_BDF, FakeMetadata, Fixture, owner_dir, record_at};
@@ -161,6 +161,34 @@ fn a_held_directory_lookup_returns_not_found_for_an_absent_entry_alone() {
         ),
         "((the reads asked of `record`, the reads asked of the compared file), `links` under a stand-in that \
          fails the compared file's `fstat`)"
+    );
+}
+
+/// A duplicate of a held directory reads the kind of what it holds through its own descriptor, so a `NotFound` of
+/// that read reports the read and names no absent directory.
+#[test]
+fn a_duplicated_directory_whose_metadata_read_answers_not_found_is_no_absent_one() {
+    use std::os::fd::AsFd;
+    let dir = scratch("duplicate");
+    let held = HeldDirectory::open(&dir).unwrap();
+    let duplicated = || {
+        let duplicate = HeldDirectory::duplicate(held.as_fd());
+        duplicate.map(drop).map_err(|error| {
+            let read = BehindOpen::of(&error).map(|behind| behind.operation);
+            (error.kind(), read)
+        })
+    };
+    STAND_IN_READ.set(Some(Box::new(|_, opened| {
+        matches!(opened, Opened::Descriptor(_)).then_some(libc::ENOENT)
+    })));
+    let refused = duplicated();
+    STAND_IN_READ.set(None);
+    let plain = duplicated();
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        (refused, plain),
+        (Err((io::ErrorKind::Other, Some("fstat"))), Ok(())),
+        "(the duplicate under a stand-in that fails each read of a descriptor, the duplicate with no stand-in)"
     );
 }
 

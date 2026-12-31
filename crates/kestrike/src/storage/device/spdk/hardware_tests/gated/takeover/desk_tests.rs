@@ -26,7 +26,7 @@ use super::super::owner_tests::{Doubled, Run, shape};
 use super::super::reading_tests::By;
 use super::desk::Armed;
 use super::disk_tests::{OWN, asks_as, own, roomy};
-use super::form::{EXTENTS, shortened};
+use super::form::{EXTENTS, Form, shortened};
 use super::form_tests::enters;
 use super::records::Act;
 use super::worker::{AHEAD, Piece};
@@ -84,9 +84,16 @@ impl Barrier {
     }
 }
 
-pub(super) fn waits(met: impl Fn() -> bool) {
+/// Runs until `met` holds or [`LIMIT`] has passed, and returns which.
+pub(super) fn waits(met: impl Fn() -> bool) -> bool {
     let begun = Instant::now();
-    while !met() && begun.elapsed() < LIMIT {
+    loop {
+        if met() {
+            return true;
+        }
+        if begun.elapsed() >= LIMIT {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -181,6 +188,8 @@ fn beside(
         let armed = Armed {
             dir: dir.to_path_buf(),
             base: base.clone(),
+            form: Form::Own,
+            former: true,
             ordinal: 1,
             ends: shape.bytes,
             clock: clock_us,
