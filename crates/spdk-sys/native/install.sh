@@ -247,11 +247,15 @@
 # writes a line into rte_build_config.h, a header the records' digests cover,
 # so a build on a host that lacks one would end at `record`, behind the whole
 # build, on other headers than a shipped record holds. The pinned build
-# itself ends without execinfo.h, linux/userfaultfd.h or OpenSSL's metadata:
-# the refusal holds a build to what the shipped records' hosts hold, and it
-# closes one route, to build on a host without one of these files and then
-# regenerate a local record from that install in a private checkout. Such a
-# host installs the development files first.
+# needs libnuma with numaif.h: DPDK's configuration stops with an error
+# where it is set for more than one NUMA node and finds no libnuma. By the
+# pinned sources it ends at status 0 on a host without execinfo.h, without
+# linux/userfaultfd.h or without OpenSSL's pkg-config metadata, so for those
+# three the refusal is a rule of this script: it holds a build to what the
+# shipped records' hosts hold, and it closes one route, to build on a host
+# without one of those three and then regenerate a local record from that
+# install in a private checkout. Such a host installs the development files
+# first.
 #
 #   H1  A header of HOST_HEADERS. The compiler preprocesses the presence test
 #       of Meson's `cc.has_header`, `__has_include("NAME")`, or includes
