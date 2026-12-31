@@ -1308,7 +1308,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             order: super::write::ReadOrder::of(facts),
             pace: super::pace::Pace::of(
                 |length| AttachShape::near_full_rate(facts.kind, length),
-                geometry.capacity(),
+                facts.identity.capacity,
             ),
             following: super::following::Following::on(facts, read.limit()),
             lending,
