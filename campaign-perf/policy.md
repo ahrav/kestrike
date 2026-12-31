@@ -25,12 +25,39 @@ provisional numbers".
 
 ## ebs-hit-path
 
-**The unit's records are of older sources than this tree's.** The calibration record
-`campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
-`campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
-the cell's start recipe by blob, and files of both differ from those blobs in this
-tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
-measured run on the unit's cell.
+**What this enrollment reads.** It reads three things at its own base commit on c-ebs-6,
+of the measuring binary `kestrike-measure` that `check build` publishes:
+
+- The mean run of `busy_ns_per_hit` and its noise, from the runs of the calibration's
+  null sessions.
+- The surface's share of the owner thread's busy time, from a profile of one measure run,
+  by the rule under "Share of attributed cost" below.
+- The generator's share of the saturation, `generator.share_ppm` of each run's
+  `cell-record`, against the bound of 250,000 below.
+
+**What the audit answers to.** The audit of the harness states these three matters as
+they stand here:
+
+- What `WORK` covers. For the load, the saturation and the refill the digest holds each
+  distinct row of op, key, bytes and outcome. For the steady and the restart phase it
+  holds each distinct pair of op and outcome alone. There the first wrong outcome of a
+  kind moves the digest and a second one of that kind does not, and neither does a stored
+  key that reads `miss`, since the tape of those phases asks for absent keys too.
+  `check verify` fails a run with a `mismatched` get in any phase, so such a run prints
+  no `WORK` line.
+- The idle turns' work reaches the busy time. An owner thread whose idle turns carry
+  vector work for more than half its time keeps the fast vector state, so its busy figure
+  falls by up to 5 percent with no line of the hit changed. That size is **working**: no
+  survey of this contract holds a run of it, and it is no threshold of the keep rule. The
+  audit of a kept change that alters what an idle turn does reads whether the gain comes
+  from that state, from the change and from `busy_turns`, `idle_turns` and `span_us` of
+  the `BUSY` line.
+- The two citations of the harness's verdict on a hit, both in `cell/ops.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/`. `Local::deliver` compares
+  each chunk with its key's pattern. `judge` answers `Hit` only where every chunk
+  compared equal and the read's key, version, split and length are the ones asked. The
+  audit names the function beside each line it cites there, since no record binds that
+  file by its blob.
 
 **The driver and the check are shared.** The contract `campaign-perf/nvme/` of the units
 `nvme-hit-path` and `nvme-fill-path` runs them on its own inputs. A unit's run file names
