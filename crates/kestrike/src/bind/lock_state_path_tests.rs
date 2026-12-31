@@ -888,6 +888,7 @@ fn as_first_of_a_pid_namespace(body: impl FnOnce() -> i32) -> i32 {
 /// as the first process of a nested PID namespace, which drops its image of the guard and writes the process
 /// ID it reads. The taker then reads its two locks under its guard and behind its drop.
 fn taken_beside_a_copy_in_a_nested_pid_namespace(state: &Path) -> i32 {
+    crate::exact_child::child_only();
     if std::process::id() != 1 {
         return NOT_FIRST;
     }
