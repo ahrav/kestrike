@@ -1923,6 +1923,51 @@ fn an_owner_that_closes_behind_a_hand_over_takes_the_verdict_and_frees_the_packe
 }
 
 #[test]
+fn each_datagram_that_a_look_put_off_counts_as_dropped_at_a_close_ahead_of_its_turn() {
+    scene_roomy_over(lending_storage(6, 4, 6), THREE, &PRINCIPALS, |mut scene| {
+        scene.owner.lend_ahead(true);
+        let object = payload(12_000, 4528);
+        let uploads = [(PEER, 5), (OTHER, 6)]
+            .map(|(peer, name)| ready(&mut scene, peer, request(1, 1), name, &object));
+        let held = Held::hold();
+        for (upload, count) in uploads {
+            fragments(&mut scene, upload, &object, 0..count);
+        }
+        scene.turns(8);
+        assert_eq!(writes_out(&scene), 0, "premise: verdicts alone are out");
+        drop(held);
+        let (again, _) = uploads[0];
+        for _ in 0..=THREE.batch {
+            let lengths = prepare(again.serial, 12_000, 60_000);
+            let resent = scene.frame(PEER, Kind::PutPrepare, again.at, again.name, lengths);
+            scene.inject(PEER, &resent);
+        }
+        scene.polls(1);
+        let put_off = scene.owner.held_receive_leases() as u64;
+        assert!(
+            scene.owner.put_report().published == 2 && put_off > 0,
+            "premise: the look between the two publications puts off what the turn's batch left: {put_off}"
+        );
+        let before = scene.owner.report();
+        assert_eq!(before.received, before.handled + before.dropped + put_off);
+        let _ = scene.owner.close(scene.turn * 100);
+        let report = scene.owner.report();
+        assert_eq!(
+            (
+                report.received - before.received,
+                report.handled - before.handled,
+                report.dropped_by[DropReason::Declined as usize]
+                    - before.dropped_by[DropReason::Declined as usize],
+                report.dropped - before.dropped,
+                scene.owner.held_receive_leases()
+            ),
+            (0, 0, put_off, put_off, 0),
+            "the close itself gives each packet back and counts it, with no poll behind it"
+        );
+    });
+}
+
+#[test]
 fn every_call_that_keeps_a_place_stands_in_a_loop_that_hands_over_at_its_end() {
     let source = include_str!("owner.rs");
     let method = |name: &str| {

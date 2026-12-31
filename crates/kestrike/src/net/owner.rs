@@ -2931,9 +2931,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 step(Step::Received);
             }
             self.receive_batch(now_us);
-        } else if self.deferred != 0 {
-            self.scratch.iter_mut().for_each(|slot| *slot = None);
-            self.deferred = 0;
         }
         if !self.verdicts_wait() {
             self.take_verdicts(now_us);
@@ -8131,6 +8128,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn close(&mut self, now_us: u64) -> crate::storage::QuiesceProgress {
         self.admission = Admission::Closed;
         self.observe_unwind();
+        let deferred = std::mem::take(&mut self.deferred);
+        self.scratch[..deferred].fill_with(|| None);
+        self.drop_as(DropReason::Declined, deferred as u64);
         self.sessions.end_sessions();
         self.held.drop_waiting();
         for peer in 0..self.peers {
