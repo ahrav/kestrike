@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 102 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -586,8 +586,9 @@
   the format-1 pages first. Such a start asks the table the reads of every unfenced page in each pass, offers
   every page it read again where a write of the pass before answered, and one page where none did. A pass kept
   from writing by a page neither fenced nor read in it, whether or not it carried that page, does not narrow
-  the limit. A pass begins its choice at the lowest unfenced page, or over such a shard at the first format-1
-  page it read, until a pass stalls: it left pages out of its choice, fenced none of the pages it chose and
+  the limit. A pass begins its choice at the lowest unfenced page, or over such a shard at the first page of
+  its order, the format-1 pages it read ahead of the others, until a pass stalls: it left pages out of its
+  choice, fenced none of the pages it chose and
   left the limit as it was. The next pass then begins behind the last page the stalled pass chose and goes
   round to the first again. The choice returns to the first page where the reading of every unfenced page
   begins or ends and, under that reading, behind a pass that fenced a page, so a format-1 page the table still
