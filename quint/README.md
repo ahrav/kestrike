@@ -14358,7 +14358,7 @@ The check holds for the model alone. It rests on: the store as a
 linearizable whole record with exact-version writes and truthful
 acknowledgments; the driver's truthful single-reach statement, abstracted
 as the ready flag; Quint 0.33.0, Apalache 0.62.1 with the TLC it bundles,
-JDK Temurin 21.0.12.1+1 and Node v24.22.3, from the archives
+JDK Temurin 21.0.12.1+1 and Node v24.24.0, from the archives
 `verification/quint/expected.json` pins; `quint-check`, which gives a case
 1,100 seconds when its declaration sets no deadline; and `judge-quint`. The model holds no
 kernel lock, since the incarnations overlap. Conformance to the code, a
