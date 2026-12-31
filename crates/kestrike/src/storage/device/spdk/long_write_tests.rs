@@ -520,7 +520,7 @@ fn placed(
     const LONGEST: usize = 4 * TRANSFER as usize;
     let mut bytes = vec![0u8; most * LONGEST];
     let disk = hdd_over(name, limits(48, entries), &mut bytes);
-    let places = (bytes.chunks_exact_mut(LONGEST).enumerate())
+    let places = (bytes.as_chunks_mut::<LONGEST>().0.iter_mut().enumerate())
         .map(|(nth, place)| {
             DmaRange::new(NonNull::from(place).cast(), nth * LONGEST, LONGEST as u32)
         })
