@@ -5607,6 +5607,10 @@ struct Exclusive<'x> {
     reserved: Result<&'x Reserved, &'x str>,
     /// The entries of the custody directory, and the case's own process group.
     markers: (&'x [String], Option<u32>),
+    /// Whether the marker under the name of the case's own process group reads as that group's
+    /// marker of the running boot ([`group_marker`]): unset where it reads otherwise and where none
+    /// stands.
+    mine: bool,
     /// The service manager's listing of the instances of the owner's unit, as
     /// `systemctl list-units --all --plain --no-legend` prints it, and the case's own unit.
     units: (&'x str, &'x str),
@@ -5621,7 +5625,8 @@ struct Exclusive<'x> {
 
 impl Exclusive<'_> {
     /// What the custody directory holds: [`Place::ThisCycle`] where it holds no marker beside the one
-    /// of the case's own process group, [`Place::Other`] where it holds another's, and
+    /// of the case's own process group, which counts as the case's own only where it reads as that
+    /// group's marker of the running boot; [`Place::Other`] where it holds another's, and
     /// [`Place::Unread`] where the reservation is not shown, behind which the directory is not
     /// listed, or the case's group did not read.
     fn custody(&self) -> Place {
@@ -5630,7 +5635,8 @@ impl Exclusive<'_> {
             return Place::Unread;
         };
         let own = format!("{group}.json");
-        match (entries.iter()).any(|name| name.ends_with(".json") && *name != own) {
+        let foreign = |name: &String| name.ends_with(".json") && (*name != own || !self.mine);
+        match entries.iter().any(foreign) {
             true => Place::Other,
             false => Place::ThisCycle,
         }
@@ -5656,7 +5662,7 @@ impl Exclusive<'_> {
         let (entries, group) = self.markers;
         let group = group.ok_or("this process's group does not read")?;
         let own = format!("{group}.json");
-        let foreign = |name: &&String| name.ends_with(".json") && **name != own;
+        let foreign = |name: &&String| name.ends_with(".json") && (**name != own || !self.mine);
         if let Some(marker) = entries.iter().find(foreign) {
             return Err(format!(
                 "the custody directory holds the marker {marker} of another run"
@@ -6525,8 +6531,25 @@ fn marker_line(boot: &str, profile: &str, unit: &str) -> String {
     )
 }
 
+/// The bytes of the marker `name` of the custody directory `custody`, read as a bounded regular file
+/// with no wait: `None` for a marker that does not read so, one that is absent among them.
+fn marker_bytes(custody: &std::path::Path, name: &str) -> Option<Vec<u8>> {
+    crate::bind::Host::bytes_of(&custody.join(name), OPEN_BYTES)
+}
+
+/// Whether `marker`, a marker's bytes, read as the marker that the lane wrote for the process group
+/// `group` in the boot `boot`: one JSON object whose `pgid` is the group and whose `boot` is that
+/// boot's id. A marker of the same name that reads otherwise is another run's.
+fn group_marker(marker: &[u8], group: u32, boot: &str) -> bool {
+    let held = serde_json::from_slice::<Value>(marker).ok();
+    held.is_some_and(|held| {
+        held["pgid"].as_u64() == Some(u64::from(group)) && held["boot"].as_str() == Some(boot)
+    })
+}
+
 /// Writes the marker `name` with `line` in the custody directory `custody` and confirms the write: the
-/// file is created by this call alone, synced with its directory, and read back as the line.
+/// file is created by this call alone, synced with its directory, and read back as the line through
+/// the bounded reader of a marker ([`marker_bytes`]).
 ///
 /// # Errors
 ///
@@ -6539,13 +6562,12 @@ fn marked(custody: &std::path::Path, name: &str, line: &str) -> Result<std::path
     file.sync_all().map_err(failed)?;
     let directory = std::fs::File::open(custody).map_err(failed)?;
     directory.sync_all().map_err(failed)?;
-    match std::fs::read(&marker) {
-        Ok(read) if read == line.as_bytes() => Ok(marker),
-        Ok(_) => Err(format!(
+    match marker_bytes(custody, name) {
+        Some(read) if read == line.as_bytes() => Ok(marker),
+        _ => Err(format!(
             "the marker {} does not read back",
             marker.display()
         )),
-        Err(error) => Err(failed(error)),
     }
 }
 
@@ -6667,9 +6689,16 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
     };
     let program = std::path::Path::new(binary).file_name();
     let program = program.ok_or("KESTRIKE_OWNER_BINARY names no file")?;
+    let group = group.as_deref().and_then(group_of);
+    let boot = crate::bind::Host::system().shown_instance_and_boot();
+    let mine = group.zip(boot).is_some_and(|(group, (_, boot))| {
+        let held = marker_bytes(custody, &format!("{group}.json"));
+        held.is_some_and(|held| group_marker(&held, group, &boot))
+    });
     let check = Exclusive {
         reserved: reserved.as_ref().map_err(String::as_str),
-        markers: (&markers, group.as_deref().and_then(group_of)),
+        markers: (&markers, group),
+        mine,
         units: (&units, &unit),
         group: control.trim_end(),
         processes: (&table, pid, program),
@@ -6828,19 +6857,55 @@ fn exclusive_ended(config: &str) {
     eprintln!("observe: exclusive use ended: {} removed", marker.display());
 }
 
-/// The line of a kill's reservation that stays behind the case's end, to the host's boot: the marker of
-/// the unit that reads the configuration `config` stands, and the lane's next sweep behind that boot
-/// removes it as another boot's. Behind the line, the marker's row with the boot it holds
-/// ([`marker_row`]).
-fn exclusive_kept(config: &str) {
+/// The lines of a kill's reservation that stays behind the case's end, to the host's boot: the witness
+/// that the marker at `path` stands, and the marker's row with the boot it holds ([`marker_row`]).
+/// `marker` is the marker's bytes as the bounded reader gave them, and `line` the marker's line of the
+/// running boot ([`marker_line`]), `None` where that boot's id did not read. The witness is given only
+/// where the marker reads as that line: the lane's next sweep behind the boot then removes it as
+/// another boot's.
+///
+/// # Errors
+///
+/// The marker's row alone, for a marker that is absent, did not read or reads otherwise.
+fn kept_lines(
+    path: &std::path::Path,
+    marker: Option<&[u8]>,
+    line: Option<&str>,
+) -> Result<[String; 2], String> {
+    let held = marker_row(marker);
+    match marker.zip(line) {
+        Some((marker, line)) if marker == line.as_bytes() => Ok([
+            format!(
+                "observe: exclusive use kept to the host's boot: {}",
+                path.display()
+            ),
+            held,
+        ]),
+        _ => Err(held),
+    }
+}
+
+/// Prints the lines of a kill's reservation that stays behind the case's end ([`kept_lines`]), for the
+/// marker of the unit that reads the configuration `config` and the kill form of `profile`: the
+/// marker is read first, through the bounded reader, and held to the line that this case wrote.
+///
+/// # Panics
+///
+/// With the marker's row, printed first, where the marker does not stand as this case wrote it.
+fn exclusive_kept(config: &str, profile: &str) {
     let unit = unit_of(config).expect("the unit that the reservation named");
-    let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
-    eprintln!(
-        "observe: exclusive use kept to the host's boot: {}",
-        marker.display()
-    );
-    let held = crate::bind::Host::bytes_of(&marker, OPEN_BYTES);
-    eprintln!("{}", marker_row(held.as_deref()));
+    let custody = std::path::Path::new(CUSTODY_DIR);
+    let name = marker_name(&unit);
+    let held = marker_bytes(custody, &name);
+    let boot = crate::bind::Host::system().shown_instance_and_boot();
+    let line = boot.map(|(_, boot)| marker_line(&boot, profile, &unit));
+    match kept_lines(&custody.join(&name), held.as_deref(), line.as_deref()) {
+        Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
+        Err(held) => {
+            eprintln!("{held}");
+            panic!("the kill's marker does not stand as this case wrote it: {held}");
+        }
+    }
 }
 
 /// Which owner host of a takeover's cycle a case runs on.
@@ -7026,7 +7091,7 @@ fn succeeded(side: Side) {
                 for line in kept.lines().unwrap_or_else(|failed| unmet(&failed)) {
                     eprintln!("{line}");
                 }
-                exclusive_kept(&config);
+                exclusive_kept(&config, "owner-standby-takeover");
                 starts_printed(&state);
                 return;
             }
@@ -7069,7 +7134,7 @@ fn succeeded(side: Side) {
     if matches!(side, Side::Owner) {
         // No start makes a proof on the killed owner's host in the cycle: the kill's reservation
         // stays to the host's boot behind a release that gave the devices back as well.
-        exclusive_kept(&config);
+        exclusive_kept(&config, "owner-standby-takeover");
         starts_printed(&state);
     }
 }
@@ -7536,6 +7601,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     let shown = Exclusive {
         reserved: Ok(&inherited),
         markers: (&markers, Some(4_242)),
+        mine: true,
         units: (listing, unit),
         group: "/system.slice/system-kestrike\\x2downer.slice/kestrike-owner@lab.service",
         processes: (&alone, 4_300, program),
@@ -7619,6 +7685,13 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
                 ..shown
             },
             "this process's group does not read",
+        ),
+        (
+            Exclusive {
+                mine: false,
+                ..shown
+            },
+            "the custody directory holds the marker 4242.json of another run",
         ),
         (
             Exclusive {
@@ -7708,6 +7781,26 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     assert_eq!(holds((&kept, Some(4_242))), Place::Other);
     assert_eq!(holds((&markers, Some(17))), Place::Other);
     assert_eq!(holds((&markers, None)), Place::Unread);
+    // The marker under the group's own name counts as the case's own only where it reads as that
+    // group's marker of the running boot: one left under the same number by another boot, one of
+    // no group and one cut short are another run's. A check that took the name alone passes each.
+    let stale = Exclusive {
+        mine: false,
+        ..shown
+    };
+    assert_eq!(stale.custody(), Place::Other);
+    let lane = |pgid: &str, boot: &str| format!("{{\"pgid\": {pgid}, \"boot\": \"{boot}\"}}\n");
+    let other = "6f2a9a1c-0000-4000-8000-000000000002";
+    assert!(group_marker(lane("4242", boot).as_bytes(), 4_242, boot));
+    for (marker, why) in [
+        (lane("4242", other), "another boot"),
+        (lane("17", boot), "another group"),
+        (lane("null", boot), "no group"),
+        (lane("4242", boot)[..12].to_owned(), "cut short"),
+        (String::new(), "empty"),
+    ] {
+        assert!(!group_marker(marker.as_bytes(), 4_242, boot), "{why}");
+    }
     let unreserved = Exclusive {
         reserved: Err(held),
         ..shown
@@ -7806,6 +7899,39 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     assert_eq!(std::fs::read_to_string(&written).unwrap(), marker);
     let again = sent(Ok(line), Ok(kept), Some(boot), &custody).expect_err("a marker that stood");
     assert!(again.starts_with(&format!("{skip}the marker ")), "{again}");
+    // The reservation that stays to the host's boot is witnessed only by a marker that reads as the
+    // line this case wrote ([`kept_lines`]), through the bounded reader. A marker that is gone, and
+    // one of another boot, give their row and no witness. A case that printed the witness ahead of
+    // its read passes both.
+    let held = marker_bytes(&custody, &name);
+    let witness = format!(
+        "observe: exclusive use kept to the host's boot: {}",
+        written.display()
+    );
+    let kept_row = |boot: &str| format!("RUN\tmarker\tkept\t{boot}");
+    assert_eq!(
+        kept_lines(&written, held.as_deref(), Some(&marker)),
+        Ok([witness, kept_row(boot)])
+    );
+    let unread = Err("RUN\tmarker\tunread".to_owned());
+    assert_eq!(kept_lines(&written, None, Some(&marker)), unread);
+    assert_eq!(
+        kept_lines(
+            &written,
+            marker_bytes(&custody, "absent.json").as_deref(),
+            Some(&marker)
+        ),
+        unread
+    );
+    let rebooted = marker_line(other, "owner-standby-takeover", unit);
+    assert_eq!(
+        kept_lines(&written, held.as_deref(), Some(&rebooted)),
+        Err(kept_row(boot))
+    );
+    assert_eq!(
+        kept_lines(&written, held.as_deref(), None),
+        Err(kept_row(boot))
+    );
 
     // The lane's reservation, on this host's kernel.
     let pid = std::process::id();
