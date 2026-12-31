@@ -1545,30 +1545,28 @@ first is the one that the volume ends on.
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
 | Its operations | The stated operations a second, 64,000 on that volume | One for each hit and at most two for each PUT, more where a large object leaves in up to 8 commands, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
 | The journal's room | The blocks of two passes. By the plan's count two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` gives the count for your keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
-| The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The table below |
+| The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The passage on a slow store, below |
 | The owner's one thread | 108,000 PUTs of 4,096 bytes a second. 2,980 MB of PUTs a second where that thread checks the bodies itself, the most that the plan leaves to it | Each PUT | [Under a stated rate](#under-a-stated-rate) |
 
 Past the first two a request takes longer. Past the journal's room and past
 the certified end a PUT waits and then ends refused, with none of its bytes
 sent but those ahead of READY, and the caller sends it again.
 
-**On a volume of 16,000 operations a second with a standby, plan at most seven
-tenths of the stated operations as PUTs a second.** A standby's host is attached
-to the volume beside the owner's. One operation a body is then the most and no
-plan. One `io2` volume of that rate was read full and evicting, with PUTs of
-8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and the second
-host attached and idle. A bare program sent each large body in four pieces and
-each small body alone, and the owner was held to nine tenths of that program's
-rate: not met, in each of three readings. The client of these readings sent the
-three larger sizes behind the owner's answer to each, where the product's client
-sends their first fragments ahead of it, so the product may stand lower. The
-seven tenths are an inference from these readings, and none of them ran at it.
-The hits, the journal's blocks and the passes take from the same operations, and
-no burst was read. With one host attached, a bare program whose writes the volume
+**On a volume of 16,000 operations a second with a standby, one operation a body
+is the most and no plan.** A standby's host is attached to the volume beside the
+owner's. The bodies, the hits, the journal's blocks and the passes take from the
+same stated operations. One `io2` volume of that rate was read full and evicting,
+with PUTs of 8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and
+the second host attached and idle. A bare program sent each large body in four
+pieces and each small body alone, and the owner was held to nine tenths of that
+program's rate: not met, in each of three readings. The client of these readings
+sent the three larger sizes behind the owner's answer to each, where the product's
+client sends their first fragments ahead of it, so the product may stand lower. No
+burst was read. With one host attached, a bare program whose writes the volume
 joins wrote more than the one above; it was not read with two. No volume stated
-between 16,000 and 256,000 operations was read with two hosts. So hold a volume
-of your own to the share with `bash scripts/tool.sh measure-host run` before you
-load it.
+between 16,000 and 256,000 operations was read with two hosts. Measure your own
+volume, with the second host attached, by `bash scripts/tool.sh measure-host run`,
+and plan below what it gives.
 
 **A slow store ends such a volume while its journal has room.** The bound of 2,048
 blocks above the certified end is the same on every volume of 2,048 keys or more. At
@@ -1910,7 +1908,7 @@ is the most that the plan admits:
 | Hits of 1,000 and of 4,096 bytes | 4 | The drive's own command time |
 | Hits of four sizes from 8,076 to 241,011 bytes | 2 | The drive |
 | Fills of the same four sizes, alone or 5 in 100 beside hits | 3 | The owner's own work beside a body's fragments, which takes longer than the bar leaves. The 99th percentile misses the bar at every count |
-| Fills of 1,000 bytes | 8 | The owner's thread. The 90th and the 99th percentile miss the bar |
+| Fills of 1,000 bytes | 8, where the host's network interfaces admit them | The owner's thread. The 90th and the 99th percentile miss the bar |
 
 For small hits take no odd count above one: with five owners three of them
 waited longer for the drive than the other two. The counts rest on trials of
@@ -2095,7 +2093,8 @@ blocks touched. The 14 touches a page come to 58,720,256 blocks of 64 KiB over a
 stretch of 16 GiB, and a rate of small hits holds for objects read under that
 many blocks a stretch since their laying. State a hit rate of a local drive with
 its blocks touched a stretch since the laying, or say that the count is not known.
-How much of its rate your drive keeps past the count is not known here.
+How much of its rate your drive keeps past the count is not known here: read your
+own worn drive with `bash scripts/tool.sh measure-host run` ahead of the plan.
 
 An owner starts with the rewrites off, and then its stretches come to the
 count by what is read. Five things to plan by. The second was read on
@@ -3183,11 +3182,18 @@ behind such a write:
   one owner of 14.5 million objects had fills refused over 65,536 blocks, and two
   owners of as many each, which shared the rate, had none. Over 262,144 blocks one
   such owner had none refused up to the drive's rate. A drive that holds 79 million
-  objects and takes 4,800 blocks a second asks eight owners by the plan's count
-  over the shorter region and four over the longer, each with an equal part of
-  both, and a drive takes eight ranges at the most (`Split::new` in
-  `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners
-  at that rate. A start reads up to 1,074 MB of the longer region back
+  objects and takes 4,800 blocks a second asks eight owners by the plan's count,
+  which is on the safe side, over the shorter region and four over the longer,
+  each with an equal part of both, and a drive takes eight ranges at the most
+  (`Split::new` in `crates/kestrike/src/failover/identity.rs`). A host may have no
+  room for so many. Each owner takes a network interface, so each of the eight
+  drives of an i9g.48xlarge takes two owners and each of the four of an
+  i9g.24xlarge three
+  ([What a host needs for several owners of one drive](#what-a-host-needs-for-several-owners-of-one-drive)).
+  At 4,800 blocks a second for the drive two owners over the longer region carry
+  22.9 million objects by the same count, and three carry 51.7 million. A drive
+  that is to hold more takes larger objects or fewer fills a second. No drive was
+  read with four owners at that rate. A start reads up to 1,074 MB of the longer region back
   at the drive's pace, and in 5.4 s under a part of 200 MB a second where
   owners divide the drive.
 

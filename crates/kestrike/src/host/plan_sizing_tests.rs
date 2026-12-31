@@ -4140,9 +4140,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     assert_eq!(Split::MOST, 8, "the ranges of one drive");
     page.states(
-        "A drive that holds 79 million objects and takes 4,800 blocks a second asks eight owners by the plan's count \
-         over the shorter region and four over the longer, each with an equal part of both, and a drive takes eight \
-         ranges at the most (`Split::new` in `crates/kestrike/src/failover/identity.rs`).",
+        "A drive that holds 79 million objects and takes 4,800 blocks a second asks eight owners by the plan's count, \
+         which is on the safe side, over the shorter region and four over the longer, each with an equal part of both, \
+         and a drive takes eight ranges at the most (`Split::new` in `crates/kestrike/src/failover/identity.rs`).",
+    );
+    assert_eq!(
+        [2_u64, 3].map(|each| products[1] * each * each * 10 / 4_800),
+        [229, 517],
+        "tenths of a million objects a drive, over the longer region"
+    );
+    page.states(
+        "Each owner takes a network interface, so each of the eight drives of an i9g.48xlarge takes two owners and \
+         each of the four of an i9g.24xlarge three",
+    );
+    page.states(
+        "At 4,800 blocks a second for the drive two owners over the longer region carry 22.9 million objects by the \
+         same count, and three carry 51.7 million.",
     );
     page.states("A start reads up to 1,074 MB of the longer region back at the drive's pace, and in 5.4 s under a part of 200 MB a second where owners divide the drive.");
     page.states(
@@ -5614,16 +5627,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "On one drive requests waited so under a low load as well, so no load is named here as safe.",
     );
     page.states(
-        "**On a volume of 16,000 operations a second with a standby, plan at most seven tenths of the stated \
-         operations as PUTs a second.**",
+        "**On a volume of 16,000 operations a second with a standby, one operation a body is the most and no plan.**",
     );
     page.states(
         "PUTs of 8,076, 8,192, 15,743 and 241,011 bytes in equal parts by count and the second host attached and idle. \
          A bare program sent each large body in four pieces and each small body alone, and the owner was held to nine \
          tenths of that program's rate: not met, in each of three readings.",
-    );
-    page.states(
-        "The seven tenths are an inference from these readings, and none of them ran at it.",
     );
     page.states("No volume stated between 16,000 and 256,000 operations was read with two hosts.");
     page.states(
