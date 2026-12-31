@@ -11,7 +11,7 @@
 //! | --- | --- |
 //! | `Fill(l, u)` | a fill's begin and reservation under label `l`'s key, its whole payload received, its write commands held at the device |
 //! | `Land(w)` | the commands released, then device steps until the fill is ready |
-//! | `Publish(r)` | the fill's publication, then a capture pass and its checkpoint, written, and the pass ended |
+//! | `Publish(r)` | the fill's publication, then a capture pass and its checkpoint, written; in a behavior with two publications the pass is ended too |
 //! | `RequestExclude(r)` | none: the driver marks the request from the step alone |
 //! | `Exclude(r)` | the storage's invalidation of the key of `r`'s label, then the write of `r`'s key and version to the store's coverage page, whose reply the driver keeps |
 //! | `Ack(r)` | the tenure's fencing takes that reply and must answer `Done` |
@@ -29,10 +29,11 @@
 //! owner runs: the order of the removal, the page's write and its answer is the driver's, and no cache client gets a
 //! reply.
 //!
-//! The driver ends each capture pass without the proof that a host's Publish takes, so the first tenure requires no
-//! suffix log and its removals leave no record there. On a host, invalidating a still-bound checkpoint entry appends a
-//! suffix removal or fails. Applying that record excludes the entry without coverage or redelivery; these loads read no
-//! such record.
+//! In a behavior with two publications the driver ends each capture pass, without the proof that a host's Publish
+//! takes, so the first tenure requires no suffix log and its removals leave no record there. On a host, invalidating a
+//! still-bound checkpoint entry appends a suffix removal or fails. Applying that record excludes the entry without
+//! coverage or redelivery; these loads read no such record. The other behaviors leave their one pass in flight, so
+//! `oldLand` begins a fill beside it.
 //!
 //! In a behavior that reserves behind its recovery the driver ends the storage's hold on fills by hand, once, ahead of
 //! the first reservation, which the storage refuses until then, with no suffix log open. In production the open of the
@@ -468,6 +469,8 @@ struct World {
     units: BTreeMap<u8, (Extent, usize)>,
     /// The checkpoint that the last `Publish` wrote.
     named: Option<NamedCheckpoint>,
+    /// Whether the behavior publishes more than once, so that each `Publish` ends its capture pass.
+    republishes: bool,
     dead: Option<Dead>,
     /// The store of the shard's coverage pages, which outlives a tenure.
     store: Shared,
@@ -832,8 +835,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
         Ok(())
     }
 
-    /// Publishes the open fill of `record`, then captures the storage's members, writes their checkpoint, whose failure
-    /// panics in [`checkpointed`], and ends the pass, which bars a later one until then.
+    /// Publishes the open fill of `record`, then captures the storage's members and writes their checkpoint, whose
+    /// failure panics in [`checkpointed`]. A pass bars a later one until it ends, so a behavior that publishes more than
+    /// once ends each.
     fn publish(&mut self, world: &mut World, record: Record) -> Result<(), String> {
         let open = self.open.iter().position(|open| open.write.r == record);
         let open = self.open.remove(open.ok_or("publication of no open fill")?);
@@ -849,7 +853,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
             world.named,
             None,
         );
-        finish(self.storage, pass).map_err(|error| format!("capture's end {error:?}"))?;
+        if world.republishes {
+            finish(self.storage, pass).map_err(|error| format!("capture's end {error:?}"))?;
+        }
         world.named = Some(named);
         Ok(())
     }
@@ -1080,6 +1086,10 @@ impl Drop for Planted {
 /// ahead of any step, and a failure inside a shared fixture panics.
 fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
     let (first, path) = parsed(json, recipe)?;
+    let publications = path
+        .iter()
+        .filter(|(step, _)| matches!(step, Step::Publish(_)));
+    let republishes = publications.count() > 1;
     let _planted = (driver == Driver::HoldSkipsRestore).then(Planted::arm);
     let arena = arena_on(TestPlatform::heap(4096));
     let mut world = World {
@@ -1088,6 +1098,7 @@ fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
         records: BTreeMap::new(),
         units: BTreeMap::new(),
         named: None,
+        republishes,
         dead: None,
         store: seeded(),
         // The labels and the generations of `tla/Recovery.cfg`.
