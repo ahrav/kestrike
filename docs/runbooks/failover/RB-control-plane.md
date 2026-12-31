@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1304,8 +1304,10 @@
       name the fields `name`
       and `directory`, whose change is no repair of this step. `Zero(PopulationCap)` names a field of
       `{config}` only where the file holds `population_cap`: with the field absent the cap is the directory
-      file's shard count, so the line names a directory file that lists no shard, and no change of `{config}`
-      repairs it. An earlier build prints that line for such a file; this build prints for it a
+      file's shard count, so the line names a directory file that lists no shard, and this step changes no
+      `{config}` for it. Where an edit of `{config}` removed `population_cap`, restoring the previous file
+      removes this refusal, which [RB-census step 3](RB-census.md#step-3-raise-the-cap) does for its own edit.
+      An earlier build prints that line for such a file; this build prints for it a
       `directory file: ...` line on the empty list `shards`, which the next case reads. Every other name states a relation between two or more values, such as `Tick` (`tick_us`
       above `report_period_us`), `DetachSettle` (`detach_settle_us` at or below 120 s plus `tick_us`),
       `WindowSettle` (the owners' `window` times 1,226,000 at or above `detach_settle_us` times 774,000),
