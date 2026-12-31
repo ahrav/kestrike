@@ -169,6 +169,8 @@ const CREDITED: &[&str] = &[
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
+    "tools_tests.rs each_child_executes_beside_threads_of_atomic_operations run crate::exact_child",
+    "tools_tests.rs each_child_executes_beside_threads_of_atomic_operations spawn_under crate::exact_child",
     "tools_tests.rs ended_by spawn crate::exact_child",
 ];
 

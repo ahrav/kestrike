@@ -2890,6 +2890,23 @@ fn the_extent_is_the_first_begin_and_the_last_end_in_either_order_of_the_units()
     }
 }
 
+/// The test shifts the output record into its assigned slot so each `judge` run can use the same sample timestamps.
+fn begun_later(record: &str, by: u64) -> String {
+    let later = |record: String, key: &str| {
+        let mut parts = record.split(key);
+        let mut text = parts.next().expect("the record's head").to_owned();
+        for part in parts {
+            let end = part.find(|one: char| !one.is_ascii_digit());
+            let (instant, rest) = part.split_at(end.expect("a member's end"));
+            let instant = instant.parse::<u64>().expect("an instant");
+            text += &format!("{key}{}{rest}", instant + by);
+        }
+        text
+    };
+    let begun = later(record.to_owned(), "\"begin_us\": ");
+    later(begun, "\"end_us\": ")
+}
+
 #[test]
 fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_hold_full() {
     let stated = changed(
@@ -2911,12 +2928,13 @@ fn share_reads_ten_records_that_judge_wrote_of_a_shape_that_states_best_fit_and_
         let unit = &mut case.units[0];
         set(&mut unit.record, "shape", &stated);
         set(&mut unit.record, "shape_selected", "true");
-        unit.samples = shifted(&long, start(slots(pair).1) + 55_001_000);
+        unit.samples.clone_from(&long);
         case.write();
         let path = case.scratch.0.join("host-record");
         let (code, _, err) = ended(started(&case.words(&path)));
         assert_eq!((code, err.as_str()), (Some(0), ""));
-        fs::read_to_string(path).expect("the judge's record")
+        let record = fs::read_to_string(path).expect("the judge's record");
+        begun_later(&record, start(slots(pair).1) + 55_001_000)
     });
     let judged: Vec<String> = judged.collect();
     let first = parse(judged[0].as_bytes()).expect("the record is one JSON value");

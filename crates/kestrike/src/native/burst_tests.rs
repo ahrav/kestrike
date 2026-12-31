@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use spdk_sys as sys;
 
-use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS};
+use super::burst::{Burst, BurstError, BurstRefusal, Link, Port, STRIPE_FRAGMENTS, port_offset};
 use super::env::Environment;
 use super::mempool::{OpsState, PacketMempool, Role};
 use super::mock::{self, COUNT, Forged, MockPort, arrive_on, iova, segment_bytes as bytes};
@@ -20,8 +20,8 @@ use super::watchdog_tests::Hold;
 use super::wire::{Refused, RxMeta, Station, Wire};
 use crate::net::link::rx_drawn_stands;
 use crate::net::{
-    DatagramError, Datagrams, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT, KIND_AT,
-    Kind, Outgoing, PacketLease, PacketPool, Payload, PeerId, Received, encode,
+    DatagramError, Datagrams, FLAGS_AT, FRAGMENT_LEN, FRAME_OVERHEAD, HEADER_LEN, Header, INDEX_AT,
+    KIND_AT, Kind, Outgoing, PUT_AHEAD, PacketLease, PacketPool, Payload, PeerId, Received, encode,
 };
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{Buffer, BufferArena, BufferPoolReport, Crc32c, EngineBudget, PoolKind};
@@ -3873,7 +3873,27 @@ fn data_header(fill: u8, slot: u16, index: u32) -> Vec<u8> {
     header
 }
 
-/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is the index of a DATA or a PUT DATA frame divided by [`STRIPE_FRAGMENTS`], or zero for another kind.
+#[test]
+fn a_fragment_ahead_of_its_ready_leaves_from_its_begin_s_port_at_each_send() {
+    for slot in [0, 6, 13] {
+        let begin = port_offset(&frame_header(0, slot), 0, 8);
+        for (index, resend) in (0..32).flat_map(|index| (0..4).map(move |resend| (index, resend))) {
+            let mut header = data_header(0, slot, index);
+            header[KIND_AT] = Kind::PutData as u8;
+            let granted = port_offset(&header, resend, 8);
+            let behind = u32::from(slot) + index + u32::from(resend);
+            assert_eq!(u32::from(granted), behind % 8, "{slot} {index} {resend}");
+            header[FLAGS_AT] = PUT_AHEAD;
+            assert_eq!(
+                port_offset(&header, resend, 8),
+                begin,
+                "{slot} {index} {resend}"
+            );
+        }
+    }
+}
+
+/// The model's source-port offset from [`SPREAD_LOCAL`]'s base port for a datagram whose first frame header is `header`: `(slot + stripe) % ports`. The slot is the 16 bits at byte 56, or zero in a shorter header. The stripe is the index of a DATA or a PUT DATA frame divided by [`STRIPE_FRAGMENTS`], and zero for a PUT DATA frame under [`PUT_AHEAD`] and for another kind.
 fn spread_offset(header: &[u8]) -> u16 {
     let slot = header
         .get(56..58)

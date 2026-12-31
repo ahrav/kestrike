@@ -3,8 +3,9 @@
 //! The catalog pins the host report contract and the reconciler status contract by path, schema and SHA-256, lists
 //! the closed route classes and holds one row per alarm in a closed row shape. The validator checks the catalog
 //! against that shape and the pinned contracts. Rows specify alarm conditions and routing; the validator rejects
-//! rows containing `action`. A number's basis is `derived` only for a window of one report, a delta of at least one
-//! or a ratio above zero, which follow from the condition's form; every other number is a threshold, whose basis is
+//! rows containing `action`. A number's basis is `derived` only for a window of one report, a delta of at least one,
+//! a ratio above zero or the zero of an `above` row over a count the report contract resets at the tenure, which
+//! follow from the condition's form; every other number is a threshold, whose basis is
 //! `assumed` or `owner`. A runbook that is a route class's guide, `RB-route-<class>`, names the row's own route.
 //!
 //! The reference evaluator reads accepted reports and statuses through their contract views, one row and one source
@@ -46,6 +47,7 @@ mod device_rows;
 mod emitters;
 mod first_reading;
 mod flat;
+mod holds_level;
 mod late;
 mod matched;
 mod near_cap;
@@ -287,7 +289,9 @@ impl Contract {
             zero_based,
             arrays,
             saturating,
-            schema: contract["schema"].as_u64(),
+            schema: contract["reads"][1]
+                .as_u64()
+                .or(contract["schema"].as_u64()),
         }
     }
 
@@ -487,14 +491,18 @@ fn validate_row(
     // from zero where it falls or its tick does, which that arm does not read, so `flat` reads a report counter
     // alone.
     let flat_reads = row["source"] == "report";
-    match (op, contract.counters.contains_key(signal)) {
+    let reset = contract.counters.get(signal).map(String::as_str);
+    let counted = flat_reads && reset == Some("tenure");
+    let level = op == Some("above") && counted && row["condition"]["value"] == 0;
+    match (op, reset.is_some()) {
         (Some(op @ ("delta" | "flat")), false) => {
             refuse(out, id, format!("{op} on {signal}, which is no counter"))
         }
-        (Some("positive" | "above" | "in"), true) => {
-            let readers = match flat_reads {
-                true => "delta and flat read",
-                false => "delta reads",
+        (Some("positive" | "above" | "in"), true) if !level => {
+            let readers = match (flat_reads, counted) {
+                (true, true) => "delta, flat and above over 0 read",
+                (true, false) => "delta and flat read",
+                (false, _) => "delta reads",
             };
             refuse(
                 out,
@@ -533,7 +541,7 @@ fn validate_row(
         refuse(out, id, "basis label".into());
     }
     let derived = (basis.into_iter().flatten()).filter(|(_, label)| *label == "derived");
-    for (name, _) in derived.filter(|(name, _)| !structural(row, name)) {
+    for (name, _) in derived.filter(|(name, _)| !structural(row, name, level)) {
         refuse(
             out,
             id,
@@ -581,11 +589,12 @@ fn validate_row(
 }
 
 /// Whether the number `name` of `row` follows from the form of the row's condition, so no owner chooses it: a window
-/// of one report, a delta of at least one, or a ratio above zero. Every other number is a threshold, whose basis is
-/// `assumed` or `owner`.
-fn structural(row: &Value, name: &str) -> bool {
+/// of one report, a delta of at least one, a ratio above zero, or the zero of a row that reads a tenure count's
+/// level (`level`). Every other number is a threshold, whose basis is `assumed` or `owner`.
+fn structural(row: &Value, name: &str, level: bool) -> bool {
     let condition = &row["condition"];
     match (name, condition["op"].as_str()) {
+        ("condition.value", Some("above")) => level,
         ("window.reports", _) => row["window"]["reports"] == 1,
         ("again.reports", Some("delta")) => row[AGAIN]["reports"] == 0,
         ("again.reports", Some("positive")) => {
@@ -2056,7 +2065,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 109);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 111);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2784,7 +2793,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 15.into()
+            c["contracts"]["report"]["schema"] = 16.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3101,10 +3110,10 @@ fn each_planted_row_fails_validation() {
         ),
         (
             "read-failed-byte",
-            "label 15 outside the table of schema",
+            "label 17 outside the table of schema",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
-                c["rows"][at]["guard"][0]["in"] = json!([15]);
+                c["rows"][at]["guard"][0]["in"] = json!([17]);
             },
         ),
         (
@@ -3599,8 +3608,6 @@ fn a_failed_row_fires_at_the_step_to_254_and_on_each_report_behind_it() {
     );
 }
 
-/// The byte rows stay silent on a report that states the wide counts, of schema 13 as of schema 14: one history,
-/// sealed at each. A guard that lists one of the two schemas alone fires both byte rows at the other.
 #[test]
 fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row() {
     use crate::failover::report::command_errors;
@@ -3613,9 +3620,10 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
-    for schema in [13_u64, 14] {
+    for schema in [13_u16, 14, 15, 16] {
         let failed = |read: u32, write: u32| match schema {
-            13 => controls::Step::Thirteenth {
+            13 | 14 | 16 => controls::Step::Wide {
+                schema,
                 host: 1,
                 state: Box::new(controls::host_state()),
                 entries: vec![entry(read, write)],

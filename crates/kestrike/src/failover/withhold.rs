@@ -26,7 +26,7 @@ pub const P_US: u64 = 2 * W_US;
 /// The withhold's inputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Withhold {
-    /// The last refresh of the tenure's freshness clock: a shard-record read or own CAS showing the own
+    /// The last refresh of the tenure's freshness clock: a shard-record read showing the own
     /// `(g, owner, E)`.
     refreshed_at: Option<u64>,
     /// The mark records the send time of a failed shard-record read sent after the last refresh. A call to [`Self::refresh`] with a send time between the earliest and latest recorded failures moves the mark to the latest failure's send time.

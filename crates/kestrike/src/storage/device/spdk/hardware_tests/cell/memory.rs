@@ -638,26 +638,31 @@ pub(crate) struct Watcher {
 impl Watcher {
     /// Hands each datagram over at its instant until `stopped`. A mark stands before the hand-over and is written again behind it, so an answer finds one whatever holds this thread between the two.
     pub(crate) fn run(mut self, clock: impl Fn() -> Option<u64>, stopped: impl Fn() -> bool) {
-        let Self { rings, lanes } = &mut self;
         while !stopped() {
-            for lane in lanes.iter_mut() {
-                while let Some(one) = lane.watched.prompt.head(lane.prompt) {
+            self.round(&clock);
+        }
+    }
+
+    /// One look at each lane: every datagram whose instant has come leaves.
+    pub(crate) fn round(&mut self, clock: &impl Fn() -> Option<u64>) {
+        let Self { rings, lanes } = self;
+        for lane in lanes.iter_mut() {
+            while let Some(one) = lane.watched.prompt.head(lane.prompt) {
+                lane.hand(rings, &one);
+                lane.prompt += 1;
+                (lane.watched.prompt.handed.0).store(lane.prompt, Ordering::Release);
+            }
+            while let Some(one) = lane.watched.timed.head(lane.timed) {
+                let Some(now) = clock().filter(|now| *now >= one.instant) else {
+                    break;
+                };
+                lane.mark(&one, now);
+                if lane.write(rings, &one, lane.timed, now) {
                     lane.hand(rings, &one);
-                    lane.prompt += 1;
-                    (lane.watched.prompt.handed.0).store(lane.prompt, Ordering::Release);
                 }
-                while let Some(one) = lane.watched.timed.head(lane.timed) {
-                    let Some(now) = clock().filter(|now| *now >= one.instant) else {
-                        break;
-                    };
-                    lane.mark(&one, now);
-                    if lane.write(rings, &one, lane.timed, now) {
-                        lane.hand(rings, &one);
-                    }
-                    lane.mark(&one, clock().unwrap_or(now));
-                    lane.timed += 1;
-                    (lane.watched.timed.handed.0).store(lane.timed, Ordering::Release);
-                }
+                lane.mark(&one, clock().unwrap_or(now));
+                lane.timed += 1;
+                (lane.watched.timed.handed.0).store(lane.timed, Ordering::Release);
             }
         }
     }
