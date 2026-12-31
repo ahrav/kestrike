@@ -48,3 +48,11 @@ The first entry of the list is none of the owed entries. It stands ahead
 of the paragraphs of the page's rule, and the word "above" of its
 reference to the entry of 2026-12-27 on forty-six cases was false where
 it stands, so the word is dropped by the same form.
+
+Two entries changed in place on the same day for another reason. The
+public repository holds no figure of a benchmark, so each lost the
+readings of its measured runs and still says what was measured and which
+way each result fell:
+
+- 2026-12-26, "The hosted client's counters carry the member `link`"
+- 2026-12-21, "The hosted client's polling side lists the entries whose requests it drives"
