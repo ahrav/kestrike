@@ -1,13 +1,24 @@
 //! The handle's side of the adapter's seam: each call of the seam that reaches a cache is one
 //! call of the hosted client's handle, but for the peer rows, which take two; a snapshot is the
-//! handle's counters under their names with the port's six counts, the instant of their read
-//! and the count of the polling thread's turns; and the wall clock is the host's.
+//! handle's counters under their names with the port's six counts, the instant of their read,
+//! the count of the polling thread's turns and the longest turn of the span that an opening
+//! snapshot began; the polling thread's CPU time is read from that thread's own clock, which
+//! the host keeps and the handle does not give; and the wall clock is the host's.
+//!
+//! Invariant owned by this file:
+//!
+//! - THE CPU TIME IS THE NAMED THREAD'S OWN: [`thread_cpu_us`] reads the CPU-time clock of the
+//!   one thread of this process that carries the name the runtime gives its polling thread,
+//!   and no clock of the calling thread, of the process or of the wall. Where the process has
+//!   no thread of that name, or more than one, it gives no reading, and a reading that was
+//!   not taken is never a zero.
 //!
 //! The handle copies its peer rows into a slice the caller sizes and answers their count. So
 //! this side asks the count with a slice of no row, then the rows with a slice of that count,
 //! and [`shown`] reads from the rows whether one shows an active session.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kestrike::native::hosted::{
@@ -37,6 +48,62 @@ const BLANK: PeerRow = PeerRow {
 pub(crate) fn shown(rows: &[PeerRow]) -> Option<bool> {
     let active = rows.iter().any(|row| row.session.active.is_some());
     (!rows.is_empty()).then_some(active)
+}
+
+/// The name the hosted client's runtime gives the thread that turns its poll. The program
+/// starts one hosted client, so one thread of the process carries it.
+const POLLING_THREAD: &str = "kestrike-client";
+
+/// The directory in which Linux lists the threads of the calling process, each under its
+/// thread id with its name in the file `comm`.
+const TASKS: &str = "/proc/self/task";
+
+/// The CPU time, in microseconds, that the one thread of this process named `name` has run,
+/// read from that thread's own CPU-time clock. THE CPU TIME IS THE NAMED THREAD'S OWN: the
+/// answer is `None` where no thread of the process carries the name or more than one does,
+/// since a thread carries its maker's name until it takes its own, and where the list of
+/// threads or the clock cannot be read. A thread that ends between the list and the read of
+/// its name is passed over.
+///
+/// Linux names the CPU-time clock of a thread by the thread's id: the complement of the id
+/// above the low three bits, which hold 6 for the scheduler's clock of one thread. It is the
+/// clock id that `pthread_getcpuclockid` answers for the thread, formed here from the id
+/// since the runtime keeps the thread's handle.
+pub(crate) fn thread_cpu_us(name: &str) -> Option<u64> {
+    let mut named = None;
+    for task in fs::read_dir(TASKS).ok()? {
+        let task = task.ok()?;
+        let Ok(held) = fs::read_to_string(task.path().join("comm")) else {
+            continue;
+        };
+        if held.strip_suffix('\n') != Some(name) {
+            continue;
+        }
+        if named.is_some() {
+            return None;
+        }
+        named = Some(task.file_name().to_str()?.parse::<libc::pid_t>().ok()?);
+    }
+    let clock: libc::clockid_t = (!named? << 3) | 6;
+    let mut read = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `read` is a `timespec` that this frame owns and that stays valid for the write
+    // of one for the whole call, and the call keeps no pointer behind its return. The clock
+    // id is a number that the kernel resolves at the call and holds to a thread of the
+    // caller's own process, so no memory rests on its being valid: for an id whose thread has
+    // ended, or that names no thread of this process, the call fails and writes nothing.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the samples file states the CPU time of the hosted client's polling thread, which a measuring program on a host reads from that thread's clock and no simulated code does"
+    )]
+    let failed = unsafe { libc::clock_gettime(clock, &raw mut read) };
+    if failed != 0 {
+        return None;
+    }
+    let whole = u64::try_from(read.tv_sec).ok()?.checked_mul(1_000_000)?;
+    whole.checked_add(u64::try_from(read.tv_nsec).ok()? / 1_000)
 }
 
 impl Hosted for Handle {
@@ -91,6 +158,14 @@ impl Hosted for Handle {
 
     fn snapshot(&self) -> Snapshot {
         mapped(&Handle::counters(self))
+    }
+
+    fn opening(&self) -> Snapshot {
+        mapped(&Handle::counters_opening(self))
+    }
+
+    fn poll_cpu_us(&self) -> Option<u64> {
+        thread_cpu_us(POLLING_THREAD)
     }
 }
 
@@ -156,7 +231,10 @@ impl Done for Completion {
 /// member that is absent gives no name: a counter the handle does not have is never a zero.
 /// `last_failure` is an error number, `link` a state and `key_epoch` a key's epoch, and none of
 /// them is a count, so none has a name. The count of the polling thread's turns stands as the
-/// snapshot's turns, under no name. Each pattern names every field of its type, so a member
+/// snapshot's turns and the longest turn of the open span as its longest turn, as the handle
+/// states it or states none, each under no name. The thread's CPU time is no member of the
+/// handle's counters, and the seam takes it apart from the snapshot. Each pattern
+/// names every field of its type, so a member
 /// that the handle's snapshot gains is a member this function names.
 pub(crate) fn mapped(counters: &Counters) -> Snapshot {
     let Counters {
@@ -181,7 +259,7 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         port_recoveries,
         link: _,
         poll_turns,
-        poll_longest_us: _,
+        poll_longest_us,
         key_epoch: _,
         rekeys_decided,
     } = *counters;
@@ -286,5 +364,6 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         },
         port_read_us,
         turns: Some(poll_turns),
+        longest_us: Some(poll_longest_us),
     }
 }

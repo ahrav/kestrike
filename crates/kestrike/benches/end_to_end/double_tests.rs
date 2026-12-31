@@ -86,6 +86,26 @@ pub(super) struct Table {
     /// The count of the poll's turns that the snapshot of each call states, by the call's
     /// place among the snapshots.
     pub(super) turns: Option<fn(u64) -> Option<u64>>,
+    /// The polling thread's CPU time that each read of its clock answers, by the read's place
+    /// among those reads, and no reading where this is `None`.
+    pub(super) cpu_us: Option<fn(u64) -> Option<u64>>,
+    /// The count of the reads of the polling thread's clock.
+    pub(super) cpu_reads: u64,
+    /// The made turns of the polling thread, in the order of their count: each turn's length
+    /// in microseconds, and `None` for a turn that is counted and has not returned from its
+    /// call. A double with `None` here states no longest turn, as a seam that gives none; one
+    /// with made turns states the longest turn as the hosted handle does: of the span that
+    /// the last opening snapshot began, where a turn is counted in it and the last counted
+    /// turn has returned.
+    pub(super) made: Option<Vec<Option<u64>>>,
+    /// The count of made turns at the last opening snapshot, and `None` while none was taken.
+    pub(super) opened: Option<usize>,
+    /// The length of one turn that each snapshot counts and returns ahead of its own read, by
+    /// the snapshot's place among the snapshots.
+    pub(super) turn_us: Option<fn(u64) -> u64>,
+    /// The place of one snapshot among the snapshots, and the length with which the last made
+    /// turn returns ahead of that snapshot's read.
+    pub(super) returns: Option<(u64, u64)>,
     /// The place of one snapshot among the snapshots, and the reading the clock is set to as
     /// that snapshot is taken.
     pub(super) set: Option<(u64, u64)>,
@@ -108,6 +128,48 @@ impl Table {
     fn snapshots(&self) -> u64 {
         let snapshots = self.calls.iter().filter(|call| **call == Call::Snapshot);
         snapshots.count() as u64
+    }
+
+    /// One read of the counters, which opens a span of the made turns at its own count where
+    /// `opens`. Either read is one snapshot of the seam's log.
+    fn read(&mut self, opens: bool) -> Snapshot {
+        let call = self.snapshots();
+        self.calls.push(Call::Snapshot);
+        if let Some((_, now_us)) = self.set.filter(|(at, _)| *at == call) {
+            self.now_us = now_us;
+        }
+        let mut snapshot = match self.snapshots.len() {
+            0 | 1 => self.snapshots.front().cloned().unwrap_or_default(),
+            _ => self.snapshots.pop_front().unwrap_or_default(),
+        };
+        if let Some(turns) = self.turns {
+            snapshot.turns = turns(call);
+        }
+        if let Some(turn_us) = self.turn_us {
+            self.made.get_or_insert_default().push(Some(turn_us(call)));
+        }
+        let Some(made) = self.made.as_mut() else {
+            return snapshot;
+        };
+        if let (Some((_, us)), Some(last)) =
+            (self.returns.filter(|(at, _)| *at == call), made.last_mut())
+        {
+            *last = Some(us);
+        }
+        let span = self.opened.map_or(&[][..], |from| &made[from..]);
+        // The longest turn is stated where the span's last counted turn has returned.
+        let longest = match span.last() {
+            Some(Some(_)) => span.iter().flatten().copied().max(),
+            _ => None,
+        };
+        snapshot.longest_us = Some(longest);
+        if self.turns.is_none() {
+            snapshot.turns = Some(made.len() as u64);
+        }
+        if opens {
+            self.opened = Some(made.len());
+        }
+        snapshot
     }
 
     fn free(&self) -> bool {
@@ -308,19 +370,19 @@ impl Hosted for Double {
     }
 
     fn snapshot(&self) -> Snapshot {
+        self.0.borrow_mut().read(false)
+    }
+
+    fn opening(&self) -> Snapshot {
+        self.0.borrow_mut().read(true)
+    }
+
+    /// Answers the made reading of this read's place, and counts the read. The call is no
+    /// call of a cache and stands in no log of the seam's calls.
+    fn poll_cpu_us(&self) -> Option<u64> {
         let mut table = self.0.borrow_mut();
-        let call = table.snapshots();
-        table.calls.push(Call::Snapshot);
-        if let Some((_, now_us)) = table.set.filter(|(at, _)| *at == call) {
-            table.now_us = now_us;
-        }
-        let mut snapshot = match table.snapshots.len() {
-            0 | 1 => table.snapshots.front().cloned().unwrap_or_default(),
-            _ => table.snapshots.pop_front().unwrap_or_default(),
-        };
-        if let Some(turns) = table.turns {
-            snapshot.turns = turns(call);
-        }
-        snapshot
+        let read = table.cpu_reads;
+        table.cpu_reads += 1;
+        table.cpu_us.and_then(|cpu_us| cpu_us(read))
     }
 }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use kestrike::native::hosted::{Outcome, Refusal};
 
 use super::adapter::{Adapter, Snapshot, Tuning};
-use super::client::{Admission, Bound, Client, Decided, Decision, Poll, Port, Readings};
+use super::client::{Admission, Bound, Client, Counters, Decided, Decision, Poll, Port, Readings};
 use super::double_tests::{Call, Double, Ending, Step};
 use super::samples::Phase;
 
@@ -634,5 +634,141 @@ fn a_bound_states_the_handle_s_counters_and_the_runtime_s_thread() {
     assert_eq!(
         (answered.handle, answered.poll),
         (BTreeMap::new(), Poll::Runtime(Readings::default()))
+    );
+}
+
+/// The readings of the runtime's polling thread in a bound's answer.
+fn read(answered: &Counters) -> Readings {
+    match answered.poll {
+        Poll::Runtime(readings) => readings,
+        other => panic!("the adapter states {other:?}"),
+    }
+}
+
+/// THE THREAD IS READ AT A BOUND: a bound's answer states the polling
+/// thread's CPU time as the seam's read of that thread's clock gave it at that bound. The
+/// double answers 5,000 microseconds at its first read and 70 more at each later one. The
+/// first bound takes three snapshots, until one holds a read of the port that reached it, and
+/// reads the thread's clock once; the second bound's answer states the second read. An
+/// adapter that read the clock at each snapshot states 5,140 at the first bound, one that
+/// kept its first reading states 5,000 twice, and one that handed on the count of turns alone
+/// states no time.
+///
+/// A seam that gives no reading leaves the answer's time absent, and never a zero in its
+/// place; a zero that the clock read is a reading.
+#[test]
+fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
+    let (mut adapter, double) = rig(2, 8);
+    {
+        let mut table = double.0.borrow_mut();
+        (table.now_us, table.tick_us) = (1_000, 10);
+        let reads = [Some(900), Some(1_009), Some(1_010)];
+        table.snapshots = reads
+            .map(|port_read_us| Snapshot {
+                port_read_us,
+                ..Snapshot::default()
+            })
+            .into();
+        table.cpu_us = Some(|read| Some(5_000 + 70 * read));
+    }
+    let answered = adapter.bound(Phase::Steady, Bound::Begin);
+    let taken = |call: &&Call| **call == Call::Snapshot;
+    let snapshots = double.0.borrow().calls.iter().filter(taken).count();
+    assert_eq!(snapshots, 3, "the premise: a bound of three snapshots");
+    assert_eq!(read(&answered).cpu_us, Some(5_000));
+    assert_eq!(
+        double.0.borrow().cpu_reads,
+        1,
+        "one read of the clock a bound"
+    );
+    let answered = adapter.bound(Phase::Steady, Bound::End);
+    assert_eq!(read(&answered).cpu_us, Some(5_070));
+    assert_eq!(double.0.borrow().cpu_reads, 2);
+
+    double.0.borrow_mut().cpu_us = None;
+    let answered = adapter.bound(Phase::Saturation, Bound::Begin);
+    assert_eq!(read(&answered).cpu_us, None, "no reading is no zero");
+    double.0.borrow_mut().cpu_us = Some(|_| Some(0));
+    let answered = adapter.bound(Phase::Saturation, Bound::End);
+    assert_eq!(read(&answered).cpu_us, Some(0), "a zero that was read");
+}
+
+/// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: a closing bound's answer states the
+/// longest of the polling thread's turns that were counted in its own phase, from the bound's
+/// last snapshot, and an opening bound's answer states none. The double states the longest
+/// turn as the hosted handle does. A turn of 20 microseconds is counted ahead of the first
+/// phase; turns of 3, 9 and 4 in it; a turn of 7 between the two phases; and turns of 5 and 2
+/// in the second. The two closing answers state 9 and then 5. An adapter whose opening bound
+/// took a plain snapshot opens no span and states no longest turn; one that kept the longest
+/// turn of the run states 9 twice; and one that timed its own calls of the turn states
+/// neither.
+///
+/// A phase in which no turn is counted states no longest turn, never a zero, and its closing
+/// bound takes one snapshot: the read-back's two bounds stand next to each other.
+///
+/// A closing bound whose first snapshot counts a turn that has not returned takes a further
+/// snapshot, which states the turn's length once it has returned: 8 here, above the 6 of the
+/// turn ahead of it. An adapter that took the first snapshot's word states no longest turn,
+/// and one that opened a span at a closing bound loses the turn. Where the turn does not
+/// return within the bound's wait, the answer states no longest turn and no zero.
+#[test]
+fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
+    let (mut adapter, double) = rig(2, 8);
+    {
+        let mut table = double.0.borrow_mut();
+        (table.now_us, table.tick_us) = (1_000, 10);
+        table.made = Some(Vec::new());
+    }
+    let counted = |turns: &[Option<u64>]| {
+        let mut table = double.0.borrow_mut();
+        table.made.as_mut().expect("made turns").extend(turns);
+    };
+    let snapshots = || {
+        let taken = |call: &&Call| **call == Call::Snapshot;
+        double.0.borrow().calls.iter().filter(taken).count()
+    };
+    let mut longest = |phase: Phase, bound: Bound| read(&adapter.bound(phase, bound)).longest_us;
+    counted(&[Some(20)]);
+    assert_eq!(longest(Phase::Load, Bound::Begin), None);
+    counted(&[Some(3), Some(9), Some(4)]);
+    assert_eq!(longest(Phase::Load, Bound::End), Some(9));
+    counted(&[Some(7)]);
+    assert_eq!(longest(Phase::Steady, Bound::Begin), None);
+    counted(&[Some(5), Some(2)]);
+    assert_eq!(longest(Phase::Steady, Bound::End), Some(5));
+
+    assert_eq!(longest(Phase::ReadBack, Bound::Begin), None);
+    let before = snapshots();
+    assert_eq!(
+        longest(Phase::ReadBack, Bound::End),
+        None,
+        "no turn, no zero"
+    );
+    assert_eq!(
+        snapshots(),
+        before + 1,
+        "no turn is counted, so none is awaited"
+    );
+
+    // The turn of 6 has returned, and the one behind it returns at the bound's second snapshot.
+    assert_eq!(longest(Phase::Saturation, Bound::Begin), None);
+    counted(&[Some(6), None]);
+    let before = snapshots();
+    double.0.borrow_mut().returns = Some((before as u64 + 1, 8));
+    assert_eq!(longest(Phase::Saturation, Bound::End), Some(8));
+    assert_eq!(snapshots(), before + 2, "one further snapshot");
+
+    // A turn that does not return within the wait of 50 microseconds.
+    assert_eq!(longest(Phase::Load, Bound::Begin), None);
+    counted(&[Some(6), None]);
+    let before = snapshots();
+    assert_eq!(
+        longest(Phase::Load, Bound::End),
+        None,
+        "the wait ended first"
+    );
+    assert!(
+        snapshots() > before + 1,
+        "the bound waited for the turn's return"
     );
 }

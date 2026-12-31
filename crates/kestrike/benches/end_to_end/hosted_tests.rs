@@ -1,7 +1,12 @@
 //! The cases of the handle's side of the seam that need no runtime: the handle's counters as
-//! the seam's snapshot, and the reading of the handle's peer rows.
+//! the seam's snapshot, the reading of the handle's peer rows, and the reading of a named
+//! thread's CPU time from that thread's own clock.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::Duration;
 
 use kestrike::failover::identity::Exhid;
 use kestrike::native::Link;
@@ -13,7 +18,7 @@ use kestrike::net::{
 
 use super::adapter::Snapshot;
 use super::client::Port;
-use super::hosted::{mapped, shown};
+use super::hosted::{mapped, shown, thread_cpu_us};
 
 /// The handle's counters stand under their field paths, an array's places numbered from zero,
 /// and a member the handle holds as absent gives no name: before a turn has finished the
@@ -65,6 +70,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
     let absent = Snapshot {
         counters: BTreeMap::from(five.map(|(name, count)| (name.to_owned(), count))),
         turns: Some(7),
+        longest_us: Some(None),
         ..Snapshot::default()
     };
     assert_eq!(mapped(&table), absent);
@@ -114,6 +120,7 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         port_recoveries: Some(53),
         link: Link::Lost,
         poll_turns: 54,
+        poll_longest_us: Some(55),
         ..table
     });
     let port = Port {
@@ -125,8 +132,8 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         rx_missed_frames: Some(44),
     };
     assert_eq!(
-        (read.port, read.port_read_us, read.turns),
-        (port, Some(45), Some(54))
+        (read.port, read.port_read_us, read.turns, read.longest_us),
+        (port, Some(45), Some(54), Some(Some(55)))
     );
     // Three counts of the table, the three of the driver's receive, seven and one of the fetch report
     // with its eight outcomes, eight places of one array and 24 of the other, four refusals,
@@ -226,5 +233,91 @@ fn a_session_that_any_peer_row_holds_shows_as_active_and_no_row_shows_nothing() 
         (&[idle, idle, active][..], Some(true)),
     ] {
         assert_eq!(shown(rows), answer, "{} rows", rows.len());
+    }
+}
+
+/// The most pauses of a millisecond a wait of the case below takes: half a minute.
+const PAUSES: u32 = 30_000;
+
+/// A thread of the name `name` that runs until `stop` reads true: one that `works` spins,
+/// and another waits parked and wakes twenty times a second to read `stop`.
+fn named(name: &str, works: bool, stop: &Arc<AtomicBool>) -> thread::JoinHandle<()> {
+    let stop = Arc::clone(stop);
+    let body = move || {
+        while !stop.load(Ordering::Relaxed) {
+            match works {
+                true => std::hint::spin_loop(),
+                false => thread::park_timeout(Duration::from_millis(50)),
+            }
+        }
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case reads the CPU clocks of threads of its own making, which no simulated code runs"
+    )]
+    let spawned = thread::Builder::new().name(name.to_owned()).spawn(body);
+    spawned.expect("the thread starts")
+}
+
+/// The first answer of `read` that `taken` accepts, with a pause of a millisecond between two
+/// reads; the case fails where none comes within [`PAUSES`].
+fn awaited<T>(what: &str, read: impl Fn() -> T, taken: impl Fn(&T) -> bool) -> T {
+    for _ in 0..PAUSES {
+        let answer = read();
+        if taken(&answer) {
+            return answer;
+        }
+        thread::park_timeout(Duration::from_millis(1));
+    }
+    panic!("{what} within half a minute");
+}
+
+/// THE CPU TIME IS THE NAMED THREAD'S OWN: of two threads the case names, one works and one
+/// stands parked, while the case's own thread pauses between its reads. The reading of the
+/// working thread's name rises by 20 milliseconds, and over the same time the reading of the
+/// parked thread's name rises by under 10. A reading of the calling thread's clock, of the
+/// process's clock or of the wall would rise alike under both names, so the parked thread's
+/// name would read the worker's 20 milliseconds or more.
+///
+/// A name that no thread of the process carries gives no reading, and so does a name that
+/// two threads carry: a thread carries its maker's name until it takes its own, and the
+/// reading is of one thread or of none.
+#[test]
+fn the_cpu_time_read_is_of_the_named_thread_s_own_clock() {
+    const WORKS: &str = "poll-time-works";
+    const PARKS: &str = "poll-time-parks";
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut threads = vec![named(WORKS, true, &stop), named(PARKS, false, &stop)];
+    // A thread takes its name as it starts, so a first read can come ahead of the name.
+    let named_us = |name| {
+        awaited(
+            "the thread's name reads",
+            || thread_cpu_us(name),
+            Option::is_some,
+        )
+    };
+    let (worked_us, parked_us) = (named_us(WORKS), named_us(PARKS));
+    let (worked_us, parked_us) = (worked_us.expect("read"), parked_us.expect("read"));
+    let risen = |name, from_us: u64| thread_cpu_us(name).map(|now_us| now_us - from_us);
+    let worked = awaited(
+        "the working thread's clock rises by 20 milliseconds",
+        || risen(WORKS, worked_us),
+        |rise| rise.is_some_and(|rise| rise >= 20_000),
+    );
+    let parked = risen(PARKS, parked_us).expect("the parked thread's clock reads");
+    assert!(parked < 10_000, "{parked} beside {worked:?}");
+
+    assert_eq!(thread_cpu_us("poll-time-none"), None);
+    threads.push(named(PARKS, false, &stop));
+    let twice = awaited(
+        "a second thread takes the name",
+        || thread_cpu_us(PARKS),
+        Option::is_none,
+    );
+    assert_eq!(twice, None);
+    stop.store(true, Ordering::Relaxed);
+    for thread in threads {
+        thread.thread().unpark();
+        thread.join().expect("the thread ends");
     }
 }
