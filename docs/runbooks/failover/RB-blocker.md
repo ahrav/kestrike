@@ -2020,9 +2020,11 @@ drops no checkpoint. The shard serves nothing until the act below. A standby jud
 `engine_bytes` at its takeover.
 
 **What ends it.** Every host that owns the volume or stands by for it states one `engine_bytes`: that of the start
-before, or one larger by N at the least. Then the unit starts, and each object is served but a member whose unit no row or record names or lies outside the bound of the storage: `entries.retention.omitted` counts it. With N = 0 the plan has no
-figure, so take the file of the start before. The volume's contents are given up only where the volume itself is
-replaced, and no step of this runbook replaces it for this end.
+before, or one larger by N at the least. Then the unit starts. A member of a shared page that the load would otherwise
+restore, and whose tail unit no row or record names or lies outside the bound of the storage, is left out, and
+`entries.retention.omitted` counts it. A usable tail unit promises neither a restore nor service: the load and each
+read have checks of their own. With N = 0 the plan has no figure, so take the file of the start before. The volume's
+contents are given up only where the volume itself is replaced, and no step of this runbook replaces it for this end.
 
 ## A warm load held on a unit or block the device cannot read
 
@@ -3932,15 +3934,17 @@ the act is read on the host: step B1 records the digest ahead of the act and beh
   would put the earlier build under the kept name, and go on behind the rename only where its time can be shown, since
   the wait counts from it: else leave the file and escalate to `{escalation_owner}`. Otherwise give the standing file a
   second name in its directory, which keeps it. For the first case read once more that the supervisor has no child, and
-  make no rename where it has one. A child that starts between that read and the rename runs the file as it stood, and
-  the rename turns nothing for it. Then rename the earlier artifact's owner executable, from a name in
-  that directory, into the place of the file that the host's owner units start: the path holds one whole file or the
-  other at every moment. On this tree the path is `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit. The
+  make no rename where it has one. A child runs the file that stands at its `exec`, and not the one that stood at its
+  start: one whose `exec` comes ahead of the rename runs the file as it stood, and the rename turns nothing for it.
+  Then rename the earlier artifact's owner executable, from a name in that directory, into the place of the file that
+  the host's owner units start: the path holds one whole file or the other at every moment. On this tree the path is
+  `/usr/local/bin/kestrike-owner`, the `ExecStart` of the unit. The
   shell that makes the rename is the one of Required access: on every build but a lab build it reads
   `TBD - BLOCKS EXECUTION`. Stop and start no unit of another owner, and give no unit an `ExecStart` of its own. An
-  owner whose every start ends takes the file at its supervisor's next start of a child, within a
-  backoff of 8 s at the most from the end of the child ahead of it, where the supervisor starts one again ([RB-activation](RB-activation.md) step 1), and an owner of the other case at its next
-  end. Restart no unit for either.
+  owner whose every start ends takes the file at its supervisor's next start of a child, which the supervisor plans no
+  later than 8 s behind the end of the child ahead of it, where it starts one again
+  ([RB-activation](RB-activation.md) step 1); no bound stands on the launch itself. An owner of the other case takes
+  it at its next end. Restart no unit for either.
 - **Expected invariant:** the rename ends no process. The shard's owner starts the earlier build at its next start
   and serves, which two proofs show of one child, in four reads. The child that runs is the earlier artifact's: on the host, `sha256sum /proc/PID/exe`
   with the supervisor's child for `PID`, read as root or as the unit's user, prints the SHA-256 of the earlier

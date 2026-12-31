@@ -4856,11 +4856,16 @@ takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
 their last state by a registered trace. In that replay the removal record of
 `tombCompleted` is durable and not certified by the store, so the certified one
-of the table is a hand-written history's alone. No registered trace takes
-`faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin, a suffix
-run or a mutant of the table to its last state, and for those it remains open;
-the takeover record lists it among the activation blockers. In a hand-written
-history a tenure
+of the table is a hand-written history's alone. The
+[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
+takes `run-tombLost` and `run-wrapRefused` of the suffix model to their last
+state by a registered trace. Its lookups read no payload, it asks the store for
+a reservation that fits, and it makes no call for the append that the model
+refuses: it shows no served byte of the first and neither refusal of the second.
+No registered trace takes `faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a
+`-no-end` twin or a mutant of the table to its last state. For those the replay
+is open, and they no longer hold the readiness gate `trace-replay`, which reads
+`lifted: true`. In a hand-written history a tenure
 writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads

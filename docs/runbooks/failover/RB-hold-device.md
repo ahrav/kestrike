@@ -667,10 +667,16 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. `E`
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement. `E` stays
-  where it was while report after report holds that entry with a higher `entries.recovery.attempts`: the arm refused
-  before its bump at a full table; go to
-  [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). `E` rises
-  by one on each of three reruns in a row while the reports hold the entry: the arm refuses after its bump each time.
+  where it was across a rerun that is shown to have ended with this refusal: the arm refused before its bump at a
+  full table; go to [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it). Two lines of that rerun show it,
+  its held `end` line and its open line with `refused restart::Check::Lineage step=Full`, by
+  [the line check](RB-blocker.md#a-record-read-failed-or-a-host-local-refusal), whose command is a lab build's alone:
+  on every other build the read is `TBD - BLOCKS EXECUTION`. A higher `entries.recovery.attempts` shows no such end:
+  the agent lays the present total of the shard and the volume on each entry it seals (`Agent::seal`), so the count
+  can rise on this entry while the next run is still at work. Where no such end is shown by the Timeout, the cause is
+  unresolved: go to neither step F0 nor step D2, and escalate to `{escalation_owner}` with the reports and the
+  record's `E`. `E` rises by one on each of three reruns in a row while the reports hold the entry: the arm refuses
+  after its bump each time.
   The report does not say at which step: a refused Register, a refused preempt and a Report #2 that did not
   complete all read kind `lineage` and check `recorded-holder` with no store label
   (`failover/report/recovery.rs`). Treat it as a device hold and go to
