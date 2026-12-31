@@ -2177,40 +2177,43 @@ mod check {
         assert_eq!((unraised.status.code(), stderr(&unraised)), (Some(2), line));
     }
 
+    /// A refused command line of `check` prints the line of the first word it refuses and, behind it, the
+    /// usage, and ends 2 with nothing on standard output: a candidate that is missing, another word in its
+    /// place and an optional word with no value. No line holds a path of the command line.
     #[test]
     fn check_without_a_candidate_exits_2_with_the_usage() {
         let scratch = Scratch::new("check-usage");
         let config = scratch.config(|_| {});
-        let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
-                     `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
-                     retires, `--lost <host>` beside it for each such host that the compared directory does \
-                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n\
-                     usage: kestrike-reconciler init --config <file>\n       \
-                     kestrike-reconciler run --config <file>\n       \
-                     kestrike-reconciler verdict --config <file>\n       \
-                     kestrike-reconciler marks <file>\n       \
-                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
-                     --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
-                     kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
-                     <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--lost <host>]... [--uncompared]\n       \
-                     kestrike-reconciler format-set\n       \
-                     kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-                     kestrike-reconciler report --config <file> <report file>\n       \
-                     kestrike-reconciler running-file [--kept <file>]...\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
-        let tails: [&[&std::ffi::OsStr]; 3] = [
-            &[],
-            &["--directory".as_ref(), candidate],
-            &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+        let tails: [(&[&std::ffi::OsStr], &str); 3] = [
+            (
+                &[],
+                "expected `--candidate` behind the value of `--config`, where the command line ends",
+            ),
+            (
+                &["--directory".as_ref(), candidate],
+                "expected `--candidate` behind the value of `--config`, where another word stands",
+            ),
+            (
+                &["--candidate".as_ref(), candidate, "--prior".as_ref()],
+                "expected a value behind `--prior`, the last word",
+            ),
         ];
-        for tail in tails {
+        for (tail, line) in tails {
             let output = binary(&[&head[..], tail].concat());
             assert_eq!(output.status.code(), Some(2), "{tail:?}");
             assert!(output.stdout.is_empty(), "{tail:?}");
-            assert_eq!(stderr(&output), usage, "{tail:?}");
+            let printed = stderr(&output);
+            let usage = super::init::USAGE;
+            assert_eq!(
+                printed,
+                format!("kestrike-reconciler: {line}\n{usage}"),
+                "{tail:?}"
+            );
+            let place = scratch.path().to_str().unwrap();
+            assert!(!printed.contains(place), "{tail:?}: {printed}");
         }
     }
 }
@@ -2281,6 +2284,63 @@ mod install {
         ) -> std::io::Result<()> {
             self.at("ahead of rename");
             Real.rename(directory, from, to)
+        }
+    }
+
+    /// A refused command line of `install` prints the line of the first word it refuses and, behind it, the
+    /// usage, ends 2 and writes nothing: `--lock` ahead of `--sha256`, a digest in capitals and a digest
+    /// behind `sha256:`. No line holds a path or a digest of the command line, and no file is made.
+    #[test]
+    fn install_with_a_refused_word_exits_2_with_that_word_s_line_and_the_usage() {
+        let scratch = Scratch::new("install-usage");
+        let config = scratch.config(|_| {});
+        let path = |name: &str| scratch.path().join(name).into_os_string();
+        let (candidate, lock) = (path(NEW), path("lock"));
+        let placed = path("directory.json");
+        let digest = "ab".repeat(32);
+        let upper = digest.to_uppercase();
+        let prefixed = format!("sha256:{digest}");
+        let digits = "expected 64 lowercase hexadecimal digits behind `--sha256`";
+        let rows: [([&str; 3], &str, &str); 3] = [
+            (
+                ["--lock", "--sha256", "--directory"],
+                &digest,
+                "expected `--sha256` behind the value of `--candidate`, where another word stands",
+            ),
+            (["--sha256", "--lock", "--directory"], &upper, digits),
+            (["--sha256", "--lock", "--directory"], &prefixed, digits),
+        ];
+        for (order, sha256, line) in rows {
+            let value = |flag: &str| match flag {
+                "--sha256" => std::ffi::OsStr::new(sha256),
+                "--lock" => lock.as_os_str(),
+                _ => placed.as_os_str(),
+            };
+            let mut args: Vec<&std::ffi::OsStr> = vec![
+                "install".as_ref(),
+                "--config".as_ref(),
+                config.as_os_str(),
+                "--candidate".as_ref(),
+                candidate.as_os_str(),
+            ];
+            for flag in order {
+                args.extend([std::ffi::OsStr::new(flag), value(flag)]);
+            }
+            let output = binary(&args);
+            assert_eq!(output.status.code(), Some(2), "{order:?}");
+            assert!(output.stdout.is_empty(), "{order:?}");
+            let printed = stderr(&output);
+            let usage = super::init::USAGE;
+            assert_eq!(
+                printed,
+                format!("kestrike-reconciler: {line}\n{usage}"),
+                "{order:?}"
+            );
+            for word in [scratch.path().to_str().unwrap(), sha256] {
+                assert!(!printed.contains(word), "{order:?}: {printed}");
+            }
+            assert!(!scratch.path().join("lock").exists(), "{order:?}");
+            assert!(!scratch.path().join(NEW).exists(), "{order:?}");
         }
     }
 

@@ -270,6 +270,162 @@ fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_onc
     assert!(install(&short).is_ok());
 }
 
+/// A refused command line of `check` or `install` reads the line of the first word the parse refuses: the
+/// flag by its name and its place, in a line that opens with `expected`. No line holds a word of the command
+/// line that is no flag of the usage, so a path, a digest and a host as the operator wrote it stay out of it.
+/// A row with two slips reads the earlier word's line: the order of the leading words ahead of a digest.
+#[test]
+fn a_refused_check_or_install_names_the_first_word_it_refuses_and_copies_no_word() {
+    const UNKNOWN: &str = "expected one of `--prior`, `--prior-sha256`, `--retire`, `--lost` and \
+                           `--uncompared`, where another word stands";
+    const RETIRE: &str = "expected a host number behind `--retire`: decimal digits alone, from 1 to \
+                          18446744073709551615";
+    const LOST: &str = "expected a host number behind `--lost`: decimal digits alone, from 1 to \
+                        18446744073709551615";
+    const SHA256: &str = "expected 64 lowercase hexadecimal digits behind `--sha256`";
+    let digest = "ab".repeat(32);
+    let upper = digest.to_uppercase();
+    let prefixed = format!("sha256:{digest}");
+    let head = ["--config", "/cfg", "--candidate", "/new"];
+    let pair = ["--prior", "/kept", "--prior-sha256", &digest];
+    let tail = ["--lock", "/lock", "--directory", "/dir"];
+    let checks: [(Vec<&str>, &str); 20] = [
+        (
+            vec![],
+            "expected `--config` as the first word after check, where the command line ends",
+        ),
+        (
+            vec!["--candidate", "/new", "--config", "/cfg"],
+            "expected `--config` as the first word after check, where another word stands",
+        ),
+        (
+            vec!["--config"],
+            "expected a value behind `--config`, the last word",
+        ),
+        (
+            vec!["--config", "/cfg"],
+            "expected `--candidate` behind the value of `--config`, where the command line ends",
+        ),
+        (
+            vec!["--config", "/cfg", "--directory", "/new"],
+            "expected `--candidate` behind the value of `--config`, where another word stands",
+        ),
+        ([&head[..], &["--dry-run"]].concat(), UNKNOWN),
+        (
+            [&head[..], &["--retire", "4099", "/kept"]].concat(),
+            UNKNOWN,
+        ),
+        (
+            [&head[..], &["--prior"]].concat(),
+            "expected a value behind `--prior`, the last word",
+        ),
+        (
+            [&head[..], &["--retire", "4099", "--lost"]].concat(),
+            "expected a value behind `--lost`, the last word",
+        ),
+        (
+            [&head[..], &["--prior", "/kept"]].concat(),
+            "expected `--prior-sha256 <digest>` beside `--prior <file>`",
+        ),
+        (
+            [&head[..], &["--prior-sha256", &digest]].concat(),
+            "expected `--prior <file>` beside `--prior-sha256 <digest>`",
+        ),
+        (
+            [&head[..], &["--prior", "/kept", "--prior-sha256", &upper]].concat(),
+            "expected 64 lowercase hexadecimal digits behind `--prior-sha256`",
+        ),
+        (
+            [&head[..], &pair[..], &["--prior", "/kept"]].concat(),
+            "expected `--prior` at most once",
+        ),
+        (
+            [&head[..], &pair[..], &["--prior-sha256", &digest]].concat(),
+            "expected `--prior-sha256` at most once",
+        ),
+        (
+            [&head[..], &pair[..], &["--uncompared"]].concat(),
+            "expected no `--prior` beside `--uncompared`",
+        ),
+        ([&head[..], &["--retire", "host12"]].concat(), RETIRE),
+        (
+            [&head[..], &["--retire", "18446744073709551616"]].concat(),
+            RETIRE,
+        ),
+        ([&head[..], &["--lost", "0"]].concat(), LOST),
+        (
+            [&head[..], &["--retire", "4099", "--retire", "4099"]].concat(),
+            "expected each host behind `--retire` once",
+        ),
+        (
+            [&head[..], &["--uncompared", "--uncompared"]].concat(),
+            "expected `--uncompared` at most once",
+        ),
+    ];
+    let installs: [(Vec<&str>, &str); 8] = [
+        (
+            [&head[..], &["--lock", "/lock", "--sha256", &digest]].concat(),
+            "expected `--sha256` behind the value of `--candidate`, where another word stands",
+        ),
+        (
+            [&head[..], &["--sha256", &upper], &tail[..]].concat(),
+            SHA256,
+        ),
+        (
+            [&head[..], &["--sha256", &digest[..63]], &tail[..]].concat(),
+            SHA256,
+        ),
+        (
+            [&head[..], &["--sha256", &prefixed], &tail[..]].concat(),
+            SHA256,
+        ),
+        (
+            [&head[..], &["--sha256", &digest, "--lock", "/lock"]].concat(),
+            "expected `--directory` behind the value of `--lock`, where the command line ends",
+        ),
+        (
+            [
+                &head[..],
+                &["--sha256", &digest, "--lock", "/lock", "--directory"],
+            ]
+            .concat(),
+            "expected a value behind `--directory`, the last word",
+        ),
+        (
+            [
+                &head[..],
+                &["--sha256", &upper, "--directory", "/dir", "--lock", "/lock"],
+            ]
+            .concat(),
+            "expected `--lock` behind the value of `--sha256`, where another word stands",
+        ),
+        (
+            [
+                &head[..],
+                &["--sha256", &digest],
+                &tail[..],
+                &["--lost", "x"],
+            ]
+            .concat(),
+            LOST,
+        ),
+    ];
+    let rows = (checks.iter().map(|row| ("check", row)))
+        .chain(installs.iter().map(|row| ("install", row)));
+    for (command, (words, line)) in rows {
+        let args: Vec<String> = (std::iter::once(command).chain(words.iter().copied()))
+            .map(str::to_owned)
+            .collect();
+        let refused = parse(&args).expect_err("the command line is refused");
+        assert_eq!(refused, *line, "{command} {words:?}");
+        assert!(refused.starts_with("expected "), "{refused}");
+        let copied = (words.iter())
+            .filter(|word| !word.starts_with("--") && word.len() > 2)
+            .find(|word| refused.contains(**word));
+        assert_eq!(copied, None, "{command} {words:?}: {refused}");
+    }
+}
+
 #[test]
 fn an_argument_that_holds_a_control_character_is_refused_and_not_printed() {
     let forged = "/etc/kestrike\ntick=1 zone=1 /config.json";
