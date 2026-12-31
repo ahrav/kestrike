@@ -1267,9 +1267,10 @@ The longest road through the bounds is a drive that proves its stop late: 366 s 
 
 The owner's unit is set for one owner. It ends the process by a kill 150 s behind the stop (`TimeoutStopSec`), which is
 shorter than each sum, so a stop that still runs then ends by that kill. On a host with an IOMMU the next
-start goes ahead where no mark of this boot stands. On a host with no IOMMU the kill leaves the mark of the boot. The
-next start lifts it where its proofs hold and its files can be removed, and ends; the start behind that one is an
-ordinary start, which the host's free pages can still refuse. Where the mark stands, the act is the one that the
+start goes on to its ordinary admission where no mark of this boot stands. On a host with no IOMMU the kill leaves the
+mark of the boot. The next start lifts it where its proofs hold, and ends; a pool file that it could not remove stays
+on the host. The start behind that one is an ordinary start, which the host's free pages can still
+refuse. Where the mark stands, the act is the one that the
 start's line names ([the section on the mark](#a-start-that-the-mark-of-the-boot-refuses)). Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
 drop-in of that instance: the sum, 8 s for each owner's reset and 24 s for the steps between the stages, which is 526 s
 for 2 owners, 662 s for 4 and 934 s for 8. A store call that does not end outlasts each of them. The rows are

@@ -4679,7 +4679,7 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   and escalate to `{escalation_owner}`. The loader has further rules: check the whole new file ahead of the stop
   with `kestrike-inspect plan --config <file>` on that host, as the user the owner runs as. It loads the file by the
   owner's loader and makes the start's plan, and starts no owner. For a file that states several owners,
-  run it once for each with `--owner <k>`, from 0, since the file alone is refused with exit 1 once the mappings are read. Exit 0 with one line that opens `shape=` is a file
+  run it once for each with `--owner <k>`, from 0, since the file alone is refused with exit 1 once the mappings name a volume. Exit 0 with one line that opens `shape=` is a file
   that loads and plans over a new volume or a new range: it says nothing of a volume that stands, of the build's gate
   or of the host's processors and pages, and the start can still refuse each. Exit 1 is the plan's refusal. Exit 2 names what was not read or was refused: the file
   (`--config`), the host's mappings, also where they name no volume, an argument, or an answer that the command could not write; `unknown argument --config` is an earlier build's answer and says nothing of

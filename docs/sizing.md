@@ -676,24 +676,27 @@ On an EBS volume and on a rotating disk the same pace bounds the fills
 beside a pass. A tenure of 8,000,000 keys holds at most the 65,539 blocks
 of its delta region above its last settled cut ([How a tenure
 ends](#how-a-tenure-ends)), past that room each PUT waits for room in the
-journal, up to a bound of its own (`journal_until` in
-`crates/kestrike/src/net/put.rs`), and ends failed where it has none by
-then. A pass's publication, a suffix step, a journal write that completes
-and another PUT that gives its grant back can each free some. At the bound
-of the tenure itself a PUT ends failed at once, and the next tenure takes
-a new one. A roll starts only while no pass runs (`Duties::roll_starts` in
-`crates/kestrike/src/host/duties_roll.rs`). So where the region itself is
-full, the fills past it wait for the pass that is open at that moment to
-settle, and those whose wait ends first end failed. A pass spans as many
-blocks of the room as the log writes in its time, and it spans half the
-room, 32,769 blocks, from that count over the pass's time: 1,375 blocks a
-second at 8,000,000 keys, whose pass takes 23.8 s, which is 1,375 fills a
-second where each fill takes a block of its own. Over the 16,387 blocks of
-a volume that an earlier build laid out it is 344, and over the 262,147 of
-a new rotating disk of 4,370 GiB or more 5,499. From that rate on, every
-pass that starts in the second half of the room is still open at the
-room's end. The figure is arithmetic over the plan's values, and no run on
-a drive or on a simulated device stands behind it.
+journal, ahead of its grant up to a bound of its own (`journal_until` in
+`crates/kestrike/src/net/put.rs`), and behind its upload up to its
+deadline less the time that its answer takes; it ends failed where it has
+none by then. A pass's publication, a suffix step, a journal write that
+completes and another PUT that gives its grant back can each free some. At
+the bound of the tenure itself a PUT ends failed at once, and the next
+tenure takes a new one. A roll starts only while no pass runs
+(`Duties::roll_starts` in `crates/kestrike/src/host/duties_roll.rs`). So
+where the region itself is full, the fills past it wait for the log's
+floor to move: a suffix step takes over the cut of a pass that has
+settled, and a pass that is given up moves nothing. Those whose wait ends
+first end failed. A pass spans as many blocks of the room as the log
+writes in its time, and it spans half the room, 32,769 blocks, from that
+count over the pass's time: 1,375 blocks a second at 8,000,000 keys, whose
+pass takes 23.8 s, which is 1,375 fills a second where each fill takes a
+block of its own. Over the 16,387 blocks of a volume that an earlier build
+laid out it is 344, and over the 262,147 of a new rotating disk of 4,370
+GiB or more 5,499. From that rate on, every pass that starts in the second
+half of the room is still open at the room's end. The figure is arithmetic
+over the plan's values, and no run on a drive or on a simulated device
+stands behind it.
 
 A requested exit takes the time of the passes it meets, and its cap of 10
 seconds counts from the request's receipt (`Duties::roll_start` and
