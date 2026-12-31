@@ -2454,6 +2454,7 @@ where
                     let _ = state.send(status);
                 }
                 super::takeover::turned();
+                super::handoff::turned(duties.views(), owner.transfer());
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();

@@ -207,12 +207,13 @@ pub(super) fn tenure_over<T: Send>(
 /// the cycle's first host. `turn` runs on the owner's thread ahead of each reading of its turn clock, where the owner
 /// holds none of the thread's hooks. `clock` is the clock of an armed tenure's disk, with the microseconds that the disk
 /// waits for its terminals at the hand-back. `ended` is raised once the tenure returned, while the case's commands still
-/// run.
+/// run. `threaded` gives the tenure's store lane and recovery helpers threads of their own, as a cell's owner has.
 pub(super) struct Hosting<'h> {
     pub(super) taking: Option<(&'h Taking, &'h LocalRecord)>,
     pub(super) turn: &'h dyn Fn(),
     pub(super) clock: (fn() -> Option<u64>, u64),
     pub(super) ended: Option<&'h AtomicBool>,
+    pub(super) threaded: bool,
 }
 
 impl Hosting<'_> {
@@ -221,6 +222,7 @@ impl Hosting<'_> {
         turn: &|| {},
         clock: (clock_us, 0),
         ended: None,
+        threaded: false,
     };
 }
 
@@ -298,6 +300,7 @@ pub(super) fn tenure_as<T: Send>(
             pair: hosting
                 .taking
                 .map_or(plain.pair, |(_, record)| record.pair()),
+            threaded: hosting.threaded,
             ..plain
         };
         let inside = doubled.again();
