@@ -442,11 +442,19 @@ pub(super) fn checkout(dir: &Path) -> PathBuf {
     let top = dir.join("checkout");
     pinned(&top);
     std::os::unix::fs::symlink(tree().join("quint"), top.join("quint")).expect("the link is made");
-    let tlc = top.join("verification/tlc");
-    fs::create_dir(&tlc).expect("the TLC registry's directory is made");
-    let declared = format!("{{\"jar\": {{\"sha256\": \"{}\"}}}}\n", hexdigest(b""));
-    fs::write(tlc.join("expected.json"), declared).expect("the TLC registry is made");
+    fs::create_dir(top.join("verification/tlc")).expect("the TLC registry's directory is made");
+    declares_jar(&top, b"");
     top
+}
+
+/// The TLC registry of the checkout `top` declares a jar of `bytes`.
+pub(super) fn declares_jar(top: &Path, bytes: &[u8]) {
+    let declared = format!(
+        "{{\"jar\": {{\"sha256\": \"{}\", \"banner\": \"b\"}}}}\n",
+        hexdigest(bytes)
+    );
+    let registry = top.join("verification/tlc/expected.json");
+    fs::write(registry, declared).expect("the TLC registry is made");
 }
 
 const PINS: &str = "{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"21.0.12.1\"}, \"apalache\": {\"version\": \"0.62.1\"}}\n";

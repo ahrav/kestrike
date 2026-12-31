@@ -235,7 +235,9 @@ const MODELLED: [&str; 5] = [
 ];
 const CHECKED_ROW: &str = "e-identity-gates-every-owner-mutation";
 const CHECKED: &str = "exact-identity-gates-every-owner-mutation";
-const CHECKED_FILES: [&str; 2] = ["tla/Identity.tla", "verification/tlc/expected.json"];
+const CHECKED_FILES: [&str; 2] = ["tla/Identity.tla", TLC_REGISTRY];
+/// The registry that declares the TLA+ tools jar, which the TLC lane's judge and the Quint lane's read.
+const TLC_REGISTRY: &str = "verification/tlc/expected.json";
 const CHECKED_JOB: &str = "  tlc:\n    timeout-minutes: 30\n    steps:\n      - name: Run the lane\n        run: timeout --kill-after=30s 10m bash scripts/rust-lane.sh tlc pr\n      - name: Credit the lane\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job tlc --module pr --receipt evidence/receipt.json --evidence evidence\n      - name: Upload the evidence\n        if: always()\n        uses: actions/upload-artifact@v4\n        with:\n          if-no-files-found: error\n";
 const BINDER: &str = "binder-unlink-only-after-restores-model";
 const COVERAGE: &str = "coverage-fence-and-acknowledgment-model";
@@ -1214,6 +1216,7 @@ fn modelled(top: &Path) {
         }
     }
     write(EXPECTED, &own(EXPECTED));
+    write(TLC_REGISTRY, &own(TLC_REGISTRY));
     adopted(top, &[BINDER, COVERAGE, HANDSHAKE]);
     let workflow = stands(WORKFLOW);
     let with_job = workflow.replace("  quint:\n    steps:\n", QUINT_JOB);
@@ -1394,9 +1397,9 @@ fn built(
     ]);
     run(&["add", "-A"]);
     run(&["commit", "-q", "-m", "the judged commit"]);
-    // Three values of the stand-in leave a file that the admission or a lane's judge reads by
+    // Four values of the stand-in leave a file that the admission or a lane's judge reads by
     // its path in the checkout as a file that no commit holds: the catalog, the census's
-    // declaration and the Quint lane's declaration. A fourth takes the root manifest out of
+    // declaration, the Quint lane's declaration and the TLC registry. A fifth takes the root manifest out of
     // the commit and the checkout. Three more leave the judged commit with a declared input
     // as a link to the file's text: the lane's script, the lock file and the Quint lane's
     // declaration.
@@ -1404,6 +1407,7 @@ fn built(
         ("untracked-catalog", CATALOG),
         ("untracked-census", CENSUS),
         ("untracked-pins", EXPECTED),
+        ("untracked-tlc-pins", TLC_REGISTRY),
     ] {
         if standin == value {
             run(&["rm", "-q", "--cached", path]);
@@ -3226,6 +3230,10 @@ const QUINT: &[Case] = &[
         shows: "one full commit: every declared input of a row is a regular file of the judged commit, the file of pins and blocked cases that the arm declares among them; the comparison of the checkout passes over a file that the commit does not name, so a copy that the checkout holds and the judged commit lacks would supply the pins to the admission, to the lane's judge and to the credit; exit 2 ahead of the checkout's read, and no receipt",
         row: MODEL_ROW, standin: "untracked-pins",
         said: "verification/quint/expected.json is no regular file of the judged commit", ..REFUSED },
+    Case { name: "a declaration of the TLA+ tools jar that the judged commit lacks and the checkout holds",
+        shows: "one full commit: the lane's judge holds each case with a temporal property to the jar that this file declares, so the arm declares it as well: a copy that the checkout holds and the judged commit lacks would supply the pin to the lane's judge; exit 2 ahead of the checkout's read, and no receipt",
+        row: MODEL_ROW, standin: "untracked-tlc-pins",
+        said: "verification/tlc/expected.json is no regular file of the judged commit", ..REFUSED },
     Case { name: "a declaration of the Quint lane that the judged commit holds as a link",
         shows: "one full commit: a link at the declaration's path compares equal by its text; the declaration is a regular file of the judged commit, or the run ends at exit 2 ahead of the checkout's read, with no receipt. The evidence directory that the run names holds no receipt of the lane: the admission ahead of a credit reads the declaration through no link below the top and ends the credit in its crash",
         row: MODEL_ROW, standin: "linked-pins",
