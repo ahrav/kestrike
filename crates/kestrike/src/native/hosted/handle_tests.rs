@@ -8,7 +8,7 @@ use super::handle::{
     Completion, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted, Taken,
     Ticket, micros,
 };
-use super::lock::Report;
+use super::lock::{Report, SIMULATED_US};
 use super::runtime::StartError;
 use crate::failover::identity::Exhid;
 use crate::native::bringup;
@@ -1177,7 +1177,7 @@ fn a_put_that_still_waits_in_its_entry_ends_not_started_at_its_deadline_and_at_t
     );
 }
 
-/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key, the request the turn holds for it, and the turn's time, which stands at or behind the put's attempt.
+/// A put of three written bytes with `wait_us` to its deadline, drained by one turn of the polling side: its ticket, its start's key, the request the turn holds for it, and the turn's time, which stands at or behind the put's attempt. A caller that holds the timer still on its thread, by the lock's script of it, gets the put's attempt and the turn's time as that one reading, and no hold of the thread between the submit and the drain passes the put's deadline.
 fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit, u64) {
     let handle = shell.handle();
     let lent = written(&handle, b"abc");
@@ -1193,8 +1193,24 @@ fn driven_put(shell: &Arc<Shell>, wait_us: u64) -> (Ticket, Started, Submit, u64
 }
 
 /// The admission's report through the lock, in its three orders against the ending of a put the polling side holds. Published first, the stamp stands in the terminal a waiter writes, at the deadline and at the proven stop. With the waiter first, the terminal holds no stamp, the report that comes behind it changes nothing, and the ending stays the conservative one of a put a turn started: `Expired` or `Stopped`, not `NotStarted`. With the polling side's own terminal first, the completion reads that terminal's stamp, and the report behind it is counted as refused.
+///
+/// The case holds the timer still, by the lock's script of it, through each put's submit and drain, and moves it to the put's deadline by its own hand: each put is attempted, started and admitted at the one reading the case set, and a take at the reading it then sets reads the ending, with no wait on the host's clock.
 #[test]
 fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
+    /// The reading the timer stands at through each put's submit and its drain.
+    const STILL_US: u64 = 1_000_000;
+    /// The wait of the put that its deadline ends.
+    const WAIT_US: u64 = 2_000;
+    // A put driven with the timer still: its attempt and its turn's time are the one reading.
+    let driven = |scene: &Arc<Shell>, wait_us| {
+        SIMULATED_US.set(Some(STILL_US));
+        let put = driven_put(scene, wait_us);
+        assert_eq!(
+            put.3, STILL_US,
+            "the turn's time is the timer's one reading"
+        );
+        put
+    };
     // The count of the reports the table refused of one admission's publication. Each admission is reported at the time of the turn that started its put, as the polling side reports it: a time the table's check of a call's time against the request's attempt holds, where a fixed one stands before the attempt once the shell's clock has run past it.
     let admit = |scene: &Shell, started, admitted_us| {
         let mut reports = vec![Report::Admitted {
@@ -1203,34 +1219,31 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
         }];
         scene.lock.publish(&mut reports)
     };
-    // The waiter's read: a take, repeated to the put's deadline where the put is still pending.
-    let ended = |scene: &Arc<Shell>, ticket| loop {
-        match scene.handle().take(ticket) {
-            Taken::Pending => std::thread::sleep(std::time::Duration::from_millis(1)),
-            taken => break done(taken),
-        }
-    };
+    // The waiter's read: one take at the reading the case set the timer to. A put that is still pending there fails the case.
+    let ended = |scene: &Arc<Shell>, ticket| done(scene.handle().take(ticket));
     let stop = |scene: &Shell| {
         scene.lock.close();
         scene.lock.stop();
     };
+    // The deadline's ending: the case moves the timer to the put's deadline.
+    let expire = |_: &Shell| SIMULATED_US.set(Some(STILL_US + WAIT_US));
     type Ending = (&'static str, u64, fn(&Shell), Outcome);
     let waiters: [Ending; 2] = [
-        ("the deadline", 2_000, |_| {}, Outcome::Expired),
+        ("the deadline", WAIT_US, expire, Outcome::Expired),
         ("the proven stop", FAR_US, stop, Outcome::Stopped),
     ];
     for (waiter, wait_us, end, outcome) in waiters {
         // The publication first.
         let scene = shell(1);
-        let (ticket, started, _held, turn_us) = driven_put(&scene, wait_us);
+        let (ticket, started, _held, turn_us) = driven(&scene, wait_us);
         assert_eq!(admit(&scene, started, turn_us), 0, "{waiter}");
         end(&scene);
         let completion = ended(&scene, ticket);
         assert_eq!(completion.outcome(), outcome, "{waiter}");
-        assert_eq!(completion.admitted_us(), Some(turn_us), "{waiter}");
+        assert_eq!(completion.admitted_us(), Some(STILL_US), "{waiter}");
         // The waiter first.
         let scene = shell(1);
-        let (ticket, started, _held, turn_us) = driven_put(&scene, wait_us);
+        let (ticket, started, _held, turn_us) = driven(&scene, wait_us);
         end(&scene);
         let completion = ended(&scene, ticket);
         assert_eq!(
@@ -1243,7 +1256,7 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     }
     // The terminal first: the polling side's own answer carries its own stamp, and a report behind it is refused, since the entry owes no terminal, and changes nothing.
     let scene = shell(1);
-    let (ticket, started, submit, turn_us) = driven_put(&scene, FAR_US);
+    let (ticket, started, submit, turn_us) = driven(&scene, FAR_US);
     let mut terminal = Terminal::of(submit, Outcome::Published, scene.lock.now_us());
     terminal.admitted_us = Some(turn_us);
     let mut reports = vec![Report::Ended { started, terminal }];
@@ -1251,7 +1264,8 @@ fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     assert_eq!(admit(&scene, started, turn_us + 1), 1);
     let completion = ended(&scene, ticket);
     assert_eq!(completion.outcome(), Outcome::Published);
-    assert_eq!(completion.admitted_us(), Some(turn_us));
+    assert_eq!(completion.admitted_us(), Some(STILL_US));
+    SIMULATED_US.set(None);
 }
 
 /// A shell contained twice tells one notice, which names the stages noted ahead of the first containment. The second containment ends no request and tells nothing, so the first notice stands whole until a start or a stop reads it.
