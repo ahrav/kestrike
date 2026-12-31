@@ -41,7 +41,10 @@ impl Temporary {
         let beside = beside.parent().expect("the executable's directory");
         let made = Self(make_temp_dir(prefix, beside).expect("a directory beside it"));
         let shared = foreign_toolchain_paths(&made.0).expect("the directory's owners read");
-        let shared = shared.first()?.display().to_string();
+        let Some(shared) = shared.first() else {
+            return Some(made);
+        };
+        let shared = shared.display();
         let unrun = format!("not run: another user can write {shared}, so no copy stands there");
         let required = std::env::var_os("KESTRIKE_REQUIRE_BODY").is_some();
         assert!(!required, "{unrun}");
@@ -127,7 +130,10 @@ fn made(directories: [PathBuf; 2]) -> (Made, Worktree) {
     let [copy, tree] =
         directories.map(|directory| Made::at(directory).expect("the directory's status"));
     let tree = Worktree::new(tree);
-    let registered = tree.registered().map_err(|unread| unread.to_string());
+    let registered = tree
+        .registered()
+        .map(drop)
+        .map_err(|unread| unread.to_string());
     registered.expect("Git names the directory that it keeps");
     (copy, tree)
 }
@@ -175,7 +181,7 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
         let cleared = format!(
             ": the copy {} is kept with nothing removed: once no process of the run is left, nothing is mounted in the copy or in the directory that Git keeps for its worktree, and the three are the directories that were made, clear it with `git worktree remove --force --force {}` and the directory's removal",
             copy.path.display(),
-            tree.tree.path.display()
+            crate::shell::join([&crate::text::Text::from_os(tree.tree.path.as_os_str())])
         );
         let met = reason.strip_suffix(&cleared).map(str::to_owned);
         met.unwrap_or_else(|| panic!("{reason}"))
@@ -225,6 +231,92 @@ fn a_copy_is_removed_by_the_bytes_of_its_path() {
     removal(&top, &environ, &copy, &tree).expect("the copy is removed");
     let left = others.map(|(_, tree)| tree.tree.path.join(".git").is_file());
     assert_eq!((copy.path.exists(), left), (false, [true, true]));
+}
+
+/// Git's own directory for the copy's worktree is asked of behind every add that passed. Where
+/// the worktree's `.git` file does not name it, the run does not know what Git's removal would
+/// empty, and the copy stays. Where the file names it by a path from the worktree, that path is
+/// gone with the worktree's name, and the directory is still asked of by its own: the copy stays
+/// for the other device that is stated for it, though nothing stands at the worktree's name. A
+/// worktree that Git itself moved to another path stays registered behind the removal, which
+/// says so.
+#[test]
+fn the_directory_that_git_keeps_for_a_copy_is_asked_of_and_seen_to_go() {
+    let (_base, top, copy, tree) = copied();
+    let link = tree.tree.path.join(".git");
+    let named = fs::read_to_string(&link).expect("the worktree's file reads");
+    let environ = environ();
+    let again = || Worktree::new(Made::at(tree.tree.path.clone()).expect("its status"));
+    let refused = |tree: &Worktree| {
+        let refused = removal(&top, &environ, &copy, tree).expect_err("the copy stays");
+        refused.reason().to_string()
+    };
+    let unread = again();
+    fs::write(&link, "gitdir: \n").expect("the file names nothing");
+    assert!(unread.registered().is_err(), "no directory is named");
+    let reason = refused(&unread);
+    let unnamed = format!("{} cannot be read: ", link.display());
+    assert!(reason.starts_with(&unnamed), "{reason}");
+    assert_eq!(stands(&top, &copy), ([true, true], 2), "a file was removed");
+
+    let own = Path::new(named.trim_start_matches("gitdir: ").trim_end());
+    let beside = Path::new("../../top").join(own.strip_prefix(&top).expect("it is the top's"));
+    fs::write(&link, format!("gitdir: {}\n", beside.display())).expect("the path is relative");
+    let mut relative = again();
+    let read = relative.registered().map(|kept| kept.path.clone());
+    assert_eq!(
+        read.map_err(|unread| unread.to_string()).as_deref(),
+        Ok(own)
+    );
+    let aside = top.with_file_name("aside");
+    fs::rename(&tree.tree.path, &aside).expect("the worktree moves");
+    let kept = relative.registration.get_mut().expect("it is read");
+    kept.device = device(Path::new("/proc"));
+    let reason = refused(&relative);
+    let mounted = format!("{} stands on another file system", own.display());
+    assert!(reason.starts_with(&mounted), "{reason}");
+    fs::rename(&aside, &tree.tree.path).expect("the worktree moves back");
+    fs::write(&link, &named).expect("its file is as Git wrote it");
+
+    let place = |path: &Path| {
+        path.to_str()
+            .expect("a path of the case is text")
+            .to_owned()
+    };
+    let (from, to) = (place(&tree.tree.path), place(&aside));
+    git(&top, &["worktree", "move", &from, &to]);
+    let reason = refused(&tree);
+    assert_eq!(
+        reason,
+        format!(
+            "the directory {} that Git keeps for the scratch worktree stays",
+            own.display()
+        )
+    );
+    assert!(aside.join("planted").is_file(), "the removal took a file");
+}
+
+/// A copy is named by the lines of a run, and with it the command that clears it, so no copy is
+/// made under a temporary directory whose path a line cannot hold: a tab there would read as a
+/// blank inside the quoted path, and the command would name another directory.
+#[test]
+fn no_copy_stands_under_a_path_that_a_line_cannot_hold() {
+    let Some(tmp) = Temporary::private("row-tab-") else {
+        return;
+    };
+    let (_base, top, ..) = copied();
+    let tabbed = tmp.0.join("a\tdirectory");
+    fs::create_dir(&tabbed).expect("the directory is made");
+    fs::set_permissions(&tabbed, fs::Permissions::from_mode(0o700)).expect("its mode is set");
+    let mut environ = environ();
+    crate::environ::set(&mut environ, "TMPDIR", tabbed.clone().into());
+    let head = git(&top, &["rev-parse", "HEAD"]).stdout;
+    let head = String::from_utf8(head).expect("a commit's id is text");
+    let made = super::row_copy::Scratch::within(&top, &environ, head.trim(), |_| Ok(()));
+    let reason = made.expect_err("no copy is made").reason().to_string();
+    let opens = "no scratch copy: the path of the temporary directory is no UTF-8 or holds a control character";
+    assert!(reason.starts_with(opens), "{reason}");
+    assert_eq!(fs::read_dir(&tabbed).expect("it lists").count(), 0);
 }
 
 /// A copy whose directories cannot be made leaves nothing of its own behind and takes nothing

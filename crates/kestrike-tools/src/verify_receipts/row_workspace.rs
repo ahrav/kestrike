@@ -835,7 +835,7 @@ pub(super) fn inherited(environ: &Environ) -> Result<Environ, Fault> {
     Ok(inherited)
 }
 
-/// `unlocked` refuses a lane's run in the worktree `tree` where the Cargo configuration in
+/// `unlocked` refuses a lane's run in the worktree of `copy` where the Cargo configuration in
 /// effect there under `environ` names a lock file, and where it cannot be read. The table is
 /// the one that `cargo config get` gives for the directory, read by the tool's bounded reader
 /// of the merged configuration under the toolchain that `environ` holds as `STABLE`, the
@@ -858,17 +858,21 @@ pub(super) fn inherited(environ: &Environ) -> Result<Environ, Fault> {
 ///
 /// # Errors
 ///
-/// Cargo's configuration cannot be read, by a refusal of [`merged`]; its `resolver` table
+/// Cargo's configuration cannot be read, by a refusal of [`merged`], which does not show that its
+/// Cargo has ended, so the copy is kept; the copy does not stand behind that Cargo, by
+/// [`Scratch::stands`]; its `resolver` table
 /// names a lock file or is no table; or its `env` table holds an entry under
 /// [`LOCKFILE_PATH`] or is no table. A refusal names its ground and no value of the
 /// configuration.
-pub(super) fn unlocked(environ: &Environ, tree: &Path) -> Result<(), Fault> {
+pub(super) fn unlocked(environ: &Environ, copy: &Scratch<'_>) -> Result<(), Fault> {
     let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
-    let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
+    let config = merged(environ, copy.tree().as_os_str(), stable, LIMIT).map_err(|unread| {
         refusal(format!(
-            "no lane run: the Cargo configuration in effect for the scratch copy cannot be read, so no lock file outside the copy is ruled out: {unread}"
+            "no lane run: the Cargo configuration in effect for the scratch copy cannot be read, so no lock file outside the copy is ruled out: {unread}; {}",
+            copy.stays()
         ))
     })?;
+    copy.stands()?;
     let named = match config.get("resolver") {
         None => false,
         Some(Value::Object(resolver)) => resolver.get("lockfile-path").is_some(),
@@ -1822,11 +1826,12 @@ impl Arm for Workspace {
             environ::set(&mut environ, name, value.into());
         }
         pinned(&mut environ, &workflow(run)?)?;
-        unlocked(&environ, &copy.tree())?;
+        unlocked(&environ, copy)?;
         let stopped = stepped(copy, &environ, &RECIPE, None, true)?;
         if stopped.is_some() {
             return Ok(stopped);
         }
+        copy.stands()?;
         let tree = copy.tree();
         let checkout = Checkout::read(&tree)?;
         let (job, revision) = (Text::from(run.judge.job), Text::from(run.commit));

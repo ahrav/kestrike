@@ -126,13 +126,15 @@ fn overridden(config: &Value) -> Option<String> {
     })
 }
 
-fn configured(environ: &Environ, tree: &Path, at: &str) -> Result<(), Fault> {
+fn configured(environ: &Environ, copy: &Scratch<'_>, at: &str) -> Result<(), Fault> {
     let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
-    let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
+    let config = merged(environ, copy.tree().as_os_str(), stable, LIMIT).map_err(|unread| {
         refusal(format!(
-            "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}"
+            "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}; {}",
+            copy.stays()
         ))
     })?;
+    copy.stands()?;
     match overridden(&Value::Object(config)) {
         Some(why) => Err(refusal(format!("{at}: {why}"))),
         None => Ok(()),
@@ -257,14 +259,15 @@ impl Arm for Loom {
             environ::set(&mut environ, name, pin(&stated, name)?.into());
         }
         let tree = copy.tree();
-        unlocked(&environ, &tree)?;
+        unlocked(&environ, copy)?;
         let stopped = bracketed(
-            |at| configured(&environ, &tree, at),
+            |at| configured(&environ, copy, at),
             || stepped(copy, &environ, &HOSTED_STEPS, Some(module), true),
         )?;
         if stopped.is_some() {
             return Ok(stopped);
         }
+        copy.stands()?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);

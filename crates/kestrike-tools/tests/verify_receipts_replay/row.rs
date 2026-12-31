@@ -711,7 +711,8 @@ exec "$git" "$@"
 /// `link-tree` the second such listing of a run, the one in the mutant's own copy, moves the
 /// worktree it runs in out of the copy and leaves a link to it at its name. Under
 /// `swap-registration` the first such listing moves the directory that Git keeps for its
-/// worktree out of the checkout's Git directory and leaves a copy of it at its name.
+/// worktree out of the checkout's Git directory and leaves a copy of it at its name. Under
+/// `lose-tree` that listing moves the worktree out of the copy and leaves nothing at its name.
 /// A build is asked over the workspace's packages, with `--workspace` and no `-p`, and fails
 /// otherwise. It names two test executables of the target's kind and name, each by the
 /// identity of its package as the metadata states it: first that of a sibling package
@@ -841,6 +842,7 @@ case "$1" in
         kept="$(sed -n 's/^gitdir: //p' .git)"
         aside="${PWD%/tmp/verify-receipts-row-*/tree}/registration"
         mv "$kept" "$aside" && cp -R "$aside" "$kept" || exit 9 ;;
+      lose-tree:*" --no-deps "*) mv "$PWD" "${PWD%/tmp/verify-receipts-row-*/tree}/moved" || exit 9 ;;
       link-build:*" --no-deps "*)
         rmdir ../target 2> /dev/null
         ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/home" ../target || exit 9 ;;
@@ -1994,18 +1996,21 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
         "{}: the run changed the checkout, its index, the evidence or the home directory",
         case.name
     );
-    // Under `move-copy` and `link-tree` a child moved the copy's worktree out of the copy and
-    // left a link at its name, and under `swap-registration` it replaced the directory that Git
-    // keeps for the worktree. The run leaves its one copy as it stands, with the files of the
-    // worktree, and the case clears the copy as the run's refusal says.
-    if ["move-copy", "link-tree", "swap-registration"].contains(&case.standin) {
+    // Under `move-copy`, `link-tree` and `lose-tree` a child moved the copy's worktree out of the
+    // copy, and under the first two left a link at its name; under `swap-registration` it put
+    // another directory in the place of the one that Git keeps for the worktree, and under
+    // `unread-config` the Cargo that reads the configuration was not seen to end. The run leaves
+    // its one copy as it stands, with the files of the worktree. The case then takes the link away
+    // and removes the copy by the two commands that the refusal names, with the replaced
+    // directory left where it is.
+    let moved = ["move-copy", "link-tree", "lose-tree"].contains(&case.standin);
+    if moved || ["swap-registration", "unread-config"].contains(&case.standin) {
         let listed = fs::read_dir(&tmp).expect("the temporary directory lists");
         let left: Vec<PathBuf> = listed.map(|left| left.expect("it reads").path()).collect();
         let [copy] = &left[..] else {
             panic!("{}: one copy stays, not {left:?}", case.name);
         };
         let tree = copy.join("tree");
-        let moved = case.standin != "swap-registration";
         let target = match moved {
             true => scratch.join("moved").join(TARGET),
             false => tree.join(TARGET),
@@ -2018,7 +2023,7 @@ fn row_over(case: &Case, laid: &Laid) -> Ran {
             "{}: the run took {target:?}",
             case.name
         );
-        if moved {
+        if moved && case.standin != "lose-tree" {
             fs::remove_file(&tree).expect("the link is taken away");
         }
         let remove = ["worktree", "remove", "--force", "--force", &path(&tree)];
@@ -2155,11 +2160,17 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
             Value::Object(run) => run.get("lane_receipt_sha256"),
             _ => None,
         };
-        let stopped = [" stopped the lane's run", " ended the lane's step "];
+        let stopped = [
+            " stopped the lane's run",
+            " ended the lane's step ",
+            " stopped the reading of ",
+        ];
         let stopped = stopped.iter().any(|stopped| case.said.contains(stopped));
+        let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
+        let hexadecimal = |digest: &str| digest.len() == 64 && digest.bytes().all(digit);
         let identified = match identity {
             Some(Value::Null) => stopped,
-            Some(digest @ Value::String(_)) => !stopped && text(digest).len() == 64,
+            Some(digest @ Value::String(_)) => !stopped && hexadecimal(&text(digest)),
             _ => false,
         };
         let mode = if case.mutated { "mutant" } else { "live" };
@@ -2903,8 +2914,8 @@ const SCRATCH: &[Case] = &[
         shows: "the lane's own recipe: an env table that holds no entry under Cargo's name for a lock file's path is no ground of a refusal, whatever its values name, and the lane runs",
         stored: false, standin: "home-env-other", said: CREDITED, ..GOOD },
     Case { name: "a Cargo configuration that cannot be read",
-        shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step",
-        stored: false, standin: "unread-config", said: "cannot be read", ..REFUSED },
+        shows: "one full commit: a lane run under a configuration that was not read: where Cargo gives no table, no lock file outside the copy is ruled out; exit 2 and no receipt ahead of the lane's first step, with the copy left whole, since the Cargo was not seen to end",
+        stored: false, standin: "unread-config", said: "is kept, since a process may still write there", ..REFUSED },
     Case { name: "a clean-tree run whose lane leaves no evidence",
         shows: "no credit without a judgment: exit 0 on a lane run that judged nothing",
         committed: NO_EVIDENCE, stored: false, said: "unit-one: workspace skipped: ", ..REFUSED },
@@ -2961,6 +2972,9 @@ const SCRATCH: &[Case] = &[
     Case { name: "a child of the copy that puts another directory in the place of the one that Git keeps for the worktree",
         shows: "the receipt is the one write: files that Git's removal of the copy takes outside it: that removal empties the worktree's directory in the checkout's Git directory as well, so the command reads that directory behind the add and asks of it, behind each child, what it asks of the copy; exit 2 by that directory's name, with the copy left whole, and no receipt",
         standin: "swap-registration", said: "/git/worktrees/tree is not the directory that the run made there", ..UNJUDGED },
+    Case { name: "a child of the copy that moves the worktree away and leaves nothing at its name",
+        shows: "no credit without a judgment: a run that goes on where its copy stands no more, over what a child printed of it, and ends with the worktree still registered: the command holds that the worktree stands behind each child; exit 2, and no receipt",
+        standin: "lose-tree", said: "/tree is gone, and the run still needs the directory", ..UNJUDGED },
     Case { name: "a child of the copy that leaves a link at the name of the build directory",
         shows: "the receipt is the one write: a build written into the caller's home directory through a link: the command holds the build directory beside the copy, as it holds the home directory there, to a directory of the caller's alone; exit 2 ahead of the next build",
         standin: "link-build", said: "the entry target of the scratch copy is no directory of the caller's alone", ..UNJUDGED },

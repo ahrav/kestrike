@@ -937,8 +937,8 @@ fn the_admission_reads_a_path_list_as_the_runner_and_the_upload_action_read_it()
 /// three hold the words behind another key, in a comment, and under `name:` in the step's
 /// environment: they refuse a pattern that asks nothing of what stands ahead of the key. The
 /// next two fold the name behind another mark than `>-`, a form that the admission does not
-/// read. The last two are the real step's own form with a blank or a comment behind the mark:
-/// the workflow's reader drops both, so the planted step answers with its own list.
+/// read. The last three are the real step's own form with a blank, a tab or a comment behind the
+/// mark: the workflow's reader drops each, so the planted step answers with its own list.
 #[test]
 fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_upload_s_words() {
     let scratch = Scratch::new("verify-receipts-admit");
@@ -976,6 +976,10 @@ fn the_admission_answers_from_the_upload_step_whose_name_opens_with_the_quint_up
         ),
         (
             "with:\n          name: >- \n            evidence-quint-",
+            read,
+        ),
+        (
+            "with:\n          name: >-\t\n            evidence-quint-",
             read,
         ),
         (

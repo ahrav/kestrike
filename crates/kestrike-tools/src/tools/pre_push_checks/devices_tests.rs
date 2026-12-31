@@ -86,10 +86,46 @@ fn a_made_directory_is_held_open_so_no_later_one_takes_its_number() {
     };
     fs::create_dir(&path).expect("the directory is made");
     let made = Worktree::new(Made::at(path.clone()).expect("its status"));
-    assert!(strayed(None, &made).is_none(), "the directory stands");
+    let asked = |needs| strayed(None, &made, needs);
+    assert!(asked(true).is_none(), "the directory stands");
     fs::remove_dir(&path).expect("the directory is removed");
-    assert!(strayed(None, &made).is_none(), "nothing stands at its name");
+    assert!(asked(false).is_none(), "nothing stands at its name");
+    assert!(matches!(asked(true), Some(Stray::Gone(at)) if at == path));
     assert_eq!(open(), 1, "the directory is held");
     fs::create_dir(&path).expect("another one takes its name");
-    assert!(matches!(strayed(None, &made), Some(Stray::Moved(at)) if at == path));
+    assert!(matches!(asked(false), Some(Stray::Moved(at)) if at == path));
+}
+
+/// The directory that Git keeps for a worktree is taken from a regular `.git` file that names
+/// one. A link at that name, a FIFO, which would hold the read for a writer, a file that names
+/// nothing, one that names a file, and one that names a link are each refused, and the question
+/// then has no answer.
+#[test]
+fn a_worktree_s_git_file_is_a_regular_file_that_names_a_directory() {
+    let scratch = Scratch::new("pre-push-pointer");
+    let below = |name: &str| scratch.0.join(name);
+    for name in ["tree", "kept"] {
+        fs::create_dir(below(name)).expect("a directory is made");
+    }
+    let link = below("tree/.git");
+    let names = |path: &Path| format!("gitdir: {}\n", path.display());
+    fs::write(below("file"), names(&below("kept"))).expect("a file is written");
+    let read = || {
+        let tree = Worktree::new(Made::at(below("tree")).expect("its status"));
+        let kept = tree.registered().map(|kept| kept.path.clone()).ok();
+        let stray = strayed(None, &tree, false);
+        fs::remove_file(&link).expect("the entry is taken away");
+        (kept, matches!(stray, Some(Stray::Unread(_))))
+    };
+    fs::write(&link, names(&below("kept"))).expect("it is written");
+    assert_eq!(read(), (Some(below("kept")), false));
+    std::os::unix::fs::symlink(below("file"), &link).expect("a link is made");
+    assert_eq!(read(), (None, true), "a link");
+    let fifo = rustix::fs::Mode::from_raw_mode(0o600);
+    rustix::fs::mkfifoat(rustix::fs::CWD, &link, fifo).expect("a FIFO is made");
+    assert_eq!(read(), (None, true), "a FIFO");
+    for named in [String::from("gitdir: \n"), names(&below("file"))] {
+        fs::write(&link, &named).expect("it is written");
+        assert_eq!(read(), (None, true), "{named}");
+    }
 }

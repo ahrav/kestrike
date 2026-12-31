@@ -399,9 +399,18 @@ fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
     assert!(fx.left().is_empty(), "{:?}", fx.left());
 }
 
+/// `ahead_of_checks` has the stand-in `check-runner` of `fx` run the shell text `acts`, in the
+/// worktree of its check, ahead of its own.
+fn ahead_of_checks(fx: &Fixture, acts: &str) {
+    let runner = fx.bin.join("check-runner");
+    let own = fs::read_to_string(&runner).expect("the stand-in reads");
+    let first = format!("#!/bin/sh\n{acts}");
+    executable(&runner, &own.replacen("#!/bin/sh\n", &first, 1));
+}
+
 /// The worktree of a tip and the one of its base stay whole where a link stands at their names by
-/// their removal, through which Git would empty the directory that it leads to. The stand-in Git
-/// moves each worktree behind its add and leaves such a link. The contract check runs in both, the
+/// their removal, through which Git would empty the directory that it leads to. The check itself
+/// moves the worktree it runs in and leaves such a link. The contract check runs in both, the
 /// push passes as its checks do, one line names each worktree, and both moved directories keep
 /// their files. The case refuses either caller that runs the two removals without the question
 /// that comes ahead of them.
@@ -409,10 +418,9 @@ fn the_mixed_tip_shares_its_lock_with_cargo_and_uses_private_base_worktrees() {
 fn a_worktree_moved_behind_a_link_stays_whole_and_the_checks_decide_the_exit() {
     let fx = Fixture::checking();
     let head = fx.commit(&[("chaos/notes.md", "n\n")]);
-    fx.wrap_git_around(
-        "if [ \"$1 $2\" = 'worktree add' ]; then\n\
-         \"${0%/*}/../delegate/git\" \"$@\" && mv \"$5\" \"$5-aside\" && ln -s \"$5-aside\" \"$5\"\n\
-         exit\nfi",
+    ahead_of_checks(
+        &fx,
+        "mv \"$PWD\" \"$PWD-aside\" && ln -s \"$PWD-aside\" \"$PWD\" || exit 9\n",
     );
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -434,13 +442,10 @@ fn a_worktree_moved_behind_a_link_stays_whole_and_the_checks_decide_the_exit() {
 fn a_worktree_whose_directory_of_git_was_replaced_stays_and_the_checks_decide_the_exit() {
     let fx = Fixture::checking();
     let head = fx.commit(&[("chaos/notes.md", "n\n")]);
-    let runner = fx.bin.join("check-runner");
-    let own = fs::read_to_string(&runner).expect("the stand-in reads");
-    let replacing = "#!/bin/sh\n\
-         kept=$(sed -n 's/^gitdir: //p' .git)\n\
+    let replacing = "kept=$(sed -n 's/^gitdir: //p' .git)\n\
          aside=\"$STUB_LOG.kept-${kept##*/}\"\n\
          mv \"$kept\" \"$aside\" && cp -R \"$aside\" \"$kept\" || exit 9\n";
-    executable(&runner, &own.replacen("#!/bin/sh\n", replacing, 1));
+    ahead_of_checks(&fx, replacing);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert_eq!(fx.ran(), [CONTRACT_CHECK; 2]);
@@ -449,6 +454,38 @@ fn a_worktree_whose_directory_of_git_was_replaced_stays_and_the_checks_decide_th
         since.is_some_and(|(_, entry)| entry.contains("/worktrees/kestrike-pre-push-"))
     });
     assert_eq!((stay.count(), fx.worktrees()), (2, 3), "{}", run.stderr);
+}
+
+/// The tool writes files of its own into a worktree ahead of each check, so each check starts only
+/// in the worktree that the tool made. The stand-in Git leaves another state behind its add: a link
+/// at the worktree's name to the moved directory, or a worktree with no `.git` file, for which the
+/// tool cannot tell which directory Git keeps. No check runs, the push fails, the worktree stays
+/// registered with one line, and the directory that the link leads to holds no build directory.
+#[test]
+fn no_check_starts_in_a_worktree_that_is_not_the_one_the_tool_added() {
+    let moved = "mv \"$5\" \"$5-aside\" && ln -s \"$5-aside\" \"$5\"";
+    let nameless = "mv \"$5/.git\" \"$5/.git-aside\"";
+    for (leaves, stays) in [
+        (moved, " stays, since another entry stands at "),
+        (nameless, "/.git cannot be read: No such file or directory"),
+    ] {
+        let fx = Fixture::checking();
+        let head = fx.commit(&[("chaos/notes.md", "n\n")]);
+        fx.wrap_git_around(&format!(
+            "if [ \"$1 $2\" = 'worktree add' ]; then\n\
+             \"${{0%/*}}/../delegate/git\" \"$@\" && {leaves}\nexit\nfi"
+        ));
+        let run = fx.push(&[(&head, &fx.base)]);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        assert!(fx.ran().is_empty(), "{leaves}: {:?}", fx.ran());
+        let lines = run.stderr.lines();
+        let stay = lines.filter(|line| line.contains(": the worktree ") && line.contains(stays));
+        assert_eq!((stay.count(), fx.worktrees()), (1, 2), "{}", run.stderr);
+        for name in entries(&own(&fx)) {
+            let built = own(&fx).join(&name).join("target");
+            assert!(!built.exists(), "{leaves}: the tool wrote {built:?}");
+        }
+    }
 }
 
 #[test]

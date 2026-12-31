@@ -644,6 +644,12 @@ fn checks_in(
         }
         let paired = matches!(check, Check::Contract | Check::Judges);
         let mut piped = None;
+        // An earlier check can have moved the worktree and left a link at its name, through which
+        // the tool's own files for this one would go.
+        if let Some(stray) = strayed(None, added, true) {
+            failures.push(format!("{command}: {}", reason(&stray)));
+            continue;
+        }
         let output = paired
             .then(|| comparison::capture(tree))
             .transpose()
@@ -1049,6 +1055,9 @@ fn base_results(
                 Err(reason) => return Ok(vec![reason]),
             }
         }
+        if let Some(stray) = strayed(None, &made, true) {
+            return Ok(vec![reason(&stray)]);
+        }
         if let Err(reason) = private_build(top, tree, base)? {
             return Ok(vec![reason]);
         }
@@ -1410,10 +1419,12 @@ fn add(environ: &Environ, added: &Worktree, tip: &Text) -> Result<(), Ended> {
     let stdout = drained(stdout)?;
     let stderr = drained(stderr)?;
     if status.success() {
+        // An add that passed has registered the worktree, whatever its output reads as.
+        let registered = added.registered().map(drop);
         String::from_utf8(stdout).map_err(|error| {
             Ended::Git(GitError::NotUtf8(format!("{}: {error}", git::label(&args))))
         })?;
-        return added.registered().map_err(|unread| {
+        return registered.map_err(|unread| {
             let (path, error) = (shown(unread.path()), unread.error());
             Ended::Fault(format!("{path}: {error}"))
         });
@@ -1507,6 +1518,26 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
     (started, Some(line))
 }
 
+/// `reason` is what `stray` says of a worktree, in the words of the tool's lines.
+fn reason(stray: &Stray) -> String {
+    match stray {
+        Stray::Crossed(entry) => format!(
+            "{} stands on another file system, whose files the removal would take",
+            shown(entry)
+        ),
+        Stray::Moved(entry) => format!(
+            "another entry stands at {} than the directory that was made there, and the removal \
+             would take what that name leads to",
+            shown(entry)
+        ),
+        Stray::Gone(entry) => format!("nothing stands at {} by now", shown(entry)),
+        Stray::Unread(unread) => {
+            let (path, error) = (shown(unread.path()), unread.error());
+            format!("{path} cannot be read: {error}")
+        }
+    }
+}
+
 /// `removals` returns the two removals of the worktree `added` of `tip` that [`cleared`] runs: Git's,
 /// by [`remove`], and the recursive one of the directory behind it. Neither asks what it takes, so the
 /// first asks [`strayed`] ahead of both, and the second runs only behind a first whose question
@@ -1530,29 +1561,11 @@ pub(super) fn removals<'a>(
     let passed = Rc::new(Cell::new(false));
     let asked = Rc::clone(&passed);
     let first = move || {
-        let since = match strayed(None, added) {
-            None => {
-                asked.set(true);
-                return remove(environ, tree);
-            }
-            Some(Stray::Crossed(entry)) => format!(
-                "{} stands on another file system, whose files the removal would take",
-                shown(&entry)
-            ),
-            Some(Stray::Moved(entry)) => format!(
-                "another entry stands at {} than the directory that was made there, and the removal \
-                 would take what that name leads to",
-                shown(&entry)
-            ),
-            Some(Stray::Unread(unread)) => {
-                format!(
-                    "{} cannot be read: {}",
-                    shown(unread.path()),
-                    unread.error()
-                )
-            }
+        let Some(stray) = strayed(None, added, false) else {
+            asked.set(true);
+            return remove(environ, tree);
         };
-        (true, Some(stays_line(tree, tip, &since)))
+        (true, Some(stays_line(tree, tip, &reason(&stray))))
     };
     let second = move || match passed.get() {
         true => fs::remove_dir_all(tree),

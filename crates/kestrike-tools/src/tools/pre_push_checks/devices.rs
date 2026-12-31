@@ -13,21 +13,26 @@
 //! verifier's command `row`. Each asks once the leaders of the children that it started in the
 //! tree have ended, and keeps a tree in which it did not see that, with no question asked. The
 //! row judge has also stopped the group of each. The pre-push checks stop a group on a signal
-//! alone, and else probe their Cargo rows' groups behind the removal.
+//! alone, and else probe their Cargo rows' groups behind the removal. Each caller also asks
+//! ahead of files that it writes into the tree itself, where a process ran there before.
 //!
 //! Limits: a process that still runs then, one that left its group or one of a check's own group,
 //! can mount a file system or move a name between the question and the removals, which is not
 //! seen. A bind mount of the tree's own file system has the tree's device: it passes, and its
-//! files go with the tree. A directory that was moved with nothing left at its name reads as one
+//! files go with the tree, so far as the removal comes: the mount's own directory cannot be
+//! removed, and the tree can stay behind in part. What a process moved from elsewhere on the same
+//! file system to a place below the tree goes with it: the question asks of devices, and not who
+//! made an entry. A directory that was moved with nothing left at its name reads as one
 //! that is gone: no removal goes by that name, and the directory goes with the tree only where it
-//! was moved to a place inside the first one.
+//! was moved to a place inside the first one. A caller that still needs the tree asks for that as
+//! well.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::ownership::PathError;
@@ -44,8 +49,15 @@ pub(crate) struct Made {
 
 impl Made {
     /// `at` opens the directory that has just been made at `path`.
+    ///
+    /// # Errors
+    ///
+    /// The entry at `path` cannot be opened, or is a link or no directory.
     pub(crate) fn at(path: PathBuf) -> io::Result<Self> {
-        let held = File::open(&path)?;
+        let held = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&path)?;
         let made = held.metadata()?;
         Ok(Self {
             path,
@@ -54,44 +66,86 @@ impl Made {
             _held: held,
         })
     }
+
+    /// `found` says whether the directory that was made stands at its name: `Some(false)` for
+    /// another entry there, a link to it among them, and `None` for no entry.
+    ///
+    /// # Errors
+    ///
+    /// The status of the entry cannot be read.
+    pub(crate) fn found(&self) -> Result<Option<bool>, PathError> {
+        let found = present(&self.path, fs::symlink_metadata(&self.path))?;
+        Ok(found.map(|found| (found.dev(), found.ino()) == (self.device, self.inode)))
+    }
 }
 
 /// A worktree that a caller added to a repository and will remove by Git.
 pub(crate) struct Worktree {
     /// Its directory, which the caller made ahead of the add.
     pub(crate) tree: Made,
+    /// Whether an add passed, so that Git keeps a directory for it.
+    added: Cell<bool>,
     /// The directory that Git keeps for it in the repository's own, once [`Worktree::registered`]
     /// has read it.
     pub(crate) registration: OnceCell<Made>,
+}
+
+/// The most bytes that a worktree's `.git` file is read for: a path of the longest the system
+/// takes and the words about it.
+const POINTER_BYTES: u64 = libc::PATH_MAX as u64 + 16;
+
+/// `pointed` is the path that the `.git` file `link` of a worktree names.
+///
+/// # Errors
+///
+/// The file cannot be opened or read, is a link or no regular file, or names no path.
+fn pointed(link: &Path) -> io::Result<Vec<u8>> {
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(link)?;
+    let mut text = Vec::new();
+    if file.metadata()?.is_file() {
+        file.take(POINTER_BYTES).read_to_end(&mut text)?;
+    }
+    let named = text.strip_prefix(b"gitdir: ");
+    let named = named.and_then(|named| named.strip_suffix(b"\n"));
+    let named = named.filter(|named| !named.is_empty());
+    let unnamed = || io::Error::new(ErrorKind::InvalidData, "it names no directory of Git");
+    Ok(named.ok_or_else(unnamed)?.to_vec())
 }
 
 impl Worktree {
     pub(crate) fn new(tree: Made) -> Self {
         Self {
             tree,
+            added: Cell::new(false),
             registration: OnceCell::new(),
         }
     }
 
-    /// `registered` reads which directory Git keeps for the worktree, from the file `.git` that
-    /// the add left in it. A caller calls it once, behind an add that passed and ahead of the
-    /// first child in the worktree, which could rewrite that file.
+    /// `registered` is the directory that Git keeps for the worktree, by its own name in the
+    /// repository, from the file `.git` that the add left in the worktree. A caller calls it
+    /// behind an add that passed and ahead of the first child in the worktree, which could
+    /// rewrite that file; every later call returns what that one read. Where that one failed, no
+    /// child has run, and [`strayed`] reads the file again.
     ///
     /// # Errors
     ///
     /// The file cannot be read or names no directory, or that directory cannot be opened.
-    pub(crate) fn registered(&self) -> Result<(), PathError> {
+    pub(crate) fn registered(&self) -> Result<&Made, PathError> {
+        self.added.set(true);
+        if let Some(kept) = self.registration.get() {
+            return Ok(kept);
+        }
         let link = self.tree.path.join(".git");
-        let unread = |error| PathError::new(&link, error);
-        let text = fs::read(&link).map_err(unread)?;
-        let named = text.strip_prefix(b"gitdir: ");
-        let named = named.and_then(|named| named.strip_suffix(b"\n"));
-        let named = named.ok_or_else(|| unread(ErrorKind::InvalidData.into()))?;
-        // Git writes the path from the root, or from the worktree where it is set to.
-        let path = self.tree.path.join(OsStr::from_bytes(named));
-        let kept = Made::at(path.clone()).map_err(|error| PathError::new(&path, error))?;
-        self.registration.get_or_init(|| kept);
-        Ok(())
+        let named = pointed(&link).map_err(|error| PathError::new(&link, error))?;
+        // Git writes the path from the root, or from the worktree where it is set to. The second
+        // leads through the worktree, which can be moved, so its resolution is what is held.
+        let path = self.tree.path.join(OsStr::from_bytes(&named));
+        let kept = fs::canonicalize(&path).and_then(Made::at);
+        let kept = kept.map_err(|error| PathError::new(&path, error))?;
+        Ok(self.registration.get_or_init(|| kept))
     }
 }
 
@@ -101,6 +155,8 @@ pub(crate) enum Stray {
     Crossed(PathBuf),
     /// Another entry than the directory that was made stands at its name, a link among them.
     Moved(PathBuf),
+    /// Nothing stands at the name of a directory that the caller still needs.
+    Gone(PathBuf),
     /// The entry's status, or the directory's listing, cannot be read, so the question has no
     /// answer.
     Unread(PathError),
@@ -110,10 +166,16 @@ pub(crate) enum Stray {
 /// removes with the worktree in it, where there is one: the first directory of another device at
 /// or below the outermost of the two, by [`crossed`], and else the same for the directory that
 /// Git keeps for the worktree, against that directory's own device; and else the first of the
-/// three that [`moved`] names. `None` lets the removals run.
-pub(crate) fn strayed(outer: Option<&Made>, worktree: &Worktree) -> Option<Stray> {
-    let (tree, registration) = (&worktree.tree, worktree.registration.get());
+/// three at whose name another entry stands, or, for a caller that still `needs` them, none. A
+/// directory of Git's that was not read behind an add that passed has no answer. `None` lets
+/// the removals run.
+pub(crate) fn strayed(outer: Option<&Made>, worktree: &Worktree, needs: bool) -> Option<Stray> {
+    let tree = &worktree.tree;
     let asked = || {
+        let registration = match worktree.added.get() {
+            true => Some(worktree.registered()?),
+            false => None,
+        };
         for top in [Some(outer.unwrap_or(tree)), registration]
             .into_iter()
             .flatten()
@@ -123,8 +185,10 @@ pub(crate) fn strayed(outer: Option<&Made>, worktree: &Worktree) -> Option<Stray
             }
         }
         for made in [outer, Some(tree), registration].into_iter().flatten() {
-            if moved(made)? {
-                return Ok(Some(Stray::Moved(made.path.clone())));
+            match made.found()? {
+                Some(false) => return Ok(Some(Stray::Moved(made.path.clone()))),
+                None if needs => return Ok(Some(Stray::Gone(made.path.clone()))),
+                _ => {}
             }
         }
         Ok(None)
@@ -142,17 +206,6 @@ fn present<T>(path: &Path, read: io::Result<T>) -> Result<Option<T>, PathError> 
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
         read => read.map(Some).map_err(|error| PathError::new(path, error)),
     }
-}
-
-/// `moved` holds where another entry stands at the name of `made` than the directory that was
-/// made there, a link to it among them. A name at which nothing stands is passed over.
-///
-/// # Errors
-///
-/// The status of the entry cannot be read.
-fn moved(made: &Made) -> Result<bool, PathError> {
-    let found = present(&made.path, fs::symlink_metadata(&made.path))?;
-    Ok(found.is_some_and(|found| (found.dev(), found.ino()) != (made.device, made.inode)))
 }
 
 /// `crossed` is the first directory at or below `directory` that stands on another device than
@@ -182,7 +235,7 @@ fn crossed(
     while let Some(next) = pending.pop() {
         for entry in present(&next, fs::read_dir(&next))?.into_iter().flatten() {
             let entry = entry.map_err(|error| PathError::new(&next, error))?;
-            let kind = present(&next, entry.file_type())?;
+            let kind = present(&entry.path(), entry.file_type())?;
             if !kind.is_some_and(|kind| kind.is_dir()) {
                 continue;
             }

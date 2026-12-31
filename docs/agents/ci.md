@@ -5655,8 +5655,10 @@ removal clear each of these copies, and neither looks at what it takes: run
 them once no process writes there, nothing is mounted in the copy or in that
 directory of Git's, and the three directories are the ones that were made. The
 refusal names the first entry that it met, and there can be more. A bind
-mount of the copy's own file system is not seen: a run removes such a copy,
-with the files behind the mount.
+mount of the copy's own file system below one of these directories is not seen:
+the removal then takes the files behind it and can fail at the mount itself, so
+the copy can stay behind in part. A copy whose Cargo configuration could not be
+read stays too, since the Cargo that read it was not seen to end.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
@@ -7852,7 +7854,10 @@ these sentences, and Git may or may not have registered it. PATH in that
 line is the tool's own directory, `kestrike-pre-push-` and eight letters the
 tool drew at random; write it as one word of the shell in the commands
 below, and for a path that is no UTF-8, which the line shows with escapes,
-name the directory itself. Once no process
+name the directory itself. Neither the removal nor the deletion below looks at
+what it takes, so ahead of each hold that nothing is mounted in PATH or in the
+entry that the add left under `.git/worktrees`, and that both are the
+directories which that add made and no links. Once no process
 of that add runs, `git worktree remove --force --force -- PATH` removes a
 worktree whose add reached its checkout. Where Git answers
 `validation failed, cannot remove working tree`, as where the add ended behind the
@@ -7892,8 +7897,11 @@ So does one that the tool cannot read to tell, with
 them. The same three are asked of the directory that Git keeps for the
 worktree in the repository's own, which Git's removal empties too. The line
 names the first entry that the tool met, and there can be more. A bind mount
-of the worktree's own file system is not seen: such a worktree is removed,
-with the files behind the mount.
+of the worktree's own file system below one of the two directories is not seen:
+the removal then takes the files behind it and can fail at the mount itself, so
+the worktree can stay behind in part. The tool asks the same ahead of each check
+it starts in the worktree, where nothing at one of the two names stops the check
+as well: that check does not run, and it is one of the push's failures.
 A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a
