@@ -68,6 +68,7 @@ macro_rules! rule {
 mod replay_trace;
 
 pub mod block_volume;
+mod carryless;
 pub mod storage;
 
 pub mod failover;
