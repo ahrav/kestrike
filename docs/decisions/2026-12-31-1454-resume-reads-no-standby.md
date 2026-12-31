@@ -67,7 +67,10 @@ that names none, with no write and no Register or Acquire.
 
 Limits: the case runs over the store double and the reservation double and
 starts no takeover; that a takeover refuses at step 1 over a volume record
-with no attach of its host is read from the code. An attachment made outside
+with no attach of its host is read from the code and held, over the store
+double, by the row of
+`failover::takeover::tests::volume_contradictions_refuse_before_the_cas`
+whose volume record holds the owner's attach alone. An attachment made outside
 this system is seen only where the listing or a Report shows it.
 
 Reopened by a writer of the shard record that names a standby over no

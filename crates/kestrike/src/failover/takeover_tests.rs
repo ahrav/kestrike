@@ -3074,20 +3074,42 @@ fn a_takeover_between_restart_records_and_report_deposes_the_restart() {
 #[test]
 fn volume_contradictions_refuse_before_the_cas() {
     use crate::failover::records::{Modification, VolumeState};
-    for trigger in [Trigger::VolumeState, Trigger::Events, Trigger::Modification] {
+    // A store over the fixture's records whose volume record a client replaced with the one `edit` leaves, and
+    // that record.
+    let edited = |edit: fn(&mut VolumeRecord)| {
         let store = restart_tests::store(shard_record(), with_c());
         let mut w = client(&store);
         let read = w.read::<VolumeRecord>(Key::Volume(volume_id())).unwrap();
         let mut next = read.value().clone();
-        match trigger {
-            Trigger::VolumeState => next.state = VolumeState::Retired,
-            Trigger::Events => {
-                next.push(EventKind::Attach, b_host(), ERA);
-            }
-            Trigger::Modification => next.modification = Some(Modification::InProgress),
-            _ => unreachable!(),
-        }
+        edit(&mut next);
         w.replace(&read, next.clone()).unwrap();
+        (store, next)
+    };
+    // The owner's attach alone: C, the standby the shard record names, holds no attach entry, and OWNER-EVENTS
+    // asks for a live attach of the host itself. The successor rule keeps C's live attach in a record a client
+    // replaces, so the row seeds its store with the record.
+    let alone = lineage(&[]);
+    let rows = [
+        (
+            Trigger::VolumeState,
+            edited(|next| next.state = VolumeState::Retired),
+        ),
+        (
+            Trigger::Events,
+            edited(|next| {
+                next.push(EventKind::Attach, b_host(), ERA);
+            }),
+        ),
+        (
+            Trigger::Modification,
+            edited(|next| next.modification = Some(Modification::InProgress)),
+        ),
+        (
+            Trigger::Events,
+            (restart_tests::store(shard_record(), alone.clone()), alone),
+        ),
+    ];
+    for (at, (trigger, (store, next))) in rows.into_iter().enumerate() {
         let before = stored(&store);
         let mut card = Card::new(c_pair(), &a_holds_c_registered());
         let refused = takeover_of(&store, c_host())
@@ -3095,11 +3117,12 @@ fn volume_contradictions_refuse_before_the_cas() {
             .unwrap_err();
         assert_eq!(
             (refused.check, refused.recovery),
-            (Check::Volume(trigger), None)
+            (Check::Volume(trigger), None),
+            "row {at}"
         );
-        assert!(card.log.is_empty());
-        assert_eq!(stored(&store), before);
-        assert_eq!(volume_now(&store), next);
+        assert!(card.log.is_empty(), "row {at}");
+        assert_eq!(stored(&store), before, "row {at}");
+        assert_eq!(volume_now(&store), next, "row {at}");
     }
 }
 
