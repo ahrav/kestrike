@@ -4379,8 +4379,10 @@ lineage registrant set, which C reads from tenure arithmetic:
 For a start of production, `END` is a premise about the whole start sequence
 and not about its preempt: at the fencing boundary every attempt of an
 earlier tenure has ended, by the step of that start's road. At a same-host
-restart behind a killed process the step is the disable of the controller in
-the connect, ahead of the preempt. Behind an orderly end it is the ended
+restart behind a killed process the step is the first disable of the
+controller behind the kill, by a start's proof under a mark of the boot or
+else by the first connect behind the kill, whether or not its start goes on
+to serve, ahead of the preempt. Behind an orderly end it is the ended
 owner's own drain, which lets go of the device behind a proven stop. At a takeover of a lost host it is the detach and two complete
 listings ahead of the takeover's write, with END-foreign beside them. At a
 planned transfer it is the outgoing owner's wait for the posted success of
@@ -5299,9 +5301,10 @@ The architecture decision U0 requests, an EBS provider contract for END-self,
 END-foreign and NEW-EXCLUSION or the independent-copy architecture, and the
 obligations the model hands to U1 through U13 are tracked in the provider-contract handoff.
 END-self was measured false on `io2` with one host attached, so no contract
-for it can hold there. A same-host restart takes `END` from the disable in
-its connect behind a killed process, and from the ended owner's drain behind
-an orderly end.
+for it can hold there. A same-host restart takes `END` behind a killed
+process from the first disable of the controller behind the kill, by a
+start's proof under a mark of the boot or else by the first connect behind
+it, and from the ended owner's drain behind an orderly end.
 
 ## Suffix model
 
@@ -17185,7 +17188,7 @@ Each road to a start has an end of its own, and each end is a switch:
 
 | Road | What ends the writes that can still land | What stands behind it |
 |---|---|---|
-| A restart on the same host (`"restart"`) | `DISABLE`, the controller's disable in the connect, for that host's writes. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. In all 331 kills of an owner that were run, one host was attached to the volume. A restart beside a second attached host is not measured. |
+| A restart on the same host (`"restart"`) | `DISABLE`, the controller's disable in the connect, for that host's writes. The model plays no earlier disable, as a start's proof under a mark of the boot makes one. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. In all 331 kills of an owner that were run, one host was attached to the volume. A restart beside a second attached host is not measured. |
 | A takeover on the other host (`"takeover"`) | `DETACH`, the holder's detach with its two settled listings. `END_FOREIGN` stands beside it. | An assumption, FENCE-EXCLUSION of `docs/storage-assumptions.md`. A write that a forced detach ends with an error can stand whole on the volume, so that error is no end. |
 | A start on the other host while the displaced one stays attached (`"attached"`): a planned transfer, or a withdrawn tenure that restarts under another host's holder | `END_FOREIGN` alone, the preempt of the holder's key. | An assumption. No change was seen behind another host's preempt in 270 trials with writes open, on `io2`, and no trial ran on a volume with credit. |
 
@@ -17754,7 +17757,7 @@ so none of its roads rests on that premise:
 | Takeover, flip behind the mark | The settle time | The detach | No |
 | Planned transfer | Its withdrawal ahead of the exit | Its completion ahead of the exit | No |
 | Flip that the host asks for | Its withdrawal ahead of the exit | Nothing, and it lands on the former volume alone | No |
-| Restart of the host's process | The end of the process | The disable in the connect | No |
+| Restart of the host's process | The end of the process | The first disable of the controller behind that end | No |
 | Restart of one range in place | The end of the thread | Its completion ahead of the next Report | No |
 | A late attach ahead of the preempt | Nothing | The preempt | Yes |
 
