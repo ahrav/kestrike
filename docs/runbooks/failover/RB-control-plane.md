@@ -1258,7 +1258,7 @@
       ticket or journal excerpt copies it, and `{escalation_security}` is told that the journal holds it.
       The fixed texts quote no file text and go as they stand: `No such file or directory`,
       `not a regular file`, `larger than 65536 bytes`, `a format other than 2`,
-      `` format 1, expected 2, which states no `replacement` ``, an earlier build's `format N, expected M`,
+      `` format 1, expected 2, which states no `replacement` ``,
       the lines on the file's owner
       and write permission, the lines `... stands in the state directory ...` and
       `the path passes a symbolic link of procfs, which can name an object and no path`, a path that `init`
