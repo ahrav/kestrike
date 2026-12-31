@@ -2616,7 +2616,8 @@ pub(super) struct Stream {
 /// `unreached` names why a cycle behind `interrupted` is no result, where it is none: the start was armed with an
 /// instant and its owner left no record; the instant is a held one and the record names another word or 0
 /// device operations of the instant's kind; the instant is one of the capture pass and the record does not show the
-/// pass there ([`pass_rules::unshown`]); the instant is `streaming` and the record does not read asked with
+/// pass there ([`pass_rules::unshown`]), or no reuse record stands; the instant is `streaming` and the record does not
+/// read asked with
 /// an ask's number, a number that is not held to the fill's own ask; the reuse
 /// record covers fewer ranges than the record names and names no hit with other bytes, at which
 /// a reuse ends, where the record's coverage counts as [`earned`] reads it against the ledger's fills under
@@ -2659,7 +2660,12 @@ pub(super) fn unreached(
         ));
     }
     if let Some(stage) = instant.pass() {
-        return pass_rules::unshown(start, stage, record);
+        let unread = || {
+            format!(
+                "no reuse ran behind start {start}, which was armed at an instant of the capture pass"
+            )
+        };
+        return pass_rules::unshown(start, stage, record).or_else(|| reused.is_none().then(unread));
     }
     if instant.held() && record.instant != word {
         return Some(format!(

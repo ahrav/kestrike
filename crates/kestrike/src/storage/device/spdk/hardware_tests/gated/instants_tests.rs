@@ -400,9 +400,10 @@ fn a_hold_of_the_lane_behind_which_the_duties_read_a_later_checkpoint_states_no_
     assert!(pass.ordered(Order::Start, 1));
     pass.answered(true);
     assert!(!hook(None, named_first()));
-    let holding = std::thread::spawn(move || {
+    let (ended, ends) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let reached = std::panic::AssertUnwindSafe(|| lane(Point::PublishCommitted(later)));
-        std::panic::catch_unwind(reached).is_err()
+        let _ = ended.send(std::panic::catch_unwind(reached).is_err());
     });
     let begun = Reading::now();
     while pass.unrecorded().is_none() {
@@ -418,7 +419,8 @@ fn a_hold_of_the_lane_behind_which_the_duties_read_a_later_checkpoint_states_no_
     assert!(!hook(None, Some(later)));
     assert_eq!(stated(&pass), (None, committed), "the duties read it");
     pass.end();
-    assert_eq!(holding.join().ok(), Some(true));
+    // A lane that nothing wakes would block a join for good.
+    assert_eq!(ends.recv_timeout(SPAN), Ok(true), "the end wakes the lane");
     Pass::uproot();
 }
 

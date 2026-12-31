@@ -1380,6 +1380,7 @@ fn the_gated_owner_refuses_its_instant_ahead_of_every_custody_step() {
         eprintln!("skipped: the owner's rows need the host's PID namespace");
         return;
     }
+    eprintln!("ran: the owner's rows, in the host's PID namespace");
     crate::exact_child::run(
         "storage::device::spdk::hardware_tests::gated::instant_tests::the_gated_owner_refuses_its_instant_ahead_of_every_custody_step",
         std::time::Duration::from_secs(120),

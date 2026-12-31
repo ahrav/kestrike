@@ -4,8 +4,9 @@
 //!
 //! Invariants:
 //!
-//! - ORDER-NAMES-ITS-LAUNCH: a command takes the launch of the last start from that start's open record ahead of its
-//!   order, and the order names it. The owner lets an order of another launch have no effect.
+//! - ORDER-NAMES-ITS-LAUNCH: a command takes the launch and the session of the last start from one read of that start's
+//!   open record ahead of its order, and the order names the launch. The owner lets an order of another launch have no
+//!   effect.
 //! - ACTS-AT-A-HOLD: `mutate` sends no act and `settle` no release where the owner's record does not show the pass at
 //!   the armed instant.
 //! - ROW-BEHIND-ACK: a ledger row stands behind the owner's acknowledgment alone, so the invalidation that `mutate`
@@ -21,7 +22,7 @@ use serde_json::Value;
 use super::super::cell::binding::Host;
 use super::super::cell::channel::{Call, Replied};
 use super::super::cell::commands::{self, Var, last_open, own_euid, stated_as};
-use super::super::cell::exercise::{Exercise, acted, opening as opened, reserved};
+use super::super::cell::exercise::{Exercise, acted, opening as opened, record_name, reserved};
 use super::super::cell::inputs::{Launch, Reader};
 use super::super::cell::ledger::{Book, Ledger};
 use super::super::cell::measure::{clock_us, inside, tagged};
@@ -121,19 +122,20 @@ impl Holding {
             if instants::earlier(dir, base, last)?.is_some() {
                 return Err(unarmed_behind(&Given::default(), armed.as_ref(), last));
             }
-            let line = opened(dir, last, base)?.map(|(_, line)| line);
-            let open: Value = serde_json::from_str(line.as_deref().unwrap_or("null"))
-                .map_err(|error| error.to_string())?;
+            let (opened, line) = opened(dir, last, base)?
+                .filter(|(opened, _)| opened.session == opening.session)
+                .ok_or_else(|| format!("{} changed as it was read", record_name("open", last)))?;
+            let open: Value = serde_json::from_str(&line).map_err(|error| error.to_string())?;
             let held = hold.metadata();
             let held = held.map_err(|error| format!("the state directory: {:?}", error.kind()))?;
             let launch = open["launch"].as_str().map(|id| Launch {
                 id: id.to_owned(),
                 state: (held.dev(), held.ino()),
             });
-            Ok((pattern, (last, opening), stage, launch))
+            Ok((pattern, (last, opening), stage, (opened.session, launch)))
         });
-        let (pattern, (last, opening), stage, launch) = read.map_err(refused)?;
-        let session = opening.session.filter(|_| opening.open != Opened::Refused);
+        let (pattern, (last, opening), stage, (session, launch)) = read.map_err(refused)?;
+        let session = session.filter(|_| opening.open != Opened::Refused);
         let session = session.ok_or_else(|| met("the last start's open was refused".to_owned()))?;
         exercise.base.launch = launch;
         Ok(Self {
@@ -212,8 +214,9 @@ pub(super) fn settle_command(var: Var<'_>) -> i32 {
 /// with that record and then `INSTANT` with the stage's word on a line of its own, and waits on until its limit passes
 /// or it is ended.
 ///
-/// It exits 2 as [`Holding::of`] refuses, 1 where the order cannot be published, where the owner's record is refused,
-/// where no record of the hold stands inside the limit and where a line cannot be written, and 0 at its limit behind
+/// It exits 2 as [`Holding::of`] refuses, 1 where the order cannot be published, where a hold stands ahead of it, where
+/// the owner's record is refused or states a hold at another word than the armed one, where no record of the hold stands
+/// inside the limit and where a line cannot be written, and 0 at its limit behind
 /// the two lines. A pass that passes its instant by, as one of a single unit does at `unit-written`, leaves no such
 /// record.
 pub(super) fn capturing(
@@ -228,16 +231,29 @@ pub(super) fn capturing(
     };
     let ((dir, base, last), word) = (held.at(), held.stage.word());
     let relayed = window(clock, base.limit_s).and_then(|limit_us| {
+        let holds = |record: &Record| record.ask.is_none();
+        // A tenure has one hold, so one that stands ahead of the order is none of its effects.
+        if held.record()?.is_some_and(|record| holds(&record)) {
+            return Err(format!(
+                "the owner of start {last} stated a hold ahead of the order"
+            ));
+        }
         ordering(dir, base, last, Some(Order::Start))?;
         let record = loop {
-            let hold = held.record()?.filter(|record| record.ask.is_none());
+            let hold = held.record()?.filter(holds);
             if !inside(clock(), limit_us) {
                 return Err(format!(
                     "the owner of start {last} stated no hold at {word} inside the limit"
                 ));
             }
             match hold {
-                Some(hold) => break hold,
+                Some(hold) if hold.instant == word => break hold,
+                Some(hold) => {
+                    return Err(format!(
+                        "the owner of start {last} stated a hold at {}, and the start was armed with {word}",
+                        hold.instant
+                    ));
+                }
                 None => pause(WATCH),
             }
         };

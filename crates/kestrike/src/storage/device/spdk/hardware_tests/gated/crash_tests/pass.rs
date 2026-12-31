@@ -100,17 +100,22 @@ impl Client<'_> {
         self.until("the hold", |record| record.ask.is_none())
     }
 
-    /// Runs `capture` until it relayed the hold at `word`, with its limit passed from then on, and returns the record
-    /// that it relayed, which stands as the owner's.
+    /// Runs `capture` until it relayed the hold at `word` and paused three times behind it, with its limit passed from
+    /// then on, and returns the record that it relayed, which stands as the owner's.
     fn captured(&self, word: &str) -> Record {
-        let relayed = Cell::new(false);
+        let (relayed, waits) = (Cell::new(false), Cell::new(0));
         let mut out = Relayed(&relayed, Vec::new());
-        let mut clock = || match relayed.get() {
-            true => Some(u64::MAX),
-            false => clock_us(),
+        let mut clock = || match waits.get() < 3 {
+            true => clock_us(),
+            false => Some(u64::MAX),
         };
-        let timing: Timing<'_> = (&mut clock, &mut |pace| std::thread::sleep(pace));
+        let mut pause = |pace| {
+            waits.set(waits.get() + u32::from(relayed.get()));
+            std::thread::sleep(pace);
+        };
+        let timing: Timing<'_> = (&mut clock, &mut pause);
         let exit = capturing(self.exercise, own_euid(), timing, &mut out);
+        assert_eq!(waits.get(), 3, "the command stands until its limit");
         let record = self.until("the hold", |record| record.ask.is_none());
         let lines = format!("\nHELD {}\n\nINSTANT {word}\n", line(&record).trim_end());
         let out = String::from_utf8(out.1).unwrap();
@@ -268,6 +273,13 @@ fn loaded(cycle: &Cycle, ordinal: u64) -> Option<Named> {
         .checkpoint
 }
 
+/// States `checkpoint` as the one that start 2 loaded.
+fn loads(exercise: &Exercise, checkpoint: Named) {
+    let base = &exercise.base;
+    let (name, text) = Loaded::of((&base.run, base.cycle, 2), Some(checkpoint));
+    state::publish(&base.state, &name, text.as_bytes()).unwrap();
+}
+
 fn stored(cycle: &Cycle) -> Option<Named> {
     shard_record(&cycle.setup).checkpoint.map(Named::from)
 }
@@ -323,13 +335,16 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
             let fresh = shape().arena(TestPlatform::heap(4096));
             let mut rig = rebooted(&rig, &fresh);
             let behind = (2, &given, false);
-            let (second, (record, kept, reused, checked)) =
+            let (second, (record, kept, reused, checked, stale)) =
                 run(&cycle, (&mut rig, &mut doubled), behind, |client| {
                     let kept = client.reads_whole(&mut client.remote());
                     let record = client.ask(Some(Order::Start));
                     let exercise = client.exercise;
                     let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-                    (record, kept, reused, check(exercise))
+                    loads(exercise, ahead.unwrap());
+                    let stale = check(exercise);
+                    loads(exercise, named.unwrap());
+                    (record, kept, reused, check(exercise), stale)
                 });
             assert_eq!(second.open, Opened::Warm, "{word}: {second:?}");
             stops_clean(&second);
@@ -339,6 +354,12 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
             assert_eq!((reused, checked.0), (0, 0), "{word}: {}", checked.1);
             let result = tagged(&checked.1, "RESULT").expect("a RESULT line");
             assert_eq!(result["ok"], true, "{word}: {result}");
+            // The checkpoint ahead of the pass is the one to load at each instant but the commit's.
+            let stale = tagged(&stale.1, "RESULT").expect("a RESULT line");
+            let committed = stage == Stage::PublishCommitted;
+            assert_eq!(stale["ok"], !committed, "{word}: {stale}");
+            let failed = stale["reason_code"] == "check:checkpoint";
+            assert_eq!(failed, committed, "{word}: {stale}");
             let report = cycle.report(2);
             assert_eq!(report["result"], result, "{word}");
             let recovery = json!({
