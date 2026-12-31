@@ -1039,13 +1039,18 @@ fn build_stand_ins(lane: &Lane, configure: &str, make: &str) -> (String, String)
 
 /// `host_program_stand_ins` writes into the lane's `bin/` the programs whose version `build` reads
 /// ahead of its clone, and a package query `rpm` that answers every package as installed: `build`
-/// then tells the module of its DPDK build present on a host that holds none.
+/// then tells the module of its DPDK build present on a host that holds none. Its `cc` answers
+/// each probe of the build host's lookups at exit 0, a preprocessing of standard input and a
+/// link that names `-lnuma`, and takes every other start with the host's compiler, so no case
+/// reads whether the test host holds libnuma's development files.
 fn host_program_stand_ins(lane: &Lane) {
     for program in ["meson", "ninja", "autoreconf", "nasm"] {
         let version = format!("#!/bin/sh\necho 'stub {program} 1.0'\n");
         executable(&lane.bin().join(program), &version);
     }
     executable(&lane.bin().join("rpm"), "#!/bin/sh\nexit 0\n");
+    let cc = executable_on("cc", &own_path());
+    executable(&lane.bin().join("cc"), &lacking_cc(&cc, &[], true));
 }
 
 /// The variables a Bash script sets for itself under an empty environment.
@@ -2015,21 +2020,22 @@ fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_cl
     assert!(listed, "the install script holds no line {roots}");
 }
 
-/// A stand-in `cc` for the lookup case: the host's compiler `cc`, which refuses a preprocessing
-/// of `#include <NAME>` for each NAME of `headers` and a link that names `-lnuma` where
-/// `library` is false, each at exit 1, and takes every other start.
+/// A stand-in `cc` that answers the probes of the build host's lookups itself: a preprocessing
+/// of `#include <NAME>` from standard input exits 1 for each NAME of `headers` and 0 for every
+/// other, and a link that names `-lnuma` exits 0 where `library` holds and 1 where it does not.
+/// Every other start goes to `cc`, the host's compiler.
 fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
     let patterns: Vec<String> = headers.iter().map(|name| format!("*'<{name}>'*")).collect();
     let refused = match patterns.is_empty() {
         true => String::new(),
         false => format!("case $text in {}) exit 1 ;; esac; ", patterns.join("|")),
     };
-    let linked = if library { "" } else { "exit 1" };
+    let linked = if library { "exit 0" } else { "exit 1" };
     format!(
         concat!(
             "#!/usr/bin/env bash\n",
             "case \" $* \" in\n",
-            "  *' -E '*) text=$(cat); {refused}exec {cc} \"$@\" <<<\"$text\" ;;\n",
+            "  *' -E -x c - ') text=$(cat); {refused}exit 0 ;;\n",
             "  *' -lnuma '*) {linked} ;;\n",
             "esac\n",
             "exec {cc} \"$@\"\n",
@@ -2045,8 +2051,9 @@ fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
 /// `linux/userfaultfd.h`, the library `numa` and the pkg-config metadata of `openssl`. For each
 /// one found the configuration writes a line into `rte_build_config.h`, which the records'
 /// digests cover, so a build without one would end at `record`, behind the whole build, on
-/// headers no record holds. Each row gives `build` a `cc` that refuses the row's headers or the
-/// link of `-lnuma` and takes every other start with the host's compiler, and a `pkg-config`
+/// headers no record holds. Each row gives `build` a `cc` that refuses the probes of the row's
+/// headers or of `-lnuma`, answers every other probe at exit 0 and takes every other start with
+/// the host's compiler, so no row reads what the test host holds, and a `pkg-config`
 /// that knows the package or does not. Where the host lacks one, `build` exits 1 with one line
 /// of its own that names each missing header, library and package, in that order, and no other:
 /// it makes no clone, the scratch directory holds no tree, no entry stands at the prefix and the
