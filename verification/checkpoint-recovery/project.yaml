@@ -86,6 +86,7 @@ frozen_paths:
   - crates/kestrike/src/storage/recovery/delta_replay_tests.rs
   - crates/kestrike/src/storage/recovery/delta_tests.rs
   - crates/kestrike/src/storage/recovery/suffix.rs
+  - crates/kestrike/src/storage/recovery_judge_tests.rs
   - crates/kestrike/src/storage/recovery_replay_tests.rs
   - crates/kestrike/src/storage/release.rs
   - crates/kestrike/src/storage/remove.rs
