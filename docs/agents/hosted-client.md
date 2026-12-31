@@ -1123,6 +1123,12 @@ The contract's words for that policy:
 - "Opening or backoff does not itself refuse work. During either, the old session can serve gets, puts and invalidates if its route admits them. Success does not cancel the retry."
 - "From the last missed HELLO of an exhausted train to the next usable HELLO, allow the bootstrap retry interval `r` plus `min(T_open × 2^k, backoff_ceiling_us)`. `T_open = (bootstrap_attempts + 1) × r`; `k` counts prior failures since activation, starting at zero. Add lateness at failure and retry and one turn to send. The handshake follows. A parked CHALLENGE echoing the last HELLO can shorten the gap after engine exhaustion; abandonment voids the echo. This is no recovery bound." No deployed value stands behind these symbols.
 
+### An orderly owner change on a host pair
+
+The exercise of a hosted client on a host pair has two owner changes: a restart of the owner on its own host, and a takeover by the pair's standby host. On a pair of hosts with no IOMMU no owner is sent a signal, so both changes are orderly there: the owner's unit is stopped by its own stop, and the change counts only with the proof that the stop ended in order. The proof is the owner host's: the supervisor's record shows its newest child's end as an exit at status 0, and the unit reads as loaded, under the invocation that was stopped, with the result `success`, a main process that exited by its own code at status 0 with a stamp of that exit, and no process left in its control group. A stop without that proof is no event of the exercise: its cycle is not counted, and the host is held until its next boot.
+
+The client is started with both owners as peers, so its slot lists both endpoints. It reads each change by its own facts, in the endpoint's row ([The peer rows](#the-peer-rows)): behind the restart, another boot nonce at a higher tenure at the same endpoint; behind the takeover, another endpoint at a higher tenure. Neither read shows how the former owner ended. An orderly change therefore shows nothing of a client behind an owner that died, and its time to the first hit is a figure of an orderly change and of no abrupt one.
+
 ### Recovery in place depends on the base flow
 
 On the native transport, the base flow in each direction runs from the sender's base port (source offset 0) to the peer's base port.
