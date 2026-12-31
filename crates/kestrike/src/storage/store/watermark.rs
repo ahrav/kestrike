@@ -1774,11 +1774,12 @@ fn unstated(error: io::Error) -> io::Error {
 /// this rule, and so does the look behind a whole record (`written`); the record writer holds its own file
 /// to the same mode ahead of the file's link.
 ///
-/// Two readers outside the log hold a file to the same rule. The soak store holds each record file it opens
-/// to it (`LocalStore::admits`), and the measurement cell's listing of a store ahead of the store's
-/// retirement holds each entry to it, on the entry's metadata with no link followed. A file that is not
-/// exactly mode 0600 is one the store did not write as it stands: the store refuses it and writes nothing
-/// through it, and the cell lists it for no removal.
+/// Two readers outside the log hold a file to the same rule. The soak store calls this function on each
+/// record file it opens (`LocalStore::admits`). The measurement cell's listing of a store ahead of the
+/// store's retirement states the same owner and the same mask itself, on the entry's metadata with no link
+/// followed: its file also builds in a checkout of the cell's start commit, whose crate does not export
+/// this function. A file that is not exactly mode 0600 is one the store did not write as it stands: the
+/// store refuses it and writes nothing through it, and the cell lists it for no removal.
 pub(crate) fn private(meta: &std::fs::Metadata, owner: u32) -> bool {
     meta.mode() & 0o7777 == 0o600 && meta.uid() == owner
 }

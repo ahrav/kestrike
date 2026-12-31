@@ -2306,6 +2306,7 @@ fn record(name: &str) -> bool {
 }
 
 fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
+    use std::os::unix::fs::MetadataExt;
     let failed = |error: std::io::Error| Cut::new(format!("soak-store {:?}", error.kind()));
     let listing = format!("/proc/thread-self/fd/{}", root.as_raw_fd());
     let mut names = Vec::new();
@@ -2313,7 +2314,7 @@ fn listed(root: &File, owner: u32) -> Result<Vec<std::ffi::CString>, Cut> {
         let entry = entry.map_err(failed)?;
         let name = entry.file_name();
         let meta = entry.metadata().map_err(failed)?;
-        let private = crate::storage::store::private(&meta, owner);
+        let private = meta.uid() == owner && meta.mode() & 0o7777 == 0o600;
         if !meta.is_file() || !private || !name.to_str().is_some_and(record) {
             return Err(Cut::new(format!(
                 "soak-store holds {}, which is no record of the store",

@@ -6414,7 +6414,10 @@ fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners
     }
     let kept = || ["watermark", "shard-1"].map(|name| std::fs::read(store.join(name)).ok());
     let whole = [Some(b"kept".to_vec()), Some(b"kept".to_vec())];
-    crate::storage::store::in_own_group(&store.join("shard-1"));
+    // A directory can hand its group down to a file made in it, and a change of mode clears the set-group-ID bit on a file whose group the caller is no member of, so the record takes the process's effective group first.
+    // SAFETY: `getegid` takes no argument and cannot fail.
+    let group = unsafe { libc::getegid() };
+    std::os::unix::fs::chown(store.join("shard-1"), None, Some(group)).unwrap();
     for open in [0o644, 0o640, 0o700, 0o1600, 0o2600, 0o4600] {
         mode(&store.join("shard-1"), open);
         let set = std::fs::metadata(store.join("shard-1")).unwrap();
