@@ -67,6 +67,8 @@ mod witness_tests;
 
 pub use child::file_sha256;
 pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
+#[cfg(test)]
+pub(crate) use reader::TAIL_BYTES;
 pub use reader::{
     CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
     recorded, runs,

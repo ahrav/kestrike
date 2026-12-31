@@ -4478,7 +4478,7 @@ fn restarted(
     serving: &str,
     iommu: Option<bool>,
 ) -> u64 {
-    let mut recorded = || crate::bind::supervise::recorded(state).ok();
+    let mut recorded = || recorded_whole(state).ok();
     let mut marked = || {
         use crate::bind::MarkedBoot;
         let Some(held) = mark_in(state) else {
@@ -4526,7 +4526,7 @@ fn restarted(
 /// directory's watermark log and listing.
 fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     let unit = unit_of(config);
-    let runs = crate::bind::supervise::recorded(state).ok();
+    let runs = recorded_whole(state).ok();
     let show = |unit: &str| {
         ran(
             "systemctl",
@@ -4564,9 +4564,28 @@ fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     read.rows()
 }
 
+/// The children of the supervisor's record of `state`, as the record's reader gives them
+/// (`recorded` of the supervise module), only where the record reads whole: the reader reads the
+/// record's last `TAIL_BYTES`, so behind a longer record its first child is not the record's first, and
+/// one child of a tail is not the record's one child. The length is read through the record's own
+/// open, with no link followed at its name.
+///
+/// # Errors
+///
+/// The reader's own, and `InvalidData` for a record that is longer than the reader's tail.
+fn recorded_whole(state: &std::path::Path) -> std::io::Result<Vec<crate::bind::supervise::Run>> {
+    use crate::bind::supervise::{RECORD_NAME, TAIL_BYTES};
+    let record = crate::bind::HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?;
+    if record.metadata()?.len() > TAIL_BYTES {
+        let long = format!("the record is longer than the {TAIL_BYTES} bytes its reader reads");
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, long));
+    }
+    crate::bind::supervise::recorded(state)
+}
+
 /// Prints the rows of the supervisor's record of `state` at a case's end ([`start_rows`]).
 fn starts_printed(state: &str) {
-    let runs = crate::bind::supervise::recorded(std::path::Path::new(state)).ok();
+    let runs = recorded_whole(std::path::Path::new(state)).ok();
     for row in start_rows(runs.as_deref(), &crate::bind::supervise::running) {
         eprintln!("{row}");
     }
@@ -5037,7 +5056,7 @@ fn supervised(beside: Beside) {
         std::thread::sleep(serve / 2);
         // Ahead of its own stop: the child that served behind the kill is still the record's newest
         // and serves now.
-        let runs = crate::bind::supervise::recorded(directory).ok();
+        let runs = recorded_whole(directory).ok();
         let served = still_served(runs.as_deref(), served, &crate::bind::supervise::running);
         if let Err(what) = served {
             unmet(&what);
@@ -6813,7 +6832,7 @@ fn reserve_exclusive(
         read(crate::bind::supervise::OPEN_NAME),
         read(crate::bind::supervise::REGISTRANT_NAME),
     ];
-    let runs = crate::bind::supervise::recorded(state).ok();
+    let runs = recorded_whole(state).ok();
     // The owner lock's holder: the process of the record's newest child, by the walk's reading of its
     // descriptors and each one's `fdinfo` now.
     let lock = std::fs::canonicalize(state.join(crate::bind::LOCK_NAME)).ok();
@@ -7033,7 +7052,7 @@ fn succeeded(side: Side) {
             let serving = serving(&out).expect("start printed the child that serves");
             eprintln!("owner supervised and serving: {serving}");
             let recorded = || {
-                crate::bind::supervise::recorded(std::path::Path::new(&state))
+                recorded_whole(std::path::Path::new(&state))
                     .unwrap_or_else(|unread| panic!("the supervisor's record: {unread}"))
             };
             let cleared = cleared.as_ref().expect("the owner's read of its volume");
@@ -7054,7 +7073,7 @@ fn succeeded(side: Side) {
             let mut signal = || {
                 let mut manager = |words: &[&str]| ran("systemctl", words);
                 let mut look = || {
-                    let runs = crate::bind::supervise::recorded(std::path::Path::new(&state));
+                    let runs = recorded_whole(std::path::Path::new(&state));
                     let runs = runs.map_err(|unread| {
                         format!("the supervisor's record does not read behind the mask: {unread}")
                     })?;
@@ -7084,7 +7103,7 @@ fn succeeded(side: Side) {
             let ended = ended.unwrap_or_else(|what| unmet(&what));
             // Behind the unit's end that child is still the record's newest, with no end or with an end
             // by the signal: a child that ended inside the serve time gives no readiness line.
-            let runs = crate::bind::supervise::recorded(directory).map_err(|unread| {
+            let runs = recorded_whole(directory).map_err(|unread| {
                 format!("the supervisor's record does not read behind the kill: {unread}")
             });
             let child = runs.and_then(|runs| {
@@ -7120,7 +7139,7 @@ fn succeeded(side: Side) {
                 }
                 let running =
                     |run: &&crate::bind::supervise::Run| crate::bind::supervise::running(run);
-                let runs = crate::bind::supervise::recorded(directory).unwrap_or_else(|unread| {
+                let runs = recorded_whole(directory).unwrap_or_else(|unread| {
                     unmet(&format!("the supervisor's record does not read: {unread}"))
                 });
                 let kept = Kept {
@@ -8440,6 +8459,22 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     };
     assert_eq!(holds_lock(&dark, &lock, &fdinfo), None);
     assert_eq!(lock_held(&[dark], &lock, &theirs), None);
+    // The record's children are read only from a record that reads whole ([`recorded_whole`]): one
+    // child of a record that is longer than its reader's tail is not the record's one child. A read
+    // that took the tail for the record gives the tail's children.
+    let record = elsewhere.join(crate::bind::supervise::RECORD_NAME);
+    std::fs::write(&record, served(2)).unwrap();
+    let children = |state: &std::path::Path| recorded_whole(state).map(|runs| runs.len());
+    assert_eq!(children(&elsewhere).ok(), Some(1));
+    let long = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&record)
+        .unwrap();
+    long.set_len(crate::bind::supervise::TAIL_BYTES + 1)
+        .unwrap();
+    let refused = children(&elsewhere).expect_err("a record longer than the tail");
+    assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    assert!(children(&dir).is_err(), "a state directory with no record");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

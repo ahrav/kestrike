@@ -65,7 +65,7 @@ use crate::host::link::Incarnation;
 use crate::version::{DIGEST, digest};
 
 /// The most of a record's end that [`newest`] and [`recorded`] read, 16 MiB.
-const TAIL_BYTES: u64 = 1 << 24;
+pub(crate) const TAIL_BYTES: u64 = 1 << 24;
 /// The most kept lines of the newest start that a reading returns.
 pub const KEPT_LINES: usize = 16;
 /// A line with this prefix makes the reading report `KeepsCustody` for the rest of the start.
