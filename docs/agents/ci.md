@@ -1728,7 +1728,9 @@ in the run's text and made the judge refuse the run. The tool appends each
 line of the standard-error sections it printed that the selector's reader of
 a run refuses as such a marker to the judged text, behind the streams' texts,
 and one marker of its own behind them,
-so the judge refuses that run as before and no other status changes. Until the
+so the judge refuses that run as before. No other status changes, except where
+the tool's own marker takes the text over the judge's bound on an input: the
+judge then ends 2 in the place of 4. Until the
 last stream's text stands it keeps those lines in `markers.txt` of its
 directory, where a line takes the disk a second time, at three bytes for each
 character that the tool replaces. That file stands until the directory goes,

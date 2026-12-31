@@ -145,9 +145,7 @@ fn piece(left: &[u8]) -> &[u8] {
 ///
 /// The pipe's type and identity are read through the descriptor's entry under `/proc`. On a procfs that
 /// entry leads to the descriptor's own file; nothing here holds `/proc` to be one, and over another file
-/// system the entry could name another pipe. A descriptor opened as a path alone reads as one opened for
-/// reading under glibc's `O_ACCMODE` and is refused. The mask of musl holds `O_PATH`, so a build for musl
-/// would take such a descriptor for one opened for writing.
+/// system the entry could name another pipe. A descriptor opened as a path alone is refused.
 ///
 /// [`open_pipe`]: super::command::open_pipe
 #[cfg(target_os = "linux")]

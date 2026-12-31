@@ -1923,7 +1923,10 @@ fn an_answer_that_reads_as_a_success_is_refused_with_no_filter_installed() {
 }
 
 /// Under [`waiting_polls_refused`] a `poll` that states no wait gets the kernel's own answer, and one that states
-/// a wait, with or without an end, is refused and counted.
+/// a wait, with or without an end, is refused and counted. On a target where the C library's `poll` made another
+/// call than [`POLL`], the one with no end would hold the case for good, so the case is built for the two targets
+/// whose call is known.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[test]
 fn a_poll_that_states_a_wait_is_refused_and_counted_and_another_runs() {
     if no_room_reports() {

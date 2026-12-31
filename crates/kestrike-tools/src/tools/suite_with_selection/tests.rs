@@ -32,8 +32,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::linux::{
-    End, Markers, READS, Spool, carried, end_of, ended, ended_by, parent_by, pieces, read_of,
-    run_tool, section, send,
+    End, FOUND, Markers, READS, Spool, carried, end_of, ended, ended_by, parent_by, pieces,
+    read_of, run_tool, section, send,
 };
 use super::runner::{
     appended, appended_within, caller_refusal_by, ends_line, entered, home_refusal, leaf_refusal,
@@ -41,8 +41,8 @@ use super::runner::{
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
 use crate::process_support::{
-    Pinned, answering, argument_answered, call_answered, no_room_reports, polls_refused, raw,
-    room_reported, value, waiting_polls_refused,
+    Pinned, answering, argument_answered, call_answered, continued, failure, no_room_reports,
+    polls_refused, raw, room_reported, value, waiting_polls_refused,
 };
 use crate::restart::not_run;
 use crate::selector;
@@ -769,6 +769,40 @@ fn a_run_with_no_second_open_drops_the_rest_of_a_line_whose_first_piece_filled_t
     assert!(&left[..read] == first, "{read} bytes");
 }
 
+/// The same run writes its line whole though a signal ends the line's first write. The case answers the first
+/// `write` of the run's thread with `EINTR` and lets the kernel run each later one. A run that drops its line at
+/// an interrupted write leaves the pipe with the case's own byte alone, which the case writes behind the run.
+#[test]
+fn a_run_s_one_line_is_written_behind_an_interrupted_write() {
+    if alone("a_run_s_one_line_is_written_behind_an_interrupted_write") {
+        one_line_stands_behind_an_interrupted_write(|| {});
+    }
+}
+
+/// The same end where the run has no second open of its pipe.
+#[test]
+fn a_run_with_no_second_open_writes_its_one_line_behind_an_interrupted_write() {
+    if alone("a_run_with_no_second_open_writes_its_one_line_behind_an_interrupted_write") {
+        one_line_stands_behind_an_interrupted_write(second_opens_refused);
+    }
+}
+
+fn one_line_stands_behind_an_interrupted_write(ahead: fn()) {
+    let (mut reader, mut writer) = io::pipe().expect("a pipe is made");
+    let (ended, line) = one_line(&writer, move || {
+        ahead();
+        drop(answering(libc::SYS_write, |write| match write {
+            0 => failure(libc::EINTR),
+            _ => continued(),
+        }));
+    });
+    assert_eq!(ended, Ok(1));
+    writer.write_all(b".").expect("the pipe takes a byte");
+    let mut left = vec![0; 2 * line.len()];
+    let read = reader.read(&mut left).expect("the pipe is read");
+    assert_eq!(String::from_utf8_lossy(&left[..read]), line + ".");
+}
+
 /// Has the kernel refuse the calling thread each second open of a pipe, and holds that standard error has none.
 fn second_opens_refused() {
     let flags = libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC;
@@ -858,19 +892,34 @@ fn a_stop_ends_the_copy_of_the_markers_ahead_of_its_next_piece_and_of_the_listin
     }
     let scratch = Scratch::new("suite-carried");
     let [spool, judged] = ["markers.txt", "run.txt"].map(|name| scratch.0.join(name));
-    let copied = |held: &str| {
+    let opened = |held: &str, marked: bool| {
         fs::write(&spool, held).expect("the markers' file is written");
         let file = File::open(&spool).expect("the markers' file opens");
-        let marked = false;
-        let mut judged = File::create(&judged).expect("the judge's text is made");
-        carried(&mut Spool { file, marked }, &mut judged)
+        let judged = File::create(&judged).expect("the judge's text is made");
+        (Spool { file, marked }, judged)
+    };
+    let copied = |held: &str, marked: bool| {
+        let (mut spool, mut judged) = opened(held, marked);
+        carried(&mut spool, &mut judged)
     };
     let stands = || fs::read_to_string(&judged).expect("the judge's text is read");
-    copied("\nKilled\n").expect("no stop is recorded");
-    assert_eq!(stands(), "\nKilled\n");
-    crate::process::INTERRUPT.record(libc::SIGTERM);
-    for held in ["\nKilled\n", ""] {
-        let ended = copied(held);
+    copied("\nKilled\n", true).expect("no stop is recorded");
+    assert_eq!(stands(), format!("\nKilled\n{FOUND}"));
+    copied("test a::case ... ok\n", false).expect("no stop is recorded");
+    assert_eq!(stands(), "", "bytes that the tool did not write");
+    let (mut spool, mut judged) = opened("\nKilled\n", true);
+    let copy = aside(move || {
+        let _writes = answering(libc::SYS_write, |_| {
+            crate::process::INTERRUPT.record(libc::SIGTERM);
+            continued()
+        });
+        carried(&mut spool, &mut judged)
+    });
+    let ended = returned(&copy, "the copy of one marker");
+    assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");
+    assert_eq!(stands(), "\nKilled\n", "a stop behind the last piece");
+    for (held, marked) in [("\nKilled\n", true), ("", true), ("", false)] {
+        let ended = copied(held, marked);
         assert!(matches!(ended, Err(End::Stop(libc::SIGTERM))), "{ended:?}");
         assert_eq!(stands(), "");
     }
@@ -1370,7 +1419,8 @@ fn untraced() -> bool {
 /// and a case of a traced command ends there with its line, or fails there where
 /// `KESTRIKE_REQUIRE_BODY` asks for its body. Here a filter answers the request with
 /// `EPERM`. A case that hands such a command to [`ended`] reads the fault of a command that cannot be
-/// started, and fails for the host's refusal.
+/// started, and fails for the host's refusal. The same number as the answer to a request for a process group is
+/// no word on the trace, and as the answer to the start itself it fails the look.
 #[test]
 fn a_refused_trace_request_leaves_a_case_of_a_traced_command_unjudged() {
     const NAME: &str = "a_refused_trace_request_leaves_a_case_of_a_traced_command_unjudged";
@@ -1389,9 +1439,21 @@ fn a_refused_trace_request_leaves_a_case_of_a_traced_command_unjudged() {
         assert!(said.contains(why), "{said}");
         return;
     }
+    let refused = || crate::restart::untraceable().and_then(|refusal| refusal.raw_os_error());
+    let host = refused();
+    call_answered(libc::SYS_setpgid, libc::EPERM);
+    assert_eq!(
+        refused(),
+        host,
+        "a refused process group is no word on a trace"
+    );
+    let unstarted = std::thread::spawn(|| {
+        call_answered(libc::SYS_clone, libc::EPERM);
+        crate::restart::untraceable()
+    });
+    assert!(unstarted.join().is_err(), "a start that made no process");
     call_answered(libc::SYS_ptrace, libc::EPERM);
-    let refusal = crate::restart::untraceable().and_then(|refusal| refusal.raw_os_error());
-    assert_eq!(refusal, Some(libc::EPERM), "the refused request");
+    assert_eq!(refused(), Some(libc::EPERM), "the refused request");
     assert!(untraced());
 }
 
@@ -1702,16 +1764,17 @@ fn a_refused_look_for_a_traced_command_s_threads_is_said_once() {
 }
 
 /// Ends of processes that are no command of the tool hold back no stop signal. The case's thread has more
-/// ended children than one pass takes, twice [`READS`] and one, ahead of a command that runs, and a stop is
-/// recorded. At the command's signal the tool has taken [`READS`] of those ends. A tool that takes every end
-/// ahead of its look at the stop has taken all of them by then, and sends no signal while others come.
+/// ended children than two passes take, twice [`READS`] and one, ahead of a command that runs. A stop is
+/// recorded at the first report that the first pass asks for, so that pass has read no stop: it takes [`READS`]
+/// of the ends, the next one takes as many and sends the signal, and one end stands by then. A tool that takes
+/// every end ahead of its look at the stop, or that bounds a pass only behind a stop that it has read, has taken
+/// all of them, and sends no signal while others come.
 #[test]
 fn a_recorded_stop_is_sent_behind_a_bounded_count_of_other_ends() {
     if !alone("a_recorded_stop_is_sent_behind_a_bounded_count_of_other_ends") {
         return;
     }
     sole_waiter();
-    crate::process::INTERRUPT.record(libc::SIGTERM);
     let run = aside(|| {
         let others: Vec<u32> = (0..=2 * READS)
             .map(|_| Command::new("true").spawn().expect("a process starts").id())
@@ -1722,6 +1785,12 @@ fn a_recorded_stop_is_sent_behind_a_bounded_count_of_other_ends() {
         };
         let standing = || others.iter().filter(stands).count();
         until("each process has ended", || standing() == others.len());
+        let _looks = answering(libc::SYS_waitid, |look| {
+            if look == 0 {
+                crate::process::INTERRUPT.record(libc::SIGTERM);
+            }
+            continued()
+        });
         let at_the_signal = AtomicUsize::new(0);
         let sender = |child: &Child, signal| {
             at_the_signal.store(standing(), Ordering::Relaxed);
@@ -1731,7 +1800,7 @@ fn a_recorded_stop_is_sent_behind_a_bounded_count_of_other_ends() {
         assert!(matches!(run, Err(End::Stop(libc::SIGTERM))), "{run:?}");
         at_the_signal.into_inner()
     });
-    assert_eq!(returned(&run, "the tool's wait"), READS + 1);
+    assert_eq!(returned(&run, "the tool's wait"), 1);
 }
 
 /// A command that stopped under a trace stays the tool's where the kernel refuses to kill it, and the

@@ -529,7 +529,7 @@ pub(crate) fn open_pipe(fd: BorrowedFd<'_>) -> io::Result<Option<File>> {
         .find_map(|line| line.strip_prefix("flags:"))
         .and_then(|word| i32::from_str_radix(word.trim(), 8).ok())
         .ok_or_else(|| io::Error::other("the stream has no access-mode record"))?;
-    if flags & libc::O_ACCMODE == libc::O_RDONLY {
+    if flags & libc::O_PATH != 0 || flags & libc::O_ACCMODE == libc::O_RDONLY {
         return Err(io::Error::from_raw_os_error(libc::EBADF));
     }
     let pipe = OpenOptions::new()

@@ -221,7 +221,8 @@
 //! holds no marker it has found but that it found one: it writes each
 //! to a work file of their own as it finds it, and copies that file behind the last stream's text into
 //! the judge's text, in pieces as every other. Behind that copy it writes one marker of its own, so the
-//! judge refuses the run though another process cut the work file. The judge, in this process, then reads the joined text
+//! judge refuses the run though another process cut the work file. Where it found none it copies nothing of
+//! that file. The judge, in this process, then reads the joined text
 //! and the two listings whole, each within the selector's bound on a file it reads.
 //!
 //! Behind the judge's lines the tool writes one line on standard error that names the four statuses and
@@ -1550,19 +1551,21 @@ mod linux {
     }
 
     /// The tool's own marker, in the form in which [`Markers::keep`] writes one.
-    const FOUND: &str = "\n##[error]suite-with-selection: by a line of its standard error, a test program \
+    pub(super) const FOUND: &str = "\n##[error]suite-with-selection: by a line of its standard error, a test program \
                          was canceled or timed out\n";
 
-    /// Appends what `spool` holds to `judged` and, where a marker was written there, one of the tool's own
-    /// behind it: the judge so refuses the run whatever the file holds by then, and names the first marker
-    /// that it reads. The spool has no bound of its own, so this looks for a stop ahead of each piece, and
-    /// once behind the last, ahead of the listing that the tool starts next.
+    /// Where a marker was written to `spool`, appends what the file holds to `judged` and one marker of the
+    /// tool's own behind it: the judge so refuses the run whatever the file holds by then, and names the first
+    /// marker that it reads. Where none was written there, no byte of the file reaches the judge: the tool wrote
+    /// none of it. The spool has no bound of its own, so this looks for a stop ahead of each write, and once
+    /// behind the last, ahead of the listing that the tool starts next.
     pub(super) fn carried(spool: &mut Spool, judged: &mut File) -> Result<(), End> {
-        pieces(&mut spool.file, |piece| {
-            unstopped()?;
-            judged.write_all(piece).map_err(unjudged)
-        })?;
         if spool.marked {
+            pieces(&mut spool.file, |piece| {
+                unstopped()?;
+                judged.write_all(piece).map_err(unjudged)
+            })?;
+            unstopped()?;
             judged.write_all(FOUND.as_bytes()).map_err(unjudged)?;
         }
         unstopped()

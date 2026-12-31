@@ -219,11 +219,11 @@ pub(crate) fn asleep(pid: u32, given: libc::c_int) -> std::io::Result<Option<Asl
 
 /// Holds the process `pid`, whose descriptor `given` names a full pipe that nobody reads, to its wait
 /// for room: a `poll` on a second open of that pipe, which a pipe that another writer fills behind the
-/// `poll` does not hold in a `write`. A host that refuses the look at the process is passed over
-/// behind one line.
+/// `poll` does not hold in a `write`. A host that refuses the look at the process leaves it unmade, as
+/// [`crate::restart::not_run`] then says.
 pub(crate) fn waits_on_a_second_open(pid: u32, given: libc::c_int) {
     if let Err(reason) = watchable(pid) {
-        eprintln!("the look at the tool's system call is passed over: {reason}");
+        crate::restart::not_run(&format!("the look at the tool's system call: {reason}"));
         return;
     }
     let mut seen = Ok(None);

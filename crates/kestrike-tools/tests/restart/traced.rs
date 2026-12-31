@@ -3,7 +3,7 @@
 //! unblocks it in the calling thread, whose signal mask an `execve` keeps. A host can refuse the
 //! request, which [`untraceable`] reads ahead of a case that needs a traced process.
 
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -28,6 +28,15 @@ pub(crate) fn try_trace_me() -> io::Result<()> {
     if unblocked != 0 {
         return Err(io::Error::from_raw_os_error(unblocked));
     }
+    traced_by_parent()
+}
+
+/// Asks that this process's parent trace the calling thread, by `ptrace` alone.
+///
+/// # Errors
+///
+/// The kernel refuses the request.
+fn traced_by_parent() -> io::Result<()> {
     let none = std::ptr::null_mut::<libc::c_void>();
     let own: libc::pid_t = 0;
     // SAFETY: the wrapper reads a process id and two pointers behind the request. The kernel uses
@@ -39,36 +48,45 @@ pub(crate) fn try_trace_me() -> io::Result<()> {
 }
 
 /// `untraceable` starts a child whose hook between `fork` and `execve` asks to be traced by this
-/// process. If the request succeeds, the hook returns `ECANCELED` before `execve`. `untraceable`
-/// returns the error of a request the kernel refused with `EPERM`, `EACCES` or `ENOSYS`, as under a
+/// process, and for nothing else. It returns the error of a request the kernel refused, as under a
 /// tracer of this process's children, the Yama scope 3, a security module's policy or a system call
-/// filter, and `None` where the request passed. The probe uses anonymous pipes for all three
-/// standard streams.
+/// filter, and `None` where the request passed. The hook writes the number of a refusal to a pipe and fails
+/// the start with `ECANCELED` either way, so an error of the start's other steps is told from the request's. The
+/// probe uses anonymous pipes for all three standard streams.
 ///
 /// # Panics
 ///
-/// The child's start fails with another error.
+/// The child's start fails ahead of the hook's end.
 pub(crate) fn untraceable() -> Option<io::Error> {
+    let (mut told, tell) = io::pipe().expect("the pipe of the probe's answer is made");
     let mut probe = Command::new("/bin/sh");
     probe
-        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // SAFETY: between fork and exec the child calls `try_trace_me` alone, whose calls are
+    // SAFETY: between fork and exec the child calls `ptrace` and `write` alone, which are
     // async-signal-safe, and builds its error from an error number.
     unsafe {
-        probe.pre_exec(|| {
-            try_trace_me()?;
+        probe.pre_exec(move || {
+            if let Err(refusal) = traced_by_parent() {
+                let number = refusal.raw_os_error().unwrap_or_default().to_ne_bytes();
+                (&tell).write_all(&number)?;
+            }
             Err(io::Error::from_raw_os_error(libc::ECANCELED))
         });
     }
     let error = refused_start(probe);
-    match error.raw_os_error() {
-        Some(libc::ECANCELED) => None,
-        Some(libc::EPERM | libc::EACCES | libc::ENOSYS) => Some(error),
-        _ => panic!("the probe of the trace request: {error}"),
-    }
+    assert_eq!(
+        error.raw_os_error(),
+        Some(libc::ECANCELED),
+        "the probe of the trace request: {error}"
+    );
+    // The probe held the pipe's one write end, so the read ends with the number or with nothing.
+    let mut number = Vec::new();
+    told.read_to_end(&mut number)
+        .expect("the probe's answer is read");
+    let number = <[u8; size_of::<i32>()]>::try_from(number).ok()?;
+    Some(io::Error::from_raw_os_error(i32::from_ne_bytes(number)))
 }
 
 /// `not_run` says in one line that the host cannot run a case's body, for the reason `why`. The case then

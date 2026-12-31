@@ -1,12 +1,15 @@
 //! The loop of [`put_all`] on pipes whose room the case sets.
 
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::{Unwritten, piece, put_all, put_at_once, second_open};
-use crate::process_support::{answering, continued, polls_refused, value};
+use super::{Unwritten, piece, put_all, second_open};
+use crate::paths::tests::Scratch;
+use crate::process_support::{answering, polls_refused, value};
 
 /// A short text goes behind the last byte of a pipe that reports no room. The pipe has one page, which
 /// holds one byte: its one slot is in use, so a `poll` reports no room, and the page takes the text all
@@ -143,30 +146,22 @@ fn a_stop_behind_a_write_that_took_a_part_or_was_interrupted_ends_the_text_ahead
     }
 }
 
-/// A line that is worth no wait is written whole though a signal ends its first write, through a second open and
-/// without one. The case answers the first `write` of the line's thread with `EINTR` and lets the kernel run each
-/// later one. A writer that drops the line at an interrupted write leaves the pipe empty.
+/// A descriptor of a FIFO that was opened as a path alone gets no second open: it is none that a tool can write
+/// to. The refusal goes by `O_PATH` itself, since the mask of access modes holds that flag under musl and not
+/// under glibc. The FIFO has a reader, so an open for writing would end well, as it does for the FIFO's write end.
 #[test]
-fn a_line_worth_no_wait_is_written_behind_an_interrupted_write() {
-    for twice in [true, false] {
-        let (mut reader, writer) = io::pipe().expect("the pipe is made");
-        std::thread::spawn(move || {
-            let second = second_open(writer.as_fd()).expect("the pipe opens a second time");
-            let _writes = answering(libc::SYS_write, |index| match index {
-                0 => libc::seccomp_notif_resp {
-                    error: -libc::EINTR,
-                    ..value(0)
-                },
-                _ => continued(),
-            });
-            put_at_once(writer.as_fd(), twice.then_some(&second), b"a line\n");
-        })
-        .join()
-        .expect("the line's thread returns");
-        let mut held = Vec::new();
-        reader.read_to_end(&mut held).expect("the pipe is read");
-        assert_eq!(held, b"a line\n", "second open {twice}");
-    }
+fn a_descriptor_opened_as_a_path_alone_has_no_second_open() {
+    let scratch = Scratch::new("second-open-path");
+    let fifo = scratch.0.join("fifo");
+    crate::red_green::evidence::tests::mkfifo(&fifo);
+    let opened = |write: bool, flags| {
+        let mut options = File::options();
+        let options = options.read(!write).write(write).custom_flags(flags);
+        options.open(&fifo).expect("the FIFO opens")
+    };
+    let _reader = opened(false, libc::O_NONBLOCK);
+    assert!(second_open(opened(true, libc::O_NONBLOCK).as_fd()).is_some());
+    assert!(second_open(opened(false, libc::O_PATH).as_fd()).is_none());
 }
 
 /// One write takes `PIPE_BUF` bytes, one to three fewer where the cut would part a character, and

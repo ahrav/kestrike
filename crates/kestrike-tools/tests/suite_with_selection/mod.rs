@@ -39,7 +39,7 @@ use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
 use crate::chaos_receipt_replay::streams::{
-    Asleep, asleep, reopened, sleeps_and_wakes, status_flags,
+    Asleep, asleep, reopened, sleeps_and_wakes, status_flags, waits_on_a_second_open,
 };
 use crate::pre_push_checks::push::{filled, subreaper};
 use crate::process_support::{Stat, polls_refused};
@@ -2510,6 +2510,47 @@ fn a_cancel_or_timeout_marker_on_a_test_program_s_standard_error_reaches_the_jud
     assert_eq!(sorted_steps(&ended.records), whole());
 }
 
+/// A marker that the tool found ends the run though another process cuts the file that it waits in. A test
+/// program of the first stream writes the line `Killed`. Once the tool has printed that stream and written the
+/// marker to `markers.txt`, the case cuts that file and lets the last stream go. The run passes otherwise: the
+/// judge refuses it for the tool's own marker, and the tool ends 4. A tool that hands the judge what the file
+/// holds, or that passes over a file with no byte, ends 0 with the run credited.
+#[test]
+fn a_marker_whose_file_is_cut_ahead_of_the_last_stream_s_end_still_ends_the_run() {
+    let case = Case::new();
+    let mut planned = passing();
+    let [printed, said, last] = ["printed", "said", "last"].map(|name| case.dir.join(name));
+    planned.step("others").release = Some(last.clone());
+    let written = "Killed\n".to_owned();
+    let first = &mut planned.step("tools").chunks;
+    first.push(chunk(Writer::Program, written));
+    let [out, err] = [&printed, &said].map(|path| File::create(path).expect("the file is made"));
+    let mut started = case.start_on(&planned, out, err);
+    let (_, file) = case.stream_calls();
+    let markers = Path::new(&file).with_file_name("markers.txt");
+    until(
+        || (fs::metadata(&markers).ok()?.len() > 0).then_some(()),
+        "the tool did not write the marker",
+    );
+    let cut = OpenOptions::new().write(true).open(&markers);
+    let cut = cut.expect("the markers' file opens").set_len(0);
+    cut.expect("the markers' file is cut");
+    File::create(&last).expect("the last stream's release is made");
+    let code = ends(&mut started, "its last stream's release");
+    let [out, err] = [&printed, &said].map(|path| fs::read_to_string(path).expect("it is read"));
+    assert_eq!(
+        (code, err.ends_with(&closing(4, [0, 0, 0, 4]))),
+        (4, true),
+        "{err}"
+    );
+    let judged = report(&planned, &out);
+    assert_eq!(field(&judged, &["credited"]), &Value::Bool(false));
+    let reason = word(field(&judged, &["reason"]));
+    let own = FOUND.trim();
+    assert!(reason.contains(own), "{reason}");
+    case.checked();
+}
+
 /// A cancel or timeout marker that carries terminal formatting reaches the judge as well. The judge
 /// reads a run's text through the selector's reader of an input, which takes each control sequence
 /// of the form of Cargo's colors out ahead of the parser, and the marker's pattern stands at a line's start: under one
@@ -4445,9 +4486,9 @@ fn a_stop_signal_ends_the_tool_where_its_output_pipe_is_full_behind_the_poll() {
 }
 
 /// A piece that the full pipe refuses is written again in its place: the caller gets every byte once and
-/// in order. The kernel refuses each `poll` of the tool, so it writes into a pipe of one page at once,
-/// and the case reads only once the tool has read the first stream's text. A tool that goes on to the
-/// next piece behind `EAGAIN` loses bytes.
+/// in order. The pipe has one page, and the case reads only once the tool sleeps in its `poll` for room on
+/// its second open, behind a write that the full pipe refused. A tool that goes on to the next piece behind
+/// `EAGAIN` loses bytes.
 #[test]
 fn a_piece_that_the_full_output_pipe_refuses_is_written_again_in_its_place() {
     let case = Case::new();
@@ -4457,12 +4498,12 @@ fn a_piece_that_the_full_output_pipe_refuses_is_written_again_in_its_place() {
     // SAFETY: `fcntl` with `F_SETPIPE_SZ` takes the pipe's descriptor and an integer.
     let size = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETPIPE_SZ, page) };
     assert!(size >= page, "{}", io::Error::last_os_error());
-    let mut started = case.start_after(&planned, Stdio::from(write), polls_refused);
-    let (_, file) = case.stream_calls();
-    until(
-        || (position(started.id(), &file)? > 0).then_some(()),
-        "the tool did not read the first stream's text",
-    );
+    let mut command = case.command(&tree(), &planned, &[]);
+    command.stdout(write).stderr(Stdio::piped());
+    let mut started = Tool::start(&mut command);
+    // The command holds the pipe's write end as the tool's start took it.
+    drop(command);
+    waits_on_a_second_open(started.id(), 1);
     let errors = started.stderr.take().expect("standard error is a pipe");
     let (out, err) = drained(output, errors);
     let code = ends(&mut started, "its text's end");
