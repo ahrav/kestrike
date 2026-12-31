@@ -153,7 +153,8 @@ fn a_scratch_label_that_holds_a_separator_is_refused_with_nothing_made() {
 /// `shared` holds for a directory of owner `owner` and mode `mode` that [`judgment`] refuses in a
 /// process of real user `user`: one that neither `user` nor root owns, or whose mode gives its
 /// group or others write access. It reads no sticky bit.
-fn shared(owner: u32, mode: u32, user: u32) -> bool {
+fn shared(owner: u32, mode: u32, user: u32, overflow: Option<u32>) -> bool {
+    let _ = overflow;
     ![user, 0].contains(&owner) || mode & 0o022 != 0
 }
 
@@ -224,7 +225,7 @@ fn judgment_between(
     for member in members.into_iter().rev() {
         let status =
             fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
-        if shared(status.uid(), status.mode(), user) {
+        if shared(status.uid(), status.mode(), user, None) {
             return Err(format!(
                 "another user owns or can write {:?}; build under a target directory of your own \
                  and a umask that clears 022",
@@ -450,32 +451,62 @@ fn the_judgment_refuses_a_private_lineage_under_another_user_id_by_its_first_dir
     fs::remove_dir_all(&tree).unwrap();
 }
 
+/// The walk judges the resolved path, so a root that is gone behind the walk is named by that
+/// path. The case hands the judgment a link to the leaf and moves the leaf away behind the leaf's
+/// own judgment: the refusal names the leaf and the error of a missing entry. The link's name
+/// would send the reader to an entry that still stands.
+#[test]
+fn a_root_that_is_gone_behind_its_judgment_is_named_by_its_resolved_path() {
+    let [tree, _, _, leaf] = lineage("gone-root");
+    let link = tree.join("link");
+    symlink(&leaf, &link).unwrap();
+    let walked = judgment_between(&link, real_user(), &mut |member| {
+        if member == leaf {
+            fs::rename(&leaf, tree.join("kept")).unwrap();
+        }
+    });
+    const ENOENT: i32 = 2;
+    let missing = io::Error::from_raw_os_error(ENOENT);
+    let gone = format!("the scratch root {}: {missing}", leaf.display());
+    assert_eq!(walked, Err(gone));
+    fs::remove_dir_all(&tree).unwrap();
+}
+
 /// A lineage of the run's own directories shows no directory of another account, so these rows
 /// hold the owner's clause on [`shared`] itself: this user's directories and root's pass, another
 /// account's is shared whatever its mode, and a write bit for the group or for others makes a
 /// directory shared for either owner, sticky or not. The sticky bit decides nothing: under it
 /// each of the two write bits alone shares a directory, and a directory with neither write bit
 /// is private.
+///
+/// The last rows hold the kernel's overflow id, as which an owner with no mapping reads: a
+/// directory of that owner is shared where the id is root's, and where this user reads as it too.
+/// This user's directory is private beside another overflow id and where no id was read, and so
+/// is root's where this user alone reads as the overflow id.
 #[test]
 fn a_directory_is_shared_by_another_owner_or_by_a_group_or_other_write_bit_sticky_or_not() {
-    for (owner, mode, user, refused) in [
-        (7, 0o40755, 7, false),
-        (0, 0o40755, 7, false),
-        (8, 0o40755, 7, true),
-        (7, 0o40755, 0, true),
-        (7, 0o40775, 7, true),
-        (7, 0o40757, 7, true),
-        (0, 0o40775, 7, true),
-        (7, 0o41777, 7, true),
-        (0, 0o41777, 7, true),
-        (7, 0o41775, 7, true),
-        (7, 0o41757, 7, true),
-        (7, 0o41755, 7, false),
+    for (owner, mode, user, overflow, refused) in [
+        (7, 0o40755, 7, Some(9), false),
+        (0, 0o40755, 7, Some(9), false),
+        (8, 0o40755, 7, Some(9), true),
+        (7, 0o40755, 0, Some(9), true),
+        (7, 0o40775, 7, Some(9), true),
+        (7, 0o40757, 7, Some(9), true),
+        (0, 0o40775, 7, Some(9), true),
+        (7, 0o41777, 7, Some(9), true),
+        (0, 0o41777, 7, Some(9), true),
+        (7, 0o41775, 7, Some(9), true),
+        (7, 0o41757, 7, Some(9), true),
+        (7, 0o41755, 7, Some(9), false),
+        (7, 0o40755, 7, None, false),
+        (0, 0o40755, 7, Some(7), false),
+        (7, 0o40755, 7, Some(7), true),
+        (0, 0o40755, 7, Some(0), true),
     ] {
         assert_eq!(
-            shared(owner, mode, user),
+            shared(owner, mode, user, overflow),
             refused,
-            "owner {owner}, mode {mode:o}, user {user}"
+            "owner {owner}, mode {mode:o}, user {user}, overflow id {overflow:?}"
         );
     }
 }
@@ -510,7 +541,8 @@ const SCRATCH_CHILD: &str = "SPDK_SYS_SCRATCH_CHILD";
 /// A library for `LD_PRELOAD` whose `getuid` answers the id in `SPDK_SYS_SCRATCH_USER` and whose
 /// `statx` calls the C library's and, behind a read of `/`, changes the status as
 /// `SPDK_SYS_SCRATCH_SLASH` names it: under `group` the group id of `/` is the answered user id
-/// plus one, and under `root` its owner is 0 and it has the sticky bit and a write bit for
+/// plus one, under `user` its owner is the answered user id, and under `root` its owner is 0 and
+/// it has the sticky bit and a write bit for
 /// others, as a shared temporary directory has. `fs::metadata` reads a status through the C
 /// library's `statx`, so a walk in a process under this library reads `/` as changed. The
 /// process needs a loader that takes `LD_PRELOAD` and a C library with a `statx` of its own, as
@@ -541,6 +573,7 @@ pub unsafe extern "C" fn statx(
     if read == 0 && !path.is_null() && unsafe { CStr::from_ptr(path) }.to_bytes() == b"/" {
         match std::env::var("SPDK_SYS_SCRATCH_SLASH").as_deref() {
             Ok("group") => unsafe { *status.add(6) = getuid() + 1 },
+            Ok("user") => unsafe { *status.add(5) = getuid() },
             Ok("root") => unsafe {
                 *status.add(5) = 0;
                 *status.cast::<u16>().add(14) |= 0o1002;
@@ -622,6 +655,9 @@ fn a_scratch_child_does_what_its_kind_names() {
 ///   resolved output directory, that neither that id nor root owns. Where root owns every
 ///   directory of that lineage, as in a run by root, the rule refuses no id and the child takes
 ///   its directory.
+/// - As the host's overflow id, with `/` read as owned by that id too, the child is refused by
+///   `/`: the walk reads the id from the kernel. A walk that never read it would pass `/` as the
+///   user's own.
 ///
 /// A refused child fails with the refusal's text on a line of its own, and the output directory
 /// then holds no directory of the child's label, which is `probe` for the probe and `child` for
@@ -640,6 +676,8 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         ![other, 0].contains(&its)
     });
     let slash_refused = Some(Path::new("/"));
+    let overflow = fs::read_to_string("/proc/sys/kernel/overflowuid").unwrap();
+    let overflow: u32 = overflow.trim_end().parse().unwrap();
     for (kind, id, slash, refused) in [
         ("scratch", user, "", None),
         ("standing", user, "", None),
@@ -651,6 +689,7 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
         #[cfg(not(spdk_sys_asan))]
         ("warm", user, "root", slash_refused),
         ("scratch", other, "", first),
+        ("scratch", overflow, "user", slash_refused),
     ] {
         let child = Command::new(std::env::current_exe().unwrap())
             .current_dir(&dir)
