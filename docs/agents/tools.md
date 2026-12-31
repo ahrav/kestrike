@@ -2914,10 +2914,10 @@ without a row. A line of a Rust source that a form of a literal's text or of the
 starting line passes on a row
 as every starting line does; the list holds none, and the case
 `no_python::rule::each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads` holds each
-row of the checkout's list to two functions of `rule.rs`: `scanned`, asked of the row's path with
-an empty first line, and `starts`, asked of the row's line. A change that lists a row
-which either refuses, as the row of such a starting line of a source outside `scripts/`, changes
-the case with it. A line that holds the first form of a literal's text can wait in no row,
+row of the checkout's list to the rule's verdict on a tree whose file at the row's path holds the
+row's line alone: with the row, the tree has no fault. A change that lists a row of a line that starts
+an interpreter by another line of its file, as a line of a script that its `#!` line alone names,
+changes the case with it. A line that holds the first form of a literal's text can wait in no row,
 since a row's text ends at the first `"#` and such a line holds one: its cure is its removal.
 A listed line keeps its bytes and its path, white space included, until its port: a
 change of either leaves a row that no line takes and a line that no row takes, and the port, with

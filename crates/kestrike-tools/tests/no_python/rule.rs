@@ -335,14 +335,35 @@ fn the_faults_name_each_path_and_stand_in_the_order_of_the_paths() {
     );
 }
 
-/// `scanned` takes each row's path with an empty first line, and `starts` takes each row's line,
-/// which a row's text can hold: a row of a Rust source outside `scripts/` fails here, though the
-/// tree that holds its line passes where a form makes it a starting line.
+/// A row is sound where the rule, given a tree whose one file at the row's path holds the row's
+/// line alone, draws no fault with that row in the list. The first two rows are sound: the line of a
+/// shell file and the line of a Rust source outside `scripts/` that holds an `exec` in a literal's
+/// text. The next three are not: a comment and a Rust source's line in no form, of which the rule
+/// takes no line, and a program's name, which no row spares. That rejects a rule that takes no line
+/// and one that refuses a form's line its row. Each row of the checkout's list is sound as well, and
+/// its line is one that a row's text can hold. A row whose line starts an interpreter by another
+/// line of its file, as a line of a script that its `#!` line alone names, fails here.
 #[test]
 fn each_row_of_the_port_list_is_a_starting_line_of_a_file_the_rule_reads() {
+    let sound = |path: &str, line: &str| {
+        let found = findings(path.as_bytes(), Some(line.as_bytes()));
+        faults(&found, &[(path, line)]).is_empty()
+    };
+    for (path, line) in [
+        ("tools/run.sh", "python3 tools/demo"),
+        (SOURCE, r#"    let line = "exec python3 run";"#),
+    ] {
+        assert!(sound(path, line), "{path}: {line}");
+    }
+    for (path, line) in [
+        ("tools/run.sh", "# python3 tools/demo"),
+        ("scripts/plain.rs", "python3 tools/demo"),
+        (SOURCE, r#"    Command::new("python3");"#),
+    ] {
+        assert!(!sound(path, line), "{path}: {line}");
+    }
     for (path, line) in LEFT {
-        assert!(scanned(path.as_bytes(), b""), "{path}");
-        assert!(starts(line.as_bytes()), "{path}: {line}");
+        assert!(sound(path, line), "{path}: {line}");
         assert!(
             !line.contains('\n') && !line.contains("\"#"),
             "{path}: {line:?}"
@@ -2461,7 +2482,8 @@ fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() 
 /// behind such parentheses may draw its line, and the row then changes with it. The fourth
 /// opens with `#![`, as a Rust attribute does: a reader that takes every `#!` for a script's
 /// refuses the `exec` below it. The fifth holds its `exec` on the script's first line, a comment
-/// to the shell: a reader that searches that line as it searches the later ones refuses it. The
+/// to the shell, above a line that starts nothing: a reader that searches that first line as it
+/// searches the later ones refuses it. The
 /// control is a script's text that a start hands to a shell, which draws its line: a reader that
 /// passes whatever goes to another program passes it.
 #[test]
@@ -2471,7 +2493,7 @@ fn a_start_by_another_type_s_new_and_an_exec_outside_a_script_s_later_lines_pass
         r#"    <Factory<Command>>::new("python3");"#,
         r#"    (<&Command>::new)("python3");"#,
         r##"    plant("#![tools]\nexec /usr/bin/python3");"##,
-        r##"    plant("#!/bin/sh exec /usr/bin/python3");"##,
+        r##"    plant("#!/bin/sh exec /usr/bin/python3\necho ok");"##,
     ] {
         let source = around(line);
         let taken = launches(source.as_bytes(), usize::MAX);
@@ -3670,11 +3692,11 @@ fn a_call_behind_an_arrow_beside_a_literal_s_form_is_one_finding_of_the_class_on
 /// reports the line on which the literal opens, once for a literal, gives one finding for each
 /// of the first four sources.
 ///
-/// The script line stands on the line on which its literal opens. An `exec` of an absolute
-/// path on a later line of a script's text is a line of the class on a program's name, on the
-/// line on which
+/// The script line stands on the line on which its literal opens. In these sources, whose first
+/// line is no shell's, a line of a script's text behind its first that holds an `exec` of an
+/// absolute path is a line of the class on a program's name, on the line on which
 /// the literal opens, and no starting line beside it, on a later line of the source as on the
-/// first; a bare name in the same text is a starting line on each line of the source that
+/// first; a bare name on another line of such a text is a starting line on each line of the source that
 /// holds its line of the text, here the line on which the literal opens and the line that the
 /// backslash carries it on to. Two literals open on lines of the same bytes: a reading that
 /// tells a line of that class by its bytes, and not by its place, passes the second. A reading
