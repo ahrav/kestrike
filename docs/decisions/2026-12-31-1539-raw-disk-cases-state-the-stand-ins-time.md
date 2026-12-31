@@ -8,7 +8,9 @@ point has finished, the overwrites have settled, a bind has begun) says
 by the stand-in's own evidence whether the event came inside the limit,
 and runs again with the limit doubled, 10 s to 320 s, through the one
 helper `bounded`. The case that waits for a start instant reads a clock
-that only the command's own pause moves.
+that only the command's own pause moves. A sweep that runs to its end
+starts fio well over a hundred times, and no case holds it to its limit,
+so such a sweep takes a limit of an hour where it took ten minutes.
 
 Reason: the command starts each child behind a `pre_exec` hook, so the
 library's test executable forks itself for every start, and in a whole
