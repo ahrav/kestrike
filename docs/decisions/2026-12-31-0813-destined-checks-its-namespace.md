@@ -2,9 +2,10 @@
 
 `FetchCore::destined` of `crates/kestrike/src/net/fetch.rs` calls
 `check_pair` as it begins. Every other method by which the product
-hands the core a `ClientRequests` namespace already reaches that check,
-as its own first statement or through the method it calls first
-(`data` through `hold_data`, `wake` through `due`). Given a namespace
+hands the core a `ClientRequests` namespace already reaches that check
+ahead of its first use of the namespace, in its own body or through the
+method it calls first (`data` through `hold_data`, `wake` through
+`due`). Given a namespace
 other than the one the core was built with, `destined` now panics with
 the pairing's words. Until now it read the given namespace's route and
 request and indexed the core's own window with no check.
@@ -17,8 +18,9 @@ such method refuses, returns another namespace's request with an
 offset or indexes past the core's own window. The check holds one
 invariant: a core reads and indexes by the namespace it was built
 with, and by no other. It says nothing of a frame's origin: for its
-own namespace `destined` names a destination for any header whose
-routing fields match a live GET, and the frame is taken only behind
+own namespace `destined` names a destination for a header whose
+routing fields match a live GET, which lies in that GET's window and
+whose window entry is empty, and the frame is taken only behind
 authentication and session admission.
 
 No path of the product reaches a mismatch. The one caller outside

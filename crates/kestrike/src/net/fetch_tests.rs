@@ -3803,7 +3803,7 @@ fn every_namespace_taking_method_refuses_another_namespace() {
 
 type CrossedCall<'p, 'c> = Box<dyn FnOnce(&mut FetchCore<'p>, &mut ClientRequests<'p>) + 'c>;
 
-/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, so a `destined` without the check would return their request and an offset. The row behind it names a wire ID of the same wire slot that their namespace routes to no request, so a `destined` whose check stood behind the route lookup would return `None` there. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
+/// Calls each method of `ours.core` that takes a namespace and that the product can call with `theirs.requests`: the table's rows, and `poll` behind them. The row `destined` names their live GET by its session's epoch, its wire ID and its key, and the row behind it a wire ID of the same wire slot that their namespace routes to no request. Each of the two sees whether the call raises the pairing's panic and nothing of what it returns: a `destined` without the check raises it in neither, and one whose check stood behind the route lookup does not raise it in the second. The helpers of the test build have no row: `check_timers`, which holds the check, and `attempts`, `seed_attempts` and `holds_next`, which hold none, since no path of the product calls them.
 fn cross_every_call<'p>(
     pool: &'p PacketPool<'_>,
     ours: &mut Fetcher<'p>,
