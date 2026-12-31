@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 109 |
+| Revision | 110 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1107,19 +1107,25 @@
     step W1. Where one of these fails, start nothing and escalate to `{escalation_owner}` with the replies. A
     repair of another cause does not end this. Where a branch
     asked that the file is the one the service last wrote, that check is owed again ahead of each retry, until a
-    run has printed `opened, TableId` or its first status line over the checked file. An ordinary stop, with no
-    sign of such a write, and no withdrawal and no such check still open, owes no proof of the file's history.
+    run has printed `opened, TableId` or its first status line over the checked file. After the history read
+    below, an ordinary stop with no sign of such a write, no unsettled withdrawal or watermark refusal and no
+    such check still open owes no further proof of the file's history.
 
-    An earlier withdrawal, for every start of this step and ahead of each removal of a name of the watermark. A
-    boot can hide an exit 3 behind a later exit. In Bash read
-    `journalctl -u kestrike-reconciler --no-pager -o short-iso-precise | grep -E 'Started|opened, TableId|ClientWithdrawn|status did not publish|the watermark did not record|status=3/'; echo "read=${PIPESTATUS[*]}"`.
+    An earlier withdrawal or watermark refusal, for every start of this step and ahead of each removal of a name
+    of the watermark. A boot can hide an exit 3 or 4 behind a later exit. In Bash read
+    `journalctl -u kestrike-reconciler --no-pager -o short-iso-precise | grep -E 'Started|opened, TableId|ClientWithdrawn|status did not publish|the watermark did not record|status=3/|status=4/|kestrike-reconciler: state directory '; echo "read=${PIPESTATUS[*]}"`.
     Follow `{escalation_owner}`'s ruling in `{evidence_store}` for the act and evidence it covers. For the rest:
-    require `read=0 0`. For a used directory require an actual opening and continuous checked history back to
-    recorded first use or to history covered by the recorded ruling. Save each passed withdrawal reply whole;
-    join replies at the same unambiguously identified journal entry. Match each withdrawal to its `Started`. For
-    the current exit 3 record its alarm and passing checks before the act its branch permits. For each earlier
-    withdrawal require that record and its checked start's opening or first status. If a check fails or a match
-    is doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
+    require `read=0 0`. For a used directory require an actual opening and continuous history checked with this
+    filter back to recorded first use or to history covered by the recorded ruling. Save each passed history
+    reply whole. Join replies at the same unambiguously identified journal entry. Match each withdrawal to its
+    `Started`. For the current exit 3 record its alarm and passing checks before the act its branch permits. For
+    each earlier withdrawal require that record and its checked start's opening or first status. For each
+    earlier exit 4 or `state directory` line, match the same run's `Started`, `state directory <path>: <cause>`
+    and `code=exited, status=4/NOPERMISSION` in that order. Where the row below for exit 4 with that cause gives
+    no start, as for `invalid data` on a changed length, require in `{evidence_store}` the completed W1 record
+    for that run and file with proof of every raise, or `{escalation_owner}`'s ruling on that refusal permitting
+    the intended act. If the cause is unclear, a required record is missing, a check fails or a match is
+    doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
 
     For a unit that this step keeps from a start over its watermark, or leaves active over a known write: under
     lock with no R1 hold require the
@@ -1712,7 +1718,11 @@
     which ends with the operating system's words where a system call failed.
     `No space left on device (os error 28)`: the file system under `{state_dir}` is full; read
     `df -h {state_dir}` and `df -i {state_dir}`, since a file system out of inodes gives the same error, and
-    the disk needs no repair. Free space outside `{state_dir}`, and move or remove no entry of it.
+    the disk needs no repair. Free space outside `{state_dir}`, and move or remove no entry of it. The line does
+    not show whether the write found no room or the sync behind it failed, and freeing space does not show which
+    marks reached the disk. So start nothing, also where the conditions below hold, and escalate to
+    `{escalation_owner}` with the line, both readings and the lines of `journalctl -k -n 100`: the start waits
+    for a ruling in `{evidence_store}`.
     `Read-only file system (os error 30)`: the kernel made
     that file system read-only; read `findmnt -n -o OPTIONS -T {state_dir}` for `ro` and
     `journalctl -k -n 100` for the errors of its device. `Input/output error (os error 5)`: the disk failed a
@@ -2130,8 +2140,9 @@
   status and the escalation; for each intended start subject to the table check, each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the escalation.
-  Each reply of the Action's read and of its journal read, whole, with its time and the row it fit; each
-  withdrawal reply that passed, whole, with its time; where no
+  Each reply of the Action's read and of its journal read, whole, with its time and the row it fit; each passed
+  reply of the history read, whole, with its time; for each earlier exit 4 whose row gives no start, the W1
+  record or ruling matched to that run, or the escalation with that run's lines; where no
   start followed, the row or the branch's sentence that gave none; for a failed open
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
