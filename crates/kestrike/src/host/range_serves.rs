@@ -591,7 +591,7 @@ where
         if waits {
             let named = match role {
                 Some(Role::Unnamed) => "in no role",
-                _ => "standby, and this build runs no standby's wait",
+                _ => "standby, and a run of several owners runs no standby's wait",
             };
             let why = format!("the records name this host {named}; no recovery ran");
             say(&why);
