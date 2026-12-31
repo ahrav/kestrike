@@ -14,6 +14,16 @@
 //! `crates/kestrike/src/net/world_tests/narrate/rules.rs`, under
 //! `Obligation::History`.
 //!
+//! Three more plans ask that read of the stranger key behind another end of
+//! the tenure, each outside `WARM_LOADS` and every catalog as well.
+//! `collision-behind-crash-cut` runs the steps of
+//! `wl7-covered-live-entry-omitted` up to its judgment: the proven stop
+//! drops the write of the removal's block, which stays unwritten.
+//! `collision-behind-power-cut` runs over the sealed layout and cuts power
+//! while a unit write of a second pass waits.
+//! `collision-behind-sealed-close` is `collision-behind-restart` over the
+//! sealed layout.
+//!
 //! - `wl1-closed-pass-lost`: key 2 is filled and published, a capture pass
 //!   is published, the tenure's suffix opens, key 3 is filled and published,
 //!   the storage closes and drains, and a second pass is attempted after the
@@ -236,8 +246,13 @@ use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
-use super::power_cuts::{delta_unit, halt, seen, waiting_metadata};
+use super::power_cuts::{
+    DROPPED, HONEST, NAMED, ONLY_WAITING, OTHER_SLOT, SEALED, SECOND_STARTED, arm_sealed, cut_unit,
+    delta_unit, halt, sealed, seen, start_second, waiting_metadata,
+};
 use super::*;
+
+pub(in super::super) use super::power_cuts::cut_was_torn;
 
 /// The records layout `arm_warm` binds and requires the volume to admit.
 /// `units` is the warm fixture storage's metadata prefix, which
@@ -2213,7 +2228,17 @@ pub(in super::super) fn stranger_behind_restart(
     root: u64,
     collide: bool,
 ) -> super::super::bundle::Scenario {
-    let (profile, plan, goal) = scenario_of(&STRANGER_BEHIND_RESTART, root);
+    stranger_behind(&STRANGER_BEHIND_RESTART, root, collide)
+}
+
+/// [`stranger_behind_restart`] over the plan of `history`, one of the four
+/// that read the stranger key.
+pub(in super::super) fn stranger_behind(
+    history: &'static History,
+    root: u64,
+    collide: bool,
+) -> super::super::bundle::Scenario {
+    let (profile, plan, goal) = scenario_of(history, root);
     let plan = Plan {
         read_resident: false,
         read_stranger: true,
@@ -2222,6 +2247,115 @@ pub(in super::super) fn stranger_behind_restart(
     };
     (profile, plan, goal)
 }
+
+/// The steps of [`STRANGER_STEPS`] behind its restore judgment: the
+/// stranger's read, its collection and the final judgment.
+const STRANGER_READ: [Step; 3] = *STRANGER_STEPS.last_chunk().unwrap();
+
+/// `marks` and then `last`.
+const fn marked<const N: usize>(marks: &[&'static str], last: &'static str) -> [&'static str; N] {
+    let mut out = [last; N];
+    out.split_last_mut().unwrap().1.copy_from_slice(marks);
+    out
+}
+
+/// [`WL7_OMITTED`] up to its judgment and then the stranger's read. The
+/// relaunch and the judgment take the names that the boundary tests find
+/// those steps by.
+const STRANGER_CRASH_STEPS: [Step; 17] = joined(
+    replaced(
+        replaced(
+            *WL7_OMITTED.first_chunk::<14>().unwrap(),
+            "relaunch-offered",
+            step("relaunch", relaunchable, relaunch_offered),
+        ),
+        "judge-covered",
+        step("judge-warm", always, judge_covered),
+    ),
+    STRANGER_READ,
+);
+
+const STRANGER_CRASH_WITNESSES: [&str; WL7_WITNESSES.len() + 1] =
+    marked(WL7_WITNESSES, STRANGER_MISSING);
+
+/// The restart run behind a crash cut on the atomic layout: the proven stop
+/// drops the one write the halted device holds, the block of key 2's
+/// removal, and the mark `BLOCK_UNWRITTEN` holds that the block keeps its
+/// earlier bytes. The successor restores key 1, on whose fingerprint the
+/// stranger key stands, and omits key 2 by its coverage.
+pub(in super::super) static STRANGER_BEHIND_CRASH_CUT: History = warm(relaunching(
+    history(
+        "collision-behind-crash-cut",
+        &STRANGER_CRASH_STEPS,
+        &STRANGER_CRASH_WITNESSES,
+        RESTART_HISTORY,
+        Expect::Pass,
+    ),
+    1,
+));
+
+const STRANGER_CUT_STEPS: [Step; 13] = joined(
+    [
+        step("arm", always, arm_sealed),
+        step("start-pass", always, start_pass),
+        step("publish-pass", pass_ready, publish_pass),
+        step("halt", always, halt),
+        step("start-pass-2", always, start_second),
+        step("cut-unit", pass_ready, cut_unit),
+        step("close-owner", always, close_first),
+        step("relaunch", relaunchable, relaunch_warm),
+        step("look-up", look_ready, look_up),
+        step("judge-warm", always, judge_warm),
+    ],
+    STRANGER_READ,
+);
+
+const STRANGER_CUT_WITNESSES: &[&str] = &[
+    SEALED,
+    ADMITTED,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SECOND_STARTED,
+    OTHER_SLOT,
+    NAMED,
+    ONLY_WAITING,
+    DROPPED,
+    HONEST,
+    OWNER_CLOSED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+    STRANGER_MISSING,
+];
+
+/// The restart run behind a power cut on the sealed layout: the cut catches
+/// the first unit write of a second capture pass, and the successor loads
+/// the first pass's checkpoint, which holds key 1. The tenure takes no
+/// INVALIDATE of key 1, unlike the `pc1` histories', since a successor that
+/// omits key 1 holds no entry on the stranger key's fingerprint. A cut may
+/// leave the caught block whole, which [`cut_was_torn`] tells.
+pub(in super::super) static STRANGER_BEHIND_POWER_CUT: History = sealed(
+    "collision-behind-power-cut",
+    &STRANGER_CUT_STEPS,
+    STRANGER_CUT_WITNESSES,
+    Expect::Pass,
+);
+
+const STRANGER_SEALED_STEPS: [Step; 10] =
+    replaced(STRANGER_STEPS, "arm", step("arm", always, arm_sealed));
+
+const STRANGER_SEALED_WITNESSES: [&str; STRANGER_WITNESSES.len() + 1] =
+    marked(STRANGER_WITNESSES, SEALED);
+
+/// The restart run behind an orderly close on the sealed layout.
+pub(in super::super) static STRANGER_BEHIND_SEALED_CLOSE: History = sealed(
+    "collision-behind-sealed-close",
+    &STRANGER_SEALED_STEPS,
+    &STRANGER_SEALED_WITNESSES,
+    Expect::Pass,
+);
 
 const WL1_ATTEMPTED: [Step; 18] = joined(
     [
