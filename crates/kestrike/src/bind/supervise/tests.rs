@@ -973,11 +973,29 @@ fn control_a_shell_that_exits_ahead_of_its_child_s_end_fails_a_stop_leaves_no_ch
     );
 }
 
-/// The judge of a child at its starter's end (ORPHAN-ENDS): inside `bound`, `child` ends with exit 0, the
-/// stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is told, with the
-/// kernel's lines on its state and its signals, and is sent its `SIGTERM` through its descriptor, so that no
-/// stub is left.
-fn ended_with_its_starter(child: &Child, bound: Duration) -> Result<(), String> {
+/// What the kernel says of the task at `path`, a process's or a thread's directory below `/proc`: its state, its
+/// parent, its signals and the kernel function it waits in. A task that is gone has none of them.
+fn told(path: &str) -> String {
+    let named = ["State", "PPid", "Sig", "ShdPnd"];
+    let status = fs::read_to_string(format!("{path}/status")).unwrap_or_default();
+    let lines = status
+        .lines()
+        .filter(|line| named.iter().any(|name| line.starts_with(name)));
+    let lines: Vec<&str> = lines.collect();
+    let waits = fs::read_to_string(format!("{path}/wchan"));
+    format!("{path} {lines:?} waits in {waits:?}")
+}
+
+/// The judge of a child at the end of `starter`, the thread that launched it (ORPHAN-ENDS): inside `bound`, `child`
+/// ends with exit 0, the stub's answer to `SIGTERM`, and is reaped here. A child that still runs at the bound is told,
+/// with the child's own children and with the starter, which the kernel sends the signal for once the thread's exit
+/// lets go of its children and so later than a join returns. The child is sent its `SIGTERM` through its descriptor,
+/// so that no stub is left.
+fn ended_with_its_starter(
+    child: &Child,
+    starter: libc::pid_t,
+    bound: Duration,
+) -> Result<(), String> {
     let process = [(Some(child.descriptor.as_raw_fd()), libc::POLLIN)];
     let until = Instant::now() + bound;
     let ended = loop {
@@ -989,14 +1007,17 @@ fn ended_with_its_starter(child: &Child, bound: Duration) -> Result<(), String> 
         }
     };
     if !ended {
-        let status = fs::read_to_string(format!("/proc/{}/status", child.pid)).unwrap_or_default();
-        let told = |line: &&str| {
-            let named = ["State", "PPid", "Sig", "ShdPnd"];
-            named.iter().any(|name| line.starts_with(name))
-        };
+        let pid = child.pid;
+        let below = fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"));
+        let below = below.unwrap_or_default();
+        let below: Vec<String> = below
+            .split_whitespace()
+            .map(|pid| told(&format!("/proc/{pid}")))
+            .collect();
         eprintln!(
-            "behind its starter's end: {:?}",
-            status.lines().filter(told).collect::<Vec<_>>()
+            "behind its starter's end: {}; its children {below:#?}; its starter {}",
+            told(&format!("/proc/{pid}")),
+            told(&format!("/proc/self/task/{starter}")),
         );
         let sent = descriptor::signal(&child.descriptor, libc::SIGTERM);
         sent.map_err(|error| format!("the stop of a child that outlived its starter: {error}"))?;
@@ -1021,9 +1042,11 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
     let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
     let own = ["1", "none", "serve"].map(OsString::from);
     let words: Vec<OsString> = words.chain([dir]).chain(own).collect();
-    let child = std::thread::scope(|scope| {
+    let (child, starter) = std::thread::scope(|scope| {
         let starter = scope.spawn(|| {
             PLANT.set(plant);
+            // SAFETY: the call takes no argument and returns the calling thread's ID.
+            let own = unsafe { libc::gettid() };
             let first = Incarnation::new(1).unwrap();
             let launched = launch(
                 Path::new("/bin/sh"),
@@ -1035,11 +1058,11 @@ fn orphaned(stage: &Stage, plant: Option<Plant>, bound: Duration) -> Result<(), 
                 panic!("the stub's launch: {launched:?}");
             };
             until("the start", || stage.starts().first().cloned());
-            child
+            (child, own)
         });
         starter.join().expect("the thread that started the child")
     });
-    ended_with_its_starter(&child, bound)
+    ended_with_its_starter(&child, starter, bound)
 }
 
 /// A child takes `SIGTERM` at the end of the thread that started it (ORPHAN-ENDS): a thread launches the
