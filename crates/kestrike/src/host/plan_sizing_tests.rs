@@ -1392,7 +1392,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let client_page = document("../../docs/client-host.md");
     let two = &raised.owner;
     let session = format!(
-        "{} for an io2 volume on a driver that keeps {} commands, {} of them a client's gets.",
+        "{} for an io2 volume of 32,000 operations a second or more on a driver that keeps {} commands, {} of them a \
+         client's gets.",
         two.caps.slots,
         shape.table_depth,
         two.caps.slots - two.put.peer_puts
@@ -2139,11 +2140,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
         ),
         format!(
             "The one client of an owner at that rate gets {0} slots, {1} of them for gets, and reaches them all \
-             with `--slots {0}`, which takes {2} receive buffers, {3} bytes.",
+             with `--slots {0}`, which takes {2} receive buffers beside a `--reserve` of {3}: `--pool \
+             packet-receive:{4}x16384`, {5} bytes.",
             lone.caps.slots,
             lone.caps.slots - lone.put.peer_puts,
             grouped(lone_asked),
-            grouped(lone_asked * 16_384)
+            2_048 + 8,
+            lone_asked + 2_056,
+            grouped((lone_asked + 2_056) * 16_384)
         ),
         format!(
             "`--slots {}` takes {} receive buffers, {} bytes.",
@@ -4183,12 +4187,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
          of its rate, 18.7 million PUTs in ten minutes, none was refused.",
     );
     assert_eq!(
-        (65_536 / 2 * 10_u64).div_ceil(4_150),
-        79,
+        [65_536, 262_144].map(|region| (region / 2 * 10_u64).div_ceil(4_150)),
+        [79, 316],
         "tenths of a second"
     );
     page.states(
-        "7.9 s at 4,150 blocks a second on an NVMe device, and no start carries a longer one.",
+        "7.9 s at 4,150 blocks a second on an NVMe device over a region of 65,536 blocks and 31.6 s over one of \
+         262,144, and no start carries a longer one.",
     );
     let half = 65_536_u64 / 2;
     assert_eq!(
@@ -4224,6 +4229,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
         [175, 136, 24, 323],
         "tenths of a million objects a kind, by its pressed intervals"
     );
+    let longer = 262_144_u64 / 2;
+    assert_eq!(
+        [
+            carried(longer, 20_480) * 10 / 3_734,
+            carried(longer, 20_480) * 10 / 4_800,
+            (carried(16_384, 61_036) + carried(16_384, 30_518)) * 10 / 3_400,
+            carried(longer, 122_071) * 10 / 340,
+        ],
+        [702, 546, 97, 1_294],
+        "the same over the next longer region of each kind, 65,536 blocks on `ebs`"
+    );
+    page.states(
+        "A new volume lays out the next longer region for these counts ([The delta region of a \
+         volume](#the-delta-region-of-a-volume)), which fits four times the objects at the same blocks a second: 70 \
+         and 54 million on `nvme`, 9.7 million on `ebs` and 129 million on `hdd`.",
+    );
     page.states(
         "**What the journal's region of an `nvme` owner carries.** The region is 65,536 blocks, or 262,144 on a new \
          volume of 64 GiB or more from 335,832 keys on, and two passes have to fit it here as well. The counts \
@@ -4233,8 +4254,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "On one drive that writes 6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s \
          a pass, at 24,350 fills a second and at 43,830 alike.",
     );
+    assert_eq!(262_144_u64 / 2 * 145 / 170 / 100, 1_117);
     page.states(
-        "By 17 s a pass the millions of objects times the blocks a second stay under 28,000:",
+        "By 17 s a pass the millions of objects times the blocks a second stay under 28,000, and under 111,700 over \
+         the longer region:",
     );
     page.states(
         "| Fills a second of one owner | Blocks a second | Most objects by that count | What 14.5 million \
@@ -4259,14 +4282,25 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "Such an owner wrote some 4,800 blocks a second. A pass begins with half of the region left, 32,768 \
-         blocks, so 1.8 million objects are the most there, and at 1.78 million the least room read was 296 blocks.",
+         blocks, so 1.8 million objects are the most there, and at 1.78 million the least room read was 296 blocks. \
+         Over 262,144 blocks the most are 7.2 million.",
+    );
+    assert_eq!(
+        262_144_u64 / 2 * 1_000 / (38 * 4_800),
+        718,
+        "hundredths of a million"
     );
     assert_eq!(Split::MOST, 8, "the ranges of one drive");
+    let long_most = |blocks: u64| 111_700 / blocks;
+    assert!(
+        long_most(3_734) < 79 && 2 * long_most(1_929) > 79,
+        "one owner, and two of half the fills"
+    );
     page.states(
         "A drive filled with 79 million objects at nine tenths of its rate asks four owners by the table's \
-         count, and a drive takes eight ranges at the most (`Split::new` in \
+         count and two over the longer region, and a drive takes eight ranges at the most (`Split::new` in \
          `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners at that rate: at 3.8 us \
-         an object and 1,200 blocks a second each would hold 7.2 million, some 29 million on the drive.",
+         an object and 1,200 blocks a second each would hold 7.2 million, some 29 million on the drive, and four times as many over the longer region.",
     );
     page.states(
         "A region of 262,144 blocks was read as well: 14.5 million objects had no fill refused up to the \

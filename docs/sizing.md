@@ -3273,7 +3273,8 @@ behind such a write:
   counted there at its paced share and runs at twice and at four times that share
   once under half the region is left. The log keeps room through a pass that
   lets in no more than that half, 7.9 s at 4,150 blocks a second on an NVMe
-  device, and no start carries a longer one. The price falls on a load under the
+  device over a region of 65,536 blocks and 31.6 s over one of 262,144, and no
+  start carries a longer one. The price falls on a load under the
   limit: a simulated owner of 1.78 million objects on an NVMe device at 47,000
   fills a second began 4.6 passes a minute where it began 2.8, and one of
   1,532,000 on an EBS volume at 900 blocks a second six where it began five. In
@@ -3431,7 +3432,8 @@ behind such a write:
   65,536. On one drive that writes
   6,500 MB a second an owner of 14.5 million objects took 15.5 to 18.5 s a pass,
   at 24,350 fills a second and at 43,830 alike. By 17 s a pass the millions of
-  objects times the blocks a second stay under 28,000:
+  objects times the blocks a second stay under 28,000, and under 111,700 over the
+  longer region:
 
   | Fills a second of one owner | Blocks a second | Most objects by that count | What 14.5 million objects read |
   | --- | --- | --- | --- |
@@ -3447,7 +3449,7 @@ behind such a write:
   where the passes of the table above took 1.1 to 1.3. Such an owner wrote some
   4,800 blocks a second. A pass begins with half of the region left, 32,768
   blocks, so 1.8 million objects are the most there, and at 1.78 million the
-  least room read was 296 blocks.
+  least room read was 296 blocks. Over 262,144 blocks the most are 7.2 million.
 
   Past the edge a deployer takes more owners or larger objects. Each owner has a
   region of its own, and near its edge the log gathers more records in a block,
@@ -3458,10 +3460,12 @@ behind such a write:
   over this region. The two had none refused, on either of two drives, with
   11,192 blocks free at the least and passes of 13.8 to 14.1 s. A drive filled
   with 79 million objects at nine tenths of its rate asks four owners by the
-  table's count, and a drive takes eight ranges at the most (`Split::new` in
+  table's count and two over the longer region, and a drive takes eight ranges
+  at the most (`Split::new` in
   `crates/kestrike/src/failover/identity.rs`). No drive was read with four owners
   at that rate: at 3.8 us an object and 1,200 blocks a second each would hold 7.2
-  million, some 29 million on the drive. A region of 262,144 blocks was read as
+  million, some 29 million on the drive, and four times as many over the longer
+  region. A region of 262,144 blocks was read as
   well: 14.5 million objects had no fill refused up to the drive's rate, with
   15,263 blocks free at the least. A start reads up to 1,074 MB of it back
   at the drive's pace, and in 5.4 s under a part of 200 MB a second where
@@ -3480,14 +3484,19 @@ behind such a write:
   figures.
 
   At the most blocks a second read or simulated for a kind, two passes stop
-  fitting its region at these counts of objects:
+  fitting the region named at these counts of objects:
 
-  | Kind | Blocks a second | By the plan's count of the units | As read |
-  | --- | --- | --- | --- |
-  | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate |
-  | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million |
-  | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
-  | `hdd` | 340 | 32 million | not read |
+  | Kind | Region, blocks | Blocks a second | By the plan's count of the units | As read |
+  | --- | --- | --- | --- | --- |
+  | `nvme`, bodies of one size | 65,536 | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate |
+  | `nvme`, mixed bodies at nine tenths of the drive's rate | 65,536 | 4,800 | 13.6 million | 1.8 million |
+  | `ebs`, no rate stated | 16,384 | 3,400 | 2.4 million | 1.5 million, at some 3,000 blocks a second |
+  | `hdd` | 65,536 | 340 | 32 million | not read |
+
+  A new volume lays out the next longer region for these counts
+  ([The delta region of a volume](#the-delta-region-of-a-volume)), which fits
+  four times the objects at the same blocks a second: 70 and 54 million on
+  `nvme`, 9.7 million on `ebs` and 129 million on `hdd`.
 
   `kestrike-inspect plan` prints the plan's count for the keys it is given, on
   its line `journal`: the blocks a second that each kind carries over a full
