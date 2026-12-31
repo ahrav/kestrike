@@ -24,7 +24,7 @@ fn blocked() -> BTreeMap<String, String> {
 }
 
 /// The bounds a credited report states for `case`: its command, what it ran under, its seconds and
-/// its result's facts, with the distinct count of `states` under `distinct`.
+/// its result's facts, with the distinct count of `states` under `distinct` and without the jar.
 fn bounds(case: &Made, blocked: &BTreeMap<String, String>) -> String {
     let command = match case.form {
         Form::Tlc => "tlc",
@@ -46,6 +46,7 @@ fn bounds(case: &Made, blocked: &BTreeMap<String, String>) -> String {
     for (key, value) in stated.iter() {
         match (key.to_str(), value) {
             (Some("states"), Value::Array(counts)) => bounds.insert("distinct", counts[1].clone()),
+            (Some("tools_jar"), _) => {}
             _ => bounds.insert(key.clone(), value.clone()),
         }
     }

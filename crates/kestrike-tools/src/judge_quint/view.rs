@@ -14,6 +14,7 @@ use crate::quint_check::{
 use crate::text::{Text, try_format};
 
 pub(super) struct NativeView {
+    top: PathBuf,
     source: PathBuf,
     model: PathBuf,
     loaded: Result<LoadedCases<'static>, Refusal>,
@@ -41,6 +42,7 @@ impl NativeView {
         };
         let constants = Value::Object(object(session::CONSTANTS.iter().copied()));
         Ok(Self {
+            top: top.to_path_buf(),
             source,
             model: path,
             loaded,
@@ -131,6 +133,10 @@ impl RunnerView for NativeView {
         DISPATCH
             .stated(case)
             .map_err(|refusal| Error::Value(refusal.to_string()))
+    }
+
+    fn tools_jar(&self) -> Result<Value, Error> {
+        crate::judge_tlc::declared_jar(&self.top)
     }
 
     fn replays(&self, case: &Case) -> Result<bool, Error> {
