@@ -1640,7 +1640,10 @@ interruption left it. Its `start` then ends with 1, for a unit that ended with n
 reads no pass over that cycle: beside a passing verdict of the cell it reads `check:reading`. A report of the owner's own start passes this admission whatever it states, a failed
 piece and a record that did not replay among it; `check` judges it. The owner looks again where it chooses
 its tenure's adapter, behind the bind and the custody steps, and a tenure that finds no such report there
-is refused with the code `reading`. Three starts leave no report of their own. A start that reuses a
+is refused with the code `reading`. By that one look at the report and at the start record the owner judges
+whether its driver owes a reading. Where the report by itself owes one and `cell-writes` does not read, its
+entry no regular file or its open or a read of it failed, the tenure is refused with the same code, ahead of
+the cache's driver. Three starts leave no report of their own. A start that reuses a
 standing bind runs no bind step and reads nothing. A start that read its words beside no `cell-writes`
 built no reading, and one that then launched its owner behind another start's whole tenure, which began the
 record, still runs its bind step with no reading. And a start whose report did not publish left none. The

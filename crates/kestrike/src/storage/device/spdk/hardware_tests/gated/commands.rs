@@ -1131,13 +1131,16 @@ impl Road for Owned {
 /// A later tenure runs through the plain adapter only behind a report of its own start that leaves the
 /// driver nothing to read. The owner's admission refused the tenure where no such report stood
 /// ([`read_first`]); this selection looks for the report again, behind the bind and the custody steps, and
-/// holds the tenure to the same rule, so a later tenure reaches the plain adapter by no other road.
+/// holds the tenure to the same rule, so a later tenure reaches the plain adapter by no other road. It judges
+/// what the report leaves the driver by the report and the start record's digest of that one look
+/// ([`reading::owed`]). A writes record that does not read, beside a report that by itself owes the reading,
+/// refuses the tenure.
 ///
 /// # Errors
 ///
 /// The refusal `writes` where the start's own record does not read or the record's creation fails, and the
-/// refusal `reading` where a later tenure finds no report of its own start; the tenure then ends with a
-/// refused open of that code.
+/// refusal `reading` where a later tenure finds no report of its own start or owes a reading over a writes
+/// record that does not read; the tenure then ends with a refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
     let instant = match armed {
         hold::Armed::First(instant) | hold::Armed::Pointed(instant) => instant,
@@ -1148,15 +1151,22 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
                 cycle: base.cycle,
                 ordinal,
             };
-            // A later tenure runs only behind a report of the owner's own start. Where none stands the
-            // tenure is refused; where one does, the driver reads what that report leaves it, or nothing.
-            let tied = reading::tied(&base.state, &by).map(|_| reading::owed(&base.state, &by));
-            let owed = tied.map_err(|why| {
-                let rule = unread(ordinal, &why);
+            let refused = |rule: String| {
                 told(format_args!(
                     "{rule}: the open is refused and the cache gets no driver"
                 ));
                 Refused::new("reading")
+            };
+            // A later tenure runs only behind a report of the owner's own start. Where none stands the
+            // tenure is refused; where one does, the driver reads what that report leaves it, or nothing.
+            let tied = reading::tied(&base.state, &by);
+            let tied = tied.map_err(|why| refused(unread(ordinal, &why)))?;
+            let owed = reading::owed(&base.state, tied).map_err(|error| {
+                let (report, kind) = (reading::READING, error.kind());
+                refused(format!(
+                    "{WRITES} does not read ({kind:?}), and the {report} of this owner's start {ordinal} \
+                     leaves pieces unread"
+                ))
             })?;
             return Ok(owed.map_or(Arming::Plain, Arming::Owed));
         }

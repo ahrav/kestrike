@@ -7489,8 +7489,8 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
     let dir = scratch.path().join("state");
     let unread = observing(4, None, Some("the piece at byte 16384: Other errno 52"));
     evidenced(&dir, Some(&unread));
-    let owed = reading::owed(&dir, &start(2));
-    assert!(owed.is_some(), "beside the record the report states");
+    let owed = || reading::owed(&dir, reading::tied(&dir, &start(2)).unwrap()).unwrap();
+    assert!(owed().is_some(), "beside the record the report states");
     let pad = 2 * hold::LINE_LIMIT;
     let member = format!("{{\"pad\":\"{}\",", "a".repeat(pad));
     let long = header(1).line().replacen('{', &member, 1).into_bytes();
@@ -7499,7 +7499,7 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
     let looked = |record: &[u8]| {
         std::fs::write(dir.join(WRITES), record).unwrap();
         let before = crate::instrument::allocated_bytes();
-        let owed = reading::owed(&dir, &start(2));
+        let owed = owed();
         let allocated = crate::instrument::allocated_bytes().wrapping_sub(before);
         assert!(
             owed.is_none(),
@@ -7530,6 +7530,115 @@ fn a_first_line_past_the_bound_of_a_line_is_decoded_by_no_reader_of_the_record()
         let body = &body[..body.find("\n}\n").unwrap()];
         assert_eq!(body.matches("Header::of(").count(), 1, "{reader}: {body}");
     }
+}
+
+/// What the owner of the start 2, a later tenure of its cycle, runs under by the selection of its adapter over
+/// `dir`, or the code the selection refuses the tenure with.
+fn selected(dir: &Path) -> Result<Ran, String> {
+    let ran = |arming| match arming {
+        Arming::Plain => Ran::Plain,
+        Arming::Recorded(_) => Ran::Recorded,
+        Arming::Owed(_) => Ran::Owed,
+    };
+    let arming = recorded(&base(dir), 2, Armed::Later(HELD, 1));
+    arming.map(ran).map_err(|refused| refused.code)
+}
+
+/// The report of a start whose kernel road read four pieces of nine and no more: its owner owes the reading.
+fn unread_report() -> Report {
+    observing(4, None, Some("the piece at byte 65536: Other errno 52"))
+}
+
+/// Puts a directory in the place of the writes record in `dir`: an entry that no read of the record takes.
+fn unreadable(dir: &Path) {
+    std::fs::remove_file(dir.join(WRITES)).unwrap();
+    std::fs::create_dir(dir.join(WRITES)).unwrap();
+}
+
+/// A later tenure whose start's report leaves pieces unread is refused with the code `reading` where the entry
+/// at the writes record's name does not read, here a directory: the selection returns no arming, so the tenure
+/// gets no driver and writes over no piece its start left unread. Beside the record the report states, the same
+/// report owes the reading. A report that by itself owes the driver nothing selects the plain adapter over that
+/// entry as beside the record. Each such report but the whole one differs in one statement from the report that
+/// owes the reading.
+#[test]
+fn a_later_tenure_whose_writes_record_does_not_read_is_refused_with_the_code_reading() {
+    let over = |report: &Report| {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        evidenced(&dir, Some(report));
+        let beside = selected(&dir);
+        unreadable(&dir);
+        (beside, selected(&dir))
+    };
+    let unread = unread_report();
+    let refused = Err("reading".to_owned());
+    assert_eq!(over(&unread), (Ok(Ran::Owed), refused));
+    let failed = Failed {
+        write: 1,
+        start: UNIT,
+        len: PIECE as u32,
+        given: 0,
+    };
+    let owing_nothing = [
+        ("a whole reading", whole_report()),
+        (
+            "a failed piece",
+            observing(4, Some(failed), unread.observed.unread.as_deref()),
+        ),
+        (
+            "a reading through the driver",
+            Report {
+                road: Road::Attach,
+                ..unread.clone()
+            },
+        ),
+        (
+            "no writes record stated",
+            Report {
+                writer: None,
+                writes: None,
+                ..unread.clone()
+            },
+        ),
+        (
+            "an entry at the trip record's name that did not read",
+            Report {
+                trip: reading::Lodged::Unread,
+                ..unread
+            },
+        ),
+    ];
+    for (what, report) in owing_nothing {
+        assert_eq!(over(&report), (Ok(Ran::Plain), Ok(Ran::Plain)), "{what}");
+    }
+}
+
+/// A writes record that reads with another digest than the report states, and a name that holds no entry, owe
+/// the later tenure no reading and refuse it nothing: the first road's report stands, with what it left unread.
+#[test]
+fn a_later_tenure_beside_another_writes_record_or_none_runs_through_the_plain_adapter() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    evidenced(&dir, Some(&unread_report()));
+    std::fs::write(dir.join(WRITES), record(&[])).unwrap();
+    assert_eq!(selected(&dir), Ok(Ran::Plain), "a record of another digest");
+    std::fs::remove_file(dir.join(WRITES)).unwrap();
+    assert_eq!(selected(&dir), Ok(Ran::Plain), "no record");
+}
+
+/// The writes record's read decides ahead of the entry at the trip record's name. An entry that the report did
+/// not find there owes no reading beside the record the report states; where the record does not read, the
+/// tenure is refused beside that entry as beside none.
+#[test]
+fn an_unread_writes_record_refuses_a_later_tenure_beside_another_trip_entry() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    evidenced(&dir, Some(&unread_report()));
+    std::fs::write(dir.join(TRIP), "an entry behind the report\n").unwrap();
+    assert_eq!(selected(&dir), Ok(Ran::Plain), "beside the stated record");
+    unreadable(&dir);
+    assert_eq!(selected(&dir), Err("reading".to_owned()));
 }
 
 /// The cell's owner writes its open, ready, took and end records of a start only behind that start's tenure
@@ -11354,7 +11463,8 @@ fn a_held_piece_that_read_against_its_hold_stays_in_the_report_past_a_refused_re
         let unit = report
             .held
             .map(|unit| (unit.pieces, unit.whole, unit.seen[0].given));
-        (unit, reading::owed(dir, &start(2)).is_some())
+        let owed = reading::owed(dir, reading::tied(dir, &start(2)).unwrap());
+        (unit, owed.unwrap().is_some())
     };
     let whole = PIECE as u32;
     let rows = [

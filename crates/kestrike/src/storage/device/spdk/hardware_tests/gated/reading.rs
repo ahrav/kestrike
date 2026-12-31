@@ -3658,17 +3658,21 @@ pub(crate) struct Owed {
 }
 
 /// `recorded_as` is the writes record that stands in `dir` as a report states one: the start its header
-/// states and the SHA-256 of its bytes. `None` where no record stands, where it does not read inside
-/// [`RECORD_LIMIT`] bytes, and where its first line is no header. The record's bound is held first and the
-/// header is read under the bound of a line ([`Header::of`]), as the replay reads it: a first line that
+/// states and the SHA-256 of its bytes. `None` where no entry stands at the record's name, where the record
+/// passes [`RECORD_LIMIT`] bytes, and where its first line is no header. The record's bound is held first and
+/// the header is read under the bound of a line ([`Header::of`]), as the replay reads it: a first line that
 /// passes that bound is decoded by neither.
-fn recorded_as(dir: &Path) -> Option<(u64, String)> {
-    let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT).ok()??;
-    if bytes.len() > RECORD_LIMIT {
-        return None;
-    }
-    let header = Header::of(&bytes)?;
-    Some((header.ordinal, sha256_of(&bytes)))
+///
+/// # Errors
+///
+/// The error of the bounded read ([`state::read_bounded`]): an entry that is no regular file, and an open or
+/// a read that fails.
+fn recorded_as(dir: &Path) -> io::Result<Option<(u64, String)>> {
+    let bytes = state::read_bounded(dir, WRITES, RECORD_LIMIT)?;
+    let Some(bytes) = bytes.filter(|bytes| bytes.len() <= RECORD_LIMIT) else {
+        return Ok(None);
+    };
+    Ok(Header::of(&bytes).map(|header| (header.ordinal, sha256_of(&bytes))))
 }
 
 /// `tied` is the report in `dir` that is the start `by`'s own, with the digest of the start record that
@@ -3702,17 +3706,14 @@ pub(crate) fn tied(dir: &Path, by: &Start) -> Result<(Report, String), String> {
     }
 }
 
-/// `owed` returns the reading the owner of the start `by` makes through its driver. It returns `None` where no
-/// report of that start stands in `dir` ([`tied`]), where the report was not made through the kernel's node,
-/// where a piece of it failed, where a piece of the held unit that it read gave other than the unit's hold
-/// requires ([`Unit::contrary`]), and where it left nothing unread. A report through the driver would
-/// stand in the place of the first road's, and what a piece gave there stands: a later read of that piece
-/// takes nothing from it. A report that another start of the same
-/// ordinal left states
-/// another start record's digest: it owes this start nothing, as the check passes no such report, so a start
-/// that ran no bind step gets no reading on the word of an earlier start's. The digest admitted here goes
-/// with the owed reading to its publish, so the report through the driver names the start record this look
-/// found and none put at the ordinal behind it.
+/// `owed` returns the reading the owner of a start makes through its driver, judged by the start's own report
+/// and the digest of its start record as one look gave them ([`tied`]): it reads neither again. It returns
+/// `None` where the report was not made through the kernel's node, where a piece of it failed, where a piece of
+/// the held unit that it read gave other than the unit's hold requires ([`Unit::contrary`]), and where it left
+/// nothing unread. A report through the driver would stand in the place of the first road's, and what a piece
+/// gave there stands: a later read of that piece takes nothing from it. The digest goes with the owed reading
+/// to its publish, so the report through the driver names the start record that look found and none put at the
+/// ordinal behind it.
 ///
 /// It returns `None` as well where the report states no writes record, and where the record it states, by
 /// its writer and the digest of its bytes, is not the record that stands. No command of the cell writes the
@@ -3732,26 +3733,33 @@ pub(crate) fn tied(dir: &Path, by: &Start) -> Result<(Report, String), String> {
 /// road reads is the one the first road's entry states, and a trip record put at the name between the
 /// two roads is none the second may judge by.
 ///
-/// `None` states that the driver has nothing to read for `by`, and not that a report of `by` stands: the
-/// owner of a later tenure asks [`tied`] for that, and runs no tenure where none does.
-pub(crate) fn owed(dir: &Path, by: &Start) -> Option<Owed> {
-    let (report, launch) = tied(dir, by).ok()?;
-    let stated = report.writer.zip(report.writes.clone())?;
-    let kernel = report.road == Road::Kernel;
-    let stands = recorded_as(dir).as_ref() == Some(&stated);
-    // The entry at the trip record's name is held as the writes record is: the second road reads the
-    // unit of the entry the first one found, and an entry that did not read then owes no second look.
-    let trip = report.trip != Lodged::Unread && Lodged::of(&Trip::found(dir)) == report.trip;
+/// # Errors
+///
+/// The error of the writes record's read ([`recorded_as`]), where the report by itself owes the reading: made
+/// through the kernel's node, with a writes record stated, no piece failed, none of the held unit read against
+/// its hold, the entry at the trip record's name read, and something unread. That error comes ahead of the
+/// look at the trip record's name, whatever stands there. For every other report the record is not read.
+pub(crate) fn owed(dir: &Path, (report, launch): (Report, String)) -> io::Result<Option<Owed>> {
     let contrary = report.held.as_ref().is_some_and(Unit::contrary);
     let unread = report.observed.failed.is_none() && !contrary && report.unread();
-    (kernel && stands && trip && unread).then(|| Owed {
+    // An entry at the trip record's name that did not read on the first road owes no second look.
+    let owes = report.road == Road::Kernel && report.trip != Lodged::Unread && unread;
+    let stated = report.writer.zip(report.writes).filter(|_| owes);
+    let Some(stated) = stated else {
+        return Ok(None);
+    };
+    let stands = recorded_as(dir)?.as_ref() == Some(&stated);
+    // The entry at the trip record's name is held as the writes record is: the second road reads the
+    // unit of the entry the first one found.
+    let stands = stands && Lodged::of(&Trip::found(dir)) == report.trip;
+    Ok(stands.then(|| Owed {
         dir: dir.to_path_buf(),
-        by: by.clone(),
+        by: report.by,
         stated,
-        trip: report.trip.clone(),
+        trip: report.trip,
         launch: Some(launch),
         turn: Box::new(std::hint::spin_loop),
-    })
+    }))
 }
 
 /// The driver a start's owner attached, read one unit a call into a maintenance buffer of the tenure's arena.
