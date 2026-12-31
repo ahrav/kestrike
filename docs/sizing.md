@@ -1846,7 +1846,7 @@ tree take for each owner of one `nvme` drive:
   of each owner. The allowance holds what a replay of the whole delta
   region can leave standing, and that region has its full length from 16,384
   keys on
-  ([The delta region of a local volume](#the-delta-region-of-a-local-volume)).
+  ([The delta region of a volume](#the-delta-region-of-a-volume)).
   The start of several owners holds the sum against the memory that the host has
   in all, less what running owners entered. It does not read what other
   processes hold (`MemAvailable`), so on a host that runs more than its owners
