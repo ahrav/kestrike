@@ -480,18 +480,20 @@ const TURNED: Shape = Shape {
 /// The counter of the tenure's third pass.
 const THIRD: u32 = 3;
 
+fn tenure_of(seed: u64, shape: Shape, cut: Option<(u64, u64)>) -> Left {
+    let (mut choices, mut fills) = (Choices::of(seed), 0);
+    let (held, start) = (warm_objects(), Start::Owner);
+    let base = warm_volume_certified(0);
+    tenure(base, &held, &mut choices, &mut fills, shape, &start, cut)
+        .unwrap_or_else(|failure| panic!("seed {seed} cut {cut:?}: {failure}"))
+}
+
 /// A volume that a power cut left behind the third Publish of the tenure that `seed` draws, of shared reach, where the
 /// tenure reached the history of [`Turned`] as `wanted`. At the cut each of the first three passes has published, the
 /// record names the third's checkpoint, no write waits and no covered removal waits for its page, and the whole ledger
 /// is durable.
 fn turned_from(seed: u64, wanted: impl Fn(&Turned) -> bool) -> Option<Turned> {
-    let run = |cut: Option<(u64, u64)>| {
-        let (mut choices, mut fills) = (Choices::of(seed), 0);
-        let (held, start) = (warm_objects(), Start::Owner);
-        let base = warm_volume_certified(0);
-        tenure(base, &held, &mut choices, &mut fills, TURNED, &start, cut)
-            .unwrap_or_else(|failure| panic!("seed {seed} cut {cut:?}: {failure}"))
-    };
+    let run = |cut| tenure_of(seed, TURNED, cut);
     let settled = |left: &Left| {
         let published = &left.notes.published;
         left.cut
@@ -654,11 +656,14 @@ fn taken_over_rows(store: &Shared, media: &Media) -> Loaded {
     })
 }
 
-/// Whether the blocks that a load replays hold the INSERT of the witness's row ahead of its REMOVE; `None` where they
+/// Whether the blocks `replayed` of `session` on `media` hold the INSERT of `row` ahead of its REMOVE; `None` where they
 /// exclude the row by another record than the one REMOVE of its INVALIDATE, more than once or not at all.
-fn removed_once(turned: &Turned) -> Option<bool> {
-    let (row, media) = (&turned.witness, turned.left.media.borrow());
-    let records = range_records(&media, turned.session, turned.suffix.clone());
+fn removed_once(
+    row: &CaptureEntry,
+    media: &Media,
+    (session, replayed): (u64, std::ops::Range<u64>),
+) -> Option<bool> {
+    let records = range_records(&media.borrow(), session, replayed);
     let invalidation = invalidation_of(row);
     let SuffixRecord::Remove { identity: gone, .. } = &invalidation else {
         unreachable!("an invalidation is a REMOVE");
@@ -728,7 +733,9 @@ fn judged_by_the_ledger(turned: &Turned) {
         left.rounds - left.first,
         turned.witness
     );
-    let inserted = removed_once(turned).unwrap_or_else(|| panic!("{lacks}"));
+    let replayed = (turned.session, suffix.clone());
+    let inserted =
+        removed_once(&turned.witness, &left.media, replayed).unwrap_or_else(|| panic!("{lacks}"));
     for store in [&left.store, &turned.unpaged] {
         let loaded = taken_over_rows(store, &left.media);
         assert_eq!((loaded.warm, loaded.record.checkpoint), (true, Some(third)));
@@ -790,3 +797,6 @@ fn control_a_replay_handed_an_insert_from_below_the_third_cut_installs_a_row_tha
     );
     assert_eq!(failure, (vec![gone.clone()], Vec::new()));
 }
+
+#[path = "duties_walk_removal_tests.rs"]
+pub(super) mod walk_removal_tests;

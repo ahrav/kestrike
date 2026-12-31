@@ -1,0 +1,254 @@
+//! An INVALIDATE inside the walk of a capture pass, ahead of the walk's visit to the member, leaves the member's row in
+//! the checkpoint that the pass publishes. The cases judge a restart that loads this checkpoint and learns of the
+//! removal from the journal's REMOVE alone. A further case counts the states of a pass that the warm sweeps cut behind.
+
+use super::*;
+use crate::host::duties::capture_tests::step_of;
+use crate::storage::CaptureError;
+
+/// The owner's session and the counter of a capture pass.
+type PassOf = (u64, u32);
+
+/// What a tenure noted of its capture passes on each turn, behind the duties' part of the turn and behind its change.
+#[derive(Clone, Debug, Default)]
+pub(in super::super) struct PassNotes {
+    /// The pass that the last serving turn left in flight: its state, counted from 0 at `Walking` to 6 at `Finishing`,
+    /// and the ledger's length when it began, ahead of the change of that turn.
+    stood: Option<(usize, usize)>,
+    /// The pass in its walk behind a copied member, with the ledger's length and the side list's ahead of the change.
+    walk: Option<(PassOf, usize, Result<usize, CaptureError>)>,
+    /// Each INVALIDATE that grew the side list of such a pass, by its index in the ledger.
+    saved: Vec<(PassOf, usize)>,
+}
+
+impl PassNotes {
+    /// Notes the pass that the duties' part of a turn left, ahead of the turn's change to a ledger of `ledger` entries.
+    pub(in super::super) fn turned(
+        &mut self,
+        storage: &Storage<TestPlatform>,
+        pass: Option<&Pass>,
+        session: u64,
+        ledger: usize,
+    ) {
+        // The turn that ends a pass leaves `Idle` and starts no other, so no pass takes the start of the one before.
+        let state = pass.map_or(0, |pass| usize::from(step_of(pass).0));
+        let began = self.stood.map_or(ledger, |(_, began)| began);
+        self.stood = (state > 0).then(|| (state - 1, began));
+        self.walk = match pass {
+            Some(Pass::Walking { counter, cut }) if !cut.is_empty() => {
+                let side = storage.capture_side_len(*counter);
+                Some(((session, *counter), ledger, side))
+            }
+            _ => None,
+        };
+    }
+
+    /// Notes the turn's change where it is an INVALIDATE that grew the side list.
+    pub(in super::super) fn changed(
+        &mut self,
+        storage: &Storage<TestPlatform>,
+        acked: &[Mutation],
+    ) {
+        let Some((of, at, side)) = self.walk.take() else {
+            return;
+        };
+        assert!(acked.len() <= at + 1, "a turn makes one change at the most");
+        if let Some(Mutation::Invalidate(_)) = acked.get(at) {
+            let behind = storage.capture_side_len(of.1);
+            match side.and_then(|side| Ok(behind?.checked_sub(side))) {
+                Ok(Some(0)) => {}
+                Ok(Some(1)) => self.saved.push((of, at)),
+                _ => panic!(
+                    "an INVALIDATE took the side list of pass {of:?} from {side:?} to {behind:?}"
+                ),
+            }
+        }
+    }
+
+    /// The state of the pass in flight, and the FILLs and the INVALIDATEs that the ledger `acked` took since it began.
+    pub(in super::super) fn at_cut(&self, acked: &[Mutation]) -> Option<(usize, [usize; 2])> {
+        let (state, began) = self.stood?;
+        let fill = |of: &&Mutation| matches!(of, Mutation::Fill(..));
+        let fills = acked[began..].iter().filter(fill).count();
+        Some((state, [fills, acked.len() - began - fills]))
+    }
+}
+
+#[test]
+fn the_warm_sweeps_cut_behind_each_state_of_a_pass_with_a_change_acknowledged_since_it_began() {
+    let (mut states, mut kinds) = ([0; 7], [0; 2]);
+    for (seed, prior) in [(1, 0), (2, 0), (1, 1), (3, 2)] {
+        let swept = swept(seed, prior, 4, PLAIN, Base::Warm);
+        unmarked("warm", &swept);
+        for (state, changes) in swept.rows.iter().filter_map(|row| row.pass) {
+            states[state] += usize::from(changes != [0, 0]);
+            kinds[0] += usize::from(changes[0] > 0);
+            kinds[1] += usize::from(changes[1] > 0);
+        }
+    }
+    let counts = format!(
+        "cuts with a change acknowledged since the pass began, by its state from Walking to Finishing: {states:?}; \
+         with a FILL and with an INVALIDATE among them: {kinds:?}"
+    );
+    println!("{counts}");
+    let reached = states.iter().chain(&kinds).all(|cuts| *cuts > 0);
+    assert!(reached, "premise: {counts}");
+}
+
+const WALKED: Shape = Shape {
+    ahead: true,
+    walk: Some(4),
+    ..PLAIN
+};
+
+/// The rows that a restart behind the cut loads from the named checkpoint and drops by a REMOVE alone, each with its
+/// INVALIDATE's index in the ledger, by the tenure's own notes. The pass of that checkpoint saved the row, the durable
+/// floor holds the INVALIDATE, and no later FILL took its key, its slot or a payload unit of it, also where that FILL's
+/// row is gone at the cut. A FILL that awaits its publication has no row in the notes, so its cut gives none.
+fn left_to_their_removes(left: &Left) -> Vec<(usize, CaptureEntry)> {
+    let named = (left.record.checkpoint).map(|named| (named.session, named.capture));
+    let Notes { turns, changes, .. } = &left.notes;
+    let removed = |&(of, at): &(PassOf, usize)| {
+        if named != Some(of) || at >= left.durable || left.pending.is_some() {
+            return None;
+        }
+        let ahead = turns.iter().rfind(|noted| noted.changes == at);
+        let row = ahead.and_then(|noted| row_of(changes[at].0, &noted.rows));
+        let row = row.expect("a note of the row ahead of its INVALIDATE");
+        let later = changes[at + 1..].iter().filter_map(|(_, row)| row.clone());
+        stands_free(&row, &later.collect::<Vec<_>>()).then_some((at, row))
+    };
+    left.passes.saved.iter().filter_map(removed).collect()
+}
+
+/// The first four seeds whose uncut tenure ends over a row that is left to its REMOVE.
+fn seeds() -> Vec<u64> {
+    let ends_over = |seed: &u64| !left_to_their_removes(&tenure_of(*seed, WALKED, None)).is_empty();
+    let found = (1..=SEEDS).filter(ends_over).take(4);
+    let found: Vec<u64> = crate::host::serve::tests::inline(|| found.collect());
+    assert_eq!(
+        found.len(),
+        4,
+        "premise: 4 of {SEEDS} seeds end over a durable INVALIDATE that met the walk of the named checkpoint's pass, \
+         ahead of its visit to the member, with no later FILL in the key, the slot or a payload unit of the row"
+    );
+    found
+}
+
+/// The row of the INVALIDATE at index `at` of the ledger, left to its REMOVE at a cut.
+struct Witness<'l> {
+    name: String,
+    left: &'l Left,
+    at: usize,
+    row: CaptureEntry,
+}
+
+impl Witness<'_> {
+    /// Restarts over a copy of the cut's volume, and returns the load, its answer for the row's key and the marks that
+    /// the sweep's judgment gives its twelve answers.
+    fn restarted(&self) -> (Loaded, Got, Vec<String>) {
+        let loaded = restarted_over(&(self.left.store.clone(), self.left.media.clone()));
+        let named = |record: &ShardRecord| (record.checkpoint, record.cut);
+        assert!(
+            loaded.warm && named(&loaded.record) == named(&self.left.record),
+            "{}: the restart loads {:?}",
+            self.name,
+            loaded.record
+        );
+        let got = loaded.served[&object_of(&self.row)].clone();
+        let (_, marks) = prefix_and_marks(&self.left.ledger(), &warm_objects(), &loaded.served);
+        (loaded, got, marks)
+    }
+}
+
+/// Runs `judge` at each witness of the cuts of the tenure of `seed`, one draw at each serving round behind the first.
+fn at_each_witness(seed: u64, judge: impl Fn(&Witness<'_>)) {
+    crate::host::serve::tests::inline(|| {
+        let mut judged = 0;
+        let lefts = (1..).map(|round| tenure_of(seed, WALKED, Some((round, round))));
+        for left in lefts.take_while(|left| left.cut && left.ended.is_none()) {
+            for (at, row) in left_to_their_removes(&left) {
+                let (round, n, left) = (left.rounds - left.first, object_of(&row), &left);
+                let name = format!(
+                    "seed {seed}, cut and draw {round} behind the first round: object {n}, removed at place {}, {row:?}",
+                    at + 1
+                );
+                println!("{name}");
+                judge(&Witness {
+                    name,
+                    left,
+                    at,
+                    row,
+                });
+                judged += 1;
+            }
+        }
+        assert!(
+            judged > 0,
+            "premise: a cut of seed {seed} leaves a row to its REMOVE"
+        );
+    });
+}
+
+#[test]
+fn a_restart_misses_a_key_whose_row_its_checkpoint_saved_from_inside_the_walk_by_the_journal_s_remove_alone()
+ {
+    for seed in seeds() {
+        unmarked("walk of four slots", &swept(seed, 0, 4, WALKED, Base::Warm));
+        at_each_witness(seed, |witness| {
+            let (name, left, row) = (&witness.name, witness.left, &witness.row);
+            let (loaded, got, marks) = witness.restarted();
+            let staged: Vec<_> = (loaded.staged.iter())
+                .filter(|of| of.key == row.key)
+                .collect();
+            assert_eq!(
+                staged,
+                [row],
+                "{name}: the rows of the key in the named checkpoint"
+            );
+            let session = loaded.record.checkpoint.unwrap().session;
+            let replayed = replayed_of(&loaded.record, session).expect("the tenure's suffix");
+            let (_, durable) = left.own.expect("the tenure's durable end");
+            let replayed = replayed.start..replayed.end.min(durable);
+            assert_eq!(
+                removed_once(row, &left.media, (session, replayed)),
+                Some(false),
+                "{name}: `None` where the replayed blocks exclude the row otherwise than once by its INVALIDATE's \
+                 REMOVE, and `Some(true)` where they hold its INSERT ahead of that REMOVE"
+            );
+            assert_eq!(
+                (got, marks),
+                (Got::Missing, Vec::new()),
+                "{name}: the key misses, and the twelve answers are one durable prefix of the ledger"
+            );
+        });
+    }
+}
+
+/// Both restarts load copies of one cut, so its history, round, draw and record are the same. The case needs no guard
+/// against maintenance: by the tenure's notes no FILL took the slot or a payload unit of the row.
+#[test]
+fn control_a_replay_that_excludes_nothing_serves_a_key_removed_inside_the_walk_of_the_named_checkpoint_s_pass()
+ {
+    for seed in seeds() {
+        at_each_witness(seed, |witness| {
+            let (name, n) = (&witness.name, object_of(&witness.row));
+            assert_eq!(witness.restarted().1, Got::Missing, "{name}");
+            let plant = Planted::Replay(ReplayPlant::NoExclusion);
+            let (_, got, marks) = planted(plant, || replaying(|| witness.restarted()));
+            let held = state_after(&warm_objects(), &witness.left.acked, witness.at);
+            assert_eq!(
+                got,
+                Got::Bytes(held[&n].clone()),
+                "control: {name}: a replay that excludes nothing serves the bytes held ahead of the INVALIDATE"
+            );
+            println!("control: {name}: {marks:?}");
+            let marked = |of| marks.iter().any(|mark| mark.starts_with(of));
+            assert!(
+                marked("PREFIX: the served set equals no prefix")
+                    || marked("DURABLE: the served prefix"),
+                "{name}: {marks:?}"
+            );
+        });
+    }
+}
