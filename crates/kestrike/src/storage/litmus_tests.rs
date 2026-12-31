@@ -110,7 +110,7 @@ fn report(name: &str, forbidden: u64, control: u64) {
 const BIT: u64 = 1;
 
 /// The control: every access of the two store-then-load pairs `Relaxed`.
-struct RelaxedCredit;
+pub(super) struct RelaxedCredit;
 
 impl credit::Strength for RelaxedCredit {
     const ADD: Ordering = Ordering::Relaxed;
