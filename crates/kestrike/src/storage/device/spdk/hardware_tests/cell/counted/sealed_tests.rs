@@ -20,8 +20,8 @@ use super::{Judge, Turned, asked, logged, said, unattended};
 use crate::bind::DeviceKind;
 
 const KEYS: u64 = 16;
-/// The tape's gets a second, few enough that the peer and the owner keep up with them where other ready threads take most
-/// of each processor.
+/// The tape's gets a second. On a host with several busy threads for each processor the peer and the owner began about 75
+/// a second. That was seen there, and is no bound for another load.
 const RATE: u64 = 50;
 const MOST: u32 = 4;
 const SPAN_S: u64 = 3;
@@ -604,12 +604,16 @@ fn replays(
 /// How often [`plays_whole`] plays the order at the most.
 const PLAYS: usize = 5;
 
-/// `starved` returns the refusal of a restart whose last due gets had not begun at its end. The replay refuses it, since it
-/// measures no device then, and one cause of it here is a host that gave the peer no processor in time. It returns none where
-/// the run shows another fault beside that one: a warm life that was cut, as by a peer that panics while it stops, no get
-/// that began, or a count in the refusal that is not that of the tape's gets which were due 300 ms or more ahead of the end
-/// and did not begin. The gets that began are the tape's first ones in their order, and [`replays`] fails the case where
-/// they are not: a row that the peer left out ahead of a later one is no want of a processor.
+/// `starved` returns the refusal of a restart that left overdue gets unsent, where the order is to be played again. The
+/// replay refuses such a run, since it measures no device then, and one cause of it here is a host that gave the peer no
+/// processor in time. The function asks four things: the refusal's words, a warm life that was not cut, as one is by a peer
+/// that panics while it stops, a get that began, and a count in the refusal equal to that of the tape's gets which were due
+/// 300 ms or more ahead of the end and did not begin. A sound peer that gets no processor for the whole span begins no get,
+/// so the case ends at that play.
+///
+/// The gets that began are the tape's first ones in their order, at the microsecond that the samples resolve, and
+/// [`replays`] fails the case where they are not: a row that the peer left out ahead of a later one is no want of a
+/// processor.
 fn starved(read: &Played, tape: &Tape) -> Option<String> {
     let failed = read.records.last()?["failed"].as_str()?;
     if read.records.get(1)?["cut"] != Value::Null {
