@@ -1767,7 +1767,8 @@ impl Plan {
             true => keeping(configured, storage, &index, total),
             false => (configured, storage),
         };
-        let capture = capture(slots, pass);
+        let pressed = AttachShape::pressed_share(kind, config.volume_bytes_per_sec);
+        let capture = capture(slots, (pass.0, pressed));
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
         sized.map_err(|error| sizing(format!("capture policy: {error:?}")))?;

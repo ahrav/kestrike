@@ -849,7 +849,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(lets(200)),
         grouped(reach(200))
     ));
-    let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
+    let (paced, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
+    let pressed = crate::storage::AttachShape::pressed_share(DeviceKind::Nvme, None);
     let (paced, pressed) = (super::super::unit_ns(paced), super::super::unit_ns(pressed));
     page.states(&format!(
         "On an NVMe device a unit comes each {} nanoseconds, and each {} while the journal presses, so the two \
@@ -2497,15 +2498,36 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "at 425 INVALIDATEs a second, the owner answered 395 to 398 in a stop with 8 blocks, the first 0.9 s of it, \
          and 1,978 to 2,002 with 32, the first 4.6 s.",
     );
+    let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
+    page.states(&format!(
+        "On one local drive, an owner alone took uploads of 1,000 bytes as fast as it could, each of which evicted \
+         one object, over 15.1 million slots. A pass took 7.3 to 8.1 s, the longest of 19,000,000 uploads took 26 ms \
+         and none was sent again. The least room left in the journal's region of 262,147 blocks was 47,125 in \
+         one life and 31,486 in another. A pass \
+         begins with half of that region left, {} blocks, and while the journal presses it goes at {pressed} MB a \
+         second, writes and read-backs together. The owner published 301,507 uploads a second there. Inside the last \
+         0.84 s of a pass the 99th percentile of hits at half read 109.7 us, for 98.4 of a build whose pressed pass \
+         went at 400 MB, too short a time to judge by.",
+        grouped(262_147 / 2)
+    ));
     page.states(
-        "On one local drive, on 30 December 2026, an owner alone took uploads of 1,000 bytes as fast as it could, \
-         each of which evicted one object. Over 1.1 million slots it published 4,000,000 of them in 13.0 s, a pass \
-         took 2.0 s, and the longest upload took 22 ms.",
+        "On a simulated drive at 13,600 blocks a second no upload waited over 17 million slots, and over 19 million \
+         the longest waited 0.2 s. A longer walk of the slots takes the room as well: with one of 4.6 s in place of \
+         1.5, one pass of three over 15.1 million slots held uploads for up to 2.4 s.",
     );
-    page.states(
-        "the load sealed 11,180 blocks a second into a region of 262,147, and no run read the room that was left. The \
-         start of such an owner prints 1,828 blocks a second,",
-    );
+    let laid_full =
+        configured(128 * GIB, 15_092_920, 1_000, 16 * GIB).expect("the sizing configures");
+    let local_drive = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
+    let full_drive =
+        Plan::of(&laid_full, CpuSet::empty(), Some(&local_drive)).expect("the sizing plans");
+    assert_eq!(full_drive.layout().entries / 100_000, 151);
+    page.states(&format!(
+        "The start of an owner of 15.1 million slots prints {} blocks a second. The plan's rule reckons a pass there \
+         at 400 MB a second and {} nanoseconds a slot, so the line names less than such an owner carries, and it is \
+         no reason alone to take more owners.",
+        grouped(full_drive.region_blocks_a_second()),
+        grouped(AttachShape::pass_slot_ns(DeviceKind::Nvme))
+    ));
     page.states(&format!(
         "At most {} writes stand open at the device at once: the {} write slots and the metadata slot.",
         shaped.open_writes, shaped.write_commands
@@ -4055,8 +4077,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         [0, 4, 27],
         "tenths of a second for the units written and read back at 64 MiB a second"
     );
-    let (paced, pressed) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
-    assert_eq!((tenths(paced), tenths(pressed)), ([0, 1, 9], [0, 1, 5]));
+    let (paced, _) = crate::storage::AttachShape::pass_share(DeviceKind::Nvme);
+    let pressed = crate::storage::AttachShape::pressed_share(DeviceKind::Nvme, None);
+    assert_eq!((tenths(paced), tenths(pressed)), ([0, 1, 9], [0, 0, 3]));
     let nvme = crate::storage::AttachShape::expected_grant(DeviceKind::Nvme) / 4_096;
     page.states(&format!(
         "On an NVMe device a command carries up to {nvme} units and the share is {} MB a second, which admits \
@@ -4064,10 +4087,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         paced / 1_000_000
     ));
     page.states(&format!(
-        "the pass then goes on at {} MB a second, 0.1 and 0.5 seconds for the same units, and every other \
-         charge to the share stays under {} MB a second",
-        pressed / 1_000_000,
-        paced / 1_000_000
+        "the pass then goes on at {} MB a second, under 0.1 and 0.3 seconds for the same units, and a journal block \
+         is charged three eighths of its bytes, the part that a unit is charged.",
+        pressed / 1_000_000
     ));
     page.states(&format!(
         "On a rotating disk a command carries up to {} units, 1 MiB, which an `st1` volume counts as one operation. \
@@ -4281,7 +4303,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
          | | `nvme`, bodies of one size | 3,734 | 17.5 million | 7.4 million, by a pass at half of the drive's rate | | `nvme`, mixed bodies at nine tenths of the drive's rate | 4,800 | 13.6 million | 1.8 million | | `ebs`, no rate stated | 3,400 | 2.4 million | 1.5 million, \
          at some 3,000 blocks a second | | `hdd` | 340 | 32 million | not read | `kestrike-inspect plan` \
          prints the plan's count for the keys it is given, on its line `journal`: the blocks a second \
-         that each kind carries over a full table. It counts a pass's units at the kind's pressed share, on `ebs` at \
+         that each kind carries over a full table. It counts a pass's units at the kind's pressed share, on `nvme` at 400 MB a second and on `ebs` at \
          an eighth of the stated bytes a second where that is more, and nothing beside them",
     );
     let full_table = new_volume(64 * GIB, 1_000_000, 1_024).expect("the owner plans");
@@ -5045,7 +5067,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     );
     page.states(
         "A pass is counted at the kind's pressed share, on `ebs` at an eighth of the stated bytes a second where \
-         that is more, and at 840 nanoseconds an object beside its units, 4,250 on `nvme`.",
+         that is more, and at 840 nanoseconds an object beside its units, 4,250 on `nvme`. On `nvme` that count takes \
+         400 MB a second, where a pressed pass goes at 533.",
     );
     page.states(
         "So 65,536 blocks ask 44,739,243 stated bytes a second and 262,144 ask 178,956,971, which an `st1` volume \

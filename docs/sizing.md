@@ -265,22 +265,26 @@ maintenance call that gives an evicted object's slot back took 0.9 to 1.0 us at
 600,000, 38,400,000 and 85,721,088 objects, in pages of 2 MiB and with four times
 the least work a turn; it was not read at 9,600,000.
 
-A checkpoint pass takes longer the more slots the owner holds, and uploads can
-stand at its end. On one local drive, on 30 December 2026, an owner alone took
-uploads of 1,000 bytes as fast as it could, each of which evicted one object.
-Over 1.1 million slots it published 4,000,000 of them in 13.0 s, a pass took
-2.0 s, and the longest upload took 22 ms. Over 15.1 million slots it took 15.7
-and 15.8 s and a pass took 11.5 to 14.9 s. In the two seconds in which one pass
-ended, each upload under way stood for 1.5 and 1.8 s, and its client sent it
-again. The owner's thread found no work in that time and no upload waited for a
-place. At half that rate no upload stood. Two builds read alike, one run each.
-By reckoning the journal's region is full ahead of the pass's end: the load
-sealed 11,180 blocks a second into a region of 262,147, and no run read the room
-that was left. The start of such an owner prints 1,828 blocks a second, the rate
-at which two passes fill that region by the plan's rule, and says that a PUT past
-it can wait until a pass ends. Below the printed rate the rule keeps that room.
-Past it, count on such a wait, or give the drive to more owners of fewer
-objects ([What a region carries](#what-a-region-carries) has the count).
+A checkpoint pass takes longer the more slots the owner holds. On one local
+drive, an owner alone took uploads of 1,000 bytes as fast as it could, each of
+which evicted one object, over 15.1 million slots. A pass took 7.3 to 8.1 s, the
+longest of 19,000,000 uploads took 26 ms and none was sent again. The least room
+left in the journal's region of 262,147 blocks was 47,125 in one life and 31,486
+in another. A pass begins with half of that region left, 131,073 blocks, and
+while the journal presses it goes at 533 MB a second, writes and read-backs
+together. The owner published 301,507 uploads a second there. Inside the last
+0.84 s of a pass the 99th percentile of hits at half read 109.7 us, for 98.4 of a
+build whose pressed pass went at 400 MB, too short a time to judge by. Read on 31
+December 2026.
+
+Uploads wait for room where a pass outlasts that half. On a simulated drive at
+13,600 blocks a second no upload waited over 17 million slots, and over 19
+million the longest waited 0.2 s. A longer walk of the slots takes the room as
+well: with one of 4.6 s in place of 1.5, one pass of three over 15.1 million
+slots held uploads for up to 2.4 s. One run each. The start of an owner of 15.1
+million slots prints 1,828 blocks a second. The plan's rule reckons a pass there
+at 400 MB a second and 4,250 nanoseconds a slot, so the line names less than such
+an owner carries, and it is no reason alone to take more owners.
 
 An owner on `hdd` that starts on an empty disk can stay in a worse state than
 one whose volume was filled in the order its keys were first written. The
@@ -696,7 +700,7 @@ paced writes alone pass the capture ceiling of 60 seconds, and passes run
 back to back where each lets in more than a quarter of the region's blocks,
 above 68 blocks a second; an owner of fewer changes starts a pass once for
 each quarter of the region ([How a tenure ends](#how-a-tenure-ends)). On an NVMe device a unit comes each 40,960 nanoseconds, and
-each 20,480 while the journal presses, so the two counts are 10,009,740 and
+each 15,360 while the journal presses, so the two counts are 10,009,740 and
 60,058,563.
 
 On an EBS volume and on a rotating disk the same pace bounds the fills
@@ -2524,7 +2528,8 @@ of two capture passes over its `keys_max` objects, and the greatest where
 none does. A pass gives back the blocks written ahead of its begin alone, so
 the region holds two. A pass is counted at the kind's pressed share, on `ebs`
 at an eighth of the stated bytes a second where that is more, and at 840
-nanoseconds an object beside its units, 4,250 on `nvme`. The journal is
+nanoseconds an object beside its units, 4,250 on `nvme`. On `nvme` that count
+takes 400 MB a second, where a pressed pass goes at 533. The journal is
 counted so:
 
 - On `ebs`, at the lesser of two: nine tenths of the stated operations and at
@@ -2776,12 +2781,13 @@ on `ebs` with no rate stated, 4,800 on `nvme` and 5,818 on `hdd`. So 262,147
 blocks carry the thread's limit up to 14,704,195 keys on the volume above, and
 65,539 blocks up to 3,676,157. On `nvme` 262,147 blocks carry its 4,800 up to
 5,749,423 keys. Past the count the start's line names both rates and says that
-a PUT can wait until a pass ends.
+a PUT can wait until a pass ends. On `nvme` that rate is less than an owner carries
+whose journal presses its passes: the rule reckons its passes longer than they are.
 
 With those rates a new volume of 64 GiB or more takes 262,147 blocks at each
 count of this table. A volume keeps the region of its first start, so one that
 holds 65,539 blocks carries more only as a new volume. No region is longer than
-262,147 blocks: past its count, divide the keys of such an owner between two
+262,147 blocks: past its count, divide the keys of an `ebs` or `hdd` owner between two
 owners, or keep its PUTs under the count.
 
 On an `io2` volume of 256,000 operations a second one owner took 170,952 PUTs of
@@ -3131,9 +3137,9 @@ beside the walk of the pool's slots. On an NVMe device a command carries up
 to 32 units and the share is 200 MB a second, which admits the units of the
 larger two in 0.1 and 0.9 seconds. The journal presses a pass once its
 blocks left to the capacity are at most the blocks a paced pass lets in and
-the margin: the pass then goes on at 400 MB a second, 0.1 and 0.5 seconds
-for the same units, and every other charge to the share stays under 200 MB
-a second. On a rotating disk a command carries up to 256 units, 1 MiB, which
+the margin: the pass then goes on at 533 MB a second, under 0.1 and 0.3 seconds
+for the same units, and a journal block is charged three eighths of its bytes,
+the part that a unit is charged. On a rotating disk a command carries up to 256 units, 1 MiB, which
 an `st1` volume counts as one operation. A pressed pass there goes at 64 MiB a
 second and one that nothing presses or waits for at 2: one write and one
 read-back a second. Each read-back but the last leaves in one turn with the
@@ -3503,7 +3509,8 @@ behind such a write:
 
   `kestrike-inspect plan` prints the plan's count for the keys it is given, on
   its line `journal`: the blocks a second that each kind carries over a full
-  table. It counts a pass's units at the kind's pressed share, on `ebs` at an
+  table. It counts a pass's units at the kind's pressed share, on `nvme` at 400 MB
+  a second and on `ebs` at an
   eighth of the stated bytes a second where that is more, and nothing beside
   them, so a device carries less. A pass has half of the region to fill. On
   `ebs` it takes the first half of that room at half of the pressed share,

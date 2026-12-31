@@ -1084,13 +1084,11 @@ fn a_plan_walks_410_slots_a_turn_on_an_instance_nvme_drive_and_41_on_every_other
     }
 }
 
-/// A unit of a pass is 8,192 bytes of the share, written and read back, so the interval between unit writes is
-/// 8,192 bytes over the kind's rate: 40,960 ns at 200 MB a second and 20,480 ns at 400 on `nvme`, and 122,071 ns,
-/// rounded up from 122,070.3, at 64 MiB a second on every other device. The volume's recovery share is the paced
-/// rate.
+/// The plan spaces a pass's units by 8,192 bytes over the kind's rate, rounded up to a nanosecond, and gives the
+/// volume's recovery share the paced rate.
 #[test]
-fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_twice_that_on_an_instance_nvme_drive()
-{
+fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_a_unit_each_15_360_ns_on_an_instance_nvme_drive()
+ {
     let config = configured();
     let paced = |entry: Option<NvmeBinding>| {
         let plan = Plan::of(&config, cpus(), entry.as_ref()).expect("the configuration plans");
@@ -1104,7 +1102,7 @@ fn a_plan_paces_a_pass_by_its_kind_s_share_and_presses_it_to_twice_that_on_an_in
     };
     assert_eq!(
         paced(Some(mapped(DeviceKind::Nvme))),
-        (200_000_000, 40_960, 20_480, 0)
+        (200_000_000, 40_960, 15_360, 0)
     );
     for entry in [None, Some(mapped(DeviceKind::Ebs))] {
         assert_eq!(
@@ -5403,6 +5401,9 @@ mod parts;
 
 #[path = "plan_edges_tests.rs"]
 mod edges;
+
+#[path = "plan_pressed_tests.rs"]
+mod pressed;
 
 #[path = "plan_offers_tests.rs"]
 mod offers;
