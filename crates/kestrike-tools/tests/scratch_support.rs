@@ -92,8 +92,11 @@ fn prepare(root: &Path) -> Result<(), String> {
 
 /// `private` refuses `member` with the text of [`judgment`]'s refusal where the library names a
 /// shared directory of its lineage, and then where the owner of `member` itself is [`unmapped`],
-/// which the library's clause on the owner does not read. It passes over an absent member, as the
-/// library does.
+/// which the library's clause on the owner does not read. The library reads the status of `member`
+/// and of each directory above it, and the owner is read for this clause a second time. Both pass
+/// over an absent member, so a directory that takes the name of `member` between the two is held
+/// to this clause alone: the walk of [`judgment_between`] reads each member once more, by
+/// [`read_once`].
 ///
 /// # Errors
 ///
@@ -118,9 +121,28 @@ fn private_under(member: &Path, overflow: Result<Option<u32>, String>) -> Result
             _ => return Ok(()),
         }
     }
-    Err(format!(
-        "another user owns or can write {shared:?}; build under a target directory of your own"
-    ))
+    Err(refused(&shared))
+}
+
+/// `read_once` reads the status of `member` one time and judges that one status by the whole rule:
+/// it refuses an owner other than `user` and root, an [`unmapped`] owner under the overflow id
+/// `overflow` and a [`SHARED`] bit, sticky or not.
+///
+/// # Errors
+///
+/// `member` is refused, or its status cannot be read, as that of an absent member.
+fn read_once(member: &Path, user: u32, overflow: Option<u32>) -> Result<(), String> {
+    let status = fs::metadata(member).map_err(|error| format!("{}: {error}", member.display()))?;
+    let owner = status.uid();
+    if ![user, 0].contains(&owner) || unmapped(owner, overflow) || status.mode() & SHARED != 0 {
+        return Err(refused(&[member.into()]));
+    }
+    Ok(())
+}
+
+/// `refused` is the text with which the judgment refuses the directories `shared`.
+fn refused(shared: &[PathBuf]) -> String {
+    format!("another user owns or can write {shared:?}; build under a target directory of your own")
 }
 
 /// `unmapped` holds for an owner that reads as the kernel's overflow id, `overflow`, and for none
@@ -207,8 +229,9 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 }
 
 /// `judgment` resolves `root`, with every link on its path followed, and judges the lineage of the
-/// resolved path through the library's [`shared_directories`], from `/` down: it reads a directory
-/// only behind every directory above it. A directory that another account replaced while a
+/// resolved path from `/` down: it reads a directory only behind every directory above it. It
+/// judges each through the library's [`shared_directories`] and then by one read of the
+/// directory's own status, which has to succeed. A directory that another account replaced while a
 /// directory above it was still shared is therefore read in the state the replacement left. It
 /// returns the resolved root where no member is shared and that path still resolves to itself
 /// behind the walk. A caller that goes on under the root as spelled, and not under the returned
@@ -252,29 +275,34 @@ fn private_as_spelled(path: &Path) -> Result<(), String> {
 ///
 /// The text of a refusal opens with `another user owns or can write` and holds the `Debug` form
 /// of a list for the first directory, from `/` down, that did not pass: the shared members the
-/// library named for it, or that directory alone where its owner is [`unmapped`]. It ends with the
-/// advice of a target directory of the reader's own, which does not cure the refusal of a
-/// directory of this user or of root whose owner reads as the overflow id: that takes a run in
-/// which the owner reads as another id, by a user namespace that maps it, by another value of
-/// `kernel.overflowuid` where it is mapped, or, where this user alone reads so, by another
-/// account. The other texts name the file that gives no overflow id with the cause, a root that
-/// does not resolve, a member whose status cannot be read, and a resolved root that resolves to
-/// another path behind the walk.
+/// library named for it, or that directory alone where its owner is [`unmapped`] or where the one
+/// read behind the library's refuses it. It ends with the advice of a target directory of the
+/// reader's own, which does not cure the refusal of a directory of this user or of root whose
+/// owner reads as the overflow id: that takes a run in which the owner reads as another id, by a
+/// user namespace that maps it, by another value of `kernel.overflowuid` where it is mapped, or,
+/// where this user alone reads so, by another account. The other texts name the file that gives no
+/// overflow id with the cause, a root that does not resolve, a member that is absent or whose
+/// status cannot be read, and a resolved root that resolves to another path behind the walk.
 pub fn judgment(root: &Path) -> Result<PathBuf, String> {
     judgment_between(root, &mut |_| {})
 }
 
 /// `judgment_between` is [`judgment`] with `between` called behind the judgment of each member,
-/// ahead of the read of the member below it.
+/// ahead of the read of the member below it. Each member is a directory of a path that resolved, so
+/// it has to stand at its turn: behind [`private`], which passes over an absent one, [`read_once`]
+/// refuses it and judges the owner, the mode and the overflow id of a standing one on one status.
+/// A directory that takes a member's name behind that read is not judged.
 fn judgment_between(root: &Path, between: &mut dyn FnMut(&Path)) -> Result<PathBuf, String> {
     let resolve = |path: &Path| {
         fs::canonicalize(path)
             .map_err(|error| format!("the scratch root {}: {error}", path.display()))
     };
     let resolved = resolve(root)?;
+    let (user, overflow) = (rustix::process::getuid().as_raw(), overflow_id()?);
     let members: Vec<&Path> = resolved.ancestors().collect();
     for member in members.into_iter().rev() {
         private(member)?;
+        read_once(member, user, overflow)?;
         between(member);
     }
     let again = resolve(&resolved)?;
@@ -751,6 +779,67 @@ fn a_root_that_is_gone_behind_its_judgment_is_named_by_its_resolved_path() {
     let missing = io::Error::from_raw_os_error(libc::ENOENT);
     let gone = format!("the scratch root {}: {missing}", leaf.display());
     assert_eq!(walked, Err(gone));
+}
+
+/// Each member of a resolved root has to stand at its turn of the walk. The case moves the leaf
+/// away behind the judgment of `mid` and, where the walk hands it the leaf, puts a leaf that the
+/// group can write at the name ahead of the walk's last step: the walk refuses the leaf by its
+/// name and the error of a missing entry. A walk that passes over an absent member returns that
+/// open leaf.
+#[test]
+fn a_member_that_is_absent_at_its_turn_of_the_walk_is_refused_by_its_name() {
+    let own = Own::new();
+    own.directory("top", 0o755);
+    let mid = own.directory("top/mid", 0o755);
+    let leaf = own.directory("top/mid/leaf", 0o755);
+    let walked = judgment_between(&leaf, &mut |member| {
+        if member == mid {
+            fs::rename(&leaf, own.0.join("kept")).expect("the leaf is moved away");
+        } else if member == leaf {
+            own.directory("top/mid/leaf", 0o775);
+        }
+    });
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(walked, Err(format!("{}: {missing}", leaf.display())));
+}
+
+/// [`read_once`] judges one status by the whole rule. This user's directory of mode 0755 passes
+/// beside another overflow id and on a host that has none. The same directory is refused by itself
+/// where its owner reads as the id, and where the run's user is another than its owner, unless root
+/// owns it. A directory that its group or others can write is refused, and so is an absent one, by
+/// its name and the error.
+#[test]
+fn one_read_of_a_member_judges_its_owner_its_mode_and_the_overflow_id() {
+    let own = Own::new();
+    let shut = own.directory("shut", 0o755);
+    let group = own.directory("group", 0o775);
+    let others = own.directory("others", 0o757);
+    let absent = own.0.join("absent");
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    let missing = format!("{}: {missing}", absent.display());
+    let status = fs::metadata(&shut).expect("the directory's status reads");
+    let user = status.uid();
+    let foreign = if user == 0 {
+        Ok(())
+    } else {
+        Err(refusal(&shut))
+    };
+    for (member, reader, overflow, judged) in [
+        (&shut, user, Some(user + 1), Ok(())),
+        (&shut, user, None, Ok(())),
+        (&shut, user, Some(user), Err(refusal(&shut))),
+        (&shut, user + 1, None, foreign),
+        (&group, user, None, Err(refusal(&group))),
+        (&others, user, None, Err(refusal(&others))),
+        (&absent, user, None, Err(missing)),
+    ] {
+        assert_eq!(
+            read_once(member, reader, overflow),
+            judged,
+            "{}, user {reader}, overflow id {overflow:?}",
+            member.display()
+        );
+    }
 }
 
 /// A directory whose owner reads as the kernel's overflow id is refused, also where that id is
