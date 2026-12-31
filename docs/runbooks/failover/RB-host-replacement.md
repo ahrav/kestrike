@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | The old host owns no shard, it reads `retired` in the directory, the shards it stood by for get new standbys once the loop's enrollment runs, and, in a replacement, its replacement is eligible capacity of the zone under a new host number: it reports and passes the planner's filters. The loop does not rebalance roles onto it: the new host takes standby roles as shards need them and owns a shard only behind a takeover or a handoff. So the procedure ends without waiting for it to take one. |
 | Applies to / excludes | A planned replacement or decommission of one host. Excludes a host lost without notice (with hosts lost across partitions and `holds.zone_host` true, one shard can still name a standby lost earlier while another keeps its lost owner and shows `SelfSuspect` for its surviving standby; [RB-blocker](RB-blocker.md); a shard of single reach has none, and [step I1 of RB-blocker](RB-blocker.md#step-i1-read-the-owners-instance) takes it) and a volume replacement ([RB-correlated-hold](RB-correlated-hold.md)). Of a host lost without notice, this runbook holds the retirement alone: once no shard record names it owner or standby, [step 4](#step-4-retire-the-old-host) retires it by its part on a host lost with no drain. |
@@ -883,7 +883,7 @@ For the shard of each role, the named host:
    the unit then ran from ahead of the first document's read to behind the later one's, so it published the
    later document and it runs at the second read. An `InvocationID` that differs reads as a restart: the
    documents can be the earlier run's, and the new run owes its restart read, so take the check again on two
-   documents of the new run. A unit in any other state than `active` is stopping, stopped or waiting for its
+   documents of the new run. A unit in any other state than `active` is starting, stopping, stopped or waiting for its
    restart. A stopped unit keeps the `InvocationID` and the exit status of its last run while the service
    manager keeps the unit loaded, as it keeps an enabled unit and one that ended `failed`: class the unit by
    the fields its reply shows. Where the reply shows neither, the last run's end stands in the journal alone:
