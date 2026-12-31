@@ -4085,7 +4085,7 @@ enum Followed {
     /// A child behind the killed one serves: the case goes on, with this line and that child's
     /// incarnation.
     Serves(String, u64),
-    /// The cycle is not met: the unit is stopped, with this line.
+    /// The cycle is not met: the unit's stop is asked, with this line.
     Unmet(String),
 }
 
@@ -4152,7 +4152,7 @@ fn followed(
         });
         let behind = behind.unwrap_or_default();
         Followed::Unmet(format!(
-            "observe: restart: the cycle is not met: {what}; the unit is stopped{behind}"
+            "observe: restart: the cycle is not met: {what}{behind}"
         ))
     };
     let Some(at) = runs.iter().position(killed) else {
@@ -4289,9 +4289,7 @@ fn restart_followed(
 ) -> Result<(Vec<String>, u64), Vec<String>> {
     let unread = || {
         let what = "the supervisor's record does not read";
-        Followed::Unmet(format!(
-            "observe: restart: the cycle is not met: {what}; the unit is stopped"
-        ))
+        Followed::Unmet(format!("observe: restart: the cycle is not met: {what}"))
     };
     let judge = |runs: Vec<crate::bind::supervise::Run>, mark| {
         followed(&runs, serving, mark, host.iommu, host.running)
@@ -4312,8 +4310,7 @@ fn restart_followed(
                     "the starts behind the kill gave no child that serves and no end inside \
                      {FOLLOW_SECONDS} s"
                 );
-                let line =
-                    format!("observe: restart: the cycle is not met: {what}; the unit is stopped");
+                let line = format!("observe: restart: the cycle is not met: {what}");
                 (line, true)
             }
             Followed::Mark => {
@@ -4338,10 +4335,7 @@ fn restart_followed(
             Some(Followed::Unmet(behind)) if !kept => behind,
             _ => line,
         };
-        lines.push(match status {
-            Some(0) => line,
-            other => format!("{line}; the stop ended at {other:?}"),
-        });
+        lines.push(format!("{line}; {}", stop_asked(status)));
         return Err(lines);
     }
 }
@@ -4387,15 +4381,21 @@ fn still_served(
     }
 }
 
+/// The words of a cycle's end for the one stop that a case asked of its unit, with the status at
+/// which the owner program's `stop` ended: the stop was asked, and the words say no more of the unit.
+fn stop_asked(status: Option<i32>) -> String {
+    match status {
+        Some(status) => format!("the unit's stop was asked and ended at status {status}"),
+        None => "the unit's stop was asked and ended with no status".to_owned(),
+    }
+}
+
 /// The line of an end where the cycle is not met behind the kill's marker, outside the follower's own:
 /// `phase` is `kill` or `restart`, `what` the reading that ended the cycle, and `stop` the status of
 /// the one stop that the case asked of its unit.
 fn unmet_line(phase: &str, what: &str, stop: Option<i32>) -> String {
-    let stopped = match stop {
-        Some(0) => String::new(),
-        other => format!("; the stop ended at {other:?}"),
-    };
-    format!("observe: {phase}: the cycle is not met: {what}; the unit is stopped{stopped}")
+    let asked = stop_asked(stop);
+    format!("observe: {phase}: the cycle is not met: {what}; {asked}")
 }
 
 /// Ends a kill form whose cycle is not met behind its marker: asks the stop of the unit that reads
@@ -8452,11 +8452,15 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         run_on(records, mark, stopped, Some(false), &[])
     };
     let line = |words: &str| vec![format!("observe: restart: {words}")];
-    let unmet = |words: &str| {
+    // The line of a cycle that is not met: what ended it, a start that began ahead of the stop where
+    // one did, and the stop that was asked, with its status.
+    let unmet_with = |words: &str, tail: &str, status: i32| {
         line(&format!(
-            "the cycle is not met: {words}; the unit is stopped"
+            "the cycle is not met: {words}{tail}; the unit's stop was asked and ended at status \
+             {status}"
         ))
     };
+    let unmet = |words: &str| unmet_with(words, "", 0);
     let third = "the start behind the kill, incarnation=3";
     let passed = format!("{third}, ended at exit=10 and left no mark: its proofs passed");
     let behind = "; a start stands behind the start that was turned down, incarnation=";
@@ -8489,8 +8493,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         (Err(unmet(&refused)), 1, 1)
     );
     // A third start began ahead of the stop: the record behind the stop names it.
-    let mut named = unmet(&refused);
-    named[0].push_str(&format!("{behind}4"));
+    let named = unmet_with(&refused, &format!("{behind}4"), 0);
     assert_eq!(
         run(&[&proved, &proved, &fourth], Some(true), Some(0)),
         (Err(named), 1, 1)
@@ -8520,8 +8523,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         (Err(unmet(&turned)), 1, 1)
     );
     let fifth = format!("{again}{}", start(5));
-    let mut named = unmet(&turned);
-    named[0].push_str(&format!("{behind}5"));
+    let named = unmet_with(&turned, &format!("{behind}5"), 0);
     assert_eq!(run(&[&fifth], Some(false), Some(0)), (Err(named), 1, 1));
     // A record of another child, and a stop that ended above 0.
     let other = format!("{}{}", start(7), serves(7));
@@ -8530,8 +8532,7 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
         run(&[&other], Some(false), Some(0)),
         (Err(unmet(none)), 0, 1)
     );
-    let mut unstopped = unmet(none);
-    unstopped[0].push_str("; the stop ended at Some(1)");
+    let unstopped = unmet_with(none, "", 1);
     assert_eq!(run(&[&other], Some(false), Some(1)), (Err(unstopped), 0, 1));
     // A record that did not read: the stop is asked once, and the line stands as it is behind the
     // stop, whatever the record then reads, since the stop gives the awaited child an end. A
@@ -8713,12 +8714,22 @@ fn a_start_that_is_turned_down_behind_the_kill_stops_the_unit_once_and_the_cycle
     let what = "kill ended at Some(1), and a signal may have been sent: refused";
     assert_eq!(
         unmet_line("kill", what, Some(0)),
-        format!("observe: kill: the cycle is not met: {what}; the unit is stopped")
+        format!(
+            "observe: kill: the cycle is not met: {what}; the unit's stop was asked and ended at \
+             status 0"
+        )
     );
     assert_eq!(
         unmet_line("restart", "supervised-restart ended at Some(3): ", Some(3)),
-        "observe: restart: the cycle is not met: supervised-restart ended at Some(3): ; the unit \
-         is stopped; the stop ended at Some(3)"
+        "observe: restart: the cycle is not met: supervised-restart ended at Some(3): ; the \
+         unit's stop was asked and ended at status 3"
+    );
+    assert_eq!(
+        unmet_line("kill", what, None),
+        format!(
+            "observe: kill: the cycle is not met: {what}; the unit's stop was asked and ended \
+             with no status"
+        )
     );
 }
 
