@@ -1068,6 +1068,7 @@ fn a_start_whose_zeroed_unit_reads_back_as_a_block_or_fails_its_second_read_ends
         assert_eq!(commands(&control).split_off(probes), expected, "{fails}");
         let failed = MetadataOutcome::MetadataFailed;
         ended_ahead_of_its_roots(&mut volume, &control, (&store, failed));
+        assert!(!volume.zeroed(), "{fails}");
         let stands = unit_of(&store, 20) == taken[..];
         assert_eq!(stands, !fails, "{fails}");
     }
