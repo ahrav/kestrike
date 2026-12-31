@@ -2017,7 +2017,7 @@ fn a_socket_at_a_tracked_path_is_read_as_no_file() {
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert_eq!(found.into_iter().collect::<Vec<_>>(), ["held.md"]);
     fs::remove_file(&held).expect("the file goes");
-    let _socket = std::os::unix::net::UnixListener::bind(&held).expect("the socket is bound");
+    crate::genmc::case::tests::socket_at(&held);
     assert_eq!(super::regular_bytes(&held).expect("read"), None);
     let found = super::holders(&scratch.0, &name).expect("the holders read");
     assert!(found.is_empty(), "{found:?}");

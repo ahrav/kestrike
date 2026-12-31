@@ -321,9 +321,8 @@ fn a_report_json_whose_open_fails_at_a_socket_or_a_fifo_ends_the_summary_with_it
     let red = "### RC11 litmus oracle: red\n\
                - revision 0123456789abcdef0123456789abcdef01234567\n\
                - reason: the judgment did not run\n";
-    let socket = std::os::unix::net::UnixListener::bind(&report).expect("the socket is bound");
+    socket_at(&report);
     assert_eq!(answer(&words, &host), Err(refused()), "a socket");
-    drop(socket);
     fs::remove_file(&report).expect("the socket is removed");
     // SAFETY: `geteuid` takes no argument and always succeeds.
     if unsafe { libc::geteuid() } == 0 {
