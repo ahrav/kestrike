@@ -114,7 +114,7 @@ const SHARED_PAGE_HEADER: u32 = 4;
 const SHARED_PAGE_UNIT: u32 = 4;
 const SHARED_PAGE_RECORD: u32 = 5;
 const SHARED_PAGE_READ: bool = true;
-const SHARED_PAGE_WRITTEN: bool = false;
+const SHARED_PAGE_WRITTEN: bool = AttachShape::SHARES_TAILS;
 
 const MOVED_PAGE_RECORD: u32 = 6;
 const MOVED_PAGE_READ: bool = true;

@@ -70,6 +70,8 @@ mod bootstrap_tests;
 pub(crate) mod checkpoint;
 #[cfg(test)]
 mod checkpoint_run_tests;
+#[cfg(test)]
+test_module! { mod client_writes_tests; }
 mod clock;
 #[cfg(test)]
 mod clock_step_back_tests;
@@ -187,6 +189,9 @@ test_module! { mod no_room_order_tests; }
 mod open;
 pub(crate) use open::Coded;
 pub use open::OpenReason;
+mod pace;
+#[cfg(test)]
+mod pace_tests;
 mod placement;
 pub use placement::PlacementRefusal;
 pub(crate) use placement::place;
@@ -279,6 +284,9 @@ test_module! { mod suffix_remove_tests; }
 test_module! { mod suffix_retry_tests; }
 #[cfg(test)]
 mod suffix_rewrite_tests;
+mod tail;
+#[cfg(test)]
+mod tail_tests;
 #[cfg(test)]
 mod tail_unit_tests;
 #[cfg(test)]
@@ -309,6 +317,8 @@ mod warm;
 pub use warm::WarmSource;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use warm::cycle_tests as warm_cycle;
+#[cfg(test)]
+pub(crate) use warm::read_tests as warm_read;
 #[cfg(test)]
 pub(crate) use warm::sim_tests as warm_sim;
 #[cfg(test)]
@@ -387,4 +397,6 @@ pub use report::{
 };
 pub use touches::ReadCount;
 pub use write::WriteProgress;
-pub(crate) use write::WriteSet;
+pub(crate) use write::{ClientWrites, Company, WriteSet};
+#[cfg(test)]
+pub(crate) use write::{ENDED_AT, ENDED_SETS};

@@ -44,7 +44,7 @@ module captureSuffix {
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
     S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
-    S::sealedRecord' = S::sealedRecord,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss,
     S::named' = S::named, S::origin' = S::origin, S::ring' = S::ring, S::seenFloor' = S::seenFloor, S::stray' = S::stray, S::hidden' = S::hidden,
     S::askedCut' = S::askedCut, S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises,
     S::askedLanded' = S::askedLanded,
@@ -289,7 +289,7 @@ module prefixSaturation {
     P::quar' = P::quar, P::pending' = P::pending, P::inflight' = P::inflight, P::committed' = P::committed,
     P::succeeded' = P::succeeded, P::nextId' = P::nextId, P::content' = P::content, P::written' = P::written,
     P::prior' = P::prior, P::submits' = P::submits, P::priorSubmits' = P::priorSubmits, P::turn' = P::turn, P::ev' = P::ev,
-    P::reuses' = P::reuses, P::loose' = P::loose,
+    P::reuses' = P::reuses, P::loose' = P::loose, P::stage' = P::stage,
   }
   action keepS = all { S::log' = S::log, S::slots' = S::slots, S::prior' = S::prior, S::turn' = S::turn, S::ev' = S::ev }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
@@ -644,7 +644,7 @@ module passPublication {
     S::phase' = S::phase, S::recovered' = S::recovered, S::damage' = S::damage, S::conflict' = S::conflict,
     S::excludedIds' = S::excludedIds, S::supersededIds' = S::supersededIds, S::droppedIds' = S::droppedIds,
     S::turn' = S::turn, S::ev' = S::ev, S::drainPublished' = S::drainPublished, S::dropFloor' = S::dropFloor,
-    S::sealedRecord' = S::sealedRecord,
+    S::sealedRecord' = S::sealedRecord, S::drainLoss' = S::drainLoss,
     S::named' = S::named, S::origin' = S::origin, S::ring' = S::ring, S::seenFloor' = S::seenFloor, S::stray' = S::stray, S::hidden' = S::hidden,
     S::askedCut' = S::askedCut, S::askedBase' = S::askedBase, S::askedRaises' = S::askedRaises,
     S::askedLanded' = S::askedLanded,
@@ -655,7 +655,7 @@ module passPublication {
     P::quar' = P::quar, P::pending' = P::pending, P::inflight' = P::inflight, P::committed' = P::committed,
     P::succeeded' = P::succeeded, P::nextId' = P::nextId, P::content' = P::content, P::written' = P::written,
     P::prior' = P::prior, P::submits' = P::submits, P::priorSubmits' = P::priorSubmits, P::turn' = P::turn, P::ev' = P::ev,
-    P::reuses' = P::reuses, P::loose' = P::loose,
+    P::reuses' = P::reuses, P::loose' = P::loose, P::stage' = P::stage,
   }
   action joint(a: str): bool = all { turn < BOUND, turn' = turn + 1, act' = a }
   action keepIds = all { idOf' = idOf, startCut' = startCut }

@@ -30,14 +30,14 @@ const LOOKS: u32 = 50_000;
 /// `Clock` holds a store or listing call on the lane's threads until the owner's simulated time passes the call's end.
 /// The owner advances simulated time only when the kernel reports that the lane's threads are asleep.
 #[derive(Default)]
-struct Clock {
+pub(super) struct Clock {
     state: Mutex<(u64, Vec<u64>)>,
     turned: Condvar,
     tasks: Mutex<BTreeSet<PathBuf>>,
 }
 
 impl Clock {
-    fn pass(&self, length_us: u64) -> (u64, u64) {
+    pub(super) fn pass(&self, length_us: u64) -> (u64, u64) {
         let task = std::fs::read_link("/proc/thread-self").expect("the calling thread's entry");
         self.tasks
             .lock()
@@ -66,7 +66,7 @@ impl Clock {
         (from, state.0)
     }
 
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         let tasks = self.tasks.lock().unwrap().clone();
         let runs = |task: &PathBuf| {
             let stat = std::fs::read_to_string(task.join("stat"));
@@ -87,7 +87,7 @@ impl Clock {
         panic!("a thread of the lane never slept in {LOOKS} looks at its state: {tasks:?}");
     }
 
-    fn set(&self, now: u64) {
+    pub(super) fn set(&self, now: u64) {
         let mut state = self.state.lock().unwrap();
         state.0 = now;
         if state.1.iter().all(|end| *end > now) {
@@ -237,7 +237,16 @@ struct Beside {
 }
 
 fn refills_none_refused(beside: &Beside) {
-    let _memory = super::holding_mib(1_260);
+    const RUNS: u32 = 12;
+    let in_time = (0..RUNS).any(|_| refilled(beside));
+    assert!(
+        in_time,
+        "premise: a listing begins and ends in the load of one of {RUNS} runs"
+    );
+}
+
+fn refilled(beside: &Beside) -> bool {
+    let _memory = super::holding_mib(730);
     let config = Config {
         endpoint: OWNER.endpoint,
         keys_max: KEYS,
@@ -296,6 +305,7 @@ fn refills_none_refused(beside: &Beside) {
             return;
         }
         let now = round.now;
+        volume.blank_behind(&plan.layout(), now);
         let from = *began.get_or_insert(now);
         clock.set(now);
         let domain = round.storage.domain_report().expect("the domain reads");
@@ -357,10 +367,10 @@ fn refills_none_refused(beside: &Beside) {
     let end = began.expect("the load began") + beside.span_us;
     let spans = spans.lock().unwrap();
     let listed = spans.iter().any(|(at, to)| *at > 0 && *to <= end);
-    assert!(
-        listed || beside.listing_us == 0,
-        "premise: a listing begins and ends in the load: {spans:?}"
-    );
+    if !listed && beside.listing_us > 0 {
+        println!("the load began too late for a listing: {spans:?}");
+        return false;
+    }
     let puts = PUTS.get().expect("the owner's report");
     assert_eq!(
         (refused.len(), puts.reserve_refused_payload),
@@ -377,6 +387,7 @@ fn refills_none_refused(beside: &Beside) {
         beside.least_mb_s,
         beside.span_us
     );
+    true
 }
 
 /// The simulated listing period is 300 ms; the product period is 60 s.
