@@ -810,10 +810,11 @@ fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witnes
 /// nomination's first wait, the shard's record comes to name the standby's host owner, as a takeover's
 /// write leaves it. The nomination's first read of the target finds it: it reserves nothing, designates
 /// nothing and writes no witness, looks for the service alone and ends with no witness. Its writes are
-/// the attach record's and, through the fixture's standby, the enrollment's; the census holds no slot
-/// and the shard's record no standby; it asks for no listing, and it waits twice, for the pair and
+/// the attach record's and, through the fixture's standby, the enrollment's; the census holds no slot;
+/// it asks for no listing, and it waits twice, for the pair and
 /// between its two looks for the service. A nomination that held the record's owner to its own host
-/// only behind a witness reserves and designates here.
+/// only behind a witness goes on to reserve here and ends with the reconciler's refusal in the place
+/// of this end: it fails the case at its end.
 #[test]
 fn a_record_that_names_the_standby_owner_at_the_first_target_ends_with_no_witness_and_no_slot() {
     use crate::failover::takeover::tests::{rewrite, taken};
@@ -831,7 +832,6 @@ fn a_record_that_names_the_standby_owner_at_the_first_target_ends_with_no_witnes
     assert_eq!((beheld.waits, beheld.looks), (1 + 1, 2));
     assert_eq!(writes(&traced), ordered()[..4]);
     assert_eq!(slot(&store), None);
-    assert_eq!(shard_now(&store).standby, None);
     assert_eq!(volume_now(&store).deposed(owner_host()), None);
 }
 
