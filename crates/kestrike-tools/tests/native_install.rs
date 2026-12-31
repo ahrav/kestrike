@@ -158,6 +158,8 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         &["lookups"],
         &["lookups", "/a"],
         &["lookups", "/a", "one.h", "--packages", "four"],
+        &["lookups", "/a", "one>.h", "--libraries", "--packages"],
+        &["lookups", "/a", "--libraries", "--packages", "--version"],
         &[
             "lookups",
             "/a",

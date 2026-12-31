@@ -22,6 +22,12 @@
 //! probe's text on standard input, `pkg-config` reads nothing there, and what a probe prints
 //! goes nowhere.
 //!
+//! A probe asks the host for its operand byte for byte: a HEADER's bytes stand in the probe's
+//! text as they were given, and the printed name alone is the lossy form of one that is no
+//! UTF-8. An operand that no probe can carry is the usage at exit 2, ahead of the first probe:
+//! a HEADER that holds `>`, `"` or a line feed, which ends the name inside the probe's text, and
+//! a PACKAGE whose first byte is `-`, which `pkg-config` reads as an option.
+//!
 //! The word prints nothing and exits 0 where each probe exits 0. Where a probe exits otherwise,
 //! ends by a signal or does not start, the word prints what the host lacks in the operands'
 //! order, `the header NAME`, `the library NAME` or `the pkg-config metadata of NAME`, parted by
@@ -44,7 +50,7 @@ const LIBRARIES: &str = "--libraries";
 /// The operand that opens the packages.
 const PACKAGES: &str = "--packages";
 /// The program a link probe compiles.
-const PROGRAM: &str = "int main(void) { return 0; }\n";
+const PROGRAM: &[u8] = b"int main(void) { return 0; }\n";
 
 /// The words of the variable `name` of `environ`, parted at spaces, tabs and line feeds.
 fn parted(environ: &Environ, name: &str) -> Vec<OsString> {
@@ -58,7 +64,7 @@ fn parted(environ: &Environ, name: &str) -> Vec<OsString> {
 /// Whether `program` starts with `arguments` under exactly the variables of `environ` and exits
 /// 0. With a `text`, the program reads it on standard input; one that ends without reading it
 /// leaves a closed pipe, and its exit status alone counts.
-fn passes(environ: &Environ, program: &OsStr, arguments: &[OsString], text: Option<&str>) -> bool {
+fn passes(environ: &Environ, program: &OsStr, arguments: &[OsString], text: Option<&[u8]>) -> bool {
     let input = || match text {
         Some(_) => Stdio::piped(),
         None => Stdio::null(),
@@ -72,7 +78,7 @@ fn passes(environ: &Environ, program: &OsStr, arguments: &[OsString], text: Opti
         return false;
     };
     if let (Some(mut pipe), Some(text)) = (child.stdin.take(), text) {
-        let _ = pipe.write_all(text.as_bytes());
+        let _ = pipe.write_all(text);
     }
     child.wait().is_ok_and(|status| status.success())
 }
@@ -90,7 +96,7 @@ pub(crate) fn lacking(
     if compiler.is_empty() {
         compiler.push("cc".into());
     }
-    let compiled = |more: &[&[OsString]], text: &str| {
+    let compiled = |more: &[&[OsString]], text: &[u8]| {
         let mut arguments = compiler[1..].to_vec();
         arguments.extend(more.iter().flat_map(|words| words.iter().cloned()));
         passes(environ, &compiler[0], &arguments, Some(text))
@@ -98,10 +104,9 @@ pub(crate) fn lacking(
     let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
     let mut lacking = Vec::new();
     for header in headers {
-        let header = header.to_string_lossy();
-        let text = format!("#include <{header}>\n");
+        let text = [b"#include <", header.as_bytes(), b">\n"].concat();
         if !compiled(&[&words(&["-E", "-x", "c", "-"])], &text) {
-            lacking.push(format!("the header {header}"));
+            lacking.push(format!("the header {}", header.to_string_lossy()));
         }
     }
     for library in libraries {
@@ -122,13 +127,25 @@ pub(crate) fn lacking(
     lacking
 }
 
+/// Whether a probe can carry each of `headers` and `packages` as it was given. A header's name
+/// stands in the probe's text up to the first `>`, `"` or line feed it holds, so one with such
+/// a byte asks for another file, and `pkg-config` takes a word that opens with `-` as an option
+/// and answers for no package.
+fn carried(headers: &[OsString], packages: &[OsString]) -> bool {
+    let ends = |byte: &u8| matches!(byte, b'>' | b'"' | b'\n');
+    let cut = |header: &OsString| header.as_bytes().iter().any(ends);
+    let option = |package: &OsString| package.as_bytes().first() == Some(&b'-');
+    !headers.iter().any(cut) && !packages.iter().any(option)
+}
+
 /// `lookups` answers the word for FILE and the operands behind it.
 ///
 /// # Errors
 ///
 /// `lookups` returns `Stop::exit(2, USAGE)` for operands without `--libraries` or without
-/// `--packages` behind it, a refusal where SIGCHLD is ignored, since the status of no probe could
-/// be read, and exit 1 with the names on standard output where the host lacks one.
+/// `--packages` behind it and for an operand that no probe can carry, a refusal where SIGCHLD
+/// is ignored, since the status of no probe could be read, and exit 1 with the names on
+/// standard output where the host lacks one.
 pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     let usage = || Stop::exit(2, USAGE);
     let at = |mark: &str, words: &[OsString]| words.iter().position(|word| word == mark);
@@ -136,6 +153,9 @@ pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     let (headers, rest) = (&operands[..libraries], &operands[libraries + 1..]);
     let packages = at(PACKAGES, rest).ok_or_else(usage)?;
     let (libraries, packages) = (&rest[..packages], &rest[packages + 1..]);
+    if !carried(headers, packages) {
+        return Err(usage());
+    }
     refuse_ignored_sigchld().map_err(Stop::refused)?;
     let kept = |name: &&str| env::var_os(name).map(|value| (OsString::from(name), value));
     let environ: Environ = KEPT.iter().filter_map(kept).collect();

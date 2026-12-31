@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
 
 use super::{lacking, lookups};
@@ -182,16 +183,48 @@ fn the_compiler_is_the_first_word_of_cc_and_one_that_does_not_start_lacks_each_o
     }
 }
 
-/// The operands part at `--libraries` and at `--packages` behind it; a call without either is
-/// the usage at exit 2 and starts no probe.
+/// A header's bytes reach the compiler as they were given, and the printed name alone is the
+/// lossy form. The name holds the byte 0xff, which is no UTF-8: a word that built the probe's
+/// text from the lossy name asks the compiler for a name with U+FFFD in that place, the three
+/// bytes 0xef 0xbf 0xbd, which is another file.
 #[test]
-fn operands_without_the_two_marks_in_their_order_are_the_usage() {
+fn a_header_s_bytes_reach_the_compiler_as_given_and_the_printed_name_is_the_lossy_form() {
+    let scratch = Scratch::new("lookups-bytes");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", "cat >> \"$LOG\"\nexit 1\n");
+    let header = OsString::from_vec(b"a\xffb.h".to_vec());
+    let environ = environ(&bin, &log, &[]);
+    let lacking = lacking(
+        &environ,
+        OsStr::new("/nonexistent/probe"),
+        &[header],
+        &[],
+        &[],
+    );
+    assert_eq!(lacking, ["the header a\u{fffd}b.h"]);
+    assert_eq!(fs::read(&log).unwrap(), b"#include <a\xffb.h>\n");
+}
+
+/// The operands part at `--libraries` and at `--packages` behind it; a call without either is
+/// the usage at exit 2 and starts no probe. So is a call with an operand that no probe can
+/// carry: a header that holds `>`, `"` or a line feed, which ends the name inside the probe's
+/// text, and a package that opens with `-`, which `pkg-config` reads as an option. A word that
+/// handed such an operand on answers for another header, or takes `pkg-config --exists
+/// --version` at exit 0 for a package the host holds.
+#[test]
+fn operands_without_the_two_marks_in_their_order_or_that_no_probe_can_carry_are_the_usage() {
     let file = OsStr::new("/nonexistent/probe");
     for operands in [
         &[][..],
         &["numaif.h"],
         &["--libraries", "numa"],
         &["--packages", "openssl", "--libraries", "numa"],
+        &["numaif.h>", "--libraries", "--packages"],
+        &["a\"b.h", "--libraries", "--packages"],
+        &["numaif.h\n#include <other.h", "--libraries", "--packages"],
+        &["--libraries", "--packages", "--version"],
+        &["--libraries", "--packages", "openssl", "-x"],
     ] {
         let stop = lookups(file, &names(operands)).expect_err("the usage");
         assert_eq!(
