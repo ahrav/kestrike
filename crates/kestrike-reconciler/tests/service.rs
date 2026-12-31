@@ -1355,20 +1355,21 @@ mod init {
     ];
 
     /// The help's lines on the exit statuses: one clause for each of the program's ten and for the CPU check's.
-    const EXITS: &str = "exit status; behind every status but 0 the line on standard error names the condition:\n  \
+    const EXITS: &str = "exit status; behind every status but 0 the program names the condition, in a line on standard error or, as `running-file` at 1 and `verdict` at 5 can, in its report on standard output:\n  \
         0    the command did its work; `run` stopped on SIGTERM or SIGINT\n  \
-        1    a start failed ahead of its work, `run` could not open the store table or read its clock, `sealed`, \
+        1    a start failed ahead of its work, `run` could not open the store table, `run` or `verdict` could not \
+        read its clock, `--version` found no recorded revision, `sealed`, \
         `report` or `running-file` could not read or refused what it was asked for, or standard output refused \
         a report whose work stands\n  \
-        2    the command line, the configuration, a file it names or a candidate failed a check\n  \
+        2    the command line, the configuration, a file it names or a candidate failed a check; `format-set` could not read its executable or write its set\n  \
         3    `run`: the store client withdrew under its alarm\n  \
         4    `init`, `run`: the state directory failed a check or is locked; `init` found a watermark or another \
         entry, `run` found no watermark, could not load it or could not publish a status\n  \
         5    `verdict`: the read of the zone's volumes was incomplete\n  \
         6    `install`: another process holds the lock\n  \
         7    `install`: the candidate's bytes are not those that `--sha256` names\n  \
-        9    `install`: a step up to the placing failed, and the configured name holds what it held\n  \
-        10   `install`: the new file is in place and could not be confirmed\n  \
+        9    `install`: a step up to the placing failed, and this run put no file in place\n  \
+        10   `install`: this run put the new file in place, and what the configured name holds now, or whether the placing lasts, was not confirmed\n  \
         126  ahead of every command: the host's CPU lacks a feature that the build requires\n";
 
     /// `--help`, `-h` and `help` print the help on standard output and exit 0: behind each usage line the
