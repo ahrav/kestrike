@@ -1549,6 +1549,21 @@ the workflow's pins in its environment; a whole run of the lane on `main`'s
 tip every two hours; or the workflow's own runs alone. An entry the gate does
 not run yet is named as one, with the commands it takes.
 
+The table also names each check of [the pre-push hook](#pre-push-checks)
+whose command is no `cargo test` of a package of the workspace, since the
+suite's pass holds no such check: the Verus reconciliation in its job's row
+and the others in the table's last rows, each with the cover it has at a
+landing. The case
+`each_row_outside_the_suite_stands_in_the_table_of_the_landing_gate` of
+`crates/kestrike-tools/src/hook_tests.rs` reads the hook's table and this
+one. It fails for each row of the hook whose command no Cover cell holds as
+a code span, alone or with options behind it, beside the table's words for
+a command the gate runs, `every landing` or `At each landing run`, or for an
+entry it does not run yet, `Not run by the gate today` or
+`Not run at a landing today`. The case reads this table and not the gate's
+own list of commands, which stands outside the tree: a row states what the
+gate runs and adds no command to it.
+
 Before the gate starts, the driver assigns a worker and reserves the
 batch in the shared queue under [Landing](../DECISIONS.md#landing).
 The reservation names the worker, base commit, final tree and gate
@@ -1573,9 +1588,11 @@ required command, check the profile, commit, base and passing exit
 against the reservation. Hold the batch on any missing field, mismatch,
 omitted check or failed check.
 
-For each merge in the batch, check out that merge and run
-`bash scripts/tool.sh verify-receipts admit --base HEAD^1`,
-`bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
+The gate runs the receipt admission once for a landing, as
+`bash scripts/tool.sh verify-receipts admit --base` and the commit that
+`main` held ahead of the push, which for a landing of one pull request is
+the merge's first parent. For each merge in the batch, check out that merge
+and run `bash scripts/ci-scan-weakened-tests.sh --base HEAD^1` and
 `bash scripts/tool.sh measurement-frame check --base HEAD^1`.
 The first parent isolates each pull request and its acknowledgements.
 A failure holds the batch. At the last merge run
@@ -1597,6 +1614,11 @@ the push and run the full gate on that same tip after publication.
 | `preflight` | the native pins, the install's identity and the count of the registry tests listed and passed | the workflow's own runs alone |
 | `fuzz-smoke` | the doctests of the crates that hold `compile_fail` blocks under the pinned nightly, the pinned cargo-fuzz, the instrumented build, each target's seeds and timed run, the planted control, the receipt and its credit | the workflow's own runs alone |
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
+| `comment-policy` | the test selector's check of the inventory, the registry and the obligation catalog, which the pre-push hook runs too | every landing: `bash scripts/tool.sh select-tests check`, one of the job's script commands |
+| `comment-policy` | the receipt admission of the obligation catalog, which the pre-push hook runs too | every landing, once: `bash scripts/tool.sh verify-receipts admit --base` and the commit that `main` held ahead of the push, which for a landing of one pull request is the merge's first parent |
+| none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
+| none: the pre-push hook alone | the chaos contract: the ledger, the project, the receipts and the checked claim | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md` |
+| none: the pre-push hook alone | the chaos receipts: each run receipt against the receipt that its judge writes again from the stored evidence | the hook's run, on Linux alone, on a pushed tip that changes the chaos tree, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-receipt-replay` |
 
 The selection entry at a landing reads three files: the suite's judged text
 and two listings. The gate takes the entry next,
