@@ -232,6 +232,8 @@ pub(crate) struct Card {
     pub(crate) stop_at: Option<usize>,
     pub(crate) fail: Option<&'static str>,
     pub(crate) loss: Option<&'static str>,
+    /// The registrant that joins the table once the named command has completed.
+    pub(crate) joins: Option<(&'static str, Registrant)>,
     pub(crate) torn: u32,
     pub(crate) read_status: Option<DeviceStatus>,
     pub(crate) write_status: Option<DeviceStatus>,
@@ -261,6 +263,7 @@ impl Card {
             stop_at: None,
             fail: None,
             loss: None,
+            joins: None,
             torn: 0,
             read_status: None,
             write_status: None,
@@ -306,6 +309,9 @@ impl Card {
         if self.loss == Some(name) {
             self.entries = vec![registrant(foreign(), 9, true)];
             self.rtype = 2;
+        }
+        if let Some((_, joined)) = self.joins.take_if(|(at, _)| *at == name) {
+            self.entries.push(joined);
         }
     }
 }

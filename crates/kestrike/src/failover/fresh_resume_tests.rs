@@ -1124,6 +1124,58 @@ fn a_fresh_report_that_fails_behind_the_resume_s_acquire_requests_no_flip_and_th
     assert_eq!(restarted.session().target(), Target::of(&shard_record(3)));
 }
 
+/// The Acquire of each row completes with success, so a resume that activates on the status of its Acquire and
+/// skips the Report behind it goes on to the look and the activation write here.
+#[test]
+fn another_registrant_at_the_fresh_report_behind_the_resume_s_acquire_refuses_with_no_medium_command()
+ {
+    type Listed = (&'static str, fn(&mut Card), NotSole);
+    let rows: [Listed; 2] = [
+        (
+            "another pair registered beside the own holder",
+            |card| card.joins = Some(("acquire", registrant(foreign(), 9, false))),
+            NotSole::ForeignRegistrant,
+        ),
+        (
+            "another pair holding in the own pair's place",
+            |card| card.loss = Some("acquire"),
+            NotSole::ForeignHolder,
+        ),
+    ];
+    let behind_bump = &["report", "register", "acquire", "report"][..];
+    let behind_register = &["report", "acquire", "report"][..];
+    for (name, arrange, refusal) in rows {
+        for (stop_at, commands) in [(2, behind_bump), (4, behind_register)] {
+            let mut ended = ended(stop_at);
+            arrange(&mut ended.card);
+            let listed = refused(ended.resume());
+            assert_eq!(
+                (listed.check, listed.flip),
+                (Check::NotSole(refusal), Some(bumped_target())),
+                "{name}, stop at {stop_at}"
+            );
+            assert_eq!(
+                *ended.log.borrow(),
+                commands,
+                "{name}, stop at {stop_at}: no look, no activation write and no read-back"
+            );
+            assert!(
+                !ended.local.refused,
+                "{name}, stop at {stop_at}: no retention ahead of the activation write"
+            );
+            assert_eq!(
+                (
+                    shard_now(&ended.store),
+                    fence_of(&ended.store, 0),
+                    fence_of(&ended.store, 1)
+                ),
+                (shard_record(2), 0, 0),
+                "{name}, stop at {stop_at}: the record stands as the bump wrote it, and no page is fenced"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_page_other_than_page_0_fenced_at_the_generation_is_fenced_over_by_the_resume() {
     let mut ended = ended(2);

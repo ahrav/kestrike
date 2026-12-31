@@ -912,6 +912,7 @@
             "failover::fresh::tests::resume::a_record_that_moves_behind_the_admission_refuses_the_bump_with_no_register_or_acquire",
             "failover::fresh::tests::resume::a_device_step_that_fails_behind_the_resume_s_bump_requests_the_flip_of_the_bumped_tenure",
             "failover::fresh::tests::resume::a_fresh_report_that_fails_behind_the_resume_s_acquire_requests_no_flip_and_the_restart_opens",
+            "failover::fresh::tests::resume::another_registrant_at_the_fresh_report_behind_the_resume_s_acquire_refuses_with_no_medium_command",
             "failover::fresh::tests::resume::a_volume_record_that_moves_at_the_fresh_report_refuses_ahead_of_every_medium_command_and_page_fence",
             "failover::fresh::tests::resume::a_refusal_from_the_activation_write_on_that_requests_a_flip_is_retained_as_the_resume_returns",
             "failover::fresh::tests::resume::a_flip_that_commits_between_the_resume_s_bump_and_its_acquire_ends_the_resume_superseded",
