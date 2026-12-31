@@ -6366,26 +6366,34 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
 fn a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown() {
     run_in_scratch(UNWOUND_SERVING, Duration::from_secs(120), || {
         const UNWINDS: &str = "the case's body unwinds between two turns";
-        // A runtime of `scene` whose polling thread has unwound between two turns, with what a park of that thread tells.
+        // A runtime of `scene` whose polling thread has unwound between two turns, with what a park of that thread tells. The hook holds its panic until the start has returned to this thread: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
         let unwound = |scene: &Scripted, bound: &Bound| {
             let (told, tells) = mpsc::channel();
             let hit = Arc::new(AtomicBool::new(false));
             let noted = Arc::clone(&hit);
+            let returned = Arc::new(AtomicBool::new(false));
+            let started = Arc::clone(&returned);
             // The maker runs on the polling thread, where a park writes its notice.
             let between = move || -> Box<dyn FnMut(u64)> {
                 crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
                     let _ = told.send(why.to_owned());
                 })));
                 Box::new(move |_| {
-                    noted.store(true, Ordering::SeqCst);
-                    panic!("{UNWINDS}");
+                    if started.load(Ordering::SeqCst) {
+                        noted.store(true, Ordering::SeqCst);
+                        panic!("{UNWINDS}");
+                    }
                 })
             };
             let runtime = scene.public_with(bound.config(), between).0;
+            returned.store(true, Ordering::SeqCst);
             let runtime = runtime.expect("the start comes up ahead of its first turn");
             let began = Instant::now();
             while !hit.load(Ordering::SeqCst) {
-                assert!(began.elapsed() < PROMPT, "the polling thread turns once");
+                assert!(
+                    began.elapsed() < PROMPT,
+                    "the polling thread turns behind the start's return"
+                );
                 thread::yield_now();
             }
             (runtime, tells)
