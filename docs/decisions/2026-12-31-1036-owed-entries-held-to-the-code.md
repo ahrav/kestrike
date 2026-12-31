@@ -16,6 +16,7 @@ reader who acts on it; and a word narrowed in place leaves no mark on
 the page, so this file names each entry narrowed so, by its date and its
 opening words in [Decisions](../DECISIONS.md):
 
+- 2026-12-28, "`MOUNT_CASE` of `scripts/rust-lane.sh` lists forty-seven cases"
 - 2026-12-24, "The reader of a `use` and of a start takes four readings back"
 - 2026-12-25, "The research-artifact scan's `git grep` searches with one thread"
 - 2026-12-26, "The reader of `activation-records` takes RB-activation in one strict form"
@@ -42,3 +43,8 @@ opening words in [Decisions](../DECISIONS.md):
 - 2026-12-26, "A hosted stop closes its request driver once"
 - 2026-12-26, "The driver's close runs behind a containment"
 - 2026-12-27, "The program reads the host's free hugepages through held descriptors"
+
+The first entry of the list is none of the owed entries. It stands ahead
+of the paragraphs of the page's rule, and the word "above" of its
+reference to the entry of 2026-12-27 on forty-six cases was false where
+it stands, so the word is dropped by the same form.
