@@ -7056,7 +7056,7 @@ A step that names one model leaves the two others unchanged:
 |---|---|---|
 | `bind`, `publish`, `remove`, `release`, `start`, `scan` | those of `captureSuffix`, the two refusals among them | `idOf`; `startCut` at `start` |
 | `place` | `C::complete` | `slot` takes the lowest slot outside `P::possible` and `P::quar` |
-| `writeUnit(u)`, `readBack(u)` | none | `wrote`, `back`: unit 0 is written and read back, then unit 1 |
+| `writeUnit(u)`, `readBack(u)` | none | `wrote`, `back`: unit 0 is written ahead of unit 1, and each is read back behind its own write, unit 0 also behind that of unit 1, as the code does where a pass sends a write beside a read-back |
 | `submit` | `P::capture` of the checkpoint's size, once both units are read back | `pub` takes the Publish's id |
 | `apply(i)` | `P::applyId(i)`. Where the store commits the pass's Publish: with `S::publishPass` while the tenure waits for its reply, and with `S::landAsked` once the tenure gave the reply up, behind the loss as well | `late` at a commit behind the loss |
 | `succeed(i)` | `P::succeedId(i)`; that of a Confirm with `S::settle` where the tenure gave its Publish up | |
@@ -7088,7 +7088,7 @@ the source models' cases.
 | `join-coverage-preserve-safety` | both keys filled under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 19 | 14 | 6,363,673 | 20 | 158.2 |
 | `join-prefix-saturation-safety` | the initial state | 11 | 11 | 8,040,938 | 12 | 90.4 |
 | `join-coverage-replacement-safety` | both keys filled on disk 1 under tenure 1's fenced coverage, captured, published and settled: S = {1, 2} (5 steps) | 51 | 46 | 11,265,567 | 52 | 449.1 |
-| `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,070,391 | 28 | 825.3 |
+| `join-pass-publication-safety` | the root of `join-capture-suffix-safety` (8 steps) | 27 | 19 | 2,208,898 | 28 | 672.5 |
 
 The seconds of the row of `join-coverage-replacement-safety` are one run at
 eight TLC workers on a 32-vCPU Graviton4
@@ -7101,7 +7101,7 @@ model with two lost replies in place of one, a page-request limit of 18 and
 that run.
 
 The row of `join-pass-publication-safety` is one run at eight TLC workers on a
-16-vCPU Graviton4 (Neoverse V2) host beside another search of eight workers,
+32-vCPU Graviton4 (Neoverse V2) host beside another search of 16 workers,
 under the same versions.
 
 The first row is from a 32-vCPU Graviton4 (Neoverse V2) host at eight workers
@@ -7128,7 +7128,7 @@ rows name:
 | coverage-preserve | `witnessAckedExcludedRetained` (18), `witnessSuccessorRefusesAcked` (19), `witnessFailedCasRetained` (17), `witnessLostReplyExcluded` (18), `witnessFallbackKeepsAcked` (19) | `recover-before-page-fence` (`ExclusionCovered`, 11), `exclusion-at-submission` (`ExclusionCovered`, 17), `fallback-before-page-fence` (`DropCovered`, 12), `acknowledged-entry-stays-live` (`InvalidationNotReinstated`, 8), `recover-reads-acks-alone` (`CoveredExcluded`, 17), `cover-at-submission` (`ExclusionCovered`, 16) |
 | prefix-saturation | `witnessReuseAfterSettle` (8), `witnessConfirmSettles` (8), `witnessPendingKeepsFloor` (4), `witnessUnknownNamedRecovered` (5) | `floor-on-unknown-outcome` (`ReachableHistoryIntact`, 7), `floor-at-capture` (`ReachableHistoryIntact`, 6) |
 | coverage-replacement | `witnessOldDiskReopened` (19), `witnessNewDiskReopened` (32), `witnessReturnThenServes` (27), `witnessReturnBehindLabel` (27), `witnessLateReply` (17), `witnessLateReplyBehindReturn` (16), `witnessUnknownCommit` (17) | `generation-write-clears-the-pages` (`NoCoveredBytes`, 19), `warm-load-keeps-covered-entries` (`NoCoveredBytes`, 19), `refused-write-acknowledged` (`NoCoveredBytes`, 18), `generation-write-keeps-the-label` (`OldDiskStaysClosed`, 14), `label-compare-admits-any-disk` (`OldDiskStaysClosed`, 14), `displaced-fill-ignores-coverage` (`NoCoveredBytes`, 11) |
-| pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 17), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 21) |
+| pass-publication | `witnessLostBeforeCommit` (19), `witnessUnknownPublishRecovered` (22), `witnessLostAfterCommit` (25), `witnessAppliedBehindLoss` (22) | `publish-before-read-back` (`NamedCutGivesOneMembership`, 16), `replay-from-earlier-cut` (`NamedCutGivesOneMembership`, 20) |
 
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
