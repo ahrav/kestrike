@@ -80,13 +80,15 @@ the cache's own owner.
   checks and does what it does for every command of the cell: it sweeps the staging files of an owner's
   records, a file at `mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or
   `authority-unconfirmed-<digest>.tmp` that the sweep reads as an owner's staging file, and the cell's lock
-  returns a record parked at `cell-discard` to the name `mappings` where that record decodes. Behind a wipe
+  returns a record parked at `cell-discard` to the name `mappings` where that record decodes and no entry
+  stands at `mappings`. Behind a wipe
   that is turned down, a staging file that its taking swept is gone and no line of the wipe names it, and a
   record that came back refuses the wipe as a mappings record.
   Every other entry at `cell-discard`, a record that does not decode, a link and a directory among them,
   stays where it stands and refuses the wipe by `wipe removed nothing: the mappings file: ` and the cell's
   own sentence for that entry, which opens `cell-discard holds an entry: ` and says what to do with it; the
-  cell does as that sentence says. Where the name does not read, the reason is
+  cell does as that sentence says. Where a mappings record stands as well, the wipe names that record
+  first. Where the name does not read, the reason is
   `the mappings file: cell-discard is unread: ` and the kind of the system's error.
   For the custody mark the case asks the judgment of an owner's
   admission (`OwnerLock::unmarked_boot` of `crates/kestrike/src/bind/boot_mark.rs`), which lists the
@@ -170,8 +172,9 @@ the cache's own owner.
   directory and the device of an earlier cycle is confirmed handed back, by a `stop` of the cell that ended
   with 0 or by a directory that holds no mappings record; a custody mark of this boot is no wipe's to clear,
   and the cell answers it with a reboot or with a `start` whose owner makes the proof of a quiet controller.
-  That is the whole condition of the step `wipe`, which states its
-  grounds and the cell's answer to a mark that a removal left at an aside name. An exit of 1 for an owner
+  That is the cell's condition for the step `wipe`, which states its
+  grounds, the cell's answer to a mark that a removal left at an aside name, and what the wipe's own checks
+  turn down beside, an entry at `cell-discard` among it. An exit of 1 for an owner
   lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
   command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.

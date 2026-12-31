@@ -8,7 +8,8 @@ The wipe confirms the handback of an earlier cycle's device by two names.
 It refuses beside a `mappings` entry, as before, and beside any entry at
 `cell-discard`, by `discard_vacant` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding.rs`,
-which each other command of the cell that takes the owner lock asks. It
+which the cell's device probe, its release and its read of a standing
+binding ask under the owner lock. It
 refuses as well where that name does not read. Reason: a discard parks
 the mappings record at `cell-discard`, and the cell's taking of the owner
 lock returns it to `mappings` only where it decodes. Over every other
@@ -18,7 +19,8 @@ trace of a record that can name a device the host still holds bound.
 The wipe takes the owner lock as every command of the cell does, and no
 taking of another kind is written. Each taking sweeps the staging files of
 an owner's records, and the cell's lock returns a record parked at
-`cell-discard` to `mappings` where the record decodes. The wipe takes the
+`cell-discard` to `mappings` where the record decodes and no entry stands
+at `mappings`. The wipe takes the
 lock ahead of its checks, so a wipe that then refuses can have removed
 such a staging file and moved that record. The words
 `wipe removed nothing`, and "removes nothing" in the entry of 2026-12-26,
@@ -39,4 +41,8 @@ it: the judgment reads that name as well, and `marked` turns away no entry
 that it admits. For a mark at its own name the wipe now prints the bind
 module's refusal behind `a custody mark stands: `, which opens with the
 entry's name. Reason: two judgments of one entry can come apart, and one
-refusal names the entry at either kind of name.
+refusal names the entry at either kind of name. The wipe's checks and its
+removal are no one act against a writer that holds neither lock of the
+directory: the look that went narrowed one window for such a writer and
+closed none, and `crates/kestrike/src/bind/boot_mark.rs` states that miss
+for every admission.

@@ -3843,8 +3843,8 @@ fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
 }
 
 /// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, the
-/// reason of the wipe's checks where they refuse, the wipe's exit and output, and what the directory holds behind
-/// it.
+/// wipe's exit and output, what the directory holds directly behind it, and the reason that a second run of the
+/// wipe's checks gives behind that listing, where they refuse.
 struct Wipe {
     before: Vec<(String, Standing)>,
     why: Option<String>,
@@ -3863,7 +3863,7 @@ impl Wipe {
 
     /// [`Self::beside`], with `staged` planted behind the creation of the two lock files and ahead of the
     /// listing. The wipe runs ahead of the call that asks its checks for their reason, so its taking of the
-    /// owner lock is the first behind `staged`.
+    /// owner lock is the first behind `staged`, and the listing behind it stands ahead of that call.
     fn over(planted: &[(&str, Standing)], staged: &[(&str, Standing)]) -> Self {
         use super::super::cell::binding::OwnerLock;
         use super::super::cell::commands::lifecycle;
@@ -3893,13 +3893,14 @@ impl Wipe {
         let boot = Some(FIRST_BOOT);
         let mut out = Vec::new();
         let exit = wiped(&held, &base, &mut idle, boot, &mut out);
+        let behind = standing(dir);
         let why = unused(&held, &base, &mut idle, boot).err();
         Self {
             before,
             why,
             exit,
             out: String::from_utf8(out).unwrap(),
-            behind: standing(dir),
+            behind,
         }
     }
 
@@ -4014,10 +4015,10 @@ fn a_wipe_removes_nothing_beside_an_entry_at_an_aside_name_that_is_unread_or_hol
     }
 }
 
-/// The wipe's second look is the judgment of an owner's admission, so it refuses where that judgment cannot be
-/// made: beside a mark of an earlier boot whose mount does not read, at the mark's own name and at an aside
-/// name, and in a directory that does not list for the aside names. The units' hook scripts each failure under
-/// the wipe's two locks, for each of the two runs of the checks, and the judgment spends it.
+/// The wipe judges a custody mark by an owner's admission, so it refuses where that judgment cannot be made:
+/// beside a mark of an earlier boot whose mount does not read, at the mark's own name and at an aside name,
+/// and in a directory that does not list for the aside names. The units' hook scripts each failure under the
+/// wipe's two locks, for each of the two runs of the checks, and the judgment spends it.
 #[test]
 fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_earlier_boot() {
     use super::super::cell::measure::UNSTOPPED;
@@ -4051,8 +4052,9 @@ fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_e
 /// A discard parks the mappings record at `cell-discard`, and the owner lock's acquisition returns it to the
 /// mappings name only where it decodes. An entry that stays there can be the record of a device the host still
 /// holds bound, so the wipe refuses beside any entry at that name: a file that decodes as no record, a link,
-/// which is judged as it stands at the name, and a directory. A parked record that decodes stands at the
-/// mappings name behind the taking of the lock that made the lock file, and the wipe refuses beside it there.
+/// which is judged as it stands at the name, and a directory. A parked record that decodes is planted behind
+/// the creation of the lock files, so the wipe's own taking of the owner lock is the one that returns it to
+/// the mappings name, and the wipe refuses beside it there.
 #[test]
 fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
     use super::super::cell::binding::DISCARD;
@@ -4069,25 +4071,35 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
         );
     }
     let record = std::fs::read(custody::Cycle::new().state.join("mappings")).unwrap();
-    let wipe = Wipe::beside(&[(DISCARD, Standing::File(record.clone()))]);
-    let returned = ("mappings".to_owned(), Standing::File(record));
+    let parked = (DISCARD.to_owned(), Standing::File(record.clone()));
+    let wipe = Wipe::over(&[], &[(DISCARD, parked.1.clone())]);
     assert!(
-        wipe.before.contains(&returned) && !wipe.before.iter().any(|(name, _)| name == DISCARD),
-        "the taking of the lock returned the parked record: {:?}",
+        wipe.before.contains(&parked) && !wipe.before.iter().any(|(name, _)| name == "mappings"),
+        "premise: the record stood parked ahead of the wipe: {:?}",
         wipe.before
     );
-    wipe.kept("a mappings record stands, ", &wipe.before);
+    let mut returned: Vec<_> = (wipe.before.iter())
+        .filter(|entry| **entry != parked)
+        .cloned()
+        .collect();
+    returned.push(("mappings".to_owned(), Standing::File(record)));
+    returned.sort();
+    wipe.kept("a mappings record stands, ", &returned);
 }
 
 /// Each taking of the owner lock sweeps the staging files of an owner's records ahead of the checks of the
-/// command that takes it, and the wipe's taking is one. The staging file is planted behind the creation of the
-/// lock files, so the wipe's taking is the first behind it. Beside a mark that refuses the wipe, the swept
-/// file is the one entry that left the directory, and no line counts it. Beside a stale mark the wipe passes,
-/// and its count holds the swept file with the entries its own removal took.
+/// command that takes it, and the wipe's taking is one. The staging entries are planted behind the creation of
+/// the lock files, so the wipe's taking is the first behind them: an empty file, which the sweep takes, and a
+/// directory, which it keeps. Beside a mark that refuses the wipe, the swept file is the one entry that left the
+/// directory, and no line counts it. Beside a stale mark the wipe passes, and its count holds the swept file
+/// once and the kept directory once, with the other entries its own removal took.
 #[test]
 fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_the_file() {
     let (aside, staging) = ("cell-unstopped.41.aside", "mappings.tmp");
-    let staged = [(staging, Standing::File(Vec::new()))];
+    let staged = [
+        (staging, Standing::File(Vec::new())),
+        ("authority.tmp", Standing::Directory),
+    ];
     let wipe = Wipe::over(&[(aside, Standing::File(FIRST_BOOT.into()))], &staged);
     let (swept, left): (Vec<_>, Vec<_>) =
         (wipe.before.iter().cloned()).partition(|(name, _)| name == staging);
@@ -4101,6 +4113,35 @@ fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_t
         &left,
     );
     Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], &staged).removed();
+}
+
+/// The wipe's refusal beside an entry at the mark's own name is the one an owner's admission gives, which opens
+/// with the entry's name: for a mark of this boot, for bytes that are no boot's id, and for an entry that does
+/// not read as a regular file. The link's target holds an earlier boot's id: the entry is judged as it stands
+/// at its name.
+#[test]
+fn a_wipe_names_an_entry_at_the_mark_s_own_name_by_the_refusal_of_an_owner_s_admission() {
+    use super::super::cell::measure::UNSTOPPED;
+    let unread = format!("{UNSTOPPED}: read: ");
+    let linked = vec![
+        ("earlier", Standing::File(SECOND_BOOT.into())),
+        (UNSTOPPED, Standing::Link("earlier".into())),
+    ];
+    let rows = [
+        (
+            vec![(UNSTOPPED, Standing::File(FIRST_BOOT.into()))],
+            format!("{UNSTOPPED} holds this boot's id"),
+        ),
+        (
+            vec![(UNSTOPPED, Standing::File(b"no boot's id".to_vec()))],
+            format!("{UNSTOPPED} holds no boot's id; "),
+        ),
+        (vec![(UNSTOPPED, Standing::Directory)], unread.clone()),
+        (linked, unread),
+    ];
+    for (planted, reason) in rows {
+        Wipe::beside(&planted).refused(&reason);
+    }
 }
 
 #[test]
