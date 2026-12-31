@@ -9698,7 +9698,7 @@ records with `"outcome": "timeout"`, without a class:
   job is disabled with no coverage credit until this runner is provisioned.
 
 The review workflow uses the `pull_request_target` trigger, so each review runs
-the base branch's copy of the workflow, and it runs for pull requests into
+the workflow as the default branch holds it, and it runs for pull requests into
 `main` from branches of this repository. The pinned action runs the review for
 an event of a person with write access to the repository or of the GitHub App
 `kestrike-swarm`, the one name its `allowed_bots` input holds, and fails the
