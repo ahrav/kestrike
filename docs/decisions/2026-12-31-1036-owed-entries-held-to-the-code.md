@@ -34,6 +34,7 @@ opening words in [Decisions](../DECISIONS.md):
 - 2026-12-28, "Both native starts of `kestrike-soak` hold their DMA policy to the host's posture"
 - 2026-12-26, "The limit line of `lane-supervise`"
 - 2026-12-26, "`crates/spdk-sys` reads `pkg-config`'s answers through one reader"
+- 2026-12-26, "A port replays the log of its driver's re-initialization"
 - 2026-12-26, "A build with debug assertions holds a call of the completion table"
 - 2026-12-27, "A proven stop of the hosted runtime discharges what its polling side owed"
 - 2026-12-27, "A `kestrike-client` start asked to contain writes the environment's kept native log"
