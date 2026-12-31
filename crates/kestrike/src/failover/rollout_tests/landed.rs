@@ -16,8 +16,9 @@
 //! to the version this build writes, one version each, in that order.
 //!
 //! READERS-FIRST: from the step of the report's schema from 14 to 15 on, the two rows of each break of `Report` in
-//! [`BREAKS`] read each other's writes, so [`compatible`] joins the two builds of the step in both orders and the
-//! step's row excuses no refusal.
+//! [`BREAKS`] read each other's writes: [`compatible`] joins, in both orders, two sets that hold those rows and are
+//! equal in every other row, so the step's row excuses no refusal. The case compares the recorded rows and not
+//! the builds of their time, whose other rows it does not hold.
 
 use super::*;
 

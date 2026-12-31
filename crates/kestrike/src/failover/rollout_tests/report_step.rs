@@ -1,9 +1,12 @@
 //! REPORT-STEP: the deploy gate holds a step of the report's schema to the order of its two builds by its own
 //! comparison of each reported build with the target. The build ahead of the step reads the later schema and writes
-//! the earlier one, and the build behind it writes the later one. A `Start` onto the writer and a `Rollback` off it
-//! are refused `Incompatible` beside a fresh report of a build that reads no report of the later schema. A host with
-//! no fresh report is passed over at the command, the wave is then held `Stale` with no restart admitted, and that
-//! host's first fresh report of such a build halts the wave.
+//! the earlier one, and the build behind it writes the later one. A `Start` that would install a release onto the
+//! writer is refused `Incompatible` beside a fresh report of a build that reads no report of the later schema
+//! (`PresentReads`). A `Rollback` that would install one off the writer is refused `Incompatible` beside a fresh
+//! report of the writer, where the target reads no report of that schema (`TargetReads`). A host with no fresh
+//! report, under no restart of its own, is passed over at the command; the gate then admits no restart of the wave
+//! while that host's build is unknown, which the cases read as `Held`, `Stale`, and the host's first fresh report
+//! of a build that reads no report of the target halts the wave.
 //!
 //! The gate these cases reject: one whose comparison of a reported build with the target passes the report's row,
 //! at the command or at the halt, while [`compatible`] still refuses the two sets. The gate's cases over a reported
