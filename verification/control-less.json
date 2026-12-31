@@ -62,7 +62,6 @@
   "fuzz-smoke-runs-every-target-past-its-seeds",
   "group-guard-still-names-the-device-group",
   "isa-required-entry-aarch64-entropy-svc",
-  "isa-required-entry-x86-64",
   "isa-result-equivalence-aarch64",
   "isa-result-equivalence-x86-64",
   "kani-handed-off-chunks-lie-inside-the-command-buffer",

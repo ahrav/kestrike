@@ -17801,7 +17801,12 @@
         "net::auth_tests::seventeen_inputs_tag_in_one_wide_pass_and_one_alone",
         "index::lanes::tests::only_a_full_group_runs_the_vector_pass"
       ],
-      "controls": [],
+      "controls": [
+        {
+          "test": "isa_witness::tests::an_unreached_kernel_on_a_capable_host_fails_its_witness",
+          "violation": "kernel ran 0 times on a host with test host"
+        }
+      ],
       "reference": "each kernel's test-build execution count, incremented inside the kernel after every fallback and validation exit, and the host's runtime detection of the kernel's full predicate printed on the same witness line"
     },
     {

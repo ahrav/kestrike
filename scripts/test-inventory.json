@@ -14897,6 +14897,16 @@
           ]
         },
         {
+          "id": "x86-witness-control",
+          "kind": "isa",
+          "tests": [
+            "isa_witness::tests::an_unreached_kernel_on_a_capable_host_fails_its_witness"
+          ],
+          "witnesses": [
+            "^isa: kernel unreached; test host$"
+          ]
+        },
+        {
           "id": "x86-crc-wide",
           "kind": "isa",
           "tests": [
