@@ -1570,7 +1570,8 @@ fn a_command_the_poll_at_a_deadline_writes_stays_unrung_through_the_takes_and_it
     assert_eq!(ended.failure, Some(stalled));
 }
 
-/// With a submit quota of zero, the take writes the second read; the next poll rings to release it.
+/// With a submit quota of zero, the take writes the second read; the case sets its driver to leave each submit
+/// unrung until a pick's ring, as the shipped queue pair does, and the next poll rings to release it.
 /// A take that defers the second read to a poll leaves three read commands accepted behind the collection.
 /// A take that rings behind the second read it wrote leaves that command rung behind the collection.
 #[test]
