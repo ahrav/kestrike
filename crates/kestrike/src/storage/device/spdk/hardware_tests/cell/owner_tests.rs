@@ -5462,8 +5462,12 @@ fn a_store_cleanup_keeps_a_directory_that_takes_the_staging_name_ahead_of_its_re
     private(&store);
     put(&store.join("watermark"), b"kept").unwrap();
     let checks = std::cell::Cell::new(0);
-    let taken = |_: &std::fs::File| {
+    let taken = |root: &std::fs::File| {
         use std::os::unix::fs::DirBuilderExt;
+        // The admission hands this reader each record and the marker as well; the count is of a directory's readings.
+        if !root.metadata()?.is_dir() {
+            return Ok(false);
+        }
         checks.set(checks.get() + 1);
         if checks.get() == 2 {
             std::fs::DirBuilder::new().mode(0o700).create(&removed)?;
@@ -6536,14 +6540,15 @@ fn a_zeroing_refuses_a_store_the_cleanup_would_refuse_ahead_of_every_change() {
     }
 }
 
-/// How the zeroing of [`refused_as`] runs: by the state directory's path, or through the directory the scratch holds.
-enum Zeroing {
+/// How the zeroing of [`refused_as`] runs: by the state directory's path, through the directory the scratch holds, or by path under a mount reader of the case.
+enum Zeroing<'m> {
     Named,
     Held,
+    Under(&'m dyn Fn(&std::fs::File) -> std::io::Result<bool>),
 }
 
-/// `refused_as` puts a device prefix of other bytes and, where `owned` is set, an owner file beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it as `how` states. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them where one stands, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup, `remove_store`, over the same directory and asserts the same refusal and the same entries. `row` opens the message of each assertion.
-fn refused_as(scratch: &Scratch, how: &Zeroing, owned: bool, refusal: &str, row: &str) {
+/// `refused_as` puts a device prefix of other bytes and, where `owned` is set, an owner file beside the entries a case planted in the state directory of `scratch`, and runs a zeroing over it as `how` states. It asserts that the zeroing returns `refusal` with no gate reading, no record step and no driver, and that every entry of the directory, the owner file among them where one stands, and the device's prefix read as they did ahead of it. It then runs the zeroing's cleanup over the same directory, `remove_store` or, for a zeroing under a reader, `remove_store_with` under that reader, and asserts the same refusal and the same entries. `row` opens the message of each assertion.
+fn refused_as(scratch: &Scratch, how: &Zeroing<'_>, owned: bool, refusal: &str, row: &str) {
     let dir = scratch.path();
     let arena = shape().arena(TestPlatform::heap(4096));
     let mut rig = Sim::new(&arena, shape().bytes);
@@ -6561,6 +6566,7 @@ fn refused_as(scratch: &Scratch, how: &Zeroing, owned: bool, refusal: &str, row:
     let (zeroed, marks) = marked(&mut rig, dir, Vec::new(), |rig| match how {
         Zeroing::Held => owner::zero_held(rig, &scratch.anchored(), &shape(), &mut gate),
         Zeroing::Named => owner::zero(rig, dir, &shape(), &mut gate),
+        Zeroing::Under(mounted) => owner::zero_with(rig, dir, &shape(), *mounted, &mut gate),
     });
     assert_eq!(zeroed, Err(Cut::new(refusal)), "{row}");
     assert_eq!(
@@ -6575,8 +6581,12 @@ fn refused_as(scratch: &Scratch, how: &Zeroing, owned: bool, refusal: &str, row:
     );
     let unwritten = |&byte: &u8| byte == 0xA5;
     assert!(rig.media.borrow()[..prefix].iter().all(unwritten), "{row}");
+    let removed = match how {
+        Zeroing::Under(mounted) => remove_store_with(dir, *mounted),
+        Zeroing::Named | Zeroing::Held => owner::remove_store(dir),
+    };
     assert_eq!(
-        owner::remove_store(dir),
+        removed,
         Err(Cut::new(refusal)),
         "{row}: the cleanup behind the writes refuses the same directory in the same words"
     );
@@ -6716,6 +6726,272 @@ fn a_zeroing_s_cleanup_refuses_an_entry_that_took_the_kept_name_behind_the_admis
             "held {held}: the file at the kept name stays"
         );
     }
+}
+
+/// `refused_under` is [`refused_as`] for a zeroing by path under the mount reader `mounted`, beside an owner file. The cleanup that it holds to the same refusal runs under the same reader.
+fn refused_under(
+    scratch: &Scratch,
+    mounted: &dyn Fn(&std::fs::File) -> std::io::Result<bool>,
+    refusal: &str,
+    row: &str,
+) {
+    refused_as(scratch, &Zeroing::Under(mounted), true, refusal, row);
+}
+
+/// The store admission hands each record of the live store and of the staged store, and the retirement marker, to the mount reader, and it refuses every entry at the marker's staging name. An unlink of a file that is a mount point fails, and so does a rename over one, so each of the first three would stop the cleanup behind the zeroing's writes. Beside a live store and a staged store that the marker names, a reader keyed on one entry's inode reads that entry as a mount point: the zeroing returns the entry's refusal with no gate reading, no record step and no driver, and the cleanup refuses the directory in the same words. The entry at the staging name is refused by its name: the admission hands it to no reader.
+#[test]
+fn a_zeroing_refuses_a_mounted_record_a_mounted_marker_and_an_entry_at_the_staging_name_ahead_of_every_change()
+ {
+    let record = "soak-store's record watermark is a mount point";
+    let rows = [
+        ("the live store's watermark", "soak-store/watermark", record),
+        (
+            "the staged store's watermark",
+            "soak-store.removed/watermark",
+            record,
+        ),
+        (
+            "the retirement marker",
+            RETIRING,
+            "the retirement marker is a mount point",
+        ),
+        (
+            "an entry at the staging name",
+            "soak-store.retiring.tmp",
+            "the retirement marker's staging name holds an entry",
+        ),
+    ];
+    for (what, entry, refusal) in rows {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        let removed = dir.join("soak-store.removed");
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        store_at(&removed, b"the staged store");
+        retiring(&scratch.anchored(), &removed);
+        if entry == "soak-store.retiring.tmp" {
+            put(&dir.join(entry), b"a cut publish's file\n").unwrap();
+        }
+        let entry = dir.join(entry);
+        let mounted = mount_at(&entry, true);
+        refused_under(&scratch, &mounted, refusal, what);
+    }
+}
+
+/// The admission reads every record that the store lists, whatever its name: a record of another name than the watermark's, read as a mount point, refuses the zeroing under its own name.
+#[test]
+fn a_zeroing_refuses_a_mounted_record_of_another_name_than_the_watermark_s() {
+    for name in ["label", "shard-1"] {
+        let scratch = Scratch::new();
+        let store = scratch.path().join(crate::soak::STORE_DIR);
+        store_at(&store, b"the live store");
+        put(&store.join(name), b"kept").unwrap();
+        let refusal = format!("soak-store's record {name} is a mount point");
+        let record = store.join(name);
+        let mounted = mount_at(&record, true);
+        refused_under(&scratch, &mounted, &refusal, name);
+    }
+}
+
+/// The reading of a record stands in the store admission, which a keep and a recovery run as a removal does. A keep beside a live store whose record reads as a mount point, and a recovery beside a kept store whose record does, return the refusal and change no entry.
+#[test]
+fn a_keep_and_a_recovery_refuse_a_mounted_record_and_change_no_entry() {
+    let record = "soak-store's record watermark is a mount point";
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the live store");
+    let before = standing(dir);
+    let kept = owner::keep_store_with(dir, &mount_at(&store.join("watermark"), true));
+    assert_eq!(kept, Err(Cut::new(record)), "a keep");
+    assert_eq!(standing(dir), before, "a keep");
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, b"the kept store");
+    let mark = dir.join(owner::KEPT).join("watermark");
+    let before = standing(dir);
+    let recovered = owner::recover_store_with(dir, &mount_at(&mark, true));
+    let refused = format!("{KEPT_REFUSED}: {record}");
+    assert_eq!(recovered, Err(Cut::new(refused)), "a recovery");
+    assert_eq!(standing(dir), before, "a recovery");
+}
+
+/// The admission refuses a mount point and an entry at the staging name, and no other entry that it opens. A zeroing over a live store of two records, with no marker and no entry at the staging name, under a reader that reads no entry as a mount point, runs to its end: the owner file is retired, the device's prefix reads zero and the state directory holds no entry.
+#[test]
+fn a_zeroing_over_a_store_with_no_mounted_entry_no_marker_and_no_staging_entry_runs_to_its_end() {
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let prefix = shape().prefix().unwrap() as usize;
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the live store");
+    put(&store.join("label"), b"kept").unwrap();
+    rig.media.borrow_mut()[..prefix].fill(0xA5);
+    state::publish(&scratch.anchored(), state::OWNER, b"another form\n").unwrap();
+    let unmounted = |_: &std::fs::File| Ok(false);
+    let zeroed = owner::zero_with(&mut rig, dir, &shape(), &unmounted, &mut || Ok(()));
+    assert_eq!(zeroed, Ok(()));
+    let zero = |&byte: &u8| byte == 0;
+    assert!(rig.media.borrow()[..prefix].iter().all(zero));
+    assert_eq!(standing(dir), Vec::<String>::new());
+}
+
+/// The readings of a zeroing's admission, counted by entry. A removal's admission runs the store admission at the kept name and then at the live name, and each of the two reads the retirement marker. Ahead of its first gate reading, a zeroing over a live store of two records beside a marker that names it has handed the reader the store's directory once, each record once and the marker twice, and no other entry. The cleanup behind the writes runs the same admission under the same reader, ahead of the marker's publish, so behind the zeroing the reader has read each record twice and the marker four times.
+#[test]
+fn a_zeroing_reads_each_record_once_and_the_marker_in_each_store_admission_ahead_of_its_first_gate_reading()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let store = dir.join(crate::soak::STORE_DIR);
+    store_at(&store, b"the live store");
+    put(&store.join("label"), b"kept").unwrap();
+    retiring(&scratch.anchored(), &store);
+    let inode = |path: std::path::PathBuf| std::fs::metadata(path).unwrap().ino();
+    let entries = [
+        inode(store.clone()),
+        inode(store.join("watermark")),
+        inode(store.join("label")),
+        inode(dir.join(RETIRING)),
+    ];
+    let read = std::cell::RefCell::new(Vec::new());
+    let counting = |entry: &std::fs::File| {
+        read.borrow_mut().push(entry.metadata()?.ino());
+        Ok(false)
+    };
+    let mut ahead = None;
+    let mut gate = || {
+        ahead.get_or_insert_with(|| read.borrow().clone());
+        Ok(())
+    };
+    let zeroed = owner::zero_with(&mut rig, dir, &shape(), &counting, &mut gate);
+    assert_eq!(zeroed, Ok(()));
+    let ahead = ahead.expect("the zeroing read its gate");
+    let times =
+        |read: &[u64]| entries.map(|entry| read.iter().filter(|&&seen| seen == entry).count());
+    assert_eq!(
+        times(&ahead),
+        [1, 1, 1, 2],
+        "the store's directory, its two records and the marker"
+    );
+    assert_eq!(ahead.len(), 5, "the reader's calls ahead of the gate");
+    let [_, watermark, label, marker] = times(&read.borrow());
+    assert_eq!(
+        (watermark, label, marker),
+        (2, 2, 4),
+        "the cleanup behind the writes runs its two store admissions under the same reader"
+    );
+}
+
+/// The record writer refuses a publish of the retirement marker over a file with bytes at the marker's staging name, so a zeroing that passed such a file would fail at its cleanup, behind the owner file's retirement and the device's writes. The admission refuses the file: beside a live store, with an owner file and with none, a zeroing by path and one through a held directory return the refusal with no gate reading and no driver, every entry and the device's prefix stand, the file's bytes among them, and the store's removal refuses in the same words.
+#[test]
+fn a_zeroing_refuses_a_regular_file_at_the_retirement_marker_s_staging_name_ahead_of_every_change()
+{
+    let refused = "the retirement marker's staging name holds an entry";
+    for (held, owned) in [(false, true), (true, true), (false, false), (true, false)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        put(
+            &dir.join(format!("{RETIRING}.tmp")),
+            b"a cut publish's file\n",
+        )
+        .unwrap();
+        refused_ahead(&scratch, (held, owned), refused, "a file with bytes");
+    }
+}
+
+/// The record writer removes an empty file of its user at a marker's staging name and publishes, by its own judgment of the file's type, user, links, length and lock. The admission holds no copy of that judgment and refuses an empty file as it refuses every other entry there: beside a live store, a zeroing by path and one through a held directory return the refusal with no gate reading and no driver, and every entry and the device's prefix stand.
+#[test]
+fn a_zeroing_refuses_an_empty_file_at_the_retirement_marker_s_staging_name_ahead_of_every_change() {
+    let refused = "the retirement marker's staging name holds an entry";
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        put(&dir.join(format!("{RETIRING}.tmp")), b"").unwrap();
+        refused_ahead(&scratch, (held, true), refused, "an empty file");
+    }
+}
+
+/// The admission reads the entry at the staging name itself, with no link followed, so a link there is an entry whatever it names. A link to an absent name, at which a reading through the link finds no entry, refuses a zeroing by path and one through a held directory with no gate reading and no driver, and every entry and the device's prefix stand.
+#[test]
+fn a_zeroing_refuses_a_link_to_an_absent_name_at_the_retirement_marker_s_staging_name() {
+    let refused = "the retirement marker's staging name holds an entry";
+    for held in [false, true] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        std::os::unix::fs::symlink("absent", dir.join(format!("{RETIRING}.tmp"))).unwrap();
+        refused_ahead(&scratch, (held, true), refused, "a link to an absent name");
+    }
+}
+
+/// A record or a retirement marker whose mount state does not read is refused with the error's kind, as a directory is: the admission then does not know that the entry's unlink will pass. Under a reader that answers for a directory and fails for every other entry, a zeroing over a live store, and one beside a marker alone, return the refusal with no gate reading, no record step and no driver, and the cleanup refuses in the same words.
+#[test]
+fn a_zeroing_refuses_a_record_or_a_marker_whose_mount_state_does_not_read() {
+    for what in ["a record", "the marker"] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        match what {
+            "a record" => store_at(&dir.join(crate::soak::STORE_DIR), b"the live store"),
+            _ => state::publish(&scratch.anchored(), RETIRING, b"7 11\n").unwrap(),
+        }
+        let unread = |entry: &std::fs::File| match entry.metadata()?.is_dir() {
+            true => Ok(false),
+            false => Err(std::io::ErrorKind::Unsupported.into()),
+        };
+        refused_under(&scratch, &unread, "soak-store Unsupported", what);
+    }
+}
+
+/// The keep marker is read as the retirement marker is: a recovery unlinks it behind its install's rename, and an unlink of a mount point fails. Beside a kept store whose keep marker reads as a mount point, a recovery, and a keep of a newer live store, return the refusal and change no entry.
+#[test]
+fn a_recovery_and_a_keep_refuse_a_mounted_keep_marker_and_change_no_entry() {
+    let refused = format!("{KEPT_REFUSED}: the keep marker is a mount point");
+    for recovery in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        kept_at(dir, b"the kept store");
+        if !recovery {
+            store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        }
+        let marker = dir.join(owner::KEEPING);
+        let mounted = mount_at(&marker, true);
+        let before = standing(dir);
+        let done = match recovery {
+            true => owner::recover_store_with(dir, &mounted),
+            false => owner::keep_store_with(dir, &mounted),
+        };
+        assert_eq!(done, Err(Cut::new(&refused)), "a recovery {recovery}");
+        assert_eq!(standing(dir), before, "a recovery {recovery}");
+    }
+}
+
+/// The keep marker's staging name is held to the rule of the retirement marker's, by the same function. A regular file at `soak-store.keeping.tmp` refuses a keep beside a live store and a recovery beside a kept store, and no entry changes.
+#[test]
+fn a_keep_and_a_recovery_refuse_a_regular_file_at_the_keep_marker_s_staging_name() {
+    let staging = format!("{}.tmp", owner::KEEPING);
+    let refused = format!("{KEPT_REFUSED}: the keep marker's staging name holds an entry");
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+    put(&dir.join(&staging), b"a cut publish's file\n").unwrap();
+    let before = standing(dir);
+    assert_eq!(owner::keep_store(dir), Err(Cut::new(&refused)), "a keep");
+    assert_eq!(standing(dir), before, "a keep");
+
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    kept_at(dir, b"the kept store");
+    put(&dir.join(&staging), b"a cut publish's file\n").unwrap();
+    let before = standing(dir);
+    let recovered = owner::recover_store(dir);
+    assert_eq!(recovered, Err(Cut::new(&refused)), "a recovery");
+    assert_eq!(standing(dir), before, "a recovery");
 }
 
 #[test]
@@ -6937,7 +7213,7 @@ fn a_zeroing_refuses_a_marker_or_a_mode_the_cleanup_would_fail_on_ahead_of_every
             }
             2 => {
                 private(&dir.join(format!("{RETIRING}.tmp")));
-                "the retirement marker's staging name is no file"
+                "the retirement marker's staging name holds an entry"
             }
             3 => {
                 mode(&store, 0o500);
@@ -7874,7 +8150,11 @@ fn a_directory_that_takes_a_store_s_name_at_a_mount_check_is_refused_at_the_next
         let admitted = held_at(dir, from);
         let substitute = held_at(dir, "other-store");
         let checks = std::cell::Cell::new(0);
-        let mounted = |_: &std::fs::File| {
+        let mounted = |root: &std::fs::File| {
+            // The admission hands this reader each record and the marker as well; the count is of a directory's readings.
+            if !root.metadata()?.is_dir() {
+                return Ok(false);
+            }
             checks.set(checks.get() + 1);
             if checks.get() == swap {
                 std::fs::rename(dir.join(from), dir.join("moved-store"))?;
@@ -7926,7 +8206,11 @@ fn a_substitute_the_install_moved_returns_to_the_kept_name_and_the_replaced_stor
     let marker = keep_marker(dir);
     assert!(marker.is_some(), "premise: the keep marker stands");
     let checks = std::cell::Cell::new(0);
-    let mounted = |_: &std::fs::File| {
+    let mounted = |root: &std::fs::File| {
+        // The admission hands this reader each record and the marker as well; the count is of a directory's readings.
+        if !root.metadata()?.is_dir() {
+            return Ok(false);
+        }
         checks.set(checks.get() + 1);
         if checks.get() == 5 {
             std::fs::rename(dir.join(owner::KEPT), dir.join("moved-store"))?;
@@ -8042,6 +8326,10 @@ fn a_refusal_behind_the_install_s_rename_names_a_failed_rename_back_and_a_failed
         let substitute = held_at(dir, "other-store");
         let (checks, seen) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
         let mounted = |root: &std::fs::File| {
+            // The admission hands this reader each record and the marker as well; the count is of a directory's readings.
+            if !root.metadata()?.is_dir() {
+                return Ok(false);
+            }
             checks.set(checks.get() + 1);
             let fresh = refreshed(&seen, root)?;
             match (case, checks.get()) {
@@ -8098,6 +8386,10 @@ fn a_kept_name_that_reads_as_a_mount_point_behind_the_keep_s_rename_is_refused_u
         let admitted = held_at(dir, live);
         let (checks, seen) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
         let mounted = |root: &std::fs::File| {
+            // The admission hands this reader each record and the marker as well; the count is of a directory's readings.
+            if !root.metadata()?.is_dir() {
+                return Ok(false);
+            }
             checks.set(checks.get() + 1);
             let fresh = refreshed(&seen, root)?;
             Ok(checks.get() == check && fresh)
@@ -8645,7 +8937,11 @@ fn swapped_for_one_check<'a>(
     swap: usize,
     checks: &'a std::cell::Cell<usize>,
 ) -> impl Fn(&std::fs::File) -> std::io::Result<bool> + 'a {
-    move |_| {
+    move |root| {
+        // The admission hands this reader each record and the marker as well; the count is of a directory's readings.
+        if !root.metadata()?.is_dir() {
+            return Ok(false);
+        }
         checks.set(checks.get() + 1);
         let (at, aside, other) = (
             dir.join(name),

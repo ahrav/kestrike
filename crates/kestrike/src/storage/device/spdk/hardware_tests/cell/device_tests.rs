@@ -4262,10 +4262,8 @@ fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and
         let link = std::fs::symlink_metadata(&name).unwrap();
         for draw in 0..2 {
             let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
-            let (refused, steps) = match staging {
-                Staging::File => ("soak-store AlreadyExists", &[][..]),
-                _ => ("the retirement marker's staging name is no file", &[][..]),
-            };
+            let refused = "the retirement marker's staging name holds an entry";
+            let steps: &[RecordStep] = &[];
             assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");
             assert_eq!(steps_of(reached), steps, "{staging:?} {draw}");
             assert_eq!(entries(dir), stands, "{staging:?} {draw}");
@@ -4370,7 +4368,8 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
             let staged = std::fs::read(&staging).unwrap();
             assert_eq!(staged, foreign, "the other writer's file: {case}");
             let (kept, _) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
-            assert_eq!(kept, Err(Cut::new(refused)), "{case}");
+            let standing = "the retirement marker's staging name holds an entry";
+            assert_eq!(kept, Err(Cut::new(standing)), "{case}");
             assert_eq!(std::fs::read(&staging).unwrap(), foreign, "{case}");
             std::fs::remove_file(&staging).unwrap();
         }
@@ -9001,6 +9000,91 @@ pub(super) fn bind_admitted() -> Result<(), String> {
         }
         Err(error) => panic!("the probe's bind mount failed: {error}"),
     }
+    Ok(())
+}
+
+/// The store admission reads each record through the real mount reader, `mount_root`, which answers for a regular file as it does for a directory. A zeroing over a store that a draw made, whose records are regular files that no mount covers, passes that reader and runs to its end.
+#[test]
+fn a_zeroing_over_a_drawn_store_runs_to_its_end_through_the_real_mount_reader() {
+    let scratch = BuildScratch::new();
+    let dir = scratch.path();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let mut rig = Sim::new(&arena, shape().bytes);
+    let (_lock, _) = stored(&scratch);
+    let store = dir.join("soak-store");
+    let records = listed(&store);
+    assert!(!records.is_empty(), "premise: the draw made records");
+    for record in &records {
+        let name = record.to_str().expect("a record's name");
+        let entry = state::unfollowed(&store, name)
+            .unwrap()
+            .expect("the record");
+        let read = super::owner::mount_root(&entry).map_err(|error| error.kind());
+        let regular = entry.metadata().unwrap().is_file();
+        assert_eq!((regular, read), (true, Ok(false)), "the record {name}");
+    }
+    assert_eq!(zero(&mut rig, dir, &shape(), &mut || Ok(())), Ok(()));
+    assert_eq!(leftovers(dir), Vec::<String>::new());
+}
+
+#[test]
+fn a_file_bound_over_a_record_reads_as_a_mount_point_and_refuses_the_store_s_removal_until_it_is_unbound()
+ {
+    let id = concat!(
+        "storage::device::spdk::hardware_tests::cell::device_tests::",
+        "a_file_bound_over_a_record_reads_as_a_mount_point_and_refuses_the_store_s_removal_until_it_is_unbound",
+    );
+    let what = "a file bound over a record of the store";
+    super::binding_tests::in_namespaces(id, what, bound_over_a_record);
+}
+
+/// A regular file bound over a record stands on the record's device with the mode and the owner of a record, so the listing's reading of its metadata passes it, and an unlink of it fails. `mount_root` reads the bound record as a mount point and the record beside it as none, and the store's removal refuses with every entry standing until the file is unbound.
+fn bound_over_a_record() -> Result<(), String> {
+    bind_admitted()?;
+    let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+    let dir = scratch.path();
+    let store = dir.join("soak-store");
+    super::owner_tests::private(&store);
+    for name in ["watermark", "label"] {
+        put(&store.join(name), b"kept").unwrap();
+    }
+    let source = other.path().join("source");
+    put(&source, b"another file").unwrap();
+    let covered = store.join("watermark");
+    let view = View::at(&covered);
+    let bound = view.bind(&source);
+    bound.unwrap_or_else(|error| panic!("the bind mount over the record: {error}"));
+    let read = |name: &str| {
+        let entry = state::unfollowed(&store, name)
+            .unwrap()
+            .expect("the record");
+        let regular = entry.metadata().unwrap().is_file();
+        (
+            regular,
+            super::owner::mount_root(&entry).map_err(|error| error.kind()),
+        )
+    };
+    let device = |path: &Path| std::fs::metadata(path).unwrap().dev();
+    assert_eq!(
+        (std::fs::read(&covered).unwrap(), device(&covered)),
+        (b"another file".to_vec(), device(&store)),
+        "premise: the record's name shows the bound file, on the store's device"
+    );
+    assert_eq!(read("watermark"), (true, Ok(true)), "the bound record");
+    assert_eq!(read("label"), (true, Ok(false)), "the record beside it");
+    let stands = entries(dir);
+    let refused = Cut::new("soak-store's record watermark is a mount point");
+    assert_eq!(
+        remove_store(dir),
+        Err(refused),
+        "the removal over the mount"
+    );
+    assert_eq!(entries(dir), stands, "every entry behind the refusal");
+    let unbound = view.unbind();
+    unbound.unwrap_or_else(|error| panic!("the record's unmount: {error}"));
+    assert_eq!(read("watermark"), (true, Ok(false)), "the unbound record");
+    assert_eq!(remove_store(dir), Ok(()), "the removal behind the unmount");
+    assert_eq!(leftovers(dir), Vec::<String>::new());
     Ok(())
 }
 
