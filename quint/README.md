@@ -272,7 +272,7 @@ alone. The `--fields` form alone adds the member `stepped` to each case: for
 a case that the loss family's generator writes under its `rooted` wrapper, a
 case of the tenure family's reclaim wrapper over a reclaim root's prefix, a search for which the command
 the detect and route families share passes a step and whose case brings no
-definition of its own and no recipe, or a case of a join projection it states
+definition of its own and no recipe, or a search of a join projection it states
 the step the runner passes to the checker (`step`), the turns that step
 scripts (`turns`, `count`), the action behind them (`action`), whether the
 search starts at the model's own `init` (`model_init`), whether the runner
@@ -6036,9 +6036,10 @@ ties the module to the code: the records `return-under-closed-admission-recovers
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
 
 A case over `suffix` takes the text of that module alone, the file up to the line
-that closes it, and so do the digests of its replay traces. A change of
-`suffixClosed` therefore moves no copy, no digest and no pinned count of the
-first module.
+that closes it, and so do the digests of its replay traces. Changing the body of
+`suffixClosed` while keeping its opening line therefore moves no copy, digest or
+pinned count of the first module. The traces of the joins pin the whole file, so
+a change to `suffixClosed` changes the `suffix_sha256` they must record.
 
 ### Stale attempt at a reused unit
 
@@ -6471,10 +6472,10 @@ of the replay against the suffix log and its store steps and 66 of the manifest
 replay. The 187 steps behind a stop are held to the model's bytes alone.
 Its result and its receipt state under `trace_bounds`, by the name of each
 trace, the `BOUND` and the `UNCERTIFIED` it ran under and, apart from them,
-the steps driven of it. They stand there in the place of the `constants` of
-every other case, since the defaults of the replay's own case text describe
-two of the 40 traces alone, `logFull` and `midRegion`. The replay is a
-simulation result: it shows agreement on these schedules and is
+the steps driven of it. They stand there in the place of the `constants` that
+other cases state, since the defaults of the replay's own case text describe
+three of the 40 traces: `landBeforeRaise`, `logFull` and `midRegion`. The
+replay is a simulation result: it shows agreement on these schedules and is
 exhaustive over no bound of the model or of the code. It rests on no
 assumption about a provider, and a reader who takes it to a deployment takes
 DEPLOYED-COMPOSITION of `docs/storage-assumptions.md` as well, which it does
@@ -6854,10 +6855,10 @@ projection adds a ghost map from one model's state to another's and its
 joint invariants, and its `safety`
 is every source model's `safety` with those invariants. `turn` counts joint
 steps to `BOUND`, and each source model counts its own actions against the
-same `BOUND`, which never binds first. A violation of a join case is a
-violation of the composed system; a pass covers every joint schedule from
-the projection's prefix root up to its bound and says nothing about
-schedules the joint scheduler leaves out.
+same `BOUND`, which never binds first. A counterexample from a `-safety` search
+violates the composed projection's safety; a pass of a `-safety` search covers
+every joint schedule from the projection's prefix root up to its bound and says
+nothing about schedules the joint scheduler leaves out.
 
 [The join family](../crates/kestrike-tools/src/quint_check/join.rs) declares each projection's source models,
 reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
@@ -6874,8 +6875,9 @@ reductions, prefix, bound, witnesses and mutants, and `projection_cases` in
   must break its named joint invariant after the prefix, within `BOUND + 1`
   states, with states labelled 1 to N in order.
 
-`join-typecheck` typechecks the five modules beside the six source models. A
-case takes the first module alone of each source file.
+`join-typecheck` typechecks the five modules beside the six source models. The
+typecheck and each search take the first module alone of each source file, and a
+replay takes each file whole.
 
 ### Coverage map
 
@@ -7143,14 +7145,52 @@ record that holds no label. `displaced-fill-ignores-coverage` breaks behind
 tenure 1's acknowledged INVALIDATE and the generation write, at a FILL of the
 acknowledged version by tenure 1.
 
+### The replay of capture with suffix
+
+`crates/kestrike/src/storage/join_replay_fixtures/` holds five traces of the
+unchanged `captureSuffix`, 82 steps together, one for each of
+`witnessSavedExcluded` (18 steps), `witnessSavedKept` (16),
+`witnessReuseAfterDurable` (25), `witnessLostMidPass` (11) and
+`witnessRefusedInPass` (12). Each ends at the first state at which its witness
+holds and carries its recipe, its step count and the SHA-256 of `joins.qnt`,
+`capture.qnt` and `suffix.qnt`. `witnessAbandonedRecovered` has no trace: it is
+reached only over the capture text reduced to a side list of one entry. Each
+trace is of the projection's own module text with its recipe behind it.
+`joins_fixtures` writes it, with `BOUND` set to the step count: 25 for
+`witnessReuseAfterDurable`, where the registered search has 24.
+
+The replay is a simulation result: it shows agreement on these five schedules
+at the compared observations and is exhaustive over no bound of the models or
+of the code.
+
+`crates/kestrike/src/storage/join_replay_tests.rs` drives one heap `Storage`
+through them, with a volume over a simulated device and the store double's
+record, by the drivers of the capture and the suffix replay together. One
+production call serves a joint `publish`, `remove` or `start`: the capture
+driver makes it, and the suffix driver observes the INSERT, the REMOVE or the
+sealed cut that it left. `recover` is a load from the media and installs
+nothing. The module's table names the calls of each step.
+
+The trace of `witnessReuseAfterDurable` takes a `certify` that the model does
+not need: the storage returns a removed entry's unit only below the certified
+end that the store acknowledged. So the replay states that difference and does
+not compare it.
+
+The `join-replay-capture-suffix` case makes the traces again with
+`joins_fixtures`, requires each to equal its committed fixture byte for byte
+and replays them. Its result and its receipt state under `trace_bounds` the
+`BOUND` that each trace ran under. A change of `joins.qnt`, `capture.qnt` or
+`suffix.qnt`, also one outside the projection's module, fails it.
+
 ### What the joins establish
 
-These are exhaustive finite-bound checks of each projection at the stated
-constants, bounds and reductions. None is an inductive, parameterized or
-refinement proof, and none checks the Rust implementation or the EBS
-contract. The saturation inductive cases check finite typed domains and
-establish no closure for arbitrary slot counts, region sizes or LSNs, and no
-join case adds one. The capture-suffix and coverage-preserve projections
+The joins' safety searches are exhaustive behind the first steps that a
+projection fixes, at the stated constants, bounds and reductions. None is an
+inductive, parameterized or refinement proof, and none checks the Rust
+implementation or the EBS contract. The saturation inductive cases check
+finite typed domains and establish no closure for arbitrary slot counts,
+region sizes or LSNs, and no join case adds one. The capture-suffix and
+coverage-preserve projections
 assume `END`, DURABLE and NEW-EXCLUSION as their source models do, and the
 coverage-preserve projection rests on the preservation model's lineage fence
 and durable registrant set; their retained-S witnesses load a nonempty
