@@ -282,6 +282,8 @@ fn a_takeover_under_a_refused_clock_opens_a_checkpoint_of_absent_pairs_and_serve
     });
     assert_eq!(load, (0, u64::from(COUNT), None));
     assert_eq!(world.restored(), [0u8; 0], "the load restores no object");
+    let committed = (world.events.iter()).filter(|event| matches!(event, Event::Loaded { .. }));
+    assert_eq!(committed.count(), 1, "a load that installs nothing commits");
     assert!((1..=COUNT).all(|n| world.missed(n)), "each object misses");
     let account = account(world.judged());
     assert_eq!((account.members, account.served), (0, 0));

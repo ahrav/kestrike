@@ -479,6 +479,8 @@ fn a_load_refused_for_its_entries_hands_no_end_and_its_members_are_lost() {
         !world.events.iter().any(told),
         "premise: no row tells of it"
     );
+    let ended = |event: &Event| matches!(event, Event::Loaded { .. });
+    assert!(!world.events.iter().any(ended), "the load never committed");
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(
         violated(world.judged_history()),
