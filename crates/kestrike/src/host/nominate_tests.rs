@@ -981,18 +981,27 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
 /// at the first read of the wait for the pair and waits for nothing, and D's own record refuses that key
 /// ([`enroll`]). A nomination that read no incarnation waits in both rows for an enrollment that the
 /// standby's own record refuses in every period.
+/// The entry's incarnation stands above the assignment's in both rows. In a third the assignment signs 3,
+/// below which the second attach entry's incarnation, 2, stands: the nomination ends by name ahead of its
+/// first write there too, and one that refused an entry above its assignment's incarnation alone goes on
+/// to its attach record.
 #[test]
 fn an_attach_entry_under_another_incarnation_than_the_assignment_s_ends_the_nomination_by_name() {
     let bounds = bounds_of(limits());
-    let store = served();
-    let traced = Recorder::new(&store);
-    let first = Standby {
-        incarnation: Incarnation::new(1).unwrap(),
-        ..standby(&bounds)
-    };
-    let ended = short(&first, traced.clone());
-    assert!(matches!(ended, Err(Unnominated::Incarnation)), "{ended:?}");
-    assert_eq!(writes(&traced), []);
+    for signed in [1, 3] {
+        let store = served();
+        let traced = Recorder::new(&store);
+        let other = Standby {
+            incarnation: Incarnation::new(signed).unwrap(),
+            ..standby(&bounds)
+        };
+        let ended = short(&other, traced.clone());
+        assert!(
+            matches!(ended, Err(Unnominated::Incarnation)),
+            "an assignment that signs {signed}: {ended:?}"
+        );
+        assert_eq!(writes(&traced), [], "an assignment that signs {signed}");
+    }
 
     let store = served();
     let third = store.clone();

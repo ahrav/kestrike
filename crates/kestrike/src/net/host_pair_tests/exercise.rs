@@ -2932,6 +2932,11 @@ type Taken = (
 /// former open's volume and incarnation. Each row that carries a file of another volume or of another
 /// run fails the rule of that file, and a check that read no volume and no incarnation of its carried
 /// files passes all six.
+/// Three comparisons of two numbers are held from both sides. A tenure at the former owner's generation
+/// fails at the former owner's epoch and at a lower one, 3.3 under 3.4. The former registrant fails under
+/// an incarnation below its open's and under one above it, 6 and 8 beside 7. And the record's one start,
+/// of incarnation 7, is no start of a former open of incarnation 6 nor of one of incarnation 8. A check
+/// that compared one of the three from one side alone passes the row of the other side.
 /// The record's rule judges the newest child of the former open by that child's own end, and fails
 /// where a child behind it served: the last four rows. A rule that asked the record for some child of
 /// the former open and then took the record's newest end, whichever child's, passes a former child
@@ -2952,7 +2957,7 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         record: record_of(behind),
         ..former()
     };
-    let rows: [Taken; 26] = [
+    let rows: [Taken; 29] = [
         ("each rule holds", above, former(), None),
         ("a cold open", (Opened::Cold, (3, 6)), former(), None),
         (
@@ -2979,6 +2984,12 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         (
             "an earlier generation",
             (Opened::Warm, (2, 6)),
+            former(),
+            Some("check:takeover-tenure"),
+        ),
+        (
+            "the former owner's generation at a lower epoch",
+            (Opened::Warm, (3, 3)),
             former(),
             Some("check:takeover-tenure"),
         ),
@@ -3053,6 +3064,15 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
             Some("check:one-pair"),
         ),
         (
+            "a former registrant of a later run than its open",
+            above,
+            Former {
+                registrants: [registrant_in("vol-0a", 'a', 8), registrant_of('b')],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
             "a serving registrant of another volume than its open",
             above,
             Former {
@@ -3070,6 +3090,16 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
             Former {
                 opens: [opened_in("vol-0a", 6), opened_in("vol-0a", 2)],
                 registrants: [registrant_in("vol-0a", 'a', 6), registrant_of('b')],
+                ..recorded(&end("deposed"))
+            },
+            Some("check:former-owner"),
+        ),
+        (
+            "a record whose one start is of an earlier run than the former open's",
+            above,
+            Former {
+                opens: [opened_in("vol-0a", 8), opened_in("vol-0a", 2)],
+                registrants: [registrant_in("vol-0a", 'a', 8), registrant_of('b')],
                 ..recorded(&end("deposed"))
             },
             Some("check:former-owner"),
