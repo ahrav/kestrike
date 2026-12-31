@@ -2028,10 +2028,12 @@ that record as covered only where the ledger holds, under the session of that `r
 refill of a key that the record credits: a fill of the key at the version of its fill ahead of it. One such
 row keeps a part of the ranges, and a record that states every range covered needs the row of each credited
 key. The credited keys are the exact hits whose refill the record counts as acknowledged, and each exact hit
-for a record that counts none; a key that the record names as left with no acknowledgment needs no row. A
-key with two such rows under that session counts for no pass, since two passes of one session are not told
-apart, and neither does a row that the standing check's own refill appended. `reuse` appends a refill's
-row behind its acknowledgment and asks for the coverage only
+for a record that counts none; a key that the record names as left with no acknowledgment needs no row.
+Two such rows of one key under that session count for nothing, and then no key of the record counts: two
+passes wrote them, and the ledger does not tell which row is the record's pass's. A second `reuse` behind
+one start whose keys differ from the first's is not told by this; the exercises run `reuse` once behind a
+start. A row that the standing check's own refill appended counts for no pass either. `reuse` appends a
+refill's row behind its acknowledgment and asks for the coverage only
 behind that row, so a coverage beside no such row is one that no pass obtained. Its cycle is no result where
 no failure stands ahead: a hit with other bytes and a standing `check:1` or `check:2` fail the cycle first.
 `check` is started behind `reuse`. Two cases are named `check`.

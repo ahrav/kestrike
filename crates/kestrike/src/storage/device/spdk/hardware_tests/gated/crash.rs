@@ -2191,8 +2191,11 @@ fn exact(reused: &Reused, count: u64) -> BTreeSet<u64> {
 ///
 /// One pass refills a key once. Where a credited key holds two such rows under that session, two passes of
 /// the session wrote them, a second `reuse` behind the one start or another command that refills, and the
-/// ledger does not tell which rows are the record's pass's: no key counts, so a cycle with a second `reuse`
-/// in one session gets no credit from it. The standing check appends such a row too, for a key that its
+/// ledger does not tell which of the two is the record's pass's: the two rows of that one key count for
+/// nothing, and with them no key of the record counts. The rule tells a second pass only by a key that both
+/// passes refilled. A second `reuse` whose keys differ from the first's leaves each key its one row, and
+/// those rows count: no rule of `check` tells such a cycle, as [`reusing`] states, and the exercises hold to
+/// the one run by their own rule. The standing check appends such a row too, for a key that its
 /// first read missed: [`judged`] hands [`ruled`] the ledger as it stood ahead of those rows, so none of them
 /// is read here. [`unfilled`] and [`earned`] read the count of these keys, and [`ruled`] charges the miss of
 /// a credited key only where the key is one of them.

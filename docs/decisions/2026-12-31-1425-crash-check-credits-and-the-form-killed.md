@@ -12,8 +12,10 @@ there states each command.
 
 **The crash check.** A reuse record's coverage counts only behind the refill
 of a key that the record credits: a ledger fill of the key at the version of
-its fill ahead of it, under the session of the record's own start. A key with
-two such rows counts for no pass. The rows that the standing check's own
+its fill ahead of it, under the session of the record's own start. Two such
+rows of one key count for nothing, and then no key of the record counts; a
+second `reuse` behind one start whose keys differ from the first's is not
+told. The rows that the standing check's own
 refills appended are left out. With
 no such row the coverage counts as 0. A record that states every range covered
 needs the row of each credited key, and a part of the ranges stands behind one

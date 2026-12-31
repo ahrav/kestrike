@@ -9318,8 +9318,9 @@ fn a_cycle_that_missed_its_instant_its_coverage_or_its_stream_is_no_result() {
 /// under start 2's session, it is no result. A tally of two exact hits that states both ranges covered needs
 /// the row of each, and with one row reads as not covered; the same tally with one range covered is of a
 /// pass that ended on its second refill, and keeps that range behind one row. A tally that counts its
-/// acknowledged refills needs the rows of those keys alone. A row counts only at the key's version, and a
-/// key with two such rows under the session counts for no pass. A hit with other bytes stands
+/// acknowledged refills needs the rows of those keys alone. A row counts only at the key's version, and two
+/// such rows of one key under the session count for nothing, so that no key of the record counts. A hit
+/// with other bytes stands
 /// ahead of the rule. The report's `covered` is the count that the
 /// rule reads.
 #[test]
