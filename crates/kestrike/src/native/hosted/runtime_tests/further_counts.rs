@@ -698,7 +698,7 @@ fn own_cpu_us() -> u64 {
 
 /// THE NAMED CLOCK IS A LIVE THREAD'S, over a polling thread that works until the case tells it and then waits parked. A handle reads no CPU time ahead of the start. While the polling thread works and the case's thread pauses between its reads, the reading rises by 20 milliseconds. Then the polling thread waits parked and the case's own thread works for 20 milliseconds of its own CPU time, and over that stretch the reading rises by under 10. Behind the stop, which joins the thread, the handle reads no CPU time again, and no reading is a zero in the place of a missing one.
 ///
-/// The second stretch rejects each other clock: the calling thread's own rises by the 20 milliseconds the case's thread works, and so do the process's, which adds every thread's time, and the wall's. The first stretch rejects a reading that stands, and the two ends reject a clock named for longer than the thread runs its body.
+/// The second stretch rejects each other clock: the calling thread's own rises by the 20 milliseconds the case's thread works, and so do the process's, which adds every thread's time, and the wall's. The first stretch rejects a reading that stands.
 #[test]
 #[cfg_attr(
     miri,
@@ -714,7 +714,7 @@ fn the_cpu_time_read_is_of_the_polling_thread_s_own_clock_while_that_thread_runs
     let (end, ends) = mpsc::channel::<()>();
     let started = spawn(shell, move |_, tell| {
         tell.send(Ok(Vec::new()));
-        // A case that fails drops both senders, which ends the work and the wait alike.
+        // A sender that is dropped ends the work and the wait alike.
         while matches!(rests.try_recv(), Err(mpsc::TryRecvError::Empty)) {
             std::hint::spin_loop();
         }
@@ -724,6 +724,8 @@ fn the_cpu_time_read_is_of_the_polling_thread_s_own_clock_while_that_thread_runs
         })
     });
     let runtime = started.expect("a polling thread that tells its starter starts");
+    // The senders stand behind the runtime, so a failed assertion drops them first: the polling thread then ends, and the runtime's drop, which joins it, returns.
+    let (rest, end) = (rest, end);
     let read = || {
         handle
             .poll_cpu_us()

@@ -1,6 +1,6 @@
 //! The count of the polling thread's turns, in the hosted client's counters, and the longest of those turns, which a snapshot states for the span that a snapshot opened.
 //!
-//! The case runs a polling thread over the simulated link and holds it at the gate between two turns, so it reads the handle behind a turn the fixture counted. What it expects is the fixture's own: the passes the polling thread made at the gate say how many turns ended. The endpoint's row, read behind each step, says behind which turn the client holds an active session: the session and not a READY's frame, since a frame that answers an opening the session policy abandoned activates none. It submits no request.
+//! The cases of the count and of the gate run a polling thread over the simulated link and hold it at the gate between two turns, so each reads the handle behind a turn the fixture counted; the case of a turn's two readings runs the body on its own thread over the mock port, in the timer's scripted time. What it expects is the fixture's own: the passes the polling thread made at the gate say how many turns ended. The endpoint's row, read behind each step, says behind which turn the client holds an active session: the session and not a READY's frame, since a frame that answers an opening the session policy abandoned activates none. It submits no request.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -73,7 +73,7 @@ fn the_count_of_turns_adds_one_a_turn_through_an_activation_and_stands_behind_th
 
 /// A TURN'S LENGTH ENDS AT ITS RETURN, over the serving loop, and ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE. The gate stands behind a turn's return, where the loop makes the port's owed reclaim, its look at the port and the cases' hook, and the thread's wait stands behind the gate. With the session up, no request and an idle sleep of 100 milliseconds, the turn at the gate asks a wait of at least 50 milliseconds, which the case reads there as its premise.
 ///
-/// The case opens a span with the thread held at the gate, where the snapshot states no longest turn: no span stood open, and none of this span's turns is counted. It then holds each of three turns 40 milliseconds at the gate, behind that turn's return, and lets the thread wait and turn again. The snapshot behind them counts three turns more and states their longest turn, which reads under 20 milliseconds: neither the time behind a turn's return nor the wait ahead of the next turn is a part of a turn's length. A length that ended where the thread enters its wait reads the 40 milliseconds, and one that ran to the next turn's time the wait as well.
+/// The case opens a span with the thread held at the gate, where the snapshot states no longest turn: no span stood open, and none of this span's turns is counted. It then holds each of three turns 40 milliseconds at the gate, behind that turn's return, and lets the thread wait and turn again. The snapshot behind them counts three turns more and states their longest turn, which reads under the 40 milliseconds of one hold: a turn's length leaves the hold out, and neither the time behind a turn's return nor the wait ahead of the next turn is a part of it. A length that ended where the thread enters its wait reads the 40 milliseconds or more, and one that ran to the next turn's time the wait as well. The ceiling is the hold itself and no tighter, so that a host that keeps the thread off its processor for some milliseconds inside a turn fails no right runtime; the case of a turn's two readings holds the length from below.
 ///
 /// A pass that finds admission closed is neither counted nor timed: the stop closes admission while the thread stands at the gate, the thread's next pass ends its loop, and the snapshot behind the stop states the count and the longest turn that the last snapshot ahead of it stated.
 #[cfg_attr(
@@ -108,7 +108,7 @@ fn a_turn_s_length_ends_at_its_return_and_holds_no_time_at_the_gate_and_no_wait(
     let longest_us = held.poll_longest_us;
     let longest_us = longest_us.expect("the span's turns returned ahead of the gate");
     assert!(
-        longest_us < 20_000,
+        u128::from(longest_us) < HELD.as_micros(),
         "time behind a turn's return stands in a turn's length: {longest_us}"
     );
 

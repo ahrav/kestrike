@@ -557,7 +557,7 @@ pub(crate) fn spawn(
                     ending.send(Err(refused(std::io::ErrorKind::Other)));
                     return Ok(ReleaseReport::default());
                 }
-                // THE NAMED CLOCK IS A LIVE THREAD'S: the first frame behind the block, which ends behind every other of the body's.
+                // THE NAMED CLOCK IS A LIVE THREAD'S: the block of the write signals comes first, and a thread that cannot block them has returned above and names no clock. The clock is named here, behind the block and ahead of `polling` with its stages, in the frame that ends behind every other of the body's.
                 let _clocked = Clocked::over(&shell);
                 // `ending` stays the closure's own and is borrowed here, so it is dropped behind this body's frames, and with a closure that never runs.
                 let _unwound = Unwound(&shell);
@@ -1474,7 +1474,7 @@ impl<'s> PortBoard<'s> {
         }
     }
 
-    /// A turn's pickup of the note. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: a turn that takes a note reads the clock behind taking it, so the reading is at or past every instant a caller read ahead of the call that left the note, and that one reading both judges the note and dates the read it asks: the turn asks a read where the board holds no read's instant or the interval lies between that instant and the reading, and a note that asks none is dropped here. A pickup that finds no note makes no clock read of its own; the turn's readings at its drain and at its idle comparison are made all the same, and the one at its publication where the turn has a report.
+    /// A turn's pickup of the note. THE PORT IS READ ON A NOTE, AT MOST ONCE AN INTERVAL: a turn that takes a note reads the clock behind taking it, so the reading is at or past every instant a caller read ahead of the call that left the note, and that one reading both judges the note and dates the read it asks: the turn asks a read where the board holds no read's instant or the interval lies between that instant and the reading, and a note that asks none is dropped here. A pickup that finds no note makes no clock read of its own; the turn's readings at its drain, at its return and at its idle comparison are made all the same, and the one at its publication where the turn has a report.
     fn begin(&self) {
         if self.shell.take_note() {
             let now_us = self.shell.lock.now_us();
