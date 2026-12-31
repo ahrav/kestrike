@@ -19,7 +19,7 @@ use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::inside;
 use super::super::super::cell::said::Deferred;
 use super::super::boundary::{
-    ASKED, DETACHED, LISTED, Listening, accepted, acknowledged, cells, former_end, held,
+    ASKED, DETACHED, LISTED, Listening, accepted, acknowledged, cells, former_ended, held,
     invalidations, locked, lodged,
 };
 use super::super::commands::usage;
@@ -29,7 +29,7 @@ use super::commands::{Cut, cut, unmet};
 use super::desk::PATIENCE_US;
 use super::form::{Form, TAKEOVER, matched};
 use super::late::Late;
-use super::records::{Answer, Pending};
+use super::records::{Answer, Ended, Pending};
 use super::verdict::taken;
 use crate::failover::evidence::Pair;
 
@@ -126,27 +126,10 @@ fn start(exercise: &Exercise, form: Form) -> Result<Start, Cut> {
 /// `awaited` returns behind the end record of the start `last` or at the command's limit.
 fn awaited(base: &Base, last: u64, (clock, pause): Timing<'_>) -> Result<(), String> {
     let limit_us = window(clock, base.limit_s)?;
-    while ended(base, last)?.is_none() && inside(clock(), limit_us) {
+    while former_ended(base, last)?.is_none() && inside(clock(), limit_us) {
         pause(WATCH);
     }
     Ok(())
-}
-
-/// `ended` is [`former_end`] of the start `last`, with an error for an entry at the end record's name that is none of that
-/// start: read as no end it would leave a boundary that no second `mark` mends.
-fn ended(base: &Base, last: u64) -> Result<Option<(Option<String>, String)>, String> {
-    let end = || former_end(&base.state, last, base);
-    let name = record_name("end", last);
-    if let Some(end) = end()? {
-        return Ok(Some(end));
-    }
-    match std::fs::symlink_metadata(base.state.join(&name)) {
-        // The record can have come behind the first read.
-        Ok(_) => end()?
-            .map(Some)
-            .ok_or_else(|| format!("{name} is no end record of start {last}")),
-        Err(_) => Ok(None),
-    }
 }
 
 /// `marked` is the record of the start `waited`, with the ledger's lock that it was read under.
@@ -155,8 +138,11 @@ fn ended(base: &Base, last: u64) -> Result<Option<(Option<String>, String)>, Str
 ///
 /// 2 for a start that began behind the wait, another form and a ledger that another writer holds. 1 for a refused open; for a pending
 /// record that is no evidence of the start, that states no one reading of the ledger, no end of its stream or no four
-/// writes out together, or whose stream ended with no write on its way ([`Pending::in_flight`]); in the form `refused` for
-/// a late record that is absent or no late attempt, or in which the device accepted a command, which `late` tells; and
+/// writes out together, or whose stream ended with no write on its way ([`Pending::in_flight`]); for a write with no
+/// terminal where no end of the start is on record, since the disk states the stream's end once more behind the last one
+/// and the boundary names that record by its digest; in the form `refused` for a late record that is absent, no late
+/// attempt or of an earlier ask than the pending record, since the disk makes it at the hand-back behind its last ask, or
+/// in which the device accepted a command, which `late` tells; and
 /// for a ledger that does not open with the reading or holds no fill inside it, for which `probe` could ask.
 fn marked<'e>(
     exercise: &'e Exercise,
@@ -176,6 +162,7 @@ fn marked<'e>(
         )));
     }
     let listened = listening(dir).map_err(unmet)?;
+    let former_end = former_ended(base, last).map_err(unmet)?;
 
     let absent = |kind: &str| unmet(format!("{} does not stand", record_name(kind, last)));
     let pending = taken::<Pending>(base, last, bound).map_err(unmet)?;
@@ -193,10 +180,23 @@ fn marked<'e>(
             record_name(Pending::KIND, last)
         )));
     }
+    let out = |ended: &Ended| ended.outstanding > 0;
+    if former_end.is_none() && pending.ended.as_ref().is_some_and(out) {
+        return Err(unmet(format!(
+            "{} counts a write with no terminal and no end of the start is on record, so the disk can state that end once more",
+            record_name(Pending::KIND, last)
+        )));
+    }
     if form == Form::Refused {
         let late = taken::<Late>(base, last, bound).map_err(unmet)?;
         let late = late.ok_or_else(|| absent(Late::KIND))?;
         late.judged(own, PATIENCE_US).map_err(unmet)?;
+        if late.of.ask < pending.of.ask {
+            return Err(unmet(format!(
+                "{} names an earlier ask than the stream's record",
+                record_name(Late::KIND, last)
+            )));
+        }
         if !late.exact() {
             return Err(unmet(format!(
                 "{} states a command that the device accepted: the command late tells it",
@@ -247,7 +247,7 @@ fn marked<'e>(
         }),
         replies: Vec::new(),
         silent: None,
-        former_end: ended(base, last).map_err(unmet)?,
+        former_end,
     };
     Ok((record, book))
 }

@@ -26,6 +26,7 @@ use super::super::super::cell::ops::{Op, Outcome};
 use super::super::super::cell::owner::FORM;
 use super::super::super::cell::rules::{Arm, Event};
 use super::super::super::cell::state;
+use super::super::super::cell::units::digest_formed;
 use super::super::check::failed_as;
 use super::super::commands::STOP_REQUESTED;
 use super::super::crash::filled;
@@ -69,13 +70,14 @@ pub(super) struct Pairing {
 }
 
 /// `stream_of` reads the former's pending record at `path`, which is of the format and the cycle of `base`, stands in its
-/// own rendering and is no contradiction in itself ([`Pending::sound`]).
+/// own rendering, names its start by a digest and is no contradiction in itself ([`Pending::sound`]).
 fn stream_of(path: &Path, base: &Base) -> Result<Pending, String> {
     let name = path.file_name().unwrap_or_default().display();
     let named = |what: &str| format!("the former's {name} beside its open record {what}");
     let text = boundary::text_at(path).ok_or_else(|| named("does not read"))?;
     let record = serde_json::from_str::<Pending>(&text).ok();
-    let sound = |record: &Pending| record.of.form == FORM && record.sound();
+    let formed = |of: &Of| of.form == FORM && digest_formed(&of.started);
+    let sound = |record: &Pending| formed(&record.of) && record.sound();
     let record = record.filter(|record| line(record) == text && sound(record));
     let record = record.ok_or_else(|| named("is no pending record"))?;
     match (record.of.run.as_str(), record.of.cycle) == (base.run.as_str(), base.cycle) {
@@ -173,13 +175,14 @@ impl Carried {
     }
 
     /// `unrefused` is whether the former withdrew and its stream ended whole with no refused write, as behind a store client
-    /// that withdrew. A write with no terminal can have been refused.
+    /// that withdrew. A write with no terminal can have been refused, and a record that `mark` did not read tells of another
+    /// stream.
     fn unrefused(&self) -> bool {
         let ended = self
             .pending
             .as_ref()
             .ok()
-            .filter(|stream| !stream.deposed());
+            .filter(|stream| !stream.deposed() && stream.digest() == self.preempt.stream);
         let ended = ended.and_then(|stream| stream.ended.as_ref());
         self.withdrew() && ended.is_some_and(|ended| ended.outstanding == 0)
     }
@@ -293,7 +296,8 @@ impl Pairing {
     /// takes, with the word on the stream as its member `at_preempt`. Each rule stands ahead of the ones behind it:
     ///
     /// - A boundary of another start is `check:former`, in the place of a verdict that holds and of each standing failure that
-    ///   rests on the former's records. A hit of wrong bytes, `check:1` and `check:2`, stays.
+    ///   rests on the former's records. A hit of wrong bytes, `check:1` and `check:2`, stays, and so does the standing rule on
+    ///   the carried store where no key missed, as for a second host that opened cold.
     /// - A miss of a filled key is `check:missed-fill` in the place of the standing rule on it, or `check:6` where the former
     ///   acknowledged an act behind the boundary and the arm asks for that: a late invalidation of the key gives both, and
     ///   the miss alone would hide it.
@@ -311,8 +315,10 @@ impl Pairing {
         }
         let code = result["reason_code"].clone();
         let holds = result["ok"] == true;
+        let missed = Self::missed(result);
+        let rests = code == LATE || code == SILENT || code == UNKEPT && missed.is_some();
         if let Some(why) = self.other_start(carried)
-            && (holds || [UNKEPT, LATE, SILENT].iter().any(|rule| code == *rule))
+            && (holds || rests)
         {
             let beside = if holds {
                 String::new()
@@ -326,7 +332,7 @@ impl Pairing {
             (result["ok"], result["reason_code"]) = (true.into(), Value::Null);
         }
         let holds = result["ok"] == true;
-        if let Some(key) = Self::missed(result).filter(|_| holds || code == UNKEPT) {
+        if let Some(key) = missed.filter(|_| holds || code == UNKEPT) {
             told(format_args!(
                 "key {key}, whose last row inside the boundary is a fill, did not answer a hit"
             ));

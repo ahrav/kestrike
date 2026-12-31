@@ -871,7 +871,7 @@ pub(super) fn probing<C: Call>(
         );
     };
     // `ledger` holds the ledger lock until the final publication, so the length and digest read here match the
-    // ledger file at every publication.
+    // ledger file at every publication. The check holds the carried ledger to them and to the bytes of `pending`.
     let closed = match boundary::closed(&dir.join(LEDGER)) {
         Ok(closed) => closed,
         Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
@@ -925,9 +925,9 @@ pub(super) fn probing<C: Call>(
         Err(why) => return failed(&why),
     };
     let looked = silent.then(|| listening(dir));
-    // An owner that `probe` connected to and that then left an ask unanswered did not end ahead of the ask: whether the
-    // ask took effect is open, so a preempt's record does not state that silence as an end.
-    let left = pending && matches!(record.excluded, Excluded::Preempt(_));
+    // An owner that listened and gave no reply did not end ahead of `probe`: whether an ask took effect is open, so a
+    // preempt's record does not state that silence as an end.
+    let left = heard == Ok(true) && matches!(record.excluded, Excluded::Preempt(_));
     // When the second look fails after the pending publication, the final record keeps `Silent::Unanswered` and
     // includes the received replies. `probing` reports the look's failure if `publish` succeeds and the
     // publication failure otherwise.
@@ -943,9 +943,8 @@ pub(super) fn probing<C: Call>(
     // that this probe asked nothing. A preempt's record states the end once it is known, whoever answered.
     let former_end = match (&record.excluded, &heard, silent) {
         (Excluded::Preempt(_), ..) if record.former_end.is_some() => Ok(record.former_end.clone()),
-        (Excluded::Preempt(_), ..) | (_, Ok(false), Some(Silent::Ended)) => {
-            former_end(dir, last, base)
-        }
+        (Excluded::Preempt(_), ..) => former_ended(base, last),
+        (_, Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
         _ => Ok(None),
     };
     // A read of the end that fails behind the pending publication keeps the replies that came: they are published with no
@@ -964,7 +963,7 @@ pub(super) fn probing<C: Call>(
 }
 
 /// `former_end` is the cause the end record of the start `last` states, or none, with the record's modification time in whole seconds, and `None` where no end record of that start stands.
-pub(super) fn former_end(
+fn former_end(
     dir: &Path,
     last: u64,
     base: &Base,
@@ -974,6 +973,26 @@ pub(super) fn former_end(
     };
     let at = dated(written).ok_or("the end record's modification time is unread")?;
     Ok(Some((cause, at)))
+}
+
+/// `former_ended` is [`former_end`] of the start `last`, with an error for an entry at the end record's name that is none of
+/// that start: read as no end it would leave a boundary that no second `mark` mends.
+pub(super) fn former_ended(
+    base: &Base,
+    last: u64,
+) -> Result<Option<(Option<String>, String)>, String> {
+    let end = || former_end(&base.state, last, base);
+    let name = record_name("end", last);
+    if let Some(end) = end()? {
+        return Ok(Some(end));
+    }
+    match std::fs::symlink_metadata(base.state.join(&name)) {
+        // The record can have come behind the first read.
+        Ok(_) => end()?
+            .map(Some)
+            .ok_or_else(|| format!("{name} is no end record of start {last}")),
+        Err(_) => Ok(None),
+    }
 }
 
 fn unanswered(error: &str) -> bool {

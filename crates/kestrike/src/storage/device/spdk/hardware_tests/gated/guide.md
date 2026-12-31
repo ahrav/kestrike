@@ -789,8 +789,11 @@ refuses a later `mark`: one that ran ahead of the stream's end is asked again be
   of the ledger, states no end of its stream, as ahead of the preempt, or states no four writes out together;
 - the stream ended with every write landed, or failed with a status that deposes nobody: no write was on its way at the
   preempt;
-- in the form `refused`, the late record does not stand, is no late attempt, or states a command that the device
-  accepted. That command stays the finding of `late`;
+- the pending record counts a write with no terminal and no end of the start is on record. The disk states the stream's end
+  once more behind the last terminal, and the boundary names that record by its digest;
+- in the form `refused`, the late record does not stand, is no late attempt, names an earlier ask than the pending record, or
+  states a command that the device accepted. That command stays the finding of `late`;
+- an entry stands under the name of the former's end record and is none of that start;
 - the ledger does not open with the reading that the pending record states, or holds inside it no key whose last row is
   a fill, for which `probe` could ask.
 
@@ -801,8 +804,9 @@ repeats the number behind a `wipe`.
 asked as well where the boundary record is of another cycle or start than the last one, and where the ledger does not open
 with what `mark` read. It reads the ledger once more and writes that
 reading into the record, so a copy of the ledger that was taken ahead of it does not fit. A second `mark` and a second
-`probe` exit 2. An owner that it reached and that left an ask without a reply is `unanswered`, whatever a later look
-finds, and so is the record that stands while it asks.
+`probe` exit 2. An owner that listened as it began and that left an ask without a reply, or whose channel ended ahead of
+the first, is `unanswered`, whatever a later look finds, and so is the record that stands while it asks. Where an entry
+under the name of the end record is none of that start, `probe` keeps the replies, states no end and exits 1.
 
 `cell-boundary.<start>` of these forms is one line of JSON:
 
@@ -845,7 +849,7 @@ report.
 | the boundary's `form` is not that of the judged start, or its `excluded_by` is `listing` | exit 2 |
 | the peer's ledger does not open with the bytes of `pending`, `last_seq` is not the last row inside them, or the whole file is not the one of `ledger` | exit 2 |
 | the fence record would print no line at `successor`: no Preempt-and-Abort that names the former's key and succeeded, between a Report that shows the former alone holding and one that shows nothing of it left | no result. The reason names the first command that did not succeed. No row below is asked, but `check:1` and `check:2` stand ahead of it |
-| the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal or its start record | `check:former`, in the place of each finding below |
+| the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal or its start record | `check:former`, in the place of each finding below. A failure of the second host's own under `check:3`, as a cold open, stays |
 | the ledger holds a row behind `pending`, or the replies hold an acknowledged fill, a hit or a mismatched get | `check:6` |
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | the former gave fewer than two replies, and its end states a cause that is no loss of its registration | `check:6-silent` |
@@ -934,6 +938,8 @@ It leaves these open:
 - The successor's record names the former by its host and its session and not by its start record. A whole set of the
   former's files that an earlier launch of the same run, cycle, number and session left agrees with itself and is not
   told: a run's name is used once.
+- `mark` and `probe` wait on no entry that takes the place of a directory above the state directory. The crash check opens
+  those directories by its own hold, which can wait on a FIFO there.
 
 ## The clock's word
 

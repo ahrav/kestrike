@@ -43,6 +43,7 @@ use super::fence::Fence;
 use super::fence_tests::{Run, standing, without};
 use super::form::Form;
 use super::hosts_tests::{Plant, Step, stepped};
+use super::pairing::Pairing;
 use super::records::Pending;
 use super::verdict::Taking;
 use crate::bind::record_step::{RecordStep, scripted_run};
@@ -204,7 +205,7 @@ impl Crossing {
     /// `probes_as` has the former's owner answer the two asks with `replies`, or nobody listen, under the word `form`.
     fn probes_as(&self, form: Option<Form>, replies: Option<[Replied; 2]>) -> Run {
         let listens = replies.is_some();
-        let owner = |session| Owner(session, replies.unwrap().to_vec());
+        let owner = |session| Ok(Owner(session, replies.unwrap().to_vec()));
         self.probes_by(form, (&|_: &Path| Ok(listens), owner))
     }
 
@@ -212,7 +213,7 @@ impl Crossing {
     fn probes_by<C: Call>(
         &self,
         form: Option<Form>,
-        (listening, owner): (Listening<'_>, impl FnOnce(u64) -> C),
+        (listening, owner): (Listening<'_>, impl FnOnce(u64) -> Result<C, String>),
     ) -> Run {
         INSTANCE.set(Some(instance_of(&self.step, "former")));
         let (_, record) = successor_record(&self.second().setup, 1);
@@ -223,7 +224,7 @@ impl Crossing {
             _ => None,
         };
         let connect =
-            |_: &Exercise, _: &Pattern, opening: &Opening| Ok(owner(opening.session.unwrap()));
+            |_: &Exercise, _: &Pattern, opening: &Opening| owner(opening.session.unwrap());
         let mut out = Vec::new();
         let exercise = &self.former().exercise;
         let exit = probing(&var, exercise, own_euid(), (listening, connect), &mut out);
@@ -321,8 +322,11 @@ impl Crossing {
         if carried.pending.is_null() {
             std::fs::remove_file(stream).unwrap();
         } else {
-            let pending: Pending = serde_json::from_value(carried.pending.clone()).unwrap();
-            let text = line(&pending);
+            // A text that is no pending record is laid as it stands.
+            let text = match carried.pending.as_str() {
+                Some(text) => text.to_owned(),
+                None => line(&serde_json::from_value::<Pending>(carried.pending.clone()).unwrap()),
+            };
             // `mark` read the record that the caller carries, but where a case parts the two.
             if !carried.apart {
                 boundary["former"]["stream"] = sha256_of(text.as_bytes()).into();
@@ -606,6 +610,17 @@ fn mark_refuses_each_record_of_the_former_that_bounds_no_takeover_and_leaves_no_
     );
     let absent = late(&|record| record.extents[2].read = None);
     refused(1, absent, "a late record with no read of an extent");
+    let further = |text: &str| {
+        pending(text, &|record| {
+            record["ask"] = (record["ask"].as_u64().unwrap() + 1).into();
+        })
+    };
+    let early = without(dir, ("pending", 1), &further, || crossing.marks());
+    refused(
+        1,
+        early,
+        "a late record of an earlier ask than the stream's",
+    );
     let landed = super::records::Raw::Nvme(0);
     let taken = late(&|record| {
         record.extents[1].write.as_mut().unwrap().terminal = landed.into();
@@ -714,6 +729,32 @@ fn mark_waits_for_the_former_s_end_ahead_of_its_look_and_states_none_at_its_limi
         let (exit, _) = crossing.marks_by((Some(crossing.form), &[]), seen);
         (exit, pauses.get(), crossing.boundary().unwrap())
     };
+    // The disk states the stream's end once more behind its last terminal, and the boundary names that record by its
+    // digest. So `mark` takes a write with no terminal only where the start's end is on record.
+    let open = |text: &str| {
+        let mut record: Pending = serde_json::from_str(text).unwrap();
+        let ended = record.ended.as_mut().unwrap();
+        (ended.submitted, ended.outstanding) = (ended.submitted + 1, 1);
+        Some(line(&record))
+    };
+    std::fs::remove_file(&end).unwrap();
+    let early = without(dir, ("pending", 1), &open, || {
+        let mut now = 1_000;
+        let mut clock = || {
+            now += limit_us / 2;
+            Some(now)
+        };
+        let mut pause = |_| ();
+        let timing: Timing<'_> = (&mut clock, &mut pause);
+        crossing.marks_by((Some(crossing.form), &[]), (&|_: &Path| Ok(true), timing))
+    });
+    assert_eq!(early, (1, String::new()), "a write with no terminal");
+    assert_eq!(crossing.boundary(), None);
+    crossing.ends(&cause);
+    let ended = without(dir, ("pending", 1), &open, || crossing.marks());
+    assert_eq!(ended.0, 0, "beside the start's end");
+    std::fs::remove_file(dir.join(record_name("boundary", 1))).unwrap();
+
     let (exit, pauses, marked) = waits(true);
     assert_eq!((exit, pauses), (0, 3), "the end came at the third pause");
     let stated = (&marked["former_end"]["cause"], &marked["listened"]);
@@ -742,21 +783,21 @@ fn mark_takes_no_start_that_began_behind_its_wait() {
     let dir = crossing.former().dir();
     let (end, cause) = (dir.join(record_name("end", 1)), crossing.cause());
     let own = state::read(dir, "cell-start.1").unwrap().unwrap();
+    let naming = ["cell-takeover.1", "cell-pending.1"];
     let mut clock = || Some(1_000_u64);
-    // The launch behind a wipe leaves another start record under the number, and its stream names that one.
+    // The launch behind a wipe leaves another start record under the number, and its form and its stream name that one.
     let relaunched = |record: &str| {
         let later = record.replace("\"monotonic_us\":", "\"monotonic_us\":7");
         assert_ne!(later, record);
-        let named = |text: &str| {
-            let (from, to) = (sha256_of(record.as_bytes()), sha256_of(later.as_bytes()));
-            Some(text.replace(&from, &to))
-        };
+        let (from, to) = (sha256_of(record.as_bytes()), sha256_of(later.as_bytes()));
         state::publish(dir, "cell-start.1", later.as_bytes()).unwrap();
-        let stream = state::read(dir, "cell-pending.1").unwrap().unwrap();
-        let stream = named(&stream).unwrap();
-        state::publish(dir, "cell-pending.1", stream.as_bytes()).unwrap();
+        for name in naming {
+            let text = state::read(dir, name).unwrap().unwrap();
+            assert!(text.contains(&from), "{name}");
+            state::publish(dir, name, text.replace(&from, &to).as_bytes()).unwrap();
+        }
     };
-    let stream = state::read(dir, "cell-pending.1").unwrap().unwrap();
+    let stood = naming.map(|name| (name, state::read(dir, name).unwrap().unwrap()));
     std::fs::remove_file(&end).unwrap();
     let mut pause = |_| {
         crossing.ends(&cause);
@@ -767,7 +808,7 @@ fn mark_takes_no_start_that_began_behind_its_wait() {
     let (exit, out) = crossing.marks_by((Some(crossing.form), &[]), seen);
     assert_eq!((exit, out), (2, String::new()), "the same number");
     assert_eq!(standing(dir, "boundary", 1), None);
-    for (name, text) in [("cell-start.1", &own), ("cell-pending.1", &stream)] {
+    for (name, text) in stood.iter().chain([&("cell-start.1", own.clone())]) {
         state::publish(dir, name, text.as_bytes()).unwrap();
     }
 
@@ -783,7 +824,12 @@ fn mark_takes_no_start_that_began_behind_its_wait() {
                 continue;
             };
             let text = state::read(dir, &name).unwrap().unwrap();
-            let later = text.replace("\"ordinal\":1", "\"ordinal\":2");
+            let second = |text: &str| text.replace("\"ordinal\":1", "\"ordinal\":2");
+            let (from, to) = (
+                sha256_of(own.as_bytes()),
+                sha256_of(second(&own).as_bytes()),
+            );
+            let later = second(&text).replace(&from, &to);
             state::publish(dir, &record_name(kind, 2), later.as_bytes()).unwrap();
         }
     };
@@ -1075,6 +1121,37 @@ fn a_withdrawn_former_with_no_record_of_its_stream_s_end_is_no_result_and_no_fin
         all.pending["ended"] = json!({"submitted": 4, "terminals": refused, "outstanding": 1});
     });
     withheld(&contradicts, "is no pending record");
+    for text in ["{\n", "{}\n", "[]"] {
+        let malformed = crossing.checks(|all| {
+            all.boundary["former_end"]["cause"] = "Exit::Rerun(Withdrawn)".into();
+            all.pending = text.into();
+        });
+        withheld(&malformed, "is no pending record");
+    }
+    // Another stream of the same start, whose every write landed, is none that this withdrawal is judged by.
+    let another = crossing.checks(|all| {
+        all.boundary["former_end"]["cause"] = "Exit::Rerun(Withdrawn)".into();
+        all.apart = true;
+        landed(&mut all.pending);
+    });
+    withheld(&another, "is another one than mark read");
+}
+
+/// A start of the former that the records name otherwise stands in the place of a failure that rests on those records, as a
+/// key that missed. It hides no failure of the second host's own under the same rule: one that opened cold missed no key
+/// that the check owes.
+#[test]
+fn another_start_of_the_former_hides_no_failure_of_the_second_host_s_own() {
+    let crossing = Crossing::new(Form::Foreign, Plant::Aborts);
+    let mut carried = crossing.carried();
+    carried.pending["started"] = digits("0").into();
+    let pairing = Pairing::of(&crossing.lays(&carried), 1, crossing.form);
+    for (missed, expected) in [(json!([]), "check:3"), (json!([0]), "check:former")] {
+        let inherited = json!({"missed": missed, "excused": []});
+        let mut result = json!({"ok": false, "reason_code": "check:3", "inherited": inherited});
+        pairing.judged(&mut result);
+        assert_eq!(result["reason_code"], expected);
+    }
 }
 
 /// A former that acknowledges the fill of `probe` and then falls silent is late by that one reply, also where it ends
@@ -1087,10 +1164,12 @@ fn a_former_that_acknowledges_and_falls_silent_is_late_and_a_probe_cut_short_pas
     let stood = RefCell::new(None);
     let looks = Cell::new(0);
     let listening = |_: &Path| Ok(looks.replace(looks.get() + 1) == 0);
-    let owner = |session| Falls {
-        session,
-        crossing: &crossing,
-        stood: &stood,
+    let owner = |session| {
+        Ok(Falls {
+            session,
+            crossing: &crossing,
+            stood: &stood,
+        })
     };
     let (exit, _) = crossing.probes_by(Some(crossing.form), (&listening, owner));
     assert_eq!(exit, 0);
@@ -1566,8 +1645,13 @@ fn a_cycle_whose_records_contradict_themselves_or_show_no_kept_fill_is_no_result
         all.pending["ask"] = (all.pending["ask"].as_u64().unwrap() + 1).into();
     });
     withheld(&other, "is another one than mark read");
-    for (member, value) in [("form", 2), ("first", 0)] {
-        let judged = crossing.checks(|all| all.pending[member] = value.into());
+    let changes: [(&str, Value); 3] = [
+        ("form", 2.into()),
+        ("first", 0.into()),
+        ("started", "no digest".into()),
+    ];
+    for (member, value) in changes {
+        let judged = crossing.checks(|all| all.pending[member] = value);
         withheld(&judged, "is no pending record");
     }
     // An overwrite asked behind the readback whose number it names, both of one tenure.
@@ -1691,24 +1775,52 @@ fn probe_asks_nothing_over_another_start_s_record_and_keeps_each_reply() {
     });
     let unended = |text: &str| changing(text, |record| record["former_end"] = Value::Null);
     let end = dir.join("cell-end.1");
-    // The end leaves its place behind the look at the listener, which `probe` makes ahead of its first ask.
-    let listening = |_: &Path| {
-        std::fs::remove_file(&end).unwrap();
-        std::fs::create_dir(&end).unwrap();
-        Ok(true)
-    };
-    let owner = |session| Owner(session, late().unwrap().to_vec());
-    without(dir, ("boundary", 1), &unended, || {
-        let ran = crossing.probes_by(Some(crossing.form), (&listening, owner));
-        assert_eq!(ran, (1, String::new()), "the end does not read");
-        let record = crossing.boundary().unwrap();
-        assert_eq!(
-            record["replies"],
-            json!([["fill", "acked"], ["get", "miss"]])
-        );
-        assert_eq!(record["former_end"], Value::Null);
-        assert_eq!(told(&crossing.checks(|_| {})), "check:6");
-    });
+    let ended = std::fs::read(&end).unwrap();
+    for directory in [true, false] {
+        // The end leaves its place behind the look at the listener, which `probe` makes ahead of its first ask.
+        let listening = |_: &Path| {
+            std::fs::remove_file(&end).unwrap();
+            match directory {
+                true => std::fs::create_dir(&end).unwrap(),
+                false => std::fs::write(&end, "{}\n").unwrap(),
+            }
+            Ok(true)
+        };
+        let owner = |session| Ok(Owner(session, late().unwrap().to_vec()));
+        without(dir, ("boundary", 1), &unended, || {
+            let ran = crossing.probes_by(Some(crossing.form), (&listening, owner));
+            assert_eq!(ran, (1, String::new()), "the end does not read");
+            let record = crossing.boundary().unwrap();
+            assert_eq!(
+                record["replies"],
+                json!([["fill", "acked"], ["get", "miss"]])
+            );
+            assert_eq!(record["former_end"], Value::Null);
+            assert_eq!(told(&crossing.checks(|_| {})), "check:6");
+            assert_eq!(crossing.probes().0, 2, "a second probe");
+        });
+        match directory {
+            true => std::fs::remove_dir(&end).unwrap(),
+            false => std::fs::remove_file(&end).unwrap(),
+        }
+        std::fs::write(&end, &ended).unwrap();
+    }
+    // An owner that listened and whose channel ended at the connect was asked nothing, and did not end ahead of `probe`.
+    let looks = Cell::new(0);
+    let listening = |_: &Path| Ok(looks.replace(looks.get() + 1) == 0);
+    let gone = |_| Err::<Owner, _>("the channel ended".to_owned());
+    assert_eq!(
+        crossing
+            .probes_by(Some(crossing.form), (&listening, gone))
+            .0,
+        0
+    );
+    let record = crossing.boundary().unwrap();
+    assert_eq!(
+        (&record["replies"], &record["silent"]),
+        (&json!([]), &json!("unanswered"))
+    );
+    withheld(&crossing.checks(|_| {}), "left unanswered");
 }
 
 /// The whole step passes in both forms, and the record states each member as the former's own files give it. The word of
