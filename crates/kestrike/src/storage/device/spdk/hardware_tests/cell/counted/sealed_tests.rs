@@ -693,23 +693,37 @@ fn plays_whole(kind: DeviceKind) {
     let lived = cell.live(4, &[Ask::Sealed(steady)]).expect("a cold life");
     let round = &lived.rounds[0];
     let sent: Vec<_> = round.sends.iter().zip(&round.answers).collect();
-    let mut held = std::collections::BTreeSet::new();
-    for pair in sent.chunks(2) {
-        let [(get, answer), (fill, stored)] = pair else {
-            panic!("a get stands ahead of its fill");
-        };
-        assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
-        if held.insert(get.key) {
-            assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
-            assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
-            assert!(stored.sent >= answer.end);
-        } else {
-            let ends = (answer.end_kind, stored.end_kind);
-            assert_eq!(ends, (End::Hit, End::Unsent));
-        }
+    let pairs = || {
+        sent.chunks(2).map(|pair| {
+            let [(get, answer), (fill, stored)] = pair else {
+                panic!("a get stands ahead of its fill");
+            };
+            assert_eq!((get.op, fill.op, fill.key), (Op::Get, Op::Fill, get.key));
+            (get.key, *answer, *stored)
+        })
+    };
+    let mut filled = std::collections::BTreeMap::new();
+    for (key, answer, stored) in pairs().filter(|(.., stored)| stored.end_kind != End::Unsent) {
+        assert!(answer.end_kind.missed(), "a lost key: {answer:?}");
+        assert_eq!(stored.end_kind, End::Stored, "one fill follows the miss");
+        assert!(stored.sent >= answer.end);
+        assert_eq!(filled.insert(key, stored.end), None, "one fill a key");
     }
+    // Two gets of one key can be out together where the host stands still between them. Then the later one can miss as well,
+    // and the peer sends one fill for both. A get that went behind that fill's end hits.
+    let mut behind = 0;
+    for (key, answer, _) in pairs().filter(|(.., stored)| stored.end_kind == End::Unsent) {
+        let end = filled.get(&key).expect("the key's one fill");
+        let beside = answer.sent <= *end;
+        assert!(
+            answer.end_kind == End::Hit || beside && answer.end_kind.missed(),
+            "behind the key's fill, which ended at {end}: {answer:?}"
+        );
+        behind += usize::from(!beside);
+    }
+    assert!(behind > 0, "no get went behind its key's fill");
     assert!(
-        held.len() > KEYS as usize,
+        filled.len() > KEYS as usize,
         "laid keys and new ones were lost"
     );
 }
