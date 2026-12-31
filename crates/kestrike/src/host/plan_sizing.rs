@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddrV4};
 use std::path::PathBuf;
 
 use super::{Form, Plan, Refused, carried, pass_ns, pass_units, unit_ns};
-use crate::bind::NvmeBinding;
+use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
 use crate::failover::records::{Layout, delta_blocks};
@@ -36,6 +36,9 @@ pub struct Sizing {
     pub fills: u64,
     /// The name of each device kind and its pressed journal rate in blocks per second.
     pub journal: [(&'static str, u64); 3],
+    /// The name of the plan's kind where the plan is of a volume that stands. The entry of `journal` under that name is
+    /// then the volume's own, and the two others are of no volume.
+    pub standing: Option<&'static str>,
     /// Bytes of the huge pages that the arena maps, a multiple of `arena_page`.
     pub arena_bytes: u64,
     /// Bytes of one page of the arena.
@@ -72,6 +75,26 @@ impl Sizing {
         rates: Option<(u64, u64)>,
         kind: Option<&NvmeBinding>,
     ) -> Result<Self, Refused> {
+        Self::over(
+            volume_bytes,
+            keys_max,
+            object_bytes,
+            engine_bytes,
+            rates,
+            (kind, None),
+        )
+    }
+
+    /// The figures of a start over a volume whose record holds the layout `recorded` ([`Plan::recorded`]), or of a
+    /// start over a new volume where it is `None` ([`Plan::starting`]).
+    pub fn over(
+        volume_bytes: u64,
+        keys_max: u64,
+        object_bytes: u64,
+        engine_bytes: impl Into<Option<u64>>,
+        rates: Option<(u64, u64)>,
+        (kind, recorded): (Option<&NvmeBinding>, Option<&Layout>),
+    ) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let (volume_iops, volume_bytes_per_sec) = rates.unzip();
         let config = Config {
@@ -80,10 +103,16 @@ impl Sizing {
             ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
         };
         let mapped = kind.filter(|entry| entry.kind != AttachShape::UNMAPPED);
-        Self::planned(&config, Plan::starting(&config, CpuSet::empty(), mapped)?)
+        let plan = match recorded {
+            Some(recorded) => Plan::recorded(&config, CpuSet::empty(), mapped, recorded)?,
+            None => Plan::starting(&config, CpuSet::empty(), mapped)?,
+        };
+        let own = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
+        Self::planned(&config, plan, recorded.map(|_| own))
     }
 
-    fn planned(config: &Config, plan: Plan) -> Result<Self, Refused> {
+    /// `standing` is the plan's kind where the plan is of a volume that stands.
+    fn planned(config: &Config, plan: Plan, standing: Option<DeviceKind>) -> Result<Self, Refused> {
         let unkeyed = |refusal: String| Refused { keys: &[], refusal };
         let mut bare = plan.configured;
         bare.volume.kept_tails = 0;
@@ -104,13 +133,16 @@ impl Sizing {
             let volume = config.volume_bytes;
             let pass = (pass_ns, pass_units(config.keys_max));
             let most = AttachShape::new_delta_region(kind, rates, pass, volume);
-            let layout = Plan::laid(
-                config,
-                Form {
-                    most,
-                    ..plan.region.0
-                },
-            )?;
+            let layout = match standing {
+                Some(_) => plan.layout,
+                None => Plan::laid(
+                    config,
+                    Form {
+                        most,
+                        ..plan.region.0
+                    },
+                )?,
+            };
             Some((kind.name(), carried(&layout, interval)?))
         });
         let [Some(ebs), Some(nvme), Some(hdd)] = journal else {
@@ -133,6 +165,7 @@ impl Sizing {
             rest,
             fills: slots as u64 * 1_000 / Rest::CALLS_WAIT_MS,
             journal: [ebs, nvme, hdd],
+            standing: standing.map(DeviceKind::name),
             arena_bytes: plan.backing().map_err(unkeyed)?,
             arena_page: plan.arena().hugepage.bytes() as u64,
             open_writes: plan.shaped().open_writes,
