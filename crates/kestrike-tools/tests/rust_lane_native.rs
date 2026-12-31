@@ -12,7 +12,10 @@
 //! the listing case, the renamed-checkout case, the module case, the lookup case, the exchange case, the FIFO case
 //! and the attribute case. They also need `git`, `cp` and `install` on `PATH`, the
 //! renamed-checkout case and the exchange case `mv`, and the FIFO case `mkfifo`: each starts the
-//! host's `git` on a scratch repository. The module case gives `build` a home of its own and
+//! host's `git` on a scratch repository. So does the case of the five unused libraries, which
+//! starts the word `apply` of the tool `native-install` through the checkout's launcher on such
+//! a repository and runs no `install.sh build`: it needs `git` and the pinned toolchain alone.
+//! The module case gives `build` a home of its own and
 //! reads the test process's `HOME` for the toolchain where `RUSTUP_HOME` or `CARGO_HOME` is unset.
 //! The lineage case also needs the
 //! pinned toolchain, with which the checkout's launcher builds the tool `lane-read` that the
@@ -2077,10 +2080,6 @@ fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahe
     let head = record_head(&machine, HEADER_DIGEST);
     let krate = scratch_crate(&lane);
     let record = stub_record(&krate, &machine);
-    patch_set(
-        &krate,
-        &[("0001-top.patch", one_line_patch("top.c", "one", "two"))],
-    );
     let cc = executable_on("cc", &own_path());
     let numa = "numaif.h";
     let (backtrace, postcopy) = ("execinfo.h", "linux/userfaultfd.h");
@@ -3035,36 +3034,73 @@ endif
 ";
 
 /// The five libraries no part of the install uses: the variable that holds the configuration's
-/// lookup of each, and the line it writes into `rte_build_config.h` where the lookup finds one.
+/// lookup of each, and that lookup as the pinned text holds it.
 const UNUSED_LOOKUPS: [(&str, &str); 5] = [
-    ("fdt_dep", "dpdk_conf.set10('RTE_HAS_LIBFDT', true)"),
-    ("libarchive", "dpdk_conf.set('RTE_HAS_LIBARCHIVE', 1)"),
-    ("libbsd", "dpdk_conf.set('RTE_USE_LIBBSD', 1)"),
-    ("jansson_dep", "dpdk_conf.set('RTE_HAS_JANSSON', 1)"),
-    ("pcap_dep", "dpdk_conf.set('RTE_HAS_LIBPCAP', 1)"),
+    ("fdt_dep", "cc.find_library('fdt', required: false)"),
+    (
+        "libarchive",
+        "dependency('libarchive', required: false, method: 'pkg-config')",
+    ),
+    (
+        "libbsd",
+        "dependency('libbsd', required: false, method: 'pkg-config')",
+    ),
+    (
+        "jansson_dep",
+        "dependency('jansson', required: false, method: 'pkg-config')",
+    ),
+    (
+        "pcap_dep",
+        "dependency('libpcap', required: false, method: 'pkg-config')",
+    ),
 ];
 
-/// The lookups that the host of each install record answers with "found", as the pinned text
-/// holds them: the records' headers hold the lines they write.
-const KEPT_LOOKUPS: [&str; 4] = [
-    "    numa_dep = cc.find_library('numa', required: false)",
-    "    if numa_dep.found() and cc.has_header('numaif.h')",
-    "dpdk_conf.set('RTE_BACKTRACE', cc.has_header('execinfo.h') or is_windows)",
-    "openssl_dep = dependency('openssl', required: false, method: 'pkg-config')",
-];
+/// The compiler's second lookup of libpcap, as the pinned text holds it.
+const PCAP_BY_THE_COMPILER: &str = "if not pcap_dep.found()
+    # pcap got a pkg-config file only in 1.9.0
+    pcap_dep = cc.find_library(pcap_lib, required: false)
+endif
+";
+
+/// The names of `directory` that the install takes as patches, as the tool's word `patches`
+/// takes them: a name that opens with a dot or ends otherwise than in `.patch` is none, and
+/// the caller opens no such entry.
+fn patch_names(directory: &Path) -> Vec<OsString> {
+    let taken = |name: &OsString| {
+        let name = name.as_bytes();
+        !name.starts_with(b".") && name.ends_with(b".patch")
+    };
+    entries(directory).into_iter().filter(taken).collect()
+}
+
+/// Beside one patch stand a copy an editor left, a hidden file and a directory: the scan names
+/// the patch alone. A scan that read each entry stops at the directory, and one that took each
+/// name that holds `.patch` counts the editor's copy as a second patch of the same file.
+#[test]
+fn the_scan_of_a_patch_directory_names_the_entries_the_install_takes_alone() {
+    let lane = Lane::new();
+    let directory = lane.path("patches");
+    made(&directory.join("notes.patch.d"));
+    for name in ["0001-one.patch", "0001-one.patch.orig", ".0002-two.patch"] {
+        written(&directory.join(name), "+++ b/dpdk/config/meson.build\n");
+    }
+    assert_eq!(patch_names(&directory), [OsString::from("0001-one.patch")]);
+}
 
 /// An install record's header digest covers `rte_build_config.h`, into which the pinned DPDK's
 /// configuration writes a line for each of five libraries it finds on the build host, so a host
 /// with the development files of one built headers no record holds. The case applies the
 /// checkout's patches that name the configuration's file to [`HOST_LOOKUPS`], through the word
 /// `apply` of the tool `native-install`, as `install.sh build` applies them. One patch names
-/// that file. Behind it each of the five lookups is one assignment of Meson's dependency that
-/// is never found, so no answer of a build host reaches the header, and the line the lookup
-/// guards still stands behind it: the patch edits what the configuration is given, and the
-/// header's lines are the configuration's own. The lookups the records' hosts answer with
-/// "found" stand as the pinned text holds them. A checkout with no such patch fails the case at
-/// the count of patches, and one whose patch leaves the compiler's second lookup of libpcap in
-/// place at that library's assignments.
+/// that file. The patched text is the pinned text with two kinds of change and no other: each
+/// of the five lookups, which the pinned text holds once, is one assignment of Meson's
+/// dependency that is never found, and the compiler's second lookup of libpcap is gone. So no
+/// answer of a build host reaches the header, each line the configuration writes still stands
+/// inside the condition of its lookup, and the lookups the records' hosts answer with "found"
+/// stand as the pinned text holds them. A checkout with no such patch fails the case at the
+/// count of patches. A patch that leaves the compiler's second lookup of libpcap in place,
+/// moves a line of the header out of its condition or takes out a lookup of the records' hosts
+/// fails it at the text. The case reads the patched text and runs no configuration.
 #[test]
 fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_found() {
     let lane = Lane::new();
@@ -3078,7 +3114,7 @@ fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_fo
     assert_eq!(init.code, Some(0), "{}", init.stderr);
     let patches = top().join(PATCHES);
     let mut changing = Vec::new();
-    for name in entries(&patches) {
+    for name in patch_names(&patches) {
         let text = bytes(&patches.join(&name));
         if String::from_utf8_lossy(&text).contains("\n+++ b/dpdk/config/meson.build\n") {
             written(&root.join("patches").join(&name), &text);
@@ -3099,33 +3135,16 @@ fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_fo
         .arg(&tree);
     let applied = lane.run(apply);
     assert_eq!(applied.code, Some(0), "{}", applied.stderr);
-    let patched = read(&file);
-    let assigned = |variable: &str| -> Vec<&str> {
-        let opening = format!("{variable} = ");
-        patched
-            .lines()
-            .filter_map(|line| line.trim_start().strip_prefix(&opening))
-            .collect()
-    };
-    for (variable, line) in UNUSED_LOOKUPS {
-        assert_eq!(
-            assigned(variable),
-            ["dependency('', required: false)"],
-            "{variable}:\n{patched}"
-        );
-        let guard = patched.find(&format!("\nif {variable}.found()"));
-        let guarded = patched.find(line);
-        assert!(
-            guard.is_some() && guard < guarded,
-            "{line} stands behind the lookup {variable}:\n{patched}"
-        );
+    let mut expected = HOST_LOOKUPS.to_owned();
+    for (variable, lookup) in UNUSED_LOOKUPS {
+        let pinned = format!("\n{variable} = {lookup}\n");
+        let held = format!("\n{variable} = dependency('', required: false)\n");
+        assert_eq!(expected.matches(&pinned).count(), 1, "{variable}");
+        expected = expected.replacen(&pinned, &held, 1);
     }
-    for kept in KEPT_LOOKUPS {
-        assert!(
-            patched.lines().any(|line| line == kept),
-            "the patched text holds no line `{kept}`:\n{patched}"
-        );
-    }
+    assert_eq!(expected.matches(PCAP_BY_THE_COMPILER).count(), 1);
+    expected = expected.replacen(PCAP_BY_THE_COMPILER, "", 1);
+    assert_eq!(read(&file), expected);
 }
 
 #[test]
