@@ -1451,6 +1451,14 @@ rate, on a second such volume, it was 703 in four and 1,253 in eight: eight fill
 the write slots, so the count of open writes decides. A put in eight that this
 count chose was not read. One run each, by builds that cut every large put alike.
 
+A put that finds no write slot free waits for one. On an `ebs` volume that states
+fewer than 64,000 operations a second, or none, it also joins a write that is
+still open where its record begins at that write's end, and takes no slot
+(`AttachShape::joins_stalled`). The owner's start charges 2,048 bytes for it. An
+owner at 64,000 operations or more joins none, and none on `nvme` or on `hdd`. The
+joins were read on a drive under that rate and met their bar there; the campaign
+holds the record. No `ebs` volume at that rate or above was read with them.
+
 An owner whose file states more than 2,980,000,000 bytes a second checks the
 bodies of its uploads and of its hits on one thread beside its own, bound to
 a CPU on which it polls without rest (`AttachShape::body_checkers` in
@@ -2360,7 +2368,7 @@ one journal command, where it held 262,144: the arena of an owner on `hdd`
 grows by 12,582,912 bytes, 6 pages of 2 MiB. With one client, 1,024 keys and an `object_bytes` of 253,888 on a
 volume of 1 GiB, an owner on `hdd` charges 95,114,188 bytes inside its
 start's allowance for the arena, a cold attach, the endpoint, the native
-stages and the capture's side list, where one on `ebs` charges 58,698,884;
+stages and the capture's side list, where one on `ebs` charges 58,700,932;
 the charge grows with `keys_max`.
 
 Each of the 32 puts on `hdd` has a waiting place for a free run of units and

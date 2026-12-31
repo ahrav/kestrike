@@ -1526,6 +1526,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
         few.others + 1
     ));
+    page.states(&format!(
+        "On an `ebs` volume that states fewer than {} operations a second, or none, it also joins a write that is still \
+         open where its record begins at that write's end, and takes no slot (`AttachShape::joins_stalled`). The owner's \
+         start charges 2,048 bytes for it.",
+        grouped(crate::storage::device::STALLED_JOINS_UNDER)
+    ));
     let lone = AttachShape::facts(DeviceKind::Hdd).few_writes;
     let lone = lone.expect("the row of hdd states it");
     assert_eq!((lone.others, lone.parts), (0, 8));

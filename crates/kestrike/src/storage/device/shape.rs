@@ -616,7 +616,7 @@ const FAST_WRITES: u32 = 61;
 /// An `ebs` volume that states fewer operations a second than this, or none, joins its stalled uploads
 /// ([`AttachShape::joins_stalled`]). The joins met their bar on a volume under this edge. None at it or above was read with
 /// this form of them.
-const STALLED_JOINS_UNDER: u64 = 64_000;
+pub(crate) const STALLED_JOINS_UNDER: u64 = 64_000;
 
 fn rate_need(operations: u64) -> u32 {
     let commands = u128::from(operations) * u128::from(RATE_NEED_US) / 1_000_000;

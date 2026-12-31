@@ -221,6 +221,8 @@ pub use reservation::{
     ReservationLimits, ReservationLimitsError, SelfPreempt, check_own_record,
     parse_extended_report, report_exhid,
 };
+#[cfg(test)]
+pub(crate) use shape::STALLED_JOINS_UNDER;
 pub(crate) use shape::ShapeHeld;
 pub use shape::{
     AttachShape, DriverGrant, HostGrant, PUTS_MAX, PutClass, RATE_NEED_US, REPORT_SERVICE_US,
