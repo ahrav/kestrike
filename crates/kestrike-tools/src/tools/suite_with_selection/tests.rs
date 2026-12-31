@@ -245,9 +245,8 @@ fn the_entry_s_open_for_appending_takes_no_entry_of_a_directory_that_is_no_procf
     let checked = open_at(None, &named(&stream), libc::O_PATH).expect("the look opens");
     let found = checked.metadata().expect("the look gives its status");
     let fifo = numbers.join(checked.as_raw_fd().to_string());
-    // SAFETY: `mkfifo` reads a NUL-terminated path, which outlives the call, and a mode.
-    let made = unsafe { libc::mkfifo(named(&fifo).as_ptr(), 0o600) };
-    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    let mode = rustix::fs::Mode::from_raw_mode(0o600);
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, mode).expect("the FIFO is made");
     let reader = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -996,17 +995,35 @@ fn the_reader_finds_in_two_pieces_the_markers_of_the_whole_text() {
 /// each no UTF-8 text reads as four replacement characters, 12 bytes, and is the fault; a line of
 /// two such bytes reads as 6 bytes and is taken, and the marker behind it is found. A reader that
 /// leaves the decoded line to the bound of the selector's reader, 256 MiB, takes the first line.
+/// With a bound of 9 bytes, three such bytes read as 9 and are taken, and one byte of text more is the
+/// fault. A line of 1,001 such bytes under a bound of 3,000 reads as 3,003, and the call that finds the
+/// fault asks the allocator for fewer bytes than that: a reader that decodes the line and then looks at
+/// its length asks for them.
 #[test]
 fn a_line_that_passes_the_bound_once_decoded_is_a_fault_ahead_of_its_copy() {
-    let said = "cannot look for a marker: a line of a standard-error file holds more than 8 bytes \
-                once its bytes that are no UTF-8 text read as the replacement character";
+    let said = |bound: u64| {
+        format!(
+            "cannot look for a marker: a line of a standard-error file holds more than {bound} bytes \
+             once its bytes that are no UTF-8 text read as the replacement character"
+        )
+    };
     let mut unread = io::sink();
     let mut longer = Markers::within(8, &mut unread);
-    assert_eq!(fault(longer.take(b"\xff\xff\xff\xff\n")), said);
+    assert_eq!(fault(longer.take(b"\xff\xff\xff\xff\n")), said(8));
     let mut spool = Vec::new();
     let mut within = Markers::within(8, &mut spool);
     within.take(b"\xff\xff\nKilled\n").unwrap();
     assert_eq!(found(&spool), ["Killed"]);
+    let mut edge = Markers::within(9, &mut unread);
+    edge.take(b"\xff\xff\xff\n")
+        .expect("a line of the bound's bytes");
+    assert_eq!(fault(edge.take(b"\xff\xff\xffa\n")), said(9));
+    let mut long = Markers::within(3000, &mut unread);
+    long.take(&[0xff; 1001])
+        .expect("the line is within the bound");
+    let (closed, bytes) = crate::heap::asked(|| long.close());
+    assert_eq!(fault(closed), said(3000));
+    assert!(bytes < 3003, "the close asked for {bytes} bytes");
 }
 
 /// A marker that its spool has no room for is a fault, also where the marker is short and stands in the
