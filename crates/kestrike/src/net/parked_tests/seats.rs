@@ -351,15 +351,21 @@ fn a_get_that_joined_no_fill_and_waits_for_a_read_seat_reads_the_object_its_key_
     });
 }
 
-/// The wait, in microseconds, of the GET that [`near_its_deadline`] parks: one millisecond, which the wire
+/// The wait, in microseconds, of the GET that [`near_its_deadline`] parks: two milliseconds, which the wire
 /// carries exactly.
-const WAIT_US: u64 = 1_000;
+const WAIT_US: u64 = 2_000;
 
-/// A joined GET whose seat comes `left_us` ahead of its deadline, on an owner whose egress is shaped at
-/// [`Shaper::FLOOR`], 500 bytes a microsecond: the GET's outcome, which version its bytes are, and the owner's
-/// count of reads refused because their bytes could not leave by their deadline. Time stands still from the
-/// GET's admission, so its deadline is that instant and [`WAIT_US`], and then steps once, to the instant the
-/// standing read returns at.
+/// The time ahead of a GET's deadline by which an owner whose egress is shaped wants the GET's bytes gone, in
+/// microseconds. It restates the owner's private margin, `DEADLINE_MARGIN_US` of `net/serve.rs`, which a case
+/// cannot name: where that margin changes, the case below fails, and this constant is the place to bring
+/// along.
+const MARGIN_US: u64 = 1_600;
+
+/// A joined GET whose seat comes `left_us` ahead of the instant its bytes are to be gone by, its deadline less
+/// [`MARGIN_US`], on an owner whose egress is shaped at [`Shaper::FLOOR`], 500 bytes a microsecond: the GET's
+/// outcome, which version its bytes are, and the owner's count of reads refused because their bytes could not
+/// leave by that instant. Time stands still from the GET's admission, so its deadline is that instant and
+/// [`WAIT_US`], and then steps once, to the instant the standing read returns at.
 fn near_its_deadline(left_us: u64) -> (Option<Outcome>, &'static str, u64) {
     let mut seen = None;
     scene(&PRINCIPALS, |mut scene| {
@@ -409,7 +415,7 @@ fn near_its_deadline(left_us: u64) -> (Option<Outcome>, &'static str, u64) {
         }
         let mut bytes = Vec::new();
         for _ in 0..2_000 {
-            instant(&mut scene, asked_us + WAIT_US - left_us);
+            instant(&mut scene, asked_us + WAIT_US - MARGIN_US - left_us);
             while let Some(fragment) = scene.clients[1].take(id) {
                 bytes.extend_from_slice(fragment.bytes());
             }
@@ -428,11 +434,12 @@ fn near_its_deadline(left_us: u64) -> (Option<Outcome>, &'static str, u64) {
 }
 
 /// The joined version's record takes three DATA frames of 17,598 wire bytes, which the floor carries in 36
-/// microseconds. A seat that comes 30 microseconds ahead of the GET's deadline starts no read: the GET's read
-/// passes the check of its version and its seat and is then refused by the shaped egress, as any read is, so
-/// the GET ends `RequestPressure` with no byte and the owner counts one deadline refusal. A seat that comes 500
-/// microseconds ahead reads the version. An owner whose versioned start left the egress admission out would
-/// start the first read and count no refusal.
+/// microseconds, and a shaped owner wants a GET's bytes gone 1.6 ms ahead of its deadline. A seat that comes 30
+/// microseconds ahead of that instant starts no read: the GET's read passes the check of its version and its
+/// seat and is then refused by the shaped egress, as any read is, so the GET ends `RequestPressure` with no
+/// byte and the owner counts one deadline refusal. A seat that comes 300 microseconds ahead of that instant
+/// reads the version. An owner whose versioned start left the egress admission out would start the first read
+/// and count no refusal, and an owner that refused every read a seat starts would refuse the second.
 #[test]
 fn a_joined_get_whose_seat_comes_too_late_for_the_shaped_egress_ends_request_pressure_and_counts_a_deadline_refusal()
  {
@@ -446,9 +453,9 @@ fn a_joined_get_whose_seat_comes_too_late_for_the_shaped_egress_ends_request_pre
         "30 us carry 15,000 bytes"
     );
     assert_eq!(
-        near_its_deadline(500),
+        near_its_deadline(300),
         (Some(Outcome::Complete), "the version it joined", 0),
-        "500 us carry 250,000 bytes"
+        "300 us carry 150,000 bytes"
     );
 }
 
