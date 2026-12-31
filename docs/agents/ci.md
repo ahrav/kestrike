@@ -1279,18 +1279,24 @@ and publication rules for both gates.
 A short batch has one to eight clean two-parent merges. Check each merge
 against its first parent and each head against its one merge base with
 that parent. Check the combined change too. Require the reserved tree
-and ordered heads. Every change must add or edit a regular UTF-8 text
-file in this list, with mode `100644` and at most 1 MiB per version.
+and ordered heads. A hold stops publication on either path.
 
-- The root `README.md`
-- A Markdown file directly under `docs/decisions/`
+Always take the full gate for a change under `crates/kestrike/src/storage/`
+or `crates/kestrike/src/failover/`, a frozen path, or a rule or program
+that controls either gate, the push lock, the publisher's choice of
+branch or the advance of `verified`. Take it for a manual resolution,
+deletion, rename, binary, change of mode or unknown path too. Check
+both sides of each change. Only regular UTF-8 text files of mode
+`100644` can qualify. Require the reviewer to confirm the scope.
 
-Check for readers in the suites the short gate would defer. If any
-depend on a changed file, take the full gate. For example, kernel tests
-read `docs/sizing.md` and files under `crates/kestrike-tools/tests/`.
-Also take the full gate for a deletion, rename, binary, change of mode,
-manual resolution, frozen path, gate or proof rule, or any change to
-storage, recovery or consensus. A hold stops publication on either path.
+The build lead keeps one table of classes in the shared queue. Start
+with documentation and the tools crate's tests. Record each class's
+exact paths, the two profile digests, comparison interval, full results,
+missed failures, supporting records and **live since** in UTC. Leave
+that last field empty until the class qualifies and the build lead
+enables it. Check the current table again under the push lock. Every
+path in every merge must match a live class. Conflicting entries,
+missing evidence or a different profile require the full gate.
 
 #### Running the checks
 
@@ -1298,19 +1304,24 @@ Keep [the per-merge checks](#a-landing-gate-outside-the-workflow),
 the batch check for Python, the full policy and lint groups, and all
 tests of `kestrike-tools`, including the atomic census cases and doc
 tests. Use separate target directories for lint, policy, library tests
-and the other tools tests. Keep the worker's build settings and thread
-limits. Workspace Clippy must cover all targets. Only the tests of the
-other crates may wait for the full gate. Record each result under its
-own profile. A short pass gives no credit toward a full result.
+and the other tools tests. In a separate directory run the `cell_unit`
+tests under `storage::device::spdk::hardware_tests::cell::peer_tests::`
+on four threads with the full gate's memory checks. Reject an empty
+selection. Keep the worker's other build settings and thread limits.
+Workspace Clippy must cover all targets. Only the remaining tests of
+other crates may wait. Record each result under its own profile.
+A short pass gives no credit toward a full result.
 
 For 24 hours compare both verdicts on the same reservations while
 the full result decides. Record both timings and every short pass with
 a full failure, including the failing commands. A full record can supply
 both verdicts when it covers every short command with the same inputs.
-Measure a separate short run for its elapsed time. A missing result gives
-no pass. Before switching, the build lead checks the records, resolves
-every discrepancy and adds coverage for any missed fault. After such a
-change, compare the new profile for another 24 hours.
+Measure a separate short run for its elapsed time. Keep the first
+failure even if a repeat passes. The build lead checks every discrepancy.
+A class needs a matching full record of a landing in the comparison or
+the preceding history. An unexplained discrepancy keeps it on full.
+If a missed failure stands after the permitted repeat, add the suite
+that caught it and compare the revised profile for another 24 hours.
 
 Before the switch, land the change that makes the
 [simulation publisher](sim-hosts.md#prepare-the-publisher) fetch
@@ -1344,6 +1355,14 @@ be treated as a worker loss.
 On failure the driver sets a shared hold and tells the build lead.
 Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-tests).
 
+- For a known intermittent test, the record must name the case and
+  its open issue from before the run. Repeat only the failing command
+  once, alone on the same commit with the same inputs. Keep both
+  results. If it passes, the build lead and hold owner can clear this
+  failure. Count the full gate as passed only when all its other
+  commands pass too. With no prior issue or a second failure, keep
+  the hold for a repair and its full pass. Assign an owner within an
+  hour of a case's third failure in a day.
 - For a proven host fault, the build lead and hold owner record the
   cause and the correction. Assign a healthy worker to the original
   reservation and repeat the full gate with the same inputs. Only
