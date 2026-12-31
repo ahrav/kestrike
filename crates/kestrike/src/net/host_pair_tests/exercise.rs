@@ -4387,6 +4387,54 @@ fn unmet_end(phase: &str, what: &str, binary: &str, config: &str, state: &std::p
     panic!("{line}");
 }
 
+/// Waits behind a takeover's kill until the service manager reads `unit` as `failed` or `inactive`,
+/// and gives that state. `show` reads the unit's `ActiveState` and gives the status of its read,
+/// `elapsed` the seconds since the signal, and `pause` waits between two reads.
+///
+/// # Errors
+///
+/// The words of a reading that does not show the unit's end, for the end of a cycle that is not met:
+/// a read that failed, and a state that is neither of the two [`UNIT_STATE_SECONDS`] behind the
+/// signal.
+fn unit_ended(
+    unit: &str,
+    show: &mut dyn FnMut() -> (Option<i32>, String),
+    elapsed: &mut dyn FnMut() -> u64,
+    pause: &mut dyn FnMut(),
+) -> Result<String, String> {
+    loop {
+        let (status, active) = show();
+        let active = active.trim_end();
+        if status != Some(0) {
+            return Err(format!(
+                "the state of {unit} does not read: systemctl ended at {status:?}: {active}"
+            ));
+        }
+        if active == "failed" || active == "inactive" {
+            return Ok(active.to_owned());
+        }
+        if elapsed() >= UNIT_STATE_SECONDS {
+            return Err(format!(
+                "{unit} reads {active} {UNIT_STATE_SECONDS} s behind its kill"
+            ));
+        }
+        pause();
+    }
+}
+
+/// Ends a kill form whose cycle is not met behind a stop that was asked or needs none: prints the
+/// line of the end and the rows of what stands ([`unmet_rows`]), asks no stop, and fails with the
+/// line. `phase` is `kill` or `restart` and `what` the reading that ended the cycle. The marker of
+/// exclusive use stays.
+fn unmet_stopped(phase: &str, what: &str, config: &str, state: &std::path::Path) -> ! {
+    let line = format!("observe: {phase}: the cycle is not met: {what}");
+    eprintln!("{line}");
+    for row in unmet_rows(config, state) {
+        eprintln!("{row}");
+    }
+    panic!("{line}");
+}
+
 /// The starts behind the kill of the second owner-side case on this host ([`restart_followed`]), whose
 /// lines it prints, and the incarnation of the child that serves: the supervisor's record of `state`,
 /// the mark of the boot in `state` beside the running boot's id, the host's IOMMU class `iommu` as the
@@ -4972,14 +5020,20 @@ fn supervised(beside: Beside) {
     };
     std::thread::sleep(rest);
     let (status, out) = ran(&binary, &["stop", "--config", &config]);
+    if kill && status != Some(0) {
+        // Behind a kill, a stop that failed ends the cycle with its rows and no second stop.
+        let what = format!("the case's stop ended at {status:?}: {}", out.trim_end());
+        unmet_stopped("restart", &what, &config, directory);
+    }
     assert_eq!(status, Some(0), "stop: {out}");
     // The release names the volume of the readiness line, so the bind tool holds its record to it.
     let release = release_words(&state, serving).expect("the readiness line names its volume");
     let (status, out) = ran(bind[0], &release);
-    assert_eq!(status, Some(0), "the release: {out}");
-    assert!(released(&out), "the release's verdict: {out}");
-    assert!(absent(), "the release left the mappings file");
-    eprintln!("observe: release status 0 with the verdict released and no mappings file");
+    match release_witnessed(status, &out, absent()) {
+        Ok(witness) => eprintln!("{witness}"),
+        Err(failed) if kill => unmet_stopped("restart", &failed, &config, directory),
+        Err(failed) => panic!("{failed}"),
+    }
     if kill {
         // The kill's reservation ends behind the release's verdict.
         exclusive_ended(&config);
@@ -6875,25 +6929,30 @@ fn succeeded(side: Side) {
                 std::path::Path::new(&state),
             );
             signalled(minute, owner, &mut checks, &mut signal);
+            // Behind the signal a reading that does not show the cycle takes the end of a cycle that
+            // is not met: the unit's stop asked once, the rows of what stands, and the failure.
+            let directory = std::path::Path::new(&state);
+            let unmet = |what: &str| -> ! { unmet_end("kill", what, &binary, &config, directory) };
             let show = ["show", "--property=ActiveState", "--value", unit.as_str()];
             let since = Instant::now();
-            let ended = loop {
-                let (status, state) = ran("systemctl", &show);
-                assert_eq!(status, Some(0), "the state of {unit}: {state}");
-                let state = state.trim_end().to_owned();
-                if state == "failed" || state == "inactive" {
-                    break state;
-                }
-                assert!(
-                    since.elapsed() < Duration::from_secs(UNIT_STATE_SECONDS),
-                    "{unit} reads {state} a minute behind its kill"
-                );
-                std::thread::sleep(Duration::from_millis(250));
-            };
+            let ended = unit_ended(
+                &unit,
+                &mut || ran("systemctl", &show),
+                &mut || since.elapsed().as_secs(),
+                &mut || std::thread::sleep(Duration::from_millis(250)),
+            );
+            let ended = ended.unwrap_or_else(|what| unmet(&what));
             // Behind the unit's end that child is still the record's newest, with no end or with an end
             // by the signal: a child that ended inside the serve time gives no readiness line.
-            killed_child(&recorded(), serving, true, &crate::bind::supervise::running)
-                .unwrap_or_else(|other| panic!("{other}"));
+            let runs = crate::bind::supervise::recorded(directory).map_err(|unread| {
+                format!("the supervisor's record does not read behind the kill: {unread}")
+            });
+            let child = runs.and_then(|runs| {
+                killed_child(&runs, serving, true, &crate::bind::supervise::running)
+            });
+            if let Err(other) = child {
+                unmet(&other);
+            }
             eprintln!("owner killed and its unit held stopped: unit={unit} state={ended}");
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
@@ -6912,18 +6971,26 @@ fn succeeded(side: Side) {
                 let ahead = sum();
                 let release = ["--release", "--state-dir", &state, "--volume", volume];
                 let (status, out, errors) = ran_both(bind[0], &release);
+                // Behind the kill a reading that does not show this end is a cycle that is not met:
+                // its line, the rows of what stands, and no stop of a unit that is held down.
+                let unmet = |what: &str| -> ! { unmet_stopped("kill", what, &config, directory) };
                 let (shown, state) = ran("systemctl", &show);
-                assert_eq!(shown, Some(0), "the state of {unit}: {state}");
+                if shown != Some(0) {
+                    unmet(&format!("the state of {unit} does not read: {state}"));
+                }
                 let running =
                     |run: &&crate::bind::supervise::Run| crate::bind::supervise::running(run);
+                let runs = crate::bind::supervise::recorded(directory).unwrap_or_else(|unread| {
+                    unmet(&format!("the supervisor's record does not read: {unread}"))
+                });
                 let kept = Kept {
                     release: (status, &out, &errors),
                     sums: [ahead, sum()],
                     unit: (&unit, state.trim_end()),
-                    running: recorded().iter().filter(running).count(),
+                    running: runs.iter().filter(running).count(),
                     boot: boot.as_deref().expect("the boot of the mark that was read"),
                 };
-                for line in kept.lines().unwrap_or_else(|failed| panic!("{failed}")) {
+                for line in kept.lines().unwrap_or_else(|failed| unmet(&failed)) {
                     eprintln!("{line}");
                 }
                 exclusive_kept(&config);
@@ -6958,7 +7025,14 @@ fn succeeded(side: Side) {
         &["--release", "--state-dir", &state, "--volume", volume],
     );
     let witness = release_witnessed(status, &out, absent());
-    eprintln!("{}", witness.unwrap_or_else(|failed| panic!("{failed}")));
+    match witness {
+        Ok(witness) => eprintln!("{witness}"),
+        // Behind the owner's kill a release that is not witnessed ends the cycle with its rows.
+        Err(failed) if matches!(side, Side::Owner) => {
+            unmet_stopped("kill", &failed, &config, std::path::Path::new(&state))
+        }
+        Err(failed) => panic!("{failed}"),
+    }
     if matches!(side, Side::Owner) {
         // No start makes a proof on the killed owner's host in the cycle: the kill's reservation
         // stays to the host's boot behind a release that gave the devices back as well.
@@ -7274,6 +7348,41 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
             "mask, show, look, kill".to_owned()
         )
     );
+
+    // Behind the kill the unit's end is waited for under a bound ([`unit_ended`]): a read that
+    // failed, and a unit that reads neither `failed` nor `inactive` 60 s behind the signal, give
+    // the words of a cycle that is not met. A wait that took a failed read for a state, or that
+    // had no bound, gives other words or none.
+    let ended = |states: &[(Option<i32>, &str)], seconds: &[u64]| {
+        let (looks, ticks) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+        let mut show = || {
+            looks.set(looks.get() + 1);
+            let (status, text) = states[(looks.get() - 1_usize).min(states.len() - 1)];
+            (status, text.to_owned())
+        };
+        let mut elapsed = || {
+            ticks.set(ticks.get() + 1);
+            seconds[(ticks.get() - 1_usize).min(seconds.len() - 1)]
+        };
+        unit_ended(unit, &mut show, &mut elapsed, &mut || {})
+    };
+    let (ok, down) = (Some(0), (Some(0), "failed\n"));
+    assert_eq!(
+        ended(&[(ok, "deactivating\n"), down], &[0]),
+        Ok("failed".to_owned())
+    );
+    assert_eq!(
+        ended(&[(ok, "inactive\n")], &[0]),
+        Ok("inactive".to_owned())
+    );
+    let unread = "the state of kestrike-owner@lab.service does not read: systemctl ended at \
+                  Some(1): no bus";
+    assert_eq!(
+        ended(&[(Some(1), "no bus\n")], &[0, 60]),
+        Err(unread.to_owned())
+    );
+    let late = "kestrike-owner@lab.service reads active 60 s behind its kill";
+    assert_eq!(ended(&[(ok, "active\n")], &[59, 60]), Err(late.to_owned()));
     let exited = format!("{served}{}", end(2, "exit=3"));
     let stopped = format!("{served}{}", end(2, "signal=15"));
     let restarted = format!("{exited}{}{}", start(3), serves(3));
