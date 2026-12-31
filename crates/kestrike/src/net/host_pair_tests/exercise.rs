@@ -2937,6 +2937,10 @@ type Taken = (
 /// an incarnation below its open's and under one above it, 6 and 8 beside 7. And the record's one start,
 /// of incarnation 7, is no start of a former open of incarnation 6 nor of one of incarnation 8. A check
 /// that compared one of the three from one side alone passes the row of the other side.
+/// Each rule of one registrant file is held in both places: a file that did not read, one of another run
+/// than its open and one of another volume than its open fail `check:one-pair` as the former owner's
+/// file and as the serving owner's. A check that held the former file to its open's run alone and the
+/// serving file to its open's volume alone passes two of the six.
 /// The record's rule judges the newest child of the former open by that child's own end, and fails
 /// where a child behind it served: the last four rows. A rule that asked the record for some child of
 /// the former open and then took the record's newest end, whichever child's, passes a former child
@@ -2957,7 +2961,7 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
         record: record_of(behind),
         ..former()
     };
-    let rows: [Taken; 29] = [
+    let rows: [Taken; 32] = [
         ("each rule holds", above, former(), None),
         ("a cold open", (Opened::Cold, (3, 6)), former(), None),
         (
@@ -3033,6 +3037,15 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
             Some("check:one-pair"),
         ),
         (
+            "a former registrant file that did not read",
+            above,
+            Former {
+                registrants: [None, registrant_of('b')],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
             "two opens that name two volumes",
             above,
             Former {
@@ -3080,6 +3093,27 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
                     registrant_in("vol-0a", 'a', 7),
                     registrant_in("vol-0b", 'b', 2),
                 ],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
+            "a serving registrant of another run than its open",
+            above,
+            Former {
+                registrants: [
+                    registrant_in("vol-0a", 'a', 7),
+                    registrant_in("vol-0a", 'b', 3),
+                ],
+                ..former()
+            },
+            Some("check:one-pair"),
+        ),
+        (
+            "a former registrant of another volume than its open",
+            above,
+            Former {
+                registrants: [registrant_in("vol-0b", 'a', 7), registrant_of('b')],
                 ..former()
             },
             Some("check:one-pair"),
@@ -3221,6 +3255,13 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
 /// the check is a takeover's with no former line: it ends at `check:former-open-line` with no key read. A
 /// reader that took an unread former file for no takeover passes the check of a takeover whose files
 /// were never carried.
+/// A second lookup gives a former open line that reads and two registrant files that differ in their
+/// incarnation and in each digest: the reader gives each open and each registrant in its own place, the
+/// former owner's first, and the check passes over them. A reader that gave the two registrant files, or
+/// the two opens, in each other's places fails the comparison and `check:one-pair`.
+/// With `KESTRIKE_FORMER_RECORD` named and its file unread, the reader gives a record with no bytes,
+/// which fails `check:former-owner`: a reader that took such a record for an input that is unset would
+/// hold nothing of the former owner's end.
 #[test]
 fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_read() {
     let registrant = registrant_of('a');
@@ -3263,6 +3304,53 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
         (found.ok, &*found.reason_code),
         (false, "check:former-open-line")
     );
+    // A second lookup, whose every file reads: the former owner's files stand in their own places, and
+    // the check passes over them.
+    let was = b"open volume=vol-0a incarnation=7 opened warm tenure=3.4\n".to_vec();
+    let named = |record: Option<Option<Vec<u8>>>| {
+        let (was, serving) = (was.clone(), serving.clone());
+        move |name: &str| match name {
+            "KESTRIKE_FORMER_OPEN_LINE" => Some(Some(was.clone())),
+            "KESTRIKE_OPEN_LINE" => Some(Some(serving.clone())),
+            "KESTRIKE_FORMER_REGISTRANT" => Some(registrant_in("vol-0a", 'a', 7)),
+            "KESTRIKE_REGISTRANT" => Some(registrant_in("vol-0a", 'b', 2)),
+            "KESTRIKE_FORMER_RECORD" => record.clone(),
+            _ => None,
+        }
+    };
+    let carried = Former::read(&named(None)).expect("a takeover's files");
+    let placed = Former {
+        line: Some(OpenLine::Accepted(Opened::Warm, (3, 4))),
+        opens: [opened_in("vol-0a", 7), opened_in("vol-0a", 2)],
+        registrants: [
+            registrant_in("vol-0a", 'a', 7),
+            registrant_in("vol-0a", 'b', 2),
+        ],
+        record: None,
+    };
+    assert_eq!(carried, placed);
+    let reads = [(Read::Exact, 30), (Read::Exact, 70)];
+    let judge = |former: &Former| {
+        let found = judged(
+            above,
+            Some(above.1),
+            Some(former),
+            &mut Vec::new(),
+            0..2,
+            |n| reads[usize::from(n)].clone(),
+        );
+        (found.ok, found.reason_code)
+    };
+    assert_eq!(judge(&carried), (true, "opened warm".to_owned()));
+    // The same lookup with the former owner's record named and unread: the record is a takeover's with no
+    // bytes, which fails its rule.
+    let unrecorded = Former::read(&named(Some(None))).expect("a takeover's files");
+    let empty = Former {
+        record: Some(Vec::new()),
+        ..placed
+    };
+    assert_eq!(unrecorded, empty);
+    assert_eq!(judge(&unrecorded), (false, "check:former-owner".to_owned()));
 }
 
 /// The walk of `check` over the owners it is given: the second owner is tried behind a first that opens
