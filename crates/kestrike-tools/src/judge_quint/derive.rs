@@ -399,9 +399,8 @@ fn second_turn(
             }
         }
     }
-    if regular_below(top, Path::new(judge_tlc::REGISTRY))? {
-        let digest = view.tools_jar()?.registry;
-        let digest = Value::String(Text::from(digest));
+    if let Some(digest) = view.tools_registry() {
+        let digest = Value::String(digest.into());
         taken.inputs.insert(judge_tlc::REGISTRY, digest);
     }
     taken.constants = runner

@@ -162,7 +162,7 @@ fn component(name: &str) -> Result<&Path, RunFailure> {
 
 /// Java on Linux splits the `-cp` operand at each colon, so a jar path that holds a colon names
 /// other entries than the one file whose digest the run records.
-pub(super) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
+pub(crate) fn sole_entry(jar: &Path) -> Result<(), RunFailure> {
     let bytes = jar.as_os_str().as_encoded_bytes();
     if bytes.contains(&b':') {
         return Err(RunFailure::Invalid(format!(

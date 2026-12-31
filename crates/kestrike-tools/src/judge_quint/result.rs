@@ -62,6 +62,11 @@ pub trait RunnerView {
         Err(tool_failure("the view declares no TLA+ tools jar".into()))
     }
 
+    /// Returns the SHA-256 of the bytes that the same read gave, or `None` where it gave none.
+    fn tools_registry(&self) -> Option<String> {
+        None
+    }
+
     /// Returns whether the case replays committed traces.
     fn replays(&self, case: &Case) -> Result<bool, Error>;
 
@@ -121,6 +126,9 @@ impl Credited {
 
 const ABSENT: &Value = &Value::Null;
 
+/// The words with which each TLC opens the line that names its version.
+const BANNER: &str = "TLC2 Version";
+
 fn words(expected: Expected) -> &'static str {
     match expected {
         Expected::Ok => "ok",
@@ -155,8 +163,10 @@ fn mismatch(reason: String) -> Error {
 /// `quint.log`; the tool failure `<name> retains no <file>: <words>` for a failed read of an input,
 /// and a tool failure for bytes other than its text; the mismatch `<name>: raw evidence refused:
 /// <words>` for a failed read of `quint.log`, and for the view's [`Error::Runtime`] or [`Error::Os`]
-/// at `judge`; a mismatch for a fact unequal, by [`equal`], to the result's member of its name; and
-/// the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
+/// at `judge`; for a case with a temporal property, the tool failure `<name>: quint.log names the TLC
+/// versions [<lines>], declared <banner>` where the log's lines that hold [`BANNER`] are other than
+/// the declared one; a mismatch for a fact unequal, by [`equal`], to the result's member of its name;
+/// and the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
 /// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so do a path
 /// containing a NUL and a name of `inputs` that is no relative path of plain names. A failed
 /// reservation of a read's buffer is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no
@@ -226,12 +236,12 @@ pub fn common_checks(
             declared.repr()
         )));
     }
-    // The runner of the judged revision writes the member over the copy that it made, so the member stands as the
-    // run's logs, counts and exit do.
-    let jar = match fields.temporal() {
-        Some(_) => Value::String(view.tools_jar()?.sha256.into()),
-        None => Value::Null,
-    };
+    // The member names the jar that the runner chose. The banner in the case's log is what the TLC that ran
+    // printed, and it is held below.
+    let declared_jar = fields.temporal().map(|_| view.tools_jar()).transpose()?;
+    let jar = declared_jar
+        .as_ref()
+        .map_or(Value::Null, |jar| Value::String(jar.sha256.as_str().into()));
     if !equal(member("tools_jar"), &jar) {
         return Err(tool_failure(format!(
             "{name} ran under the TLA+ tools jar {}, declared {}",
@@ -296,6 +306,18 @@ pub fn common_checks(
         Err(error @ (Error::Runtime(_) | Error::Os(_))) => return Err(refused(&error)),
         Err(error) => return Err(error),
     };
+    if let Some(jar) = &declared_jar {
+        let mut banners: Vec<&str> = log.lines().filter(|line| line.contains(BANNER)).collect();
+        banners.dedup();
+        if banners != [jar.banner.as_str()] {
+            let named = banners.into_iter().map(|line| Value::String(line.into()));
+            return Err(tool_failure(format!(
+                "{name}: quint.log names the TLC versions {}, declared {}",
+                repr(&Value::Array(named.collect())),
+                Text::from(jar.banner.as_str()).repr()
+            )));
+        }
+    }
     let digest = hexdigest(log.as_bytes());
     if facts
         .iter()
