@@ -1688,6 +1688,9 @@
         "clock_probe::a_run_needs_read_access_to_its_two_files_alone",
         "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
         "clock_probe::no_run_changes_the_directory_s_listing_or_a_file_s_bytes",
+        "clock_probe::a_run_with_no_wait_bound_names_its_mode_and_reads_read_3_blocked_where_a_wait_applies",
+        "clock_probe::a_pipe_at_the_segment_s_path_or_the_marker_s_is_refused_at_once",
+        "clock_probe::a_pipe_at_the_segment_s_fallback_open_is_refused_at_once",
         "a_report_that_standard_output_refuses_exits_2_and_names_the_write",
         "a_report_or_a_diagnostic_that_cannot_be_written_exits_2",
         "a_report_at_the_file_size_limit_exits_2_and_not_by_the_limit_s_signal",
@@ -2984,7 +2987,8 @@
       "tests": [
         "runbook_commands::every_command_word_of_a_failover_runbook_stands_in_its_program_s_source",
         "clock_probe::a_missing_word_ends_2_with_the_word_s_usage_and_no_report",
-        "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument"
+        "clock_probe::clock_probe_behind_another_argument_is_the_image_scan_s_unknown_argument",
+        "clock_probe::a_run_with_no_wait_bound_names_its_mode_and_reads_read_3_blocked_where_a_wait_applies"
       ],
       "controls": [
         {
