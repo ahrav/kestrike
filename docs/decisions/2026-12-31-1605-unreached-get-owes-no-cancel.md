@@ -43,11 +43,15 @@ Why a get that is let go with no CANCEL leaves both ends whole:
   for it.
 
 What counts as a GET that stands with the transport: `Fetch::gets` counts the
-GET frames the poll handed to its send, less those put back. A frame of a send
-that the transport refused is put back and did not leave. A frame of a send
-that the transport failed is not put back: it counts as sent and lost, and its
-get owes a CANCEL, since a failed call does not say whether the device took
-the frame.
+GET frames the poll handed to its send, less those put back. A datagram that
+the transport refused is put back and did not leave. A send call that failed
+took no datagram, and the client counts that call's leading datagram as sent
+and lost by its own rule: the GET frames of that datagram are not put back,
+so each of their gets counts a GET out and owes a CANCEL where its wait, a
+cancel or its deadline ends it. The datagrams behind the leading one are
+offered again in the same poll, and their frames are put back where that call
+is refused. Neither a counted GET nor a CANCEL that left the client's list
+shows that the frame was transmitted or that the owner received it.
 
 This replaces one clause of the entry of 2026-12-26 in
 [Decisions](../DECISIONS.md) that opens "A get's fetch ladder runs from the
@@ -62,10 +66,13 @@ transport took no frame kept one entry for each get that ended meanwhile,
 though no frame of those gets had left, and a table filled so answered `Busy`
 to every later call.
 
-What stays: a get of which a GET frame left, and that its wait, a cancel or
-its deadline ended, keeps its entry until a send took its CANCEL or failed,
-its session ended or the runtime stopped, for as long as the transport takes
-no frame. The text of `Counters::entries_in_use` and of `Handle` says so
+What stays: a get of which a GET stands with the transport, and that its
+wait, a cancel, its deadline or the client's own refusal of an object above
+its caps ended, keeps its entry while its CANCEL is due: until a send took the
+CANCEL or failed, the client dropped it because the get's session had ended,
+or a proven stop of the runtime discharged it, and for as long as the
+transport takes no frame. An entry that came back does not show that the
+owner was told. The text of `Counters::entries_in_use` and of `Handle` says so
 (`crates/kestrike/src/native/hosted/handle.rs`), with the hosted client's
 guide and the C interface's guide. Two other forms were read and not taken. A
 bound on that hold drops a CANCEL an owner would have used and puts a timer on

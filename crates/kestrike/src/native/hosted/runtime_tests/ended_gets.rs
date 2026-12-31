@@ -1,6 +1,6 @@
 //! Gets that ended while the driver's transport took no frame, over the simulated link: what each leaves in the table.
 //!
-//! A get that reached no owner leaves nothing: no GET frame of it stands with the transport, so the engine owes no CANCEL for it and lets its request go in the turn that ends it. A get of which a GET frame left keeps its request, and with it its entry, until the transport took its CANCEL. Each case turns the polling thread by the gate's steps, so its turns are counted and none runs between two of its readings.
+//! A get that reached no owner leaves nothing: no GET frame of it stands with the transport, so the engine owes no CANCEL for it and lets its request go in the turn that ends it. A get of which a GET frame stands with the transport keeps its request, and with it its entry, while its CANCEL is due: until a send of the transport took that CANCEL or failed. Each case turns the polling thread by the gate's steps, so its turns are counted and none runs between two of its readings.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -116,7 +116,7 @@ fn gets_that_reached_no_owner_and_end_by_their_wait_leave_no_entry_in_use() {
     );
 }
 
-/// A GET THAT REACHED ITS OWNER KEEPS ITS ENTRY UNTIL ITS CANCEL HAS LEFT: the link takes a get's GET frame, the transport then stops taking frames, and the get's caller cancels it. Through eight turns the table counts the get's entry in use and the link takes no CANCEL. The transport takes frames again, and within the turns of a cancel's own way the entry is free and the link took one CANCEL.
+/// A GET THAT REACHED ITS OWNER KEEPS ITS ENTRY WHILE ITS CANCEL IS DUE: the link takes a get's GET frame, the transport then stops taking frames, and the get's caller cancels it. Through eight turns the table counts the get's entry in use and the link takes no CANCEL. The transport takes frames again, and within the turns of a cancel's own way the entry is free and the link took one CANCEL.
 ///
 /// The case rejects an engine that lets a get go, with its CANCEL unsent, of which a GET frame left: the entry would be free while the transport still takes no frame, and its owner would be told nothing.
 #[cfg_attr(
