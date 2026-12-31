@@ -29,7 +29,7 @@ use super::given_tests::{EBS, EBS_SHA256, Inputs, held_refusal, on_a_thread, pai
 use super::judged_tests::{self, opened};
 use super::measure::{Closing, REFUSAL, admitted, bound, measured, recorded, sealed};
 use super::record;
-use super::requests::Row;
+use super::requests::{Hits, Row};
 use super::run::{self, Bench};
 use super::run_tests::{Entry, Scratch, Swapped, batch, entries};
 use crate::bind::fixture::Live;
@@ -46,7 +46,7 @@ fn counted(made: &Cell<u32>) -> impl Fn(Binder) -> Result<Box<dyn Steps>, String
     }
 }
 
-/// A missing variable, an unknown row, a refused count and a shape path that is relative exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
+/// A missing variable, an unknown row, a refused count, the hits' word in another case and a shape path that is relative exit 2 ahead of any act: `given` refuses each, the binder is never asked and the state directory is not made. An input that is the entry at a kept name of a state directory that stands exits 2 the same way, with that directory's one entry as it stood. Each row holds the refusal the command returned with its exit 2, by the reason the command said its usage text under: the name of the row's own variable. A command that took the row's inputs would be refused further on, as one that is not root, in other words. The case runs in a child of its own, since `measured` sets the process's dispositions of two signals. The parent sets the disposition of a child's end to the default ahead of the child, as the cell's cases with a child do, so a test executable that was started with that signal ignored still collects the child. The child runs the command through the cell's `on_low_cpus`, on a thread of the three lowest permitted CPUs below the driver's lcore bound, or of both where two qualify: the command reads its thread's CPUs ahead of its first variable, and returns a variable's refusal only behind a pair that the driver's lcore bound admits.
 #[test]
 fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
     let id = concat!(
@@ -73,6 +73,10 @@ fn a_missing_variable_and_an_unknown_row_exit_2_ahead_of_any_device_act() {
             (
                 Inputs::new("ebs").with("FILLS", "0"),
                 Some("KESTRIKE_CELL_FILLS: 0: 1 to 16777216".to_owned()),
+            ),
+            (
+                Inputs::new("ebs").with("HITS", "EACH"),
+                worded("HITS", "EACH", "1 to 16777216, or the word each"),
             ),
             (
                 Inputs::new("ebs").with("SHAPE", "shape.json"),
@@ -287,6 +291,49 @@ fn the_record_of_a_whole_run_holds_the_stated_members() {
             });
             assert_eq!(record, expected, "{row:?}");
         }
+    }
+}
+
+/// The record of a whole run of row `hit` with a count of 64 hits of 24 fills, at seed 7 and concurrency 8, behind a warm open at the harness's default shape: the members in the order of their names with no space between them, the `BATCH` line as printed inside its string, and one line feed behind the object. `VERSION` stands in the place of the open's format version, the one number the case takes from the build. The line holds no member `hit_keys`.
+const COUNTED: &str = concat!(
+    r#"{"batch":"BATCH {\"row\": \"hit\", \"seed\": 7, \"count\": 64, \"concurrency\": 8}","#,
+    r#""concurrency":8,"fills":24,"format_version":VERSION,"hits":64,"open":"warm","#,
+    r#""reason_code":"Open","row":"hit","seed":7,"#,
+    r#""shape":{"buffer_bytes":16384,"metadata_commands":1,"read_ahead":0,"read_commands":4,"read_ops":8,"table_depth":8},"#,
+    r#""shipped_tick":false,"work":"WORK 0a1b2c3d","#,
+    r#""workload":{"kind":"ebs","sha256":"5555555555555555555555555555555555555555555555555555555555555555"}}"#,
+    "\n",
+);
+
+/// The line of a run with a count of hits is the stored line [`COUNTED`], byte for byte: a line that gains a member, loses one, or spells or places one otherwise fails here.
+#[test]
+fn the_record_of_a_run_with_a_count_of_hits_is_the_stored_line_byte_for_byte() {
+    let given = judged_tests::given(Row::Hit, Path::new("/var/lib/kestrike/batch"));
+    let line = record::line(&given, &opened(Opened::Warm), (LINES[0], LINES[1]), false);
+    let version = crate::storage::recovery::BLOCK_VERSION.to_string();
+    assert_eq!(line, COUNTED.replace("VERSION", &version));
+}
+
+/// The record of a run with the word `each` states the count of its fills as its hits and names the word in the member `hit_keys`, for either row, and holds every other member as the record of the same run with a count of 64 hits holds it. So a record that states the count of another run as its hits, or that lacks the member, fails here.
+#[test]
+fn the_record_of_a_run_with_the_word_each_states_its_fills_as_its_hits_and_names_the_word() {
+    let state = Path::new("/var/lib/kestrike/batch");
+    for (row, open) in [(Row::Hit, Opened::Warm), (Row::Fill, Opened::Cold)] {
+        let counted = judged_tests::given(row, state);
+        let mut each = counted.clone();
+        each.batch.hits = Hits::Each;
+        let open = opened(open);
+        let record = |given: &super::given::Given| -> Value {
+            let line = record::line(given, &open, (LINES[0], LINES[1]), true);
+            serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
+        };
+        let mut expected = record(&counted);
+        let stated = (&expected["fills"], &expected["hits"]);
+        assert_eq!(stated, (&24.into(), &64.into()), "{row:?}: the fixture");
+        assert_eq!(expected.get("hit_keys"), None, "{row:?}: a count's record");
+        expected["hits"] = 24.into();
+        expected["hit_keys"] = "each".into();
+        assert_eq!(record(&each), expected, "{row:?}");
     }
 }
 

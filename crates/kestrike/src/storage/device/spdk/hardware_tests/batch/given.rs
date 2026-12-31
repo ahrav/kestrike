@@ -1,4 +1,4 @@
-//! What `measure` is given: the cell's base variables, the row, the seed, the two counts, the workload file and the shape record of a run that names one, each read and checked ahead of any act on the device.
+//! What `measure` is given: the cell's base variables, the row, the seed, the fills and the hits, the workload file and the shape record of a run that names one, each read and checked ahead of any act on the device.
 
 use std::fs::File;
 use std::io::Read;
@@ -17,7 +17,7 @@ use super::super::cell::tools::sha256_of;
 use super::super::cell::workload::captured;
 use super::kept::{self, Identity, Kept};
 use super::record;
-use super::requests::{Batch, Row};
+use super::requests::{Batch, Hits, Row};
 use crate::storage::{IO_UNIT, LOCATOR_START_LIMIT};
 
 pub(super) const USAGE: &str = "\
@@ -30,7 +30,10 @@ run and then the state directory's cell-record and cell-samples, ahead of the bi
 Row fill: a zeroing, a session draw and a cold open, then KESTRIKE_CELL_FILLS fills of the keys from 0 up, each at
 version 1, in a closed loop at the workload's concurrency, then the owner's stop. Row hit: the same zeroing, draw,
 open and fills, a clean stop and an open that must read warm on the draw's next session, then KESTRIKE_CELL_HITS
-gets of filled keys that the seed draws, in the same closed loop, then the owner's stop. A fill that the owner does
+gets of filled keys that the seed draws, in the same closed loop, then the owner's stop. The draws repeat keys
+and can leave a filled key read by no get. With KESTRIKE_CELL_HITS=each row hit sends, in the place of the
+draws, one get of each filled key, in key order from 0 up, in the same closed loop: its count of hits is then
+its count of fills, in BATCH, in the digest of WORK and in the record. A fill that the owner does
 not acknowledge, as where the batch's records pass the volume's payload, and a get that is no hit cut the run.
 The warm open gives its load the command's limit: each turn of the load's wait starts with a reading of the
 monotonic clock, and the load is polled in that turn while the reading stands under the limit. At a reading at
@@ -62,7 +65,8 @@ Required variables:
   KESTRIKE_CELL_SEED         a whole number below 2^64
   KESTRIKE_CELL_FILLS        the count of fills: 1 to 16777216, the most keys the cell's pattern holds, and at
                              most the workload's sizes.population_objects
-  KESTRIKE_CELL_HITS         the count of hits: 1 to 16777216; row fill sends none and records the number
+  KESTRIKE_CELL_HITS         the count of hits, 1 to 16777216, or the word each, for one get of each filled key;
+                             row fill sends none and records the count
   KESTRIKE_CELL_WORKLOAD     the workload file, an absolute path: a regular file of kind ebs, its last name no
                              symbolic link. The command takes its object sizes, metadata bytes, weights,
                              population and concurrency.
@@ -79,7 +83,9 @@ workload's concurrency and 2, read_commands 4, read_ahead 0, buffer_bytes 16384,
 metadata_commands 1. The record of a run that ran whole states the shape the run attached at in its member
 shape: the six values, with write_join where a named record states one that is not 0, best_fit and hold_full
 each where it states true, and for a named record
-the SHA-256 of the file's bytes as sha256; the default's shape has no sha256. A named record gives the run its
+the SHA-256 of the file's bytes as sha256; the default's shape has no sha256. The record of a run with
+KESTRIKE_CELL_HITS=each states its count of fills as its hits and holds the member hit_keys with the word
+each; the record of a run with a count of hits holds no such member. A named record gives the run its
 values alone: the storage poll stays the harness's own, and the buffer pools hold the counts that the harness's
 rule gives over the record's values, as the cell's measure command's text states that rule. The run takes
 neither the host plan's poll, nor its buffer counts, nor its bound on open writes, so a record of the product's
@@ -160,7 +166,7 @@ under the usage text of the cell's measure command.
 Behind a driver stop that is unproven the command holds, past its limit, until the stop mark is written in the
 state directory, as the cell's measure command does.";
 
-/// The largest count of fills or of hits one batch takes. The cell's pattern holds at most this many keys, which bounds the fills; the hits take the same bound, which bounds the rows a batch holds in memory.
+/// The largest count of fills or of hits one batch takes. The cell's pattern holds at most this many keys, which bounds the fills; a count of hits takes the same bound, and the word `each` gives the count of the fills, so the bound holds the rows a batch holds in memory.
 pub(super) const COUNT_MAX: u64 = 1 << 24;
 
 /// The most bytes of a shape file, 1 MiB: the bound the cell's measure command holds its shape file to.
@@ -293,10 +299,18 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let row = reader.text("ROW")?;
     let row = Row::parse(&row).ok_or_else(|| Reader::refused("ROW", &row, "fill or hit"))?;
     let seed = reader.number("SEED")?;
-    let (fills, hits) = (reader.number("FILLS")?, reader.number("HITS")?);
+    let (fills, stated) = (reader.number("FILLS")?, reader.text("HITS")?);
     let rule = format!("1 to {COUNT_MAX}");
     Reader::held("FILLS", fills, &rule, (1..=COUNT_MAX).contains(&fills))?;
-    Reader::held("HITS", hits, &rule, (1..=COUNT_MAX).contains(&hits))?;
+    // The hits are the word alone, as it is spelled, or a count in digits alone inside the bound: every other value is refused in words that state both.
+    let hits = match stated == Hits::EACH {
+        true => Some(Hits::Each),
+        false => (reader.number("HITS").ok())
+            .filter(|count| (1..=COUNT_MAX).contains(count))
+            .map(Hits::Drawn),
+    };
+    let rule = format!("{rule}, or the word {}", Hits::EACH);
+    let hits = hits.ok_or_else(|| Reader::refused("HITS", &stated, &rule))?;
     let path = reader.path("WORKLOAD")?;
     let asked = reader.set("SHAPE")?;
     let asked = asked.map(|text| Reader::absolute("SHAPE", text));
