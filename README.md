@@ -99,12 +99,16 @@ same install with the same routes on. No record names the install's target
 and core, as on Graviton2 or for another `--target-arch`: the command's last
 step exits 1 and names the missing record. Or the record the install selects
 holds another header digest, as a `-march=native` build does on another
-x86-64 CPU than the record's: the last step exits 1 with both digests. From
-there two routes go on:
+x86-64 CPU than the record's: the last step exits 1 with both digests. The
+routes on differ by the refusal. Where no record names the target and core, a
+build repeated on that host names the same core again: an AArch64 host has
+the second route below alone, and an x86-64 host has the portable install of
+the first as well. Where the digests differ, both routes go on:
 
 - Build again into a new, empty prefix, with what the record's host had: on
   x86-64 `crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2`,
-  the portable install, and on any host the development files named above.
+  the portable install, with `--enable-asan` beside it for a sanitized
+  install, and on any host the development files named above.
   The command takes no prefix that holds an entry, so the refused install
   stays where it is; set `SPDK_PKG_CONFIG_PATH` to the new prefix's
   `lib/pkgconfig`.
